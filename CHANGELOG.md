@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [20.0.0] - 2026-11-30
+
 ### Changed
 
 - **A session is one manifest file and a replay log** ([DR-111](specs/decisions/111-a-session-is-a-manifest-and-a-replay-log.md)): sessions are stored in schema 9 — `<session-id>.json` holding the whole logical manifest, replaced atomically, and append-only replay segments in `<session-id>.replay/`, sealed at 1 MiB and at each settled turn. Validation and lease acquisition open one file per replay segment, and checkpoint publication reuses the verified replay digest and asset inventory. A sealed-segment list that outgrows the manifest is stored in verified blob parts. Each append is still synced before it is acknowledged; a line a crash left half-written is truncated by the next lease.
@@ -1189,7 +1191,8 @@ The [19.1.0-rc.8 release notes](https://github.com/sublang-ai/playbook/releases/
 - Conformance test suite (386 tests across six files) pinning the gears ↔ FSM 1:1 mapping (PLAYBOOK-1..6), runtime contract (PBRT-5..16), prompt composition, introspect helpers, and onDone arm coverage.
 - Package exports `./code/playbook` (the host-agnostic `createPlaybookRuntime` factory) and `./code/tmux-play` (the cligent-bound Captain factory).
 
-[Unreleased]: https://github.com/sublang-ai/playbook/compare/v19.1.0...HEAD
+[Unreleased]: https://github.com/sublang-ai/playbook/compare/v20.0.0...HEAD
+[20.0.0]: https://github.com/sublang-ai/playbook/compare/v19.1.0...v20.0.0
 [19.1.0]: https://github.com/sublang-ai/playbook/compare/v19.0.1...v19.1.0
 [19.0.1]: https://github.com/sublang-ai/playbook/compare/v19.0.0...v19.0.1
 [19.0.0]: https://github.com/sublang-ai/playbook/compare/v18.3.1...v19.0.0
