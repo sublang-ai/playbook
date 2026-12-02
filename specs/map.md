@@ -123,6 +123,8 @@ meta.md       The spec of specs
 | [DR-109](decisions/109-a-writer-checkpoints-from-what-it-verified.md) | 109-a-writer-checkpoints-from-what-it-verified.md | A writer checkpoints from what it verified: the lease writer keeps the running digest of the replay log it verified and appended and its context records, so recovery publication reads no replay bytes; without that prefix it reads the complete log |
 | [DR-110](decisions/110-managed-artifact-environments.md) | 110-managed-artifact-environments.md | Shared compiler/host artifact environments with managed manifests and entries, and both default SDKs through Cligent |
 | [DR-111](decisions/111-a-session-is-a-manifest-and-a-replay-log.md) | 111-a-session-is-a-manifest-and-a-replay-log.md | Schema 9 manifest, segmented replay log, bounded blob parts and writer-kept asset inventory; manual `playbook sessions upgrade` for schemas 7 and 8 |
+| [DR-112](decisions/112-the-captain-troubleshoots-a-stopped-run.md) | 112-the-captain-troubleshoots-a-stopped-run.md | Proposed: the Captain troubleshoots a stopped run — a run outline in every decision, a read-only investigation of the run's record, closed remedies (repair, guide, re-enter, observe again, hand over, give up) through validated paths, authority by what can be lost, `recover` widened with the action set unchanged |
+| [DR-113](decisions/113-the-captain-converses-freely.md) | 113-the-captain-converses-freely.md | Proposed: the Captain converses freely — talk answered as plain chat in one tool-free call, work still routed to playbooks on Boss's stated wish, project questions answered by an inspecting worker in full, reply bounds kept for reports of work only |
 
 ## Packages
 
