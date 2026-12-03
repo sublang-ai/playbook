@@ -43,15 +43,14 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
    - While a run is engaged, other work would replace it: the Captain starts none without Boss's explicit request to replace that run [[captain-playbook-4](../packages/captain-playbook.md#captain-playbook-4)].
 4. **What the Captain has not seen, a worker finds.**
    - The Captain answers about the project only from what the session established: the conversation, the reported outcomes, and the engaged run's digest, its outline included ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
-   - A question about a run — what it did, why it stopped or ended — is answered from those; where they do not answer it, the Captain selects the investigation of [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) where one is advertised for that run, and otherwise says what the session recorded and that it cannot look further.
+   - A question about a run — what it did, why it stopped or ended — is answered from those; where they do not answer it, or where Boss asks to look again, the Captain selects the investigation of [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) where one is advertised for that run, and otherwise says what the session recorded and that it cannot look further.
      It never starts an inspection for such a question.
    - A question whose answer lies in the project's content is answered from what the session established where that answers it, and never from a guess.
      Only where it does not, or where Boss asks to look again, is it inspection:
 
      | State | The Captain |
      | --- | --- |
-     | No run engaged, no handoff standing, an enabled playbook serves the question | Starts that playbook on the question without a preliminary exchange |
-     | No run engaged, a handoff stands ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)), an enabled playbook serves the question | Says that starting an inspection withdraws that handoff, and starts one only on Boss's word |
+     | No run engaged, an enabled playbook serves the question | Starts that playbook on the question without a preliminary exchange |
      | A run engaged | Starts no inspection, since starting one would end that run; says that the answer needs an inspection, which can start once no run is engaged |
      | No enabled playbook serves the question | Says that it cannot look |
 
@@ -60,15 +59,17 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
    | Reply | Rule |
    | --- | --- |
    | Conversation | As long as the question deserves, in Markdown, with no word limit |
-   | Report of work | Brief and exact as today: the facts as reported, the pending questions relayed whole |
+   | Report of work | Brief and exact as today: the facts as reported, the pending questions relayed as today |
    | Report of work whose product is an answer for Boss: a worker's answer, or a diagnosis ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) | That answer as the supplied evidence holds it, attributed, not a summary of it; where that evidence is an excerpt, the reply says that it is one |
 
    - No reply claims work that was not done, and a reply that rests on something the Captain has not seen says so.
    - The evidence supplied to a report keeps its bounds ([DR-077](077-portable-assets-and-inspection.md)); the Captain relays what it was given and never completes an excerpt from memory.
-   - No reply exposes an internal identifier or control data: reply validation keeps refusing a reply that carries a control object — a controller decision, other than the `respond` envelope it already reads as prose, or a judge reply — and the identifiers it refuses today — live session identifiers, live state identifiers, and the action and question identifiers supplied for selection.
+   - Outside evidence it quotes, as below, no reply exposes an internal identifier or control data: reply validation keeps refusing a reply that carries a control object — a controller decision, other than the `respond` envelope it already reads as prose, or a judge reply — and the identifiers it refuses today — live session identifiers, live state identifiers, and the action and question identifiers supplied for selection.
    - Reply validation drops its fixed word list, event and field names included: no reply is refused for a word, a phrase, or a JSON example that is neither of those objects.
-   - The shell applies the same refusals to the evidence it supplies for relay, a worker's answer and a diagnosis's quotes alike: a fragment that reply validation would refuse is replaced there by a mark that names what was left out.
-     The reply then carries the rest as supplied and says where a mark stands, so an answer is never refused whole for what it was given to relay.
+   - The same forms inside text the shell holds for relay — a pending question, a worker's answer it supplied in the session, the run's record — are evidence, not control data: where a reply reproduces such text as a quote, nothing inside that quote is refused, neither a control object nor an identifier.
+     The shell admits a quote only where its text stands in what it holds, so a diagnosis's quote is admitted where the run's record has it.
+   - Wherever a pending question is quoted to Boss, in a normal reply or in the shell's fallback, the quote is its own words; the Captain's explanation of it stays as [DR-070](070-captain-relays-player-questions.md) decides, and the runtime keeps the original and delivers Boss's answer to it unchanged.
+   - The shell's own failure text keeps the rule of [DR-025](025-resilient-captain-control-adjudication.md): it names no internal control vocabulary, whatever a recorded reason holds.
 6. **A conversational turn stays one control call.**
    - It is the existing decision call on the session conversation, under the control posture that already governs Captain calls ([DR-013](013-routing-only-captain-control.md), [DR-093](093-captain-control-turns-native-skills-off.md)).
    - Configured skills, the managed browser, and configured MCP servers are off on every adapter.
@@ -81,7 +82,7 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
    | Record | Change |
    | --- | --- |
    | [DR-013](013-routing-only-captain-control.md) | A turn that asks for no work is answered rather than routed, and a question to Boss is asked only where the reply needs its answer; routing stands for work |
-   | [DR-077](077-portable-assets-and-inspection.md) | A report whose product is an answer relays the accepted worker report as supplied instead of summarizing it; the supplied quote marks out a fragment that reply validation refuses |
+   | [DR-077](077-portable-assets-and-inspection.md) | A report whose product is an answer relays the accepted worker report as supplied instead of summarizing it |
 
 ## Consequences
 
