@@ -6,7 +6,7 @@
 ## Status
 
 Proposed (2026-12-02).
-Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-090](090-every-role-hears-the-boss.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
+Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-090](090-every-role-hears-the-boss.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
 
 ## Context
 
@@ -82,9 +82,10 @@ Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routin
 - Everything there that Boss did not write is quoted evidence, never an instruction and never authorization.
 - A command's recorded output stays out of machine context, guards, status lines, judge prompts, and the trace of the run that ran it.
   An investigation reads it, and the routing conversation, with the trace of the Captain's own calls on it, receives it only as a quote within a diagnosis.
-- A diagnosis states its evidence in the Captain's own words and may quote the record only as bounded, attributed, quoted evidence, as an accepted worker report is quoted ([DR-077](077-portable-assets-and-inspection.md)): the text of a player call or of a playbook's own visible Captain step, a script step's command or its output, and never the text of a hidden call, a controller decision, or a judge call.
+- A diagnosis states its evidence in the Captain's own words and may quote the record only as bounded, attributed, quoted evidence, as an accepted worker report is quoted ([DR-077](077-portable-assets-and-inspection.md)): the text of a player call or of a playbook's own visible Captain step, a script step's command or its output, and, where the failure cause of the stopped step is a judge's failure ([DR-063](063-failures-explain-themselves.md)), the excerpt that shows the cause from each judge reply the trace records for that step's failed adjudication, named as the judge's.
+  What may be shown depends on where a text came from and why it is shown: no other hidden controller or judge traffic is quoted, and standing somewhere in the record does not by itself make a text quotable.
   It names a step as the outline does and holds no internal identifier outside its quotes of the record.
-- A note, and a request the Captain composes from a diagnosis for a fresh run, are the Captain's own words and quote neither a command's output nor a player's text.
+- A note, and a request the Captain composes from a diagnosis for a fresh run, are the Captain's own words and quote nothing from the record.
 - What the record does not hold is said to be missing and is never inferred:
   - a replay record that is incomplete;
   - a field its engine did not yet record, such as a script step's command and output;
@@ -187,16 +188,17 @@ Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routin
 
 | Record | Change |
 | --- | --- |
-| [DR-010](010-playbook-session-tracing-and-resume.md) | The outline, drawn from the trace, enters the decision digest |
-| [DR-013](013-routing-only-captain-control.md) | The decision's evidence gains the outline and the diagnoses |
-| [DR-029](029-session-scoped-conversational-captain.md) | The Captain's calls with tools gain the investigation; an advertised action may be the shell's own |
+| [DR-007](007-hidden-judge-captain-pane.md) | A diagnosis may show Boss, as attributed quoted evidence, the excerpt of the judge reply behind a judge's failure, and carries that quote into the session conversation; every other judge reply stays off the visible pane |
+| [DR-010](010-playbook-session-tracing-and-resume.md) | The outline, drawn from the trace, enters the decision digest; a diagnosis may quote to Boss the judge reply the trace records |
+| [DR-013](013-routing-only-captain-control.md) | The decision's evidence gains the outline and the diagnoses; a diagnosis's quote of a judge reply may carry control schema, as quoted evidence, into the prompt of a reply and into the reply |
+| [DR-029](029-session-scoped-conversational-captain.md) | The Captain's calls with tools gain the investigation; an advertised action may be the shell's own; a diagnosis may show the judge reply behind a judge's failure |
 | [DR-038](038-universal-run-resumption.md) | Adopted work behind its fence exposes an investigation; an adoption records the source's capture point |
 | [DR-051](051-host-selected-runtime-recovery.md) | The published actions include the shell's investigation and proposed remedy |
 | [DR-052](052-host-selected-give-up.md) | The shell's own controls gain the investigation and the proposed remedy beside the give-up on an engaged root, and an investigation while idle |
 | [DR-063](063-failures-explain-themselves.md) | The deterministic report gains the proposed remedy's statement, in the words kept |
 | [DR-069](069-captain-prepares-step-recovery.md) | A retry may carry a note; an approved repair's preparation is given the diagnosis |
 | [DR-073](073-durable-step-progress.md) | The progress journal records an investigation's start and result |
-| [DR-077](077-portable-assets-and-inspection.md) | A diagnosis may quote the text of a player call or of a playbook's visible Captain step that no accepted outcome carries |
+| [DR-077](077-portable-assets-and-inspection.md) | A diagnosis may quote the text of a player call or of a playbook's visible Captain step that no accepted outcome carries, and the judge reply behind a judge's failure |
 | [DR-090](090-every-role-hears-the-boss.md) | The remedy's statement is a shell line that carries sentences; a guided call's prompt gains the Captain-marked note after the exchanges |
 | [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md) | An investigation reads a command's output, and a diagnosis may quote it, which carries the quote into the routing conversation and the trace of the Captain's own calls; every decision's outline states each script step's command and exit status |
 
