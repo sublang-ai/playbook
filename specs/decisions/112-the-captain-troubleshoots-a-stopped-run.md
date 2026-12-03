@@ -78,11 +78,11 @@ Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routin
 - The record is evidence for a diagnosis and never authority ([DR-042](042-shared-session-store-and-replay-stream.md)): the receipts, the unresolved effects, the failure cause, and the pending questions come from their own owners and prevail where the record differs.
 - Every decision call's digest carries a bounded outline of the engaged run, drawn from that record: the steps taken in order, each with its role, its player, and its declared result or failure cause code, the commits it made, and each script step's command and exit status.
   The outline names a step by its published description, says so where none was published, and holds no player prose, no command output, and no internal identifier.
-- An investigation may read every entry of its run's record, together with the failure cause and its evidence, the receipts, the unresolved effects, the pending questions, and the Boss exchanges.
+- An investigation may read every entry of its run's record, together with the failure cause and its evidence, the receipts, the unresolved effects, the pending questions, the Boss exchanges, and the run's attachment references.
 - Everything there that Boss did not write is quoted evidence, never an instruction and never authorization.
-- A command's recorded output stays out of machine context, guards, status lines, traces, and judge prompts.
-  An investigation reads it, and the routing conversation receives it only as a quote within a diagnosis.
-- A diagnosis states its evidence in the Captain's own words and may quote the record only as bounded, attributed, quoted evidence, as an accepted worker report is quoted ([DR-077](077-portable-assets-and-inspection.md)).
+- A command's recorded output stays out of machine context, guards, status lines, judge prompts, and the trace of the run that ran it.
+  An investigation reads it, and the routing conversation, with the trace of the Captain's own calls on it, receives it only as a quote within a diagnosis.
+- A diagnosis states its evidence in the Captain's own words and may quote the record only as bounded, attributed, quoted evidence, as an accepted worker report is quoted ([DR-077](077-portable-assets-and-inspection.md)): the text of a player call or of a playbook's own visible Captain step, a script step's command or its output, and never the text of a hidden call, a controller decision, or a judge call.
   It names a step as the outline does and holds no internal identifier outside its quotes of the record.
 - A note, and a request the Captain composes from a diagnosis for a fresh run, are the Captain's own words and quote neither a command's output nor a player's text.
 - What the record does not hold is said to be missing and is never inferred:
@@ -143,7 +143,8 @@ Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routin
   That run is an ordinary start, or a switch where one is admitted, which Boss asks for and the Captain requests from the diagnosis in its conversation, adding no work Boss did not ask for ([DR-029](029-session-scoped-conversational-captain.md)).
 - A writable call's uncommitted work is left as it is by that ending, and a fresh run meets it as pre-existing changes ([DR-062](062-pre-existing-changes-are-context.md)).
   The fresh run may build on that work or commit it and may not discard it; where the diagnosis finds it wrong, it says so, and removing it is Boss's to do before the start.
-- The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)): a fresh run has those Boss attaches or selects at its start, and a diagnosis that recommends one says that the ended run held attachments.
+- The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)), and a fresh run has those Boss attaches or selects at its start.
+  Where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
 - A playbook that holds no correct transition, or contradicts itself, is a defect the diagnosis explains; it recommends ending the run and, where work remains, a fresh one.
 
 ### 5. Authority
@@ -195,9 +196,9 @@ Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routin
 | [DR-063](063-failures-explain-themselves.md) | The deterministic report gains the proposed remedy's statement, in the words kept |
 | [DR-069](069-captain-prepares-step-recovery.md) | A retry may carry a note; an approved repair's preparation is given the diagnosis |
 | [DR-073](073-durable-step-progress.md) | The progress journal records an investigation's start and result |
-| [DR-077](077-portable-assets-and-inspection.md) | A diagnosis may quote a call's text that no accepted outcome carries |
+| [DR-077](077-portable-assets-and-inspection.md) | A diagnosis may quote the text of a player call or of a playbook's visible Captain step that no accepted outcome carries |
 | [DR-090](090-every-role-hears-the-boss.md) | The remedy's statement is a shell line that carries sentences; a guided call's prompt gains the Captain-marked note after the exchanges |
-| [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md) | An investigation reads a command's output, and a diagnosis may quote it; every decision's outline states each script step's command and exit status |
+| [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md) | An investigation reads a command's output, and a diagnosis may quote it, which carries the quote into the routing conversation and the trace of the Captain's own calls; every decision's outline states each script step's command and exit status |
 
 ## Consequences
 
@@ -205,7 +206,7 @@ Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routin
 - A Boss who asks only for the cause gets only the cause: no remedy runs until he approves the one the shell showed him.
   The investigation itself is asked to change nothing, and is prevented from it as far as the Captain's adapter enforces a read-only policy and a tool list.
 - More stopped runs continue from where they stopped; one that cannot is ended with a diagnosis that says what a fresh run must take up.
-- A healthy run costs nothing more than the outline in its digest; each stop costs at most one bounded investigation, where one may run by itself, and otherwise one only when Boss asks.
+- A healthy run costs nothing more than the outline in its digest; each stop costs at most one bounded investigation by itself, in the turn that stopped the run, and one more for each request §3 admits; a run that has ended costs one only on such a request.
 - Command output and the text of every call, beyond the stopped step's saved text that preparation already reads, now reach a model that has tools.
   The limits are the quoted-evidence rule, the read-only investigation, the bounded quotes of a diagnosis, and a remedy that Boss sees before it runs.
 - The change reaches beyond the Captain's prompts:

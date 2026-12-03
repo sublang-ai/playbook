@@ -6,7 +6,7 @@
 ## Status
 
 Proposed (2026-12-02).
-Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-assets-and-inspection.md).
+Amends [DR-013](013-routing-only-captain-control.md), [DR-063](063-failures-explain-themselves.md), [DR-077](077-portable-assets-and-inspection.md).
 
 ## Context
 
@@ -51,7 +51,8 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
      | State | The Captain |
      | --- | --- |
      | No run engaged, an enabled playbook serves the question | Starts that playbook on the question without a preliminary exchange |
-     | A run engaged | Starts no inspection, since starting one would end that run; says that the answer needs an inspection, which can start once no run is engaged |
+     | A run engaged, an enabled playbook serves the question, a switch to it is admitted, and Boss explicitly asks to replace the run with the inspection | Switches to that playbook on the question, as the shell's contract already does |
+     | A run engaged, an enabled playbook serves the question, and no such request or no switch admitted | Starts no inspection, since starting one would end that run; says that the answer needs an inspection, which can start once no run is engaged or, where a switch is admitted, on Boss's word to replace the run |
      | No enabled playbook serves the question | Says that it cannot look |
 
 5. **Two kinds of reply keep two sets of rules.**
@@ -66,10 +67,11 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
    - The evidence supplied to a report keeps its bounds ([DR-077](077-portable-assets-and-inspection.md)); the Captain relays what it was given and never completes an excerpt from memory.
    - Outside evidence it quotes, as below, no reply exposes an internal identifier or control data: reply validation keeps refusing a reply that carries a control object — a controller decision, other than the `respond` envelope it already reads as prose, or a judge reply — and the identifiers it refuses today — live session identifiers, live state identifiers, and the action and question identifiers supplied for selection.
    - Reply validation drops its fixed word list, event and field names included: no reply is refused for a word, a phrase, or a JSON example that is neither of those objects.
-   - The same forms inside text the shell holds for relay — a pending question, a worker's answer it supplied in the session, the run's record — are evidence, not control data: where a reply reproduces such text as a quote, nothing inside that quote is refused, neither a control object nor an identifier.
-     The shell admits a quote only where its text stands in what it holds, so a diagnosis's quote is admitted where the run's record has it.
+   - The same forms inside evidence for relay — a pending question, a worker's answer the shell supplied in the session, the entries of its run's record that a diagnosis may quote ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) — are evidence, not control data: where a reply reproduces such text as a quote, nothing inside that quote is refused, neither a control object nor an identifier.
+     The shell admits a quote only where its text stands in the pending question, in the worker's answer it supplied, or in such an entry of that run's record; hidden controller and judge traffic is no such entry, whatever record holds it.
    - Wherever a pending question is quoted to Boss, in a normal reply or in the shell's fallback, the quote is its own words; the Captain's explanation of it stays as [DR-070](070-captain-relays-player-questions.md) decides, and the runtime keeps the original and delivers Boss's answer to it unchanged.
-   - The shell's own failure text keeps the rule of [DR-025](025-resilient-captain-control-adjudication.md): it names no internal control vocabulary, whatever a recorded reason holds.
+   - The shell's own statements keep their rules and the fixed word list that reply validation drops for the Captain's replies: what the shell says itself is weighed as [DR-063](063-failures-explain-themselves.md) decides, so a recorded reason or an action label that holds one of those words stays in its code span or reads neutrally.
+     The failure text of a session-Captain control call names no internal control vocabulary ([DR-025](025-resilient-captain-control-adjudication.md)).
 6. **A conversational turn stays one control call.**
    - It is the existing decision call on the session conversation, under the control posture that already governs Captain calls ([DR-013](013-routing-only-captain-control.md), [DR-093](093-captain-control-turns-native-skills-off.md)).
    - Configured skills, the managed browser, and configured MCP servers are off on every adapter.
@@ -82,6 +84,7 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
    | Record | Change |
    | --- | --- |
    | [DR-013](013-routing-only-captain-control.md) | A turn that asks for no work is answered rather than routed, and a question to Boss is asked only where the reply needs its answer; routing stands for work |
+   | [DR-063](063-failures-explain-themselves.md) | The shell's own statements are weighed with the fixed word list, which the validation of the Captain's replies no longer holds |
    | [DR-077](077-portable-assets-and-inspection.md) | A report whose product is an answer relays the accepted worker report as supplied instead of summarizing it |
 
 ## Consequences
@@ -91,7 +94,7 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
 - The change reaches beyond the Captain's prompts, which are recompiled: the reply rules in the spec items, the shell's reply validation and the correction it sends, and the guidance the shell gives the closing call about worker reports.
 - The Captain may talk where routing was wanted, or route where talk was wanted; the suite gains conversational openers against real providers beside its task-shaped first turns.
 - Long replies spend output tokens on the session conversation.
-- A question about the project that the session cannot answer still costs a worker's run, and only while no run is engaged; the reply carries that worker's answer as far as the bounded evidence holds it, and says where it is an excerpt.
+- A question about the project that the session cannot answer still costs a worker's run, started while no run is engaged or on Boss's explicit request to replace the engaged one; the reply carries that worker's answer as far as the bounded evidence holds it, and says where it is an excerpt.
 - An inspection is a run: one that ends short of success becomes the run an investigation reaches ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)), in place of an earlier one.
 - Boss still cannot talk to the Captain while a turn is running: hosts accept Boss messages only between turns ([DR-070](070-captain-relays-player-questions.md)), and this record does not change that.
 - An embedding host changes no contract; copy that presents the Captain as a task-only router may be revisited there.
