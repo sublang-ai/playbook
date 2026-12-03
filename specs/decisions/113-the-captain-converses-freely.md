@@ -23,7 +23,7 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
 - A conversational turn costs one Captain call today.
 - Considered and declined:
   - a separate chat agent or a mode Boss switches: two voices and a split memory, and Boss must know which one he is addressing;
-  - tools on the conversational call so the Captain can read the project: the session conversation would carry the transcripts into every later turn, three adapters cannot enforce a restriction so read access would be write access there, and an inspecting worker already exists;
+  - tools on the conversational call so the Captain can read the project: the session conversation would carry the transcripts into every later turn, three adapters cannot enforce a tool list, so a restriction to reading would rest there on a permission policy alone, which one of them does not accept, and an inspecting worker already exists;
   - a second call to write the conversational reply: it doubles the cost of the most common turn;
   - lifting the reply bounds everywhere: a report of work must stay short and exact.
 
@@ -42,14 +42,15 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
    - Where it is unclear whether Boss wants talk or work, the Captain answers what it can and asks.
    - While a run is engaged, other work would replace it: the Captain starts none without Boss's explicit request to replace that run [[captain-playbook-4](../packages/captain-playbook.md#captain-playbook-4)].
 4. **What the Captain has not seen, a worker finds.**
-   - The Captain answers about the project only from what the session established: the conversation, the reported outcomes, and the engaged run's outline ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
+   - The Captain answers about the project only from what the session established: the conversation, the reported outcomes, and the engaged run's digest, its outline included ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
    - A question about a run — what it did, why it stopped or ended — is answered from those; where they do not answer it, the Captain selects the investigation of [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) where one is advertised for that run, and otherwise says what the session recorded and that it cannot look further.
      It never starts an inspection for such a question.
    - A question whose answer lies in the project's content is inspection, and the Captain never answers it from a guess:
 
      | State | The Captain |
      | --- | --- |
-     | No run engaged, an enabled playbook serves the question | Starts that playbook on the question without a preliminary exchange |
+     | No run engaged, no handoff standing, an enabled playbook serves the question | Starts that playbook on the question without a preliminary exchange |
+     | No run engaged, a handoff stands ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)), an enabled playbook serves the question | Says that starting an inspection withdraws that handoff, and starts one only on Boss's word |
      | A run engaged | Starts no inspection, since starting one would end that run; says that the answer needs an inspection, which can start once no run is engaged |
      | No enabled playbook serves the question | Says that it cannot look |
 
@@ -63,8 +64,8 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-077](077-portable-asse
 
    - No reply claims work that was not done, and a reply that rests on something the Captain has not seen says so.
    - The evidence supplied to a report keeps its bounds ([DR-077](077-portable-assets-and-inspection.md)); the Captain relays what it was given and never completes an excerpt from memory.
-   - No reply exposes an internal identifier or control data: reply validation keeps refusing a reply that carries a decision object, other than the `respond` envelope it already reads as prose, and the identifiers it refuses today — live session identifiers, live state identifiers, and the action and question identifiers supplied for selection.
-   - Reply validation drops its fixed word list, event and field names included: no reply is refused for a word, a phrase, or a JSON example that is not a decision object.
+   - No reply exposes an internal identifier or control data: reply validation keeps refusing a reply that carries a control object — a controller decision, other than the `respond` envelope it already reads as prose, or a judge reply — and the identifiers it refuses today — live session identifiers, live state identifiers, and the action and question identifiers supplied for selection.
+   - Reply validation drops its fixed word list, event and field names included: no reply is refused for a word, a phrase, or a JSON example that is neither of those objects.
 6. **A conversational turn stays one control call.**
    - It is the existing decision call on the session conversation, under the control posture that already governs Captain calls ([DR-013](013-routing-only-captain-control.md), [DR-093](093-captain-control-turns-native-skills-off.md)).
    - Configured skills, the managed browser, and configured MCP servers are off on every adapter.
