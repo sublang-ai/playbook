@@ -12,7 +12,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 
 - A run can stop, or end, with its work unfinished and no way on that its playbook wrote:
   - it parks in failure: a player's call ends without an outcome, a judgment cannot be read, a script step fails, or a nested run fails outside its caller's contract;
-  - it is held behind unresolved effects: the repository shows what no call of the run accounts for;
+  - it is held behind unresolved effects: a receipt disagrees with the outcome a step declared;
   - it ends at a failure terminal: a script gate exits nonzero, perhaps because of the environment, or a nested run reports an authored failure;
   - its position is lost with its process, and the session returns to chat with the work preserved.
 - The Captain is the only party Boss talks to, and it knows almost nothing of the run:
@@ -20,7 +20,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   - it is given no step the run took, no failure cause code, no player text, no script output, and no repository state;
   - only the closing reply of the turn that failed is given the cause and bounded quotes of accepted player reports.
 - The session Captain's one call of its own with tools is the preparation of [DR-069](069-captain-prepares-step-recovery.md):
-  - it reads the stopped step's saved text and nothing else of the run;
+  - of the run it is given the stopped step alone: its prompt, saved text, declared results, receipts, failure, and pending question;
   - it may repair only the prerequisites of one continuation, within 150 seconds;
   - what it learns reaches no player.
 - A run that has ended has no leaf, so none of this reaches it: Boss is answered from the terminal's authored meaning and, for a script, its command and exit status.

@@ -6,24 +6,24 @@
 ## Status
 
 Proposed (2026-12-05).
-Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
+Amends [DR-005](005-boss-reply-suspension-path.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
 
 ## Context
 
-- A player keeps its provider session across the steps of a run, across a retry, and across a result that ended in error or was aborted; the session is lost only when the provider returns no token or rejects the one held.
+- A player keeps its provider session across the steps of a run, across a retry, and across a result that ended in error or was aborted; the session is lost only when a successful result carries no token or the provider rejects the one held.
 - A retry today is a new invocation of the state from its checkpoint: the same prompt, on that same session, with no word of what went wrong.
 - Its re-entry rules protect the repository proof, not the player's context:
   - a new invocation takes a new baseline, and a baseline cannot tell the work the failed call left from changes that were there before it;
   - so a retry is offered only where every boundary since the checkpoint is `unchanged` or restored, and a call that left uncommitted work is fenced behind reconciliation and abandonment, where no player may be called.
-- The runtime already continues a step with a new message in three places, each with words fixed in advance: the re-ask of an empty reply ([DR-028](028-empty-ok-result-re-ask.md)), Boss's answer to a question ([DR-005](005-boss-reply-suspension-path.md)), and the saved request that answers a question for him ([DR-069](069-captain-prepares-step-recovery.md)).
-- The second of these already proves a call of several exchanges: one logical operation keeps its original baseline, and only the cumulative receipt from that baseline proves the outcome ([DR-040](040-outcome-authority-effect-reconciliation.md)).
+- The runtime already speaks to a player again within a step in three places, each with words fixed in advance: the same prompt once more after an empty reply ([DR-028](028-empty-ok-result-re-ask.md)), Boss's answer to a question ([DR-005](005-boss-reply-suspension-path.md)), and the saved request that answers a question for him ([DR-069](069-captain-prepares-step-recovery.md)).
+- Where the step may change the repository, the second of these already proves a call of several exchanges: one logical operation keeps its original baseline, and only the cumulative receipt from that baseline proves the outcome ([DR-040](040-outcome-authority-effect-reconciliation.md)).
 - The adjudication of a reply is a hidden, tool-free Captain call that must pick a declared outcome or answer that none fits; that answer parks the run for Boss as a runtime defect.
 - Each earlier fix handled one more shape of unusable reply: an empty one, a judge reply without a guard, a commit claimed and not made, more than one commit, a commit that carried earlier changes, a judge reply of the wrong shape.
   The Captain can say nothing to a player in any of them.
 - A reply such as "subagents are on it and I will report back" fits none of these.
   Claude's runtime starts subagents in the background by default and tells the agent to end its turn while they run; a one-shot run then ends at that turn's result, and the background work ends with it.
 - Considered and declined:
-  - Boss's approval of each note before it is sent: it needs a kept proposal with an identity, a shell statement, and a published control, for words that only help finish the step as written and whose result is still judged against the declared outcomes and proved by a receipt;
+  - Boss's approval of each follow-up before it is sent: it needs a kept proposal with an identity, a shell statement, and a published control, for words that only help finish the step as written and whose result is still judged against the declared outcomes and proved by a receipt;
   - a controller action for a follow-up: the controller's domain is closed and has no player surface [[1]], and the adjudication already reads every reply;
   - a list of the kinds of follow-up: every earlier fix was one more kind;
   - composing each follow-up with tools: the adjudication already holds the reply and the declared outcomes, and a look with tools is the preparation's ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md));
@@ -56,12 +56,13 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 - The adjudication makes this reading in its one reply, and where the reading is the third it writes the follow-up there.
   Its answer that no outcome fits is replaced by the third and fourth readings.
 - An empty reply and a turn that ended in error are followed up without an adjudication, in fixed words that ask the player to go on with the step and reply with its result.
+- A call that returned no result, and a turn that Boss cancelled, are not followed up.
 - Where the player's runtime reports that the turn left work running [[2]], the adjudication is told so as a fact about the turn.
 - A commit fact still comes only from the receipt, and a structurally invalid adjudication is still corrected once ([DR-089](089-judge-replies-take-the-machines-shapes.md)).
 
 ### 3. What the Captain may tell a player
 
-- The scope is one authored instruction, the runtime's for every playbook, and not a list of permitted notes:
+- The scope is one authored instruction, the runtime's for every playbook, and not a list of permitted messages:
 
   > Tell the player whatever helps it finish this step as its playbook wrote it: what its reply lacks against the outcomes the step declares, what the repository shows that its reply does not, what this run has already established, and that it must finish in this turn and report.
   > Speak as the Captain, never as Boss.
@@ -88,17 +89,19 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 | What was called retry | Is | When |
 | --- | --- | --- |
 | Continue | The next exchange of the open call, on the player's own session, carrying the kept account as its follow-up | The session can be resumed |
-| Call afresh | The next exchange of the same call on a new session (§3) | The provider returned no token or rejected the one held, or the Captain finds the fault in what the session has come to hold and says so |
+| Call afresh | The next exchange of the same call on a new session (§3) | The player holds no token or the provider rejected the one held, or the Captain's reading or its preparation finds the fault in what the session has come to hold and says so |
 | Run again | The same invocation once more, as today | The step calls no player: a script step, or a direct Captain step |
 | Go back | A new invocation of an earlier step, under today's rules | Boss chooses it |
 
 - A parked call advertises its continuation under today's retry identities and labels, and applying one continues the call.
+- A new session becomes that player's session from then on, on record with the exchange that opened it.
 - A retry of a player step is never a new invocation of its state.
   The rule that a retry needs unchanged boundaries, the restoration of a read-only step, and the fence over a call that left a commit unmade or work uncommitted therefore fall away for that step.
 - What stays:
   - receipts, the repository claim, and the journal;
   - the fence where the reading is beyond words, which stays Boss's to reconcile or abandon;
   - the assessment of a saved result without another exchange ([DR-069](069-captain-prepares-step-recovery.md));
+  - the refusal of a call whose settings its adapter cannot enforce on the resumed session, which opens no new session ([DR-032](032-explicit-roles-session-players.md));
   - the caution over what a step did outside the repository: no follow-up asks a player to repeat it, and a new session is told that it may already have been done.
 
 ### 6. Causes
@@ -111,7 +114,8 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 | Record | Change |
 | --- | --- |
 | [DR-005](005-boss-reply-suspension-path.md) | Boss's message to an open call continues it as his answer does, with no question pending |
-| [DR-028](028-empty-ok-result-re-ask.md) | A player's empty reply is followed up within the call's allowance; the re-ask of a Captain call is unchanged |
+| [DR-010](010-playbook-session-tracing-and-resume.md) | A player's call may go on in a new session, which the ledger then holds for that player, where its own cannot be resumed or the Captain finds the fault in what it holds |
+| [DR-028](028-empty-ok-result-re-ask.md) | A player's empty reply, and a player's turn that ended in error, are followed up within the call's allowance, whatever the receipt; the re-ask of a Captain call is unchanged |
 | [DR-034](034-durable-failure-retry-continuity.md), [DR-069](069-captain-prepares-step-recovery.md) | A retry of a player step continues its call; the invocation checkpoint serves steps that call no player and steps gone back to |
 | [DR-040](040-outcome-authority-effect-reconciliation.md) | The chain of exchanges under one baseline serves every continuation; a reply that fits no outcome is read as §2 states; an open call whose reading is the third is continued, not fenced |
 | [DR-062](062-pre-existing-changes-are-context.md) | Within a call, its own earlier work is the call's |
