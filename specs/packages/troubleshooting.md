@@ -22,7 +22,7 @@ When composing an outline, an investigation's evidence, or a preparation's evide
 | Entry | Counts as the run's |
 | --- | --- |
 | Under the root's identity in the trace, or a descendant's by the trace's parent links [[playbook-runtime-6](playbook-runtime.md#playbook-runtime-6)] | Always |
-| Under a source identity that the run's resumption or adoption names [[playbook-runtime-65](playbook-runtime.md#playbook-runtime-65)] | Up to the point at which its retained generation was captured |
+| Under a source identity that the run's resumption or adoption names [[playbook-runtime-65](playbook-runtime.md#playbook-runtime-65)] | Up to the point at which its retained generation was captured, the source's trace sequence that the shell records at the capture and supplies in the adoption context |
 | Carrying no run identity | Only by its place among the run's own trace events: a call's entries between that call's started and finished events [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)], and a script step's entry at the run's event for that step |
 | One that cannot be attributed | Never: it is reported as missing |
 
@@ -107,7 +107,7 @@ When an investigation completes, it shall return a diagnosis, stating what happe
 - it holds at most 8192 characters, a longer one ending in an explicit truncation label;
 - the closing reply relays it to Boss as it stands, attributed to the investigation, and not as a summary of it;
 - the failure line and the advertised controls stand beside it unchanged, and an investigation that fails or times out removes neither;
-- it enters the shell's recovery history as the outcome of its turn and reaches the durable conversation through the one result path, as every turn's outcome does [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and a later investigation or preparation of the same run is given the earlier diagnoses from that history;
+- it enters the shell's recovery history as the outcome of its turn and reaches the durable conversation through the one result path, as every turn's outcome does [[playbook-captain-35](playbook-captain.md#playbook-captain-35)], and a later investigation or preparation of the same run is given the earlier diagnoses from that history;
 - a run adopted from another session brings none.
 
 ### troubleshooting-11
@@ -137,7 +137,7 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 
 ### troubleshooting-13
 
-Where a diagnosed run cannot go on and work remains, the diagnosis shall say what the run's record shows was done and what remains:
+Where a diagnosed run cannot go on, the diagnosis shall say so and, where work remains, what the run's record shows was done and what remains:
 
 - a playbook that holds no correct transition, or contradicts itself, is explained as a defect, with a recommendation to end the run and, where work remains, to start a fresh one;
 - a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes, which it may build on or commit and may not discard, and where the diagnosis finds it wrong it says so and leaves removing it to Boss before the start;

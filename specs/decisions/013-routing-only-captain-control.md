@@ -43,7 +43,7 @@ Captain's human prose reaches Boss as host-validated Captain speech; a hidden ad
 
 ### Tool-free control calls
 
-Every Captain control call shall carry an explicit empty tool allowlist and run through the host's Captain lane, while the XState runtime remains the sole owner of workflow memory; an investigation is no control call and reads through tools limited to reading ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
+Every Captain control call shall carry an explicit empty tool allowlist and run through the host's Captain lane, while the XState runtime remains the sole owner of workflow memory; the investigation alone reads through tools, limited to reading ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 Session-Captain calls resume its durable conversation ([DR-029](029-session-scoped-conversational-captain.md)); every sub-runtime judge call starts a fresh conversation with no resume token.
 An adapter that cannot enforce an explicit empty tool allowlist shall fail closed, except as follows:
 

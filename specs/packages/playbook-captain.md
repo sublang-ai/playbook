@@ -464,7 +464,7 @@ execute it only through the active leaf's
 `apply({ actionId, key, signal })` with the advertised action id and
 a previously unused idempotency key, consuming its receipt
 ([[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)]); the shell shall fabricate
-no action id and shall pass no free text into `apply`.
+no action id and shall pass no free text into `apply` but a preparation's `followUp` [[recovery-8](recovery.md#recovery-8)].
 The shell shall not pre-classify playbook events, choose
 `BOSS_INTERRUPT` targets, expose jumpable state lists through the
 registry, or otherwise decide in-playbook FSM events.
@@ -1332,7 +1332,7 @@ When a Boss turn settles with the active leaf parked in its failure state, with 
 
 #### playbook-captain-85
 
-When a Boss turn settles with the active leaf parked in its failure state [[playbook-captain-67](#playbook-captain-67)], the shell shall state each completed receipt after `presentedEffectPrefix` [[playbook-captain-41](#playbook-captain-41)] that proved `one-descendant-commit` [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)] and whose commit no unresolved-effect entry of [[playbook-captain-58](#playbook-captain-58)] names — as its commit OID, or as the after HEAD of a `multiple-commits` entry — so no reply can read the failure as proof that nothing was written ([DR-089](../decisions/089-judge-replies-take-the-machines-shapes.md) §3, [DR-088](../decisions/088-a-commit-outcome-takes-every-new-commit.md)):
+When a Boss turn settles with the active leaf parked in its failure state or with a call parked open [[playbook-captain-67](#playbook-captain-67)], the shell shall state each completed receipt after `presentedEffectPrefix` [[playbook-captain-41](#playbook-captain-41)] that proved `one-descendant-commit` [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)] and whose commit no unresolved-effect entry of [[playbook-captain-58](#playbook-captain-58)] names — as its commit OID, or as the after HEAD of a `multiple-commits` entry — so no reply can read the failure as proof that nothing was written ([DR-089](../decisions/089-judge-replies-take-the-machines-shapes.md) §3, [DR-088](../decisions/088-a-commit-outcome-takes-every-new-commit.md)):
 
 - `<made>` reads `made one new commit`, or for a receipt listing its `commits`, `made <n> new commits, oldest first: <commits>`, naming at most 24 OIDs and then `… and <k> more`, and `<on>` reads as in [[playbook-captain-83](#playbook-captain-83)];
 - each such receipt joins the turn's settlement facts, which its closing-reply prompt reads, as `Before the failure, a step <made>; HEAD moved from <baselineHead> to the proven commit <commitOid><on>.`;
