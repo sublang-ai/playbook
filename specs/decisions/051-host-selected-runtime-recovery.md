@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-029](029-session-scoped-conversational-captain.md).
-Amended by [DR-052](052-host-selected-give-up.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md).
+Amended by [DR-052](052-host-selected-give-up.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -19,7 +19,7 @@ The list cannot be reconstructed outside the shell: it is computed per call from
 
 ## Decision
 
-- The Captain shell publishes the active leaf's currently advertised runtime actions — the ids, Boss-facing labels, and standing with its reason ([DR-063](063-failures-explain-themselves.md)) its ControlView digest would name — to its embedding host between turns, beside its own give-up control ([DR-052](052-host-selected-give-up.md)), taking the digest's own rules: an unreadable control view advertises nothing, and a fenced leaf advertises only its fence controls.
+- The Captain shell publishes the active leaf's currently advertised runtime actions — the ids, Boss-facing labels, and standing with its reason ([DR-063](063-failures-explain-themselves.md)) its ControlView digest would name — to its embedding host between turns, beside its own controls, the give-up ([DR-052](052-host-selected-give-up.md)) and the investigation ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)), taking the digest's own rules: an unreadable control view advertises nothing, and a fenced leaf advertises only its fence controls.
 - A host may select one advertised action as the next Boss turn's decision, instead of the hidden decision call of [DR-029](029-session-scoped-conversational-captain.md). Such a turn enters with its decision already made and allocates no decision call, exactly as a parse-resolved command does; the selection reaches the shell through the controller port as `runtime`, and validation against the leaf's current `describe()`, the per-turn idempotency key, the outcome report, and the closing reply are unchanged.
 - A host-selected action receives the same bounded automatic recovery and normal step progress as a model-selected one ([DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md)).
 - The shell remains the sole effector. A selection is a selection, never an execution: an id the leaf no longer advertises is refused with a reason and starts no turn, and one the leaf stops advertising between selection and settlement settles `rejected` like any other invalid selection.
@@ -32,4 +32,5 @@ The list cannot be reconstructed outside the shell: it is computed per call from
 - The recovery path spends no model call, so a provider refusal cannot block the recovery from a refused call.
 - Read and write stay honest about time: the answer is read live between turns and enters no snapshot, so a stale list cannot outlive what the leaf offers.
 - The durable turn carries the action's label; under [DR-073](073-durable-step-progress.md), uncertain retry restores and reports progress without replaying the text or a saved continuation selection.
-- The closed action set and its effect rules are untouched: nothing new executes, and nothing executes by a new route.
+- A selection of the shell's own investigation is validated against the run it names, not against a leaf.
+- The closed action set and its effect rules are untouched: a host selection executes nothing the Captain could not select, and nothing executes by a new route.

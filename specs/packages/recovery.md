@@ -31,10 +31,10 @@ Invalid checkpoints shall reject before execution.
 
 ### recovery-3
 
-While failed with a valid checkpoint and no unresolved-effect fence, the runtime shall advertise retry only when every later boundary belongs to that runtime and is unchanged or has verified read-only restoration [[recovery-12](#recovery-12)], or when a saved result exists and every later boundary belongs to that runtime and source state.
+While failed with a valid checkpoint and no unresolved-effect fence, the runtime shall advertise retry only when the step calls no player and every later boundary belongs to that runtime and is unchanged, when a saved result exists and every later boundary belongs to that runtime and source state, or when a player step's call is parked open, whose retry is its continuation [[call-continuation-15](call-continuation.md#call-continuation-15)].
 The action shall retain `retry:<ENTRY_EVENT>` when the entry targets that source, otherwise use `retry:step`, and label the source description, explicitly naming a saved result when present.
-Applying it shall rebuild only that invocation, preserving session identity, counters, player continuity, original input and completed predecessor context, consuming a saved output without repeating work [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)].
-New Boss text shall use the full causal-attempt checks for live failures [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)], not the narrower invocation-retry suffix.
+Applying it to a step that calls no player, or to a saved result, shall rebuild only that invocation, preserving session identity, counters, player continuity, original input and completed predecessor context, consuming a saved output without repeating work [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)].
+New Boss text that enters work shall use the full causal-attempt checks for live failures [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)], not the narrower invocation-retry suffix, while Boss's words routed to a call parked open are that call's next exchange [[call-continuation-11](call-continuation.md#call-continuation-11)].
 Step-start capture shall retain that attempt’s boundary prefix; restoration shall derive its single attempt identity from the current ledger, leaving mixed or unknown ownership unable to accept a new entry.
 A missing or unsafe checkpoint, including an old failed snapshot or a failed nested call, shall authorize no retry; the runtime shall not fall back to restarting the playbook.
 
@@ -49,7 +49,7 @@ An ordinary answer shall select `deliver`; a requested advertised retry needing 
 
 ### recovery-7
 
-Where the host supplies cancellation of admitted calls, when executing `recover`, the shell shall hold the worktree's exclusive claim and make exactly one fresh, hidden Captain preparation call on its existing serialized queue, using configured permissions and tools, the exact current Boss text, the offered step prompt, pending question, and structured failure:
+Where the host supplies cancellation of admitted calls, when executing `recover`, the shell shall hold the worktree's exclusive claim and make exactly one fresh, hidden Captain preparation call on its existing serialized queue, using configured permissions and tools, the exact current Boss text, the offered step prompt, pending question, and structured failure, with the run's outline, record, and earlier diagnoses where the host supplies that record [[troubleshooting-14](troubleshooting.md#troubleshooting-14)]:
 
 - inspect and repair only prerequisites necessary for that continuation;
 - decide first whether every required Boss choice is already supplied; if any is missing, report blocked before tools, even when no preparation or repair is otherwise needed;
@@ -80,16 +80,16 @@ It shall then deliver the acknowledged result to the checkpoint's invocation thr
 
 ### recovery-12
 
-While a failed invocation has exactly one owned standalone read-only boundary after its checkpoint, with a complete receipt and unchanged HEAD, the runtime shall offer preparation to restore the original repository and retry that invocation, provided repository observation and exclusive acquisition are available and no other unresolved, deferred, or retained work exists.
+While a held call [[call-continuation-3](call-continuation.md#call-continuation-3)] of a step that may change nothing has one owned standalone read-only boundary that failed its repository check, with a complete receipt and unchanged HEAD, the runtime shall offer preparation to restore the repository and continue that call, provided repository observation and exclusive acquisition are available and no other unresolved, deferred, or retained work exists.
 The action shall be `retry:restored-step`, labeled `Restore the repository and retry the read-only step`.
-When that action runs, the runtime shall hold the repository claim, verify that the current observation equals the boundary's original baseline exactly, and append immutable optional `restored` evidence equal to that baseline before replay and recheck that baseline under the next player call’s claim; a mismatch shall start no player and preserve the paused step.
-The recheck shall be confined to that attempt; after a successful check, the runtime shall capture a fresh invocation checkpoint before calling the player [[recovery-1](#recovery-1)].
-The boundary's original receipt and semantic evidence shall remain unchanged; restoration shall exclude that boundary from unresolved-work blocking and authorize replay only, never acceptance of its old result.
+When that action runs, the runtime shall hold the repository claim, verify that the current observation equals exactly the call's last observation that passed the check, its baseline where none did, and append immutable optional `restored` evidence equal to that observation before the call's next exchange and recheck it under that exchange’s claim; a mismatch shall start no player and preserve the paused step.
+The recheck shall be confined to that call; after a successful check, the call's next exchange shall tell the player that the repository was returned to that state.
+The boundary's original receipt and semantic evidence shall remain unchanged; restoration shall exclude that boundary from unresolved-work blocking and authorize the call's next exchange only, never acceptance of its old result.
 The effect-ledger validators shall reject restoration on a writable, cohort, deferred, incomplete, or commit-moving boundary, and reject replacement or removal of existing restoration evidence [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)].
 
 ### recovery-14
 
-When an operation of this turn returns `failed` or `quiescent`, the shell shall record that frame's stop and consume it before automatic preparation and continuation, at most twice per turn.
+When an operation of this turn returns `failed` or `quiescent`, the shell shall record that frame's stop and consume it before automatic preparation and continuation, at most twice per turn and, for a player's open call, within that call's allowance [[call-continuation-13](call-continuation.md#call-continuation-13)].
 The operations are input delivery, return to a parent, and an accepted runtime action's recorded `run` result, including a failed receipt with that result; a thrown operation without a result authorizes no automatic recovery.
 A resumed or adopted old stop, refused input, blocked preparation, cancellation, unavailable offer, or unsuccessful continuation shall trigger no further automatic recovery; a conversation-only request or explicit stop shall trigger none.
 For a pending question, the host shall first make one fresh tool-free check on the same serialized Captain queue, without a repository claim or step record, using the hidden-control envelope of [[playbook-captain-31](playbook-captain.md#playbook-captain-31)].
@@ -119,7 +119,8 @@ Before external work, a durable host shall atomically save the uncertain attempt
 - `snapshot` is the runtime-owned full working stack, or `null` when a frame cannot represent its position; the shell joins parent/child identities without interpreting machine context;
 - the snapshot retains the preceding settled Captain, journal and sequences, the current ledger, player ledger, issued identities, and accepted runtime input;
 - `positionStepId` names the new unfinished step saved with a non-null snapshot, or is null for every other snapshot write; result-only writes preserve it; older omission means null, and a non-null value must name an existing step;
-- `steps` contains unique UUID starts with exactly `id`, `kind:'player'|'captain'|'script'|'preparation'|'completion'|'answer'`, `stateId`, `runtimeSessionId`, `playbookId`, and optional JSON `result` and host-owned `workerEvidence:{boundaryId,playerId}`; the evidence reference may appear only with an accepted player result, shall name that step’s exact acknowledged producing boundary and configured player, and shall become immutable with the result; external work requires a start before its result, identities never change, and an acknowledged result is immutable;
+- `steps` contains unique UUID starts with exactly `id`, `kind:'player'|'captain'|'script'|'preparation'|'investigation'|'completion'|'answer'`, `stateId`, `runtimeSessionId`, `playbookId`, and optional JSON `result`, host-owned `workerEvidence:{boundaryId,playerId}`, and `exchange:{operationId,ordinal,allowance}`; the evidence reference may appear only with an accepted player result, shall name that step’s exact acknowledged producing boundary and configured player, and shall become immutable with the result; external work requires a start before its result, identities never change, and an acknowledged result is immutable;
+- a `player` start for an exchange of a call [[call-continuation-16](call-continuation.md#call-continuation-16)] carries `exchange`, naming the call's stable operation UUID, the exchange's one-based place in it, and whether it spent the turn's allowance; an `investigation` start names the root of the run it reaches and that run's current or final state, and its result holds the diagnosis or the failure [[troubleshooting-9](troubleshooting.md#troubleshooting-9)];
 - `completion` stores the final root state, optional authored description and terminal outcome, and the runtime's retention decision (`clear` or `keep`, with older omission meaning `clear`); `answer` stores the pending asker/question objects and exact selected instruction; these known facts are written once with their results;
 - preparation saves its parked position before tools; custom runtime calls without a supplied position record starts and returned status with an unavailable position;
 - a result save does not move the saved position; after work drains, an optional save advances to the actual stopped stack or completed root without changing the action result on failure;
@@ -212,8 +213,8 @@ When an integration test drives a live SDK session whose root's player asks a qu
 
 ### recovery-4
 
-When integration tests fail a later invocation after an earlier one succeeds, they shall verify that a live and a JSON-round-tripped restored runtime advertise and retry only the failed invocation with its original context [[recovery-1](#recovery-1)] [[recovery-3](#recovery-3)], that restoring makes no calls, and that malformed or incompatible checkpoints fail before execution, including a `delivered` member other than literal `true` [[recovery-2](#recovery-2)].
-Tests shall verify that a completed earlier commit does not block an unchanged failed invocation's retry, while a changed, incomplete, foreign, or unresolved boundary after its checkpoint does [[recovery-3](#recovery-3)].
+When integration tests fail a later invocation after an earlier one succeeds, they shall verify that a live and a JSON-round-tripped restored runtime advertise and retry only the failed invocation, with its original context where it calls no player and as its open call's next exchange where it calls one [[recovery-1](#recovery-1)] [[recovery-3](#recovery-3)], that restoring makes no calls, and that malformed or incompatible checkpoints fail before execution, including a `delivered` member other than literal `true` [[recovery-2](#recovery-2)].
+Tests shall verify that a completed earlier commit does not block the retry of an unchanged failed invocation that calls no player, while a changed, incomplete, foreign, or unresolved boundary after its checkpoint does [[recovery-3](#recovery-3)].
 
 ### recovery-9
 
@@ -227,7 +228,7 @@ The suite shall verify that a live and a restored runtime, with and without a st
 
 ### recovery-13
 
-When a real read-only invocation creates an unexpected file after an earlier committed step, the integration suite shall verify that live and restored sessions reject retry before exact restoration, then append restoration evidence and rerun only the interrupted invocation, preserve the earlier commit and original receipt, and never accept the old failed result [[recovery-12](#recovery-12)].
+When a real read-only invocation creates an unexpected file after an earlier committed step, the integration suite shall verify that live and restored sessions reject retry before exact restoration, then append restoration evidence and continue only the held call with one further exchange that tells the player of the restoration, preserve the earlier commit and original receipt, and never accept the old failed result [[recovery-12](#recovery-12)].
 Otherwise-valid commit-moving, writable changed and unchanged, incomplete, ambiguous, two-member cohort and logical-operation ledgers shall fail only after restoration evidence is added; a successful restoration shall refresh the checkpoint [[recovery-12](#recovery-12)].
 
 ### recovery-15

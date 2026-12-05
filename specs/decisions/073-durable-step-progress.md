@@ -7,6 +7,7 @@
 
 Accepted.
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-036](036-coherent-abort-settlement.md), [DR-038](038-universal-run-resumption.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-070](070-captain-relays-player-questions.md).
+Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
 
@@ -32,6 +33,7 @@ This protocol was accepted after bounded model exploration, real process-loss te
 - Every recovery fact has one owner; a derived copy — the in-memory resume catalog, the presented-changes prefix, a stored snapshot under comparison — changes only through the owner's update path or is recomputed from it, never by a second writer.
 - The store records which unfinished step owns the saved position; only that checkpoint receives its saved result and reconstructed attempt evidence on restore.
 - The journal also records completed root outcomes and answers selected from the existing task; reports read these facts and preparation results without copying presentation text.
+- It records each exchange of a player's call with the allowance it spends ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)), and an investigation's start and result ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 - A worker may outlive its host; it remains unfinished until its completion or retirement is established, and repository observations cannot establish that an outside action is safe to repeat.
 - Progress stores facts and positions only; retained generations and unresolved effects change at settlement.
   Root completion records the runtime's existing keep-or-clear decision, preserving saved work for authored unfinished final states.

@@ -7,7 +7,7 @@
 
 Accepted (2026-10-11).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md).
-Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
 
@@ -39,7 +39,7 @@ The three dispositions, the exclusive claim, the cohort and exclusively-`unchang
    The receipt still proves every fact: HEAD and the tree did not move.
    The prose only designates which commit is the work, so it cannot establish a fact the receipt did not prove.
    A call that declares an `unchanged` outcome, such as REVIEW's `rejectedAll`, already has the outcome for "I changed nothing"; accepting a claimed commit there would blur the distinction its author drew.
-   Uncommitted changes, a different named commit, or an unborn HEAD keep the existing `commit-missing` failure.
+   Uncommitted changes, a different named commit, or an unborn HEAD keep the existing `commit-missing` failure, which the runtime now states to the player once, inside the call, before the call stops under it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 3. **The Boss sees every commit.**
    Beside [DR-062](062-pre-existing-changes-are-context.md) §5's report, each presented reply states, for each step completed since the last one presented, the new commits when more than one, oldest first, and, for a step reconciled by a named HEAD, that it made no new commit and named the commit already at HEAD, each statement naming the branch the step's commits landed on; a step's one new commit reaches the closing reply's facts ([DR-090](090-every-role-hears-the-boss.md) §4).
    The report of the commits a failed turn made ([DR-089](089-judge-replies-take-the-machines-shapes.md) §3) lists them the same way.
@@ -47,7 +47,7 @@ The three dispositions, the exclusive claim, the cohort and exclusively-`unchang
 4. **Uncommitted work is not an outcome (non-goal).**
    A step ending "working tree changed, uncommitted" needs more than a classification:
    - a fourth disposition in the closed schema-3 set that the linker derives and every compiled artifact and registry validates;
-   - a failure-retry fence that replays only over `unchanged` receipts, so a failed draft step could never be retried;
+   - a failure-retry fence that replayed only over `unchanged` receipts, so a failed draft step could never be retried, until a player step's retry became the continuation of its call ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
    - [DR-062](062-pre-existing-changes-are-context.md), which would report the later commit of those drafts as carrying the Boss's own pre-existing changes and misattribute them.
 
    Drafts keep travelling as text between steps, or each drafting step commits.

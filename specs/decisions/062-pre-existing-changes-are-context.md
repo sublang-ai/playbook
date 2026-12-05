@@ -7,7 +7,7 @@
 
 Accepted (2026-09-17).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md).
-Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
+Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
 
@@ -38,6 +38,7 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome
 2. **Classification.**
    For an effect-authorized call whose after HEAD descends from the baseline HEAD by one or more new commits ([DR-088](088-a-commit-outcome-takes-every-new-commit.md)), the receipt proves `one-descendant-commit` when every baseline entry is preserved, absorbed, or altered and carried by the advance, and the after projection holds nothing else; the accounting applies to the whole advance.
    A baseline entry altered but left uncommitted, a lost entry, or a new uncommitted entry keeps the receipt `observation-ambiguous`, named by path.
+   A change that a preparation made and the runtime admitted is counted with the baseline's entries, never as the call's ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    For a same-HEAD delta from an effect-authorized call, `worktree-only-change` admits altered pre-existing entries beside new ones; a lost entry keeps it `observation-ambiguous`.
    A call declared exclusively `unchanged`, and every cohort call, keeps DR-040's rules unchanged.
 3. **The receipt records the accounting.**
@@ -45,6 +46,7 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome
 4. **The Coder is told.**
    Every effect-authorized player prompt carries the pre-existing changes of the call's own baseline as a bounded path list grouped by kind, with one rule: they existed before this call and belong to the Boss; leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.
    An empty baseline adds nothing.
+   A later exchange of the same call is told what the call's own earlier exchanges left as that call's work, never as changes that were there before it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 5. **The Boss is told.**
    A settled turn whose accepted commits absorbed or altered pre-existing changes reports it deterministically, bounded to paths, beside the unresolved-effect report DR-040 §4 already requires, in that turn's Boss-visible reply or, where that reply was not presented because the turn was cancelled or lost, in the next reply that is shown ([DR-073](073-durable-step-progress.md)).
 

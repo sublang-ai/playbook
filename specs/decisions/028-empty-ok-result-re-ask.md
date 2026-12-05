@@ -6,7 +6,7 @@
 ## Status
 
 Accepted.
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md).
+Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
 
@@ -18,12 +18,11 @@ The two call boundaries also disagreed on whether `''` counts as empty.
 
 ## Decision
 
-- On an `ok` result whose `finalText` is missing, empty, or whitespace-only, the runtime re-issues the same call exactly once and reads the second result under the unchanged rules.
-- This holds at both boundaries: `callPlayer` and `callCaptain`.
+- On a `callCaptain` `ok` result whose `finalText` is missing, empty, or whitespace-only, the runtime re-issues the same call exactly once and reads the second result under the unchanged rules.
+- At `callPlayer` such a result is followed up inside its call instead: once in a turn of Boss the runtime asks the player, in fixed words, to go on with the step, wherever the call's repository check allows, and a second one stops the call under `no-outcome` ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - Both boundaries use that same empty predicate, closing the `''` asymmetry.
 - Non-`ok` results, thrown calls, and aborts are never retried ([DR-025](025-resilient-captain-control-adjudication.md)'s transport exclusion).
-- A second empty result follows the existing failure path.
-- For a delegated-player call governed by [DR-040](040-outcome-authority-effect-reconciliation.md), the re-ask requires a complete durable `unchanged` receipt.
+- A Captain call's second empty result follows the existing failure path.
 - A retry preserves the originating call's continuity policy: player retries follow player-session continuity ([[playbook-runtime-38](../packages/playbook-runtime.md#playbook-runtime-38)]); only the controller Captain's calls join [DR-029](029-session-scoped-conversational-captain.md)'s durable conversation; all other Captain and judge calls keep their existing isolation.
 - When an empty controller result also loses continuity, the journal-seeded reseed is the single corrective call — never a reseed plus another retry.
 

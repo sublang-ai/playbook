@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-034](034-durable-failure-retry-continuity.md).
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md).
+Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -61,6 +61,7 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
 
 7. **Unresolved effects fence adoption.**
    An adopted generation preserves and reenters an unresolved reconciliation state; adopted work neither resumes nor exposes ordinary actions until every outstanding effect boundary resolves, no duplicate-effect replay runs from an unresolved generation, and explicit unresolved abandonment clears the root's prior retained generation rather than preserve a dismissal candidate ([DR-040](040-outcome-authority-effect-reconciliation.md)).
+   The shell's own investigation stays available behind that fence, and an adoption records the point at which its source's retained generation was captured ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 
 8. **Durable facts belong to the world, not to conversations.**
    A procedure whose effects are externalized (commits, records, files) resumes losslessly; this is the stated authoring principle rather than a per-procedure corner case.
