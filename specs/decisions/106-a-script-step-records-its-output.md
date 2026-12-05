@@ -62,8 +62,8 @@ The exit status alone still selects the guard.
 
 ### 4. Untrusted text, for hosts, people, and troubleshooting
 
-- The output enters no actor result, machine context, saved step result, player or judge prompt, routing decision, status line, run result, or `playbook.trace` payload of the run that ran it.
-- The Captain shell passes the event to its host and gives its output to two calls only, an investigation and a preparation, which read it as quoted evidence ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)); the call reporting a failed run is told only the last script step's exit status and command and that its output is on record ([DR-107](107-a-script-steps-command-is-on-record.md)), and receives the output only as a quote within a diagnosis.
+- The output enters no actor result, machine context, saved step result, player or judge prompt, status line, run result, or `playbook.trace` payload of the run that ran it.
+- The Captain shell passes the event to its host and gives its output to two calls only, an investigation and a preparation, which read it as quoted evidence ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)); the call reporting a failed run is told only the last script step's exit status and command and that its output is on record ([DR-107](107-a-script-steps-command-is-on-record.md)), and it and the routing conversation receive the output only as a quote within a diagnosis.
 - A host shows the output as inert text and hands it to no agent on the run's behalf, beyond supplying the run's record to the shell for those two calls.
 
 ### 5. Stored like every telemetry record
