@@ -88,7 +88,7 @@ Where the Playbook Captain shell is running under tmux-play, while
 a playbook is engaged, when the engaged runtime emits status or
 telemetry, the shell shall pass those emissions through to the host
 in order, except question statuses marked `{ kind: "boss-question" }`, whose wording the Captain supplies from the complete pending questions [[playbook-captain-9](#playbook-captain-9)] in its closing reply.
-The shell shall give the `output` of a passed-through `playbook.script` event [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] to no Captain, judge, or player call, the closing reply of the run that script failed included ([DR-106](../decisions/106-a-script-step-records-its-output.md)).
+The shell shall give the `output` of a passed-through `playbook.script` event [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] to no judge or player call and to no Captain call but an investigation and a preparation [[troubleshooting-8](troubleshooting.md#troubleshooting-8)] [[troubleshooting-14](troubleshooting.md#troubleshooting-14)], so the closing reply of the run that script failed holds it only within a diagnosis's quote [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] ([DR-106](../decisions/106-a-script-step-records-its-output.md)).
 Where the Playbook Captain shell is running under tmux-play, when
 the shell engages, dismisses, or disposes an enabled external root playbook,
 the shell shall emit Boss-visible Captain status lines
@@ -157,7 +157,7 @@ example:
 The closing reply shall not include counts for plan or
 implementation steps, tests-green state ids, other internal states,
 raw state names, transitions, guard names, prompts, tools, hidden
-calls, or reasoning.
+calls, or reasoning, outside a quote that a diagnosis admits [[troubleshooting-11](troubleshooting.md#troubleshooting-11)].
 Where the counting owner defined by [[playbook-captain-20](#playbook-captain-20)] declares a summary
 policy, while the turn's counted activity — the saved interruptions,
 saved copy-pastes, and summary-visible rounds counted per
@@ -365,6 +365,7 @@ A host selection of the shell's own give-up control
 ([DR-052](../decisions/052-host-selected-give-up.md)) shall obey those same
 rules against the control the shell currently advertises
 [[playbook-captain-62](#playbook-captain-62)].
+A selection of the shell's own investigation, the Captain's or a host's, shall obey them against the investigation the shell currently advertises for the run within reach [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
 A parse-resolved turn shall bypass only the decision model call: the
 shell shall inject the parsed resolution into the session Captain's
 controller FSM as that turn's decision object
@@ -401,9 +402,9 @@ entries; `start` and `switch` inputs shall be nonempty standalone
 request strings ([[captain-playbook-9](captain-playbook.md#captain-playbook-9)]); `start` shall require
 an idle shell; `resume` shall require an idle shell and an installed retained generation for an enabled root whose freshly constructed frame runtimes carry the complete participation capability of [[playbook-captain-46](#playbook-captain-46)]; `switch` shall require
 an active root and a target absent from the active path; `dismiss`,
-`deliver`, ordinary `recover`, and `runtime` shall require an active leaf; a host-selected interrupted report may run in chat [[recovery-27](recovery.md#recovery-27)]; `recover` shall require an advertised recovery offer and execute bounded preparation followed by the same leaf continuation [[recovery-7](recovery.md#recovery-7)] [[recovery-8](recovery.md#recovery-8)]; and `runtime`
+`deliver`, ordinary `recover`, and a `runtime` selection of a leaf action shall require an active leaf; a host-selected interrupted report may run in chat [[recovery-27](recovery.md#recovery-27)]; `recover` shall require an advertised recovery offer and execute bounded preparation followed by the same leaf continuation [[recovery-7](recovery.md#recovery-7)] [[recovery-8](recovery.md#recovery-8)]; and `runtime`
 shall require the active leaf's current `describe()` to advertise
-the selected action id.
+the selected action id, or the shell to advertise it as its own investigation [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
 An invalid selection shall settle `rejected` with a reason and no
 effect; that result shall return through the same result-phase Captain
 call and closing-reply path as every other non-`respond` selection.
@@ -486,8 +487,8 @@ While no Boss turn is active, when its embedding host asks which controls the sh
 
 | Shell state | Answer |
 | --- | --- |
-| idle | nothing |
-| an engaged root, whether or not its leaf stands behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)] | exactly one `ready` give-up control, its Boss-facing label naming the root's registered command |
+| idle | nothing but an investigation of the run that last ended short of success, where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] |
+| an engaged root, whether or not its leaf stands behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)] | one `ready` give-up control, its Boss-facing label naming the root's registered command, and an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] |
 
 - while a Boss turn is active the shell shall advertise nothing here, as it advertises no runtime action then [[playbook-captain-60](#playbook-captain-60)];
 - the answer shall enter no shell snapshot or settlement, so nothing durable claims a control the shell no longer offers [[playbook-captain-41](#playbook-captain-41)].
@@ -552,7 +553,7 @@ questions verbatim with their ids, and its last error as
 context fields.
 That digest shall state that the leaf advertises no actions, so plain text
 delivery is the only machine verb against it
-([[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)]) and a `runtime` selection is
+([[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)]) and a `runtime` selection of a leaf action is
 invalid; capability absence shall bound the machine verbs alone and shall
 never bound the conversation, `respond` staying valid for any turn
 ([[captain-playbook-4](captain-playbook.md#captain-playbook-4)]).
@@ -585,7 +586,8 @@ Digests and session-Captain prompts shall exclude session and call
 UUIDs, resume tokens, trace payloads, module specifiers, option
 values, player rosters, raw recovery records, and ledger JSON; player
 output shall enter the conversation only as fenced quotes.
-A raw recovery record shall reach no prompt, ever; outside the bounded question check [[recovery-14](recovery.md#recovery-14)], the sole
+The run outline [[troubleshooting-5](troubleshooting.md#troubleshooting-5)] is the one trace-derived text a digest carries.
+A raw recovery record shall reach no prompt, ever; outside the bounded question check [[recovery-14](recovery.md#recovery-14)] and the earlier diagnoses given to an investigation or a preparation [[troubleshooting-10](troubleshooting.md#troubleshooting-10)], the sole
 history-derived text any prompt may carry is the deterministic
 reseed digest the shell composes from those records
 ([[playbook-captain-35](#playbook-captain-35)]), permitted on exactly the first call of a
@@ -602,7 +604,7 @@ through cligent `CaptainContext.emitReply`: a `respond` selection's
 JSON, internal control vocabulary, a live session identifier — the
 session Captain's own session id or any engagement frame's — a live
 internal state identifier of the engagement stack, or a machine-shaped
-identifier the shell itself placed in one of this turn's prompts shall
+identifier the shell itself placed in one of this turn's prompts, in each case outside a quote that a diagnosis admits [[troubleshooting-11](troubleshooting.md#troubleshooting-11)], shall
 not be surfaced, and the shell shall read all three identifier sets
 from live shell state and from its own record of what it composed this
 turn rather than from a fixed list, so an identifier minted or
@@ -1253,7 +1255,7 @@ While an engagement is live, `resume` shall reject and that engagement's deliver
 Where an advertised retained generation is selected, the shell shall evaluate its required capture-time effect-ledger checkpoint against the current host mirror before adopting any frame and shall use the complete root-wide extension, including boundaries owned by a later-created or already-removed descendant absent from the retained frame stack, rather than infer safety from one retained runtime ([DR-040](../decisions/040-outcome-authority-effect-reconciliation.md) §4).
 The extension shall be ordinarily resumable only when the checkpoint contains no incomplete physical boundary and either equals the current mirror or has a physical-boundary prefix and logical-operation list that remain deep-equal while every appended boundary carries a complete `unchanged` receipt; for that safe case the shell shall preserve the stored generation byte-for-byte, give each runtime its capture checkpoint, current host authority, and original source-session lineage for the detached rebase of [[playbook-runtime-75](playbook-runtime.md#playbook-runtime-75)], and install the resulting current mirrors only after every frame adopts.
 For any incomplete, non-`unchanged`, ambiguous, logically advanced, or already marked extension, the shell shall install one root-wide `retainedEffectReconciliation` fence carrying the original source-generation identity and checkpoint, require every adopted runtime to carry its source-lineage marker under [[playbook-runtime-75](playbook-runtime.md#playbook-runtime-75)], and preserve the current authoritative host mirror separately from that immutable checkpoint.
-While the root-wide fence remains, no frame shall receive Boss input or a nested result, no retained pending question or ordinary action shall become host-visible, the leaf's bound players shall stay visible while no retained-runtime player, adjudicator, direct-Captain, or child call starts, and no frame shall bypass the fenced evidence; exactly `reconcile:unresolved-effect` and `abandon:unresolved-effect` from [[playbook-runtime-79](playbook-runtime.md#playbook-runtime-79)] are the only runtime actions the shell may route.
+While the root-wide fence remains, no frame shall receive Boss input or a nested result, no retained pending question or ordinary action shall become host-visible, the leaf's bound players shall stay visible while no retained-runtime player, adjudicator, direct-Captain, or child call starts, and no frame shall bypass the fenced evidence; exactly `reconcile:unresolved-effect` and `abandon:unresolved-effect` from [[playbook-runtime-79](playbook-runtime.md#playbook-runtime-79)] are the only runtime actions the shell may route, beside its own investigation [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
 A safe shell snapshot and settlement shall preserve the root-wide marker, current shell and frame mirrors, the empty internal-Captain mirror, and original retained checkpoint; a retained recapture shall keep that checkpoint and source generation rather than bless the current ledger as a new pre-effect boundary, shall freeze its common frame mirror as capture-time authority even when a later host mirror extends it, and ordinary restore or later adoption shall reenter the same fence until reconciliation proves the whole extension safe.
 The duplicate-effect warning of [[playbook-captain-47](#playbook-captain-47)] shall never authorize work through this fence.
 
@@ -1369,6 +1371,7 @@ When the shell puts a failure into words, for the Boss or for a turn's settlemen
 | `attribution-ambiguous` | `the repository change could not be attributed to this step: it should have left <required> but left <observed>.` |
 | `receipt-missing` | `the step's effect on the repository was not fully recorded; the repository stood at <baselineHead> before it.` |
 | `judge-failed` | `the step's outcome could not be decided.`, its closed `reason` and transport `error` staying in the cause's data |
+| `no-outcome` | by its `reply`, `the player returned nothing.` for `empty`, `the player's reply is not yet a result of the step.` for `not-yet`, and `no result the step allows fits the player's reply.` for `none-can-fit`, followed where it carries an `account` by that account quoted by rule 3 |
 | `player-failed` | the failure statement of `the <roleId> call` whose reason is its error message by rules 2 to 4, or `the <roleId> call failed.` without one |
 | `aborted` | `the turn was aborted before the work settled.` |
 | `child-failed` | the failure statement of `the nested <playbook> run` for its nested cause, or `the nested <playbook> run failed.` without one, where `<playbook>` is the registered command or, for one not enabled, its id |
@@ -1401,12 +1404,10 @@ When a failure statement [[playbook-captain-71](#playbook-captain-71)] or the ru
 | `judge transport failed`, `corrective judge failed`, `corrective semantic candidate is invalid`, or `semantic correction budget is unavailable` | `the step's outcome could not be decided.` |
 | `missing-repository-receipt`, `invalid-repository-receipt`, `repository-disposition-mismatch`, or `missing-effect-evidence` | `the repository evidence for the step is missing or inconsistent, so the step's outcome was not accepted.` |
 | `missing-presentation-evidence`, `missing-runtime-evidence`, `inconsistent-runtime-evidence`, or `deferred player result has no semantic evidence` | `the step's reported result is incomplete or inconsistent, so its outcome was not accepted.` |
-| `no-matching-outcome` | `the playbook has no next step for this result.` |
 | `host omitted governed semantic settlement` | `the host did not settle the step's outcome.` |
 | `deferred question did not receive an eligible durable binding` | `the step's question could not be kept for a later reply.` |
 | `callPlayer status "error"` or `captainBridge: callPlayer status "error"` | `the player reported an error without a message.` |
 | `callPlayer status "aborted"` or `captainBridge: callPlayer status "aborted"` | `the player call was aborted.` |
-| `captainBridge: callPlayer returned status=ok with no finalText` | `the player call returned nothing.` |
 | `captainActor: callCaptain status "error"` or `captainActor: callCaptain status "aborted"` | `the Captain call did not complete.` |
 | `captainActor: callCaptain returned status=ok with no finalText` | `the Captain call returned nothing.` |
 | `<label> retained governed semantic envelope is no longer exact` | `the step's retained result no longer matches.` |
@@ -1536,7 +1537,7 @@ Where the test suite drives the Playbook Captain shell with an engaged leaf whos
 
 Where the test suite drives the Playbook Captain shell with an engaged leaf whose control view it scripts, and drives one real session host over a real store whose real CODE artifact parks in its recoverable failure state, the test suite shall fail unless the shell's own control and its selection both hold:
 
-- an idle shell publishes no shell control, while an engaged root publishes exactly one whose label names its registered command [[playbook-captain-62](#playbook-captain-62)];
+- where no investigation is available, an idle shell publishes no shell control, while an engaged root publishes exactly one whose label names its registered command [[playbook-captain-62](#playbook-captain-62)];
 - a selection naming a control the shell does not advertise, and one naming none, are refused with a reason and start no turn [[playbook-captain-7](#playbook-captain-7)];
 - the give-up turn allocates no session-Captain call of either kind and still presents exactly one closing reply composed from its own settlement [[playbook-captain-63](#playbook-captain-63)];
 - a turn whose text is not the selection's is decided by the ordinary decision call, with the selection dropped and the root still engaged [[playbook-captain-7](#playbook-captain-7)];
@@ -1577,7 +1578,7 @@ Captain and its durable conversation live (verifying [[playbook-captain-3](#play
 
 #### playbook-captain-93
 
-When the integration suite runs a real linked runtime, whose script step prints a marker and exits nonzero into a failure terminal, under the real Captain shell, it shall fail unless the host receives one `playbook.script` event carrying that output unchanged, the closing-reply call carries the terminal's authored description and then the script-step fact with that exit status and the command and no state id [[playbook-captain-94](#playbook-captain-94)], a later Boss question about the output resumes that call's conversation and, where the adapter refuses the resume, is asked again over a journal recap carrying that same fact [[playbook-captain-94](#playbook-captain-94)], and no Captain or player call of that turn or of that later question, and no reply, status, or other telemetry, contains the marker [[playbook-captain-3](#playbook-captain-3)].
+When the integration suite runs a real linked runtime, whose script step prints a marker and exits nonzero into a failure terminal, under the real Captain shell and a host that supplies no run record, it shall fail unless the host receives one `playbook.script` event carrying that output unchanged, the closing-reply call carries the terminal's authored description and then the script-step fact with that exit status and the command and no state id [[playbook-captain-94](#playbook-captain-94)], a later Boss question about the output resumes that call's conversation and, where the adapter refuses the resume, is asked again over a journal recap carrying that same fact [[playbook-captain-94](#playbook-captain-94)], and no Captain or player call of that turn or of that later question, and no reply, status, or other telemetry, contains the marker [[playbook-captain-3](#playbook-captain-3)].
 
 #### playbook-captain-95
 
@@ -2191,7 +2192,7 @@ When the shell suite settles each failure path — a returned failed run, a thro
 
 #### playbook-captain-72
 
-When the shell suite parks a leaf whose control view publishes each failure code — `judge-failed` with two runtime-owned reasons; `player-failed` with a sentence message, one behind an error-class name, a capitalized unpunctuated one, a lowercase one, and each of the runtime's stand-ins for a missing message; and `runtime-defect` with prose reasons naming a flag file or holding quotes, parentheses, or a backticked word, with prose behind an error-class name, with every reason the runtime mints, one more with its ends padded and one with a control character inside, with the runtime's refusal reason and a labelled minted reason each inside a longer text, with reasons holding a machine-shaped word — `localhost:8080`, `macOS`, `up-to-date`, a version, a camelCase word, a dotted file name, an underscore, a URL, `HEAD`, and an error code before prose — and with a code with a terminal mark, an all-caps code, a reason with no space, a capitalized unpunctuated reason, a lowercase one with a terminal mark, a bare error-class name, a class name before no prose, an error code before no prose, and a backticked lowercase reason — and lets the closing reply stand, it shall fail unless those rows cover every code of the exported `PLAYBOOK_FAILURE_CODES` list and every entry of the shell's table of minted reasons (verifying [[playbook-captain-71](#playbook-captain-71)] and [[playbook-captain-76](#playbook-captain-76)]), unless each reply carries exactly one failure line naming that row's code before its control lines and not that row's sentence (verifying [[playbook-captain-67](#playbook-captain-67)] and [[playbook-captain-69](#playbook-captain-69)]), unless the result-phase prompt reads the failure as the leaf's failure statement holding that row's sentence — the judge's phrase, a minted reason's phrase however its control characters and ends were recorded, the prose quoted with one terminal mark, and every other reason shown whole in a code span, prose behind an error-class name and a minted reason inside a longer text among them (verifying [[playbook-captain-67](#playbook-captain-67)], [[playbook-captain-71](#playbook-captain-71)], [[playbook-captain-74](#playbook-captain-74)], and [[playbook-captain-76](#playbook-captain-76)]), and unless a recorded text the sentence does not show, the judge's reasons and transport error and every minted reason among them, reaches neither (verifying [[playbook-captain-71](#playbook-captain-71)] and [[playbook-captain-76](#playbook-captain-76)]).
+When the shell suite parks a leaf whose control view publishes each failure code — `judge-failed` with two runtime-owned reasons; `player-failed` with a sentence message, one behind an error-class name, a capitalized unpunctuated one, a lowercase one, and each of the runtime's stand-ins for a missing message; `no-outcome` with each of its three replies, with and without an account; and `runtime-defect` with prose reasons naming a flag file or holding quotes, parentheses, or a backticked word, with prose behind an error-class name, with every reason the runtime mints, one more with its ends padded and one with a control character inside, with the runtime's refusal reason and a labelled minted reason each inside a longer text, with reasons holding a machine-shaped word — `localhost:8080`, `macOS`, `up-to-date`, a version, a camelCase word, a dotted file name, an underscore, a URL, `HEAD`, and an error code before prose — and with a code with a terminal mark, an all-caps code, a reason with no space, a capitalized unpunctuated reason, a lowercase one with a terminal mark, a bare error-class name, a class name before no prose, an error code before no prose, and a backticked lowercase reason — and lets the closing reply stand, it shall fail unless those rows cover every code of the exported `PLAYBOOK_FAILURE_CODES` list and every entry of the shell's table of minted reasons (verifying [[playbook-captain-71](#playbook-captain-71)] and [[playbook-captain-76](#playbook-captain-76)]), unless each reply carries exactly one failure line naming that row's code before its control lines and not that row's sentence (verifying [[playbook-captain-67](#playbook-captain-67)] and [[playbook-captain-69](#playbook-captain-69)]), unless the result-phase prompt reads the failure as the leaf's failure statement holding that row's sentence — the judge's phrase, a minted reason's phrase however its control characters and ends were recorded, the prose quoted with one terminal mark, and every other reason shown whole in a code span, prose behind an error-class name and a minted reason inside a longer text among them (verifying [[playbook-captain-67](#playbook-captain-67)], [[playbook-captain-71](#playbook-captain-71)], [[playbook-captain-74](#playbook-captain-74)], and [[playbook-captain-76](#playbook-captain-76)]), and unless a recorded text the sentence does not show, the judge's reasons and transport error and every minted reason among them, reaches neither (verifying [[playbook-captain-71](#playbook-captain-71)] and [[playbook-captain-76](#playbook-captain-76)]).
 
 #### playbook-captain-73
 

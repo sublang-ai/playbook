@@ -7,7 +7,7 @@
 
 Accepted (2026-10-11).
 Amends [DR-025](025-resilient-captain-control-adjudication.md), [DR-040](040-outcome-authority-effect-reconciliation.md).
-Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md).
+Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
 

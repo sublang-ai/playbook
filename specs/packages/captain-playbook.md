@@ -42,7 +42,7 @@ re-asking for what it was already told.
 
 ### captain-playbook-4
 
-While a playbook engagement is active or parked, when the Boss submits ordinary input, the default Captain shall choose among `respond`, `deliver`, `dismiss`, `switch`, `runtime`, and `recover` by its own judgment of the input's addressee and intent, with `respond` a valid selection for any turn ([DR-029](../decisions/029-session-scoped-conversational-captain.md)): task-directed content — an instruction, answer, or continuation for the working playbook — shall flow to the active leaf as `deliver`, the leaf receiving the original Boss input unchanged from the shell ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]); conversation, planning, and clarification addressed to the Captain — progress and status questions included — shall settle as `respond` grounded in the supplied runtime digest, with the engagement, its parked state, and any pending player question untouched; and only an explicit stop, replacement, or recovery/resume request shall select `dismiss`, `switch`, or a `runtime` action; the choice among delivery, a ready retry and prerequisite preparation shall follow [[recovery-6](recovery.md#recovery-6)], with preparation performed separately by the host [[recovery-7](recovery.md#recovery-7)].
+While a playbook engagement is active or parked, when the Boss submits ordinary input, the default Captain shall choose among `respond`, `deliver`, `dismiss`, `switch`, `runtime`, and `recover` by its own judgment of the input's addressee and intent, with `respond` a valid selection for any turn ([DR-029](../decisions/029-session-scoped-conversational-captain.md)): task-directed content — an instruction, answer, or continuation for the working playbook — shall flow to the active leaf as `deliver`, the leaf receiving the original Boss input unchanged from the shell ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]); conversation, planning, and clarification addressed to the Captain — progress and status questions included — shall settle as `respond` grounded in the supplied runtime digest, with the engagement, its parked state, and any pending player question untouched; only an explicit stop, replacement, or recovery/resume request shall select `dismiss`, `switch`, or a leaf's `runtime` action; and a question about what the run did or why it stopped that the session's findings do not answer, or a request to look again, shall select the advertised investigation by its id [[troubleshooting-7](troubleshooting.md#troubleshooting-7)]; the choice among delivery, a ready retry and prerequisite preparation shall follow [[recovery-6](recovery.md#recovery-6)], with preparation performed separately by the host [[recovery-7](recovery.md#recovery-7)].
 
 ### captain-playbook-5
 
@@ -55,7 +55,7 @@ For every pending player question, it shall name the asker and preserve the deci
 The closing reply shall end each pending question it relays with that question's own asking sentence, unchanged, Captain's additions coming only before it as context, and shall add no other question and no settlement fact.
 A request to explain an existing question shall preserve that question until Boss supplies an answer or explicitly addresses a follow-up to the player [[captain-playbook-4](#captain-playbook-4)].
 No captain reply shall expose internal state ids, session ids, call ids,
-stack data, hidden control data, control JSON, or private reasoning.
+stack data, hidden control data, control JSON, or private reasoning, outside a quote that a diagnosis admits [[troubleshooting-11](troubleshooting.md#troubleshooting-11)].
 
 ### captain-playbook-6
 
@@ -186,7 +186,7 @@ instruction: the closing reply and turn summary derive effects and completion on
 outcome-report facts, while attributed receipt-bound worker reports may ground a findings summary and relay questions from the current ControlView digest; where bounded repository-effect evidence is supplied, it shall instruct Captain to distinguish observed change from a possible effect, preserve exact available HEAD and proven commit identity when needed to explain the failure or requested result, and claim neither workflow completion nor ownership of the change.
 Visible captain speech shall contain no guard names, result property
 names, control JSON, workspace-investigation request, or private
-chain-of-thought; for a `respond` selection and for a closing reply,
+chain-of-thought, outside a quote that a diagnosis admits [[troubleshooting-11](troubleshooting.md#troubleshooting-11)]; for a `respond` selection and for a closing reply,
 the surfaced captain speech shall be the exact validated prose of the
 corresponding call ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]), which
 no hidden call replaces.

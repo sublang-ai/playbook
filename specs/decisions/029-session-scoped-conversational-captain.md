@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-011](011-composable-playbook-execution.md), [DR-012](012-default-captain-playbook.md), [DR-013](013-routing-only-captain-control.md), [DR-025](025-resilient-captain-control-adjudication.md).
-Amended by [DR-034](034-durable-failure-retry-continuity.md), [DR-035](035-truthful-terminal-meaning.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md).
+Amended by [DR-034](034-durable-failure-retry-continuity.md), [DR-035](035-truthful-terminal-meaning.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -24,7 +24,7 @@ The Boss requires the Captain to know the whole session, converse naturally whil
    - It keeps a bounded deterministic control ledger mirrored from the runtime's `playbook.fsm.state` telemetry and the runtime-owned `describe` view, never a copy of the Boss conversation.
    - It passes each runtime's status and telemetry through to the host and publishes its own FSM telemetry under the distinct `playbook.captain.fsm.state` topic.
    - It delivers Boss text to a runtime or applies an action that runtime currently advertises through the runtime-owned `describe`/`apply` pair; it never fabricates or pre-classifies an FSM event, since each runtime classifies its own Boss events.
-   - Hidden control calls pass `{ visibility: 'hidden' }` together with a hidden-control prompt envelope, so control JSON stays off the Boss pane.
+   - Hidden control calls pass `{ visibility: 'hidden' }` together with a hidden-control prompt envelope, so control JSON stays off the Boss pane, but for the excerpt a diagnosis quotes ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 
 2. **The Captain remains a compiled playbook.**
    It runs for the whole shell session as the controller outside the working-playbook stack of [DR-011](011-composable-playbook-execution.md), receives every non-empty Boss turn, and is never suspended behind a working playbook.
@@ -38,20 +38,20 @@ The Boss requires the Captain to know the whole session, converse naturally whil
    Sub-runtime judge calls stay fresh and isolated from this conversation.
 
 4. **Conversation and control share one loop.**
-   The Captain may reply naturally or select at most one action for the turn: start, switch, dismiss, deliver, or a recovery action the active runtime currently advertises.
+   The Captain may reply naturally or select at most one action for the turn: start, switch, dismiss, deliver, a recovery action the active runtime currently advertises, or the investigation the shell advertises ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
    Registered commands may resolve that selection deterministically, and an embedding host may decide a runtime-action turn itself ([DR-051](051-host-selected-runtime-recovery.md)); both follow the same validation, execution, result, and reply path.
    Multi-playbook planning continues conversationally across Boss turns rather than as an intra-turn action plan.
    Automatic work follows only a stop produced by an operation of the same turn ([DR-073](073-durable-step-progress.md)).
 
 5. **Policy, effects, and playbook state have separate owners.**
-   The Captain owns conversation, intent, and action selection; its ordinary decisions, replies, and adjudication are tool-free, while a selected recovery action may run a separate bounded preparation call ([DR-069](069-captain-prepares-step-recovery.md)).
+   The Captain owns conversation, intent, and action selection; its ordinary decisions, replies, and adjudication are tool-free, while a selected recovery action may run a separate bounded preparation call ([DR-069](069-captain-prepares-step-recovery.md)), and a selected investigation one bounded read-only call ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
    The shell owns registry and stack effects, validation, presentation, and recovery history.
    Each working runtime owns its current state and the recovery actions valid from that state.
 
 6. **Every selected action returns through one result path.**
    Success, rejection, failure, and partial completion are reported to the same Captain conversation, and its reply is grounded only in those reported facts.
    CODE, REVIEW, and DECIDE results are grounded in accepted outcomes and canonical structured settlements rather than aggregate player or judge prose, and the reply reports the exact receipt identity available ([DR-040](040-outcome-authority-effect-reconciliation.md)).
-   A report may quote bounded, attributed visible player prose only once its accepted outcome matches its acknowledged repository receipt ([DR-077](077-portable-assets-and-inspection.md)).
+   A report may quote bounded, attributed visible player prose only once its accepted outcome matches its acknowledged repository receipt ([DR-077](077-portable-assets-and-inspection.md)); a diagnosis quotes its run's record as [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) admits.
    Input acceptance and the repository changes presented to Boss are recorded at their source ([DR-073](073-durable-step-progress.md)).
    A switch reports dismissal and start separately when only one succeeds.
    A failed model or presentation phase never causes an action to run again, and rejection has no separate status-only or carry-forward path.

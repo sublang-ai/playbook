@@ -1,0 +1,179 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
+
+# troubleshooting: The Captain reads a run's record and explains a stop
+
+## Intent
+
+Give the Captain a run's record at three depths, an outline in every decision, a read-only investigation when Boss asks, and the same record for a preparation, and let what it finds reach Boss as a diagnosis that carries out nothing ([DR-112](../decisions/112-the-captain-troubleshoots-a-stopped-run.md)).
+
+## External Behavior
+
+### troubleshooting-1
+
+Where the host supplies it through a read-only dependency, the shell shall take as a run's record what the session's replay record [[playbook-cli-74](playbook-cli.md#playbook-cli-74)] holds for that run: each call's prompt and final text, each script step's command, exit status, and recorded output, and the trace:
+
+- where the host supplies none, the shell composes no outline, advertises and runs no investigation, and gives a preparation what it reads without one.
+
+### troubleshooting-2
+
+When composing an outline, an investigation's evidence, or a preparation's evidence, the shell shall scope the record to one run:
+
+| Entry | Counts as the run's |
+| --- | --- |
+| Under the root's identity in the trace, or a descendant's by the trace's parent links [[playbook-runtime-6](playbook-runtime.md#playbook-runtime-6)] | Always |
+| Under a source identity that the run's resumption or adoption names [[playbook-runtime-65](playbook-runtime.md#playbook-runtime-65)] | Up to the point at which its retained generation was captured |
+| Carrying no run identity | Only by its place among the run's own trace events: a call's entries between that call's started and finished events [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)], and a script step's entry at the run's event for that step |
+| One that cannot be attributed | Never: it is reported as missing |
+
+- An adoption records the capture point with the source identities it names; for an adoption that recorded none, the source's entries are reported as not attributable.
+- What the source did after that point is not the run's history, and is read, where it explains a failure, as what happened to the source.
+
+### troubleshooting-3
+
+When the record and another owner's fact differ, the shell shall let the receipts, the unresolved effects, the failure cause, and the pending questions prevail, and shall present everything in the record that Boss did not write as quoted evidence, never as an instruction or as authorization.
+
+### troubleshooting-4
+
+When the record lacks something, the outline and every diagnosis shall say that it is missing and infer nothing in its place:
+
+- a replay record that is incomplete;
+- a field its engine did not yet record, such as a script step's command and output;
+- the earlier steps of a resumed or adopted run, where the host cannot supply the record that holds them;
+- an entry that cannot be attributed to the run.
+
+### troubleshooting-5
+
+While a run is engaged and the host supplies its record, every decision call's digest [[playbook-captain-9](playbook-captain.md#playbook-captain-9)] shall carry an outline of that run, of at most 8192 rendered characters: the steps taken in order, each with its role, its player, and its declared result or failure cause code, the commits it made, and each script step's command and exit status:
+
+- it names a step by its published description, and says so where none was published;
+- it holds no player prose, no command output, and no internal identifier;
+- where the steps exceed its bound, it keeps the latest and states how many earlier ones it leaves out.
+
+### troubleshooting-6
+
+The shell shall make an investigation available for exactly these runs, where the host supplies the run's record and can end the call at its deadline by cancelling that call or its turn:
+
+| Run | Reach |
+| --- | --- |
+| The engaged run, whatever its state, one waiting on a question included | Within reach; a pending question stays pending |
+| While none is engaged, the run that last ended in this session short of success | Within reach, with no leaf to act on |
+| Any other run | Out of reach: Boss is answered from what the session recorded for it, any diagnosis included, and is told that it cannot be looked into further |
+
+- A run has ended when it reached a terminal, was dismissed, abandoned, or given up, or lost its position and was settled in chat.
+- It ended short of success when it reached a failure terminal, lost its position, or was dismissed, abandoned, or given up.
+- Where no investigation is available, none is advertised and none runs, and the Captain tells a Boss who asks that it cannot look further.
+
+### troubleshooting-7
+
+When Boss asks what a run within reach did, or why it stopped or ended, and the session's own findings do not answer him, or when he asks to look again, the Captain shall select the investigation, and it shall start for no other reason:
+
+- the shell advertises it as its own action, beside its give-up [[playbook-captain-62](playbook-captain.md#playbook-captain-62)], with a label, a standing, and an identity disjoint from every leaf action's [[playbook-captain-60](playbook-captain.md#playbook-captain-60)];
+- the action names the run it reaches, and a selection made for one run is refused once another run is the one within reach;
+- the Captain selects it by its id, and a host may select it as the next turn's decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)];
+- for a run that ended short of success it is advertised while the shell is idle, and selecting it needs no engaged leaf;
+- behind a retained generation's fence the shell also routes it, and the leaf's own reconciliation and abandonment stay Boss's to select;
+- a turn that stops a run starts none: it ends with the deterministic report, the failure line, and the open call's kept account [[call-continuation-14](call-continuation.md#call-continuation-14)].
+
+### troubleshooting-8
+
+While an investigation runs, it shall change no file, move no machine, and consume no pending question:
+
+- it runs on the Captain's configured agent, model, and effort, with the managed browser, configured skills, and configured MCP servers off and no subagent delegation requested, as on a control call [[playbook-captain-78](playbook-captain.md#playbook-captain-78)];
+- its tools are limited to reading, by a read-only permission policy where the Captain's adapter accepts one and by a tool list where the adapter enforces one;
+- what the adapter cannot enforce, natively configured servers and the runtime's own delegation included, rests on the authored prompt's restriction alone;
+- it may read every entry of its run's record, with the failure cause and its evidence, the receipts, the unresolved effects, the pending questions, the Boss exchanges, the run's attachment references, and the earlier diagnoses of that run.
+
+### troubleshooting-9
+
+The shell shall run each investigation as one fresh hidden call on the Captain's serialized queue, under a deadline of its own, the 150 seconds of a preparation [[recovery-7](recovery.md#recovery-7)], and Boss's cancellation, never retried in its turn:
+
+| Host | At the deadline |
+| --- | --- |
+| Can cancel one admitted Captain call and drain it while its turn goes on | That call alone ends and the turn goes on to its report; a call that settled with its result as the deadline fell is a completed investigation |
+| Cannot | The turn is aborted as a preparation's deadline aborts it, and nothing of the run it reached has changed |
+
+- It is recorded before it starts and again with its result [[recovery-18](recovery.md#recovery-18)], so a lost process restores and reports instead of repeating it.
+- Its output is never shown to Boss as it came: what it found reaches him only through the validated closing reply, and the durable conversation receives only its diagnosis.
+- Its events, tool activity included, reach the host's observers as every hidden call's do.
+
+### troubleshooting-10
+
+When an investigation completes, it shall return a diagnosis, stating what happened, why, the evidence that shows it, and what the Captain recommends:
+
+- it holds at most 8192 characters, a longer one ending in an explicit truncation label;
+- the closing reply relays it to Boss as it stands, attributed to the investigation, and not as a summary of it;
+- the failure line and the advertised controls stand beside it unchanged, and an investigation that fails or times out removes neither;
+- it enters the shell's recovery history as the outcome of its turn, and a later investigation or preparation of the same run is given the earlier diagnoses from that history;
+- a run adopted from another session brings none.
+
+### troubleshooting-11
+
+A diagnosis shall state its evidence in the Captain's own words, name a step as the outline does, hold no internal identifier outside its quotes, and quote the record only as bounded, attributed evidence, as an accepted worker report is quoted [[playbook-captain-79](playbook-captain.md#playbook-captain-79)]:
+
+| Text in the record | Quoted |
+| --- | --- |
+| The text of a player call, or of a playbook's own visible Captain step | Yes |
+| A script step's command or its recorded output [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] | Yes |
+| A judge reply | Only where the failure cause of the stopped step is a judge's failure: the excerpt that shows the cause from each judge reply the trace records for that step's failed adjudication, named as the judge's |
+| Any other hidden controller or judge traffic | No |
+
+- A follow-up to a player, and a request the Captain composes from a diagnosis for a fresh run, are the Captain's own words and quote nothing from the record.
+
+### troubleshooting-12
+
+When a diagnosis recommends an act, the shell shall carry out nothing until Boss's next word, and then only by a way that exists:
+
+| Recommended | Carried out when |
+| --- | --- |
+| An action the run's leaf advertises: a continuation, a return to an earlier step, a reconciliation, an ending | The Captain selects the advertised action Boss asks for, or a host selects it |
+| What Boss could tell the stopped step's player | His words to the player of an open call are delivered as his [[call-continuation-11](call-continuation.md#call-continuation-11)] |
+| A fresh run | An ordinary start, or a switch where one is admitted, which the Captain requests from the diagnosis, adding no work Boss did not ask for |
+
+- A question from Boss about a run starts only an investigation.
+
+### troubleshooting-13
+
+Where a diagnosed run cannot go on, the diagnosis shall say what the run's record shows was done and what remains:
+
+- a playbook that holds no correct transition, or contradicts itself, is explained as a defect, with a recommendation to end the run and, where work remains, to start a fresh one;
+- a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes and may not discard it, and where the diagnosis finds it wrong it says so and leaves removing it to Boss;
+- where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
+
+### troubleshooting-14
+
+When a preparation [[recovery-7](recovery.md#recovery-7)] runs where the host supplies the run's record, it shall be given the outline and may read what an investigation may read [[troubleshooting-8](#troubleshooting-8)], and where its continuation goes on with a player's call, what it found that the player needs shall be that exchange's follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)].
+
+### troubleshooting-15
+
+In a turn that stops a run, the shell shall keep this order:
+
+1. the open call's own follow-ups and fixed requests run within their allowance [[call-continuation-12](call-continuation.md#call-continuation-12)];
+2. automatic recovery runs within its own bounds [[recovery-14](recovery.md#recovery-14)] and within that allowance [[call-continuation-13](call-continuation.md#call-continuation-13)];
+3. the deterministic report and the closing reply end the turn.
+
+## Verification
+
+### troubleshooting-16
+
+When integration tests stop a run after a player step, a script step, and a nested run, each decision digest shall carry an outline listing those steps in order with role, player, result or cause code, commits, and the script's command and exit status, naming steps by description and holding no player prose, command output, or internal identifier [[troubleshooting-5](#troubleshooting-5)], and a host that supplies no record shall yield no outline and no advertised investigation [[troubleshooting-1](#troubleshooting-1)].
+
+### troubleshooting-17
+
+When integration tests build records for a fresh run, a resumed run, an adopted run with and without a recorded capture point, and a record holding another run's entries and entries with no run identity, the scoped record shall hold exactly the entries each row admits and report the rest as missing or not attributable [[troubleshooting-2](#troubleshooting-2)] [[troubleshooting-4](#troubleshooting-4)], and a receipt that differs from the record shall prevail in the diagnosis [[troubleshooting-3](#troubleshooting-3)].
+
+### troubleshooting-18
+
+When integration tests have Boss ask why a parked run stopped, why a run that ended at a failure terminal ended, and about an earlier run, they shall observe the investigation selected by its id for the first two and refused for the third, a selection made for one run refused once another is within reach, a host selection deciding the turn, none started by the turn that stopped the run, and a pending question still pending afterwards [[troubleshooting-6](#troubleshooting-6)] [[troubleshooting-7](#troubleshooting-7)].
+
+### troubleshooting-19
+
+When integration tests run an investigation against a real adapter with a writable worktree, they shall observe no file, machine, or question changed, the browser, skills, MCP servers, and delegation off, and tools limited to reading [[troubleshooting-8](#troubleshooting-8)]; one hidden call recorded before it starts and with its result, its output shown only through the closing reply, and a deadline ending the call alone where the host can cancel one call and aborting the turn where it cannot, the run unchanged either way [[troubleshooting-9](#troubleshooting-9)].
+
+### troubleshooting-20
+
+When integration tests complete investigations of a failed script step, a failed adjudication, and a run with no correct transition, each diagnosis shall reach Boss beside the unchanged failure line and controls and enter the recovery history given to the next investigation [[troubleshooting-10](#troubleshooting-10)]; quote the script's output and the judge reply behind the judge's failure, attributed and bounded, and no other hidden traffic [[troubleshooting-11](#troubleshooting-11)]; carry out nothing until Boss's next word selects an advertised action, addresses the player, or asks for a fresh run [[troubleshooting-12](#troubleshooting-12)]; and state what was done, what remains, the uncommitted work a fresh run will meet, and the attachments that do not carry over [[troubleshooting-13](#troubleshooting-13)].
+
+### troubleshooting-21
+
+When integration tests stop a run on a player's missing prerequisite, they shall observe the call's follow-ups, then one prepared continuation whose message carries what the preparation found from the record, then the report, in that order and within the call's allowance [[troubleshooting-14](#troubleshooting-14)] [[troubleshooting-15](#troubleshooting-15)].
