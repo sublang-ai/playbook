@@ -42,7 +42,7 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome
    For a same-HEAD delta from an effect-authorized call, `worktree-only-change` admits altered pre-existing entries beside new ones; a lost entry keeps it `observation-ambiguous`.
    A call declared exclusively `unchanged`, and every cohort call, keeps DR-040's rules unchanged.
 3. **The receipt records the accounting.**
-   A physical receipt gains a closed optional `preExisting` member `{ absorbed, altered, lost }` of sorted unique baseline paths, present exactly when one list is nonempty; the deferred chain's cumulative receipt applies the same rule from the original baseline; a pure projection of an open chain never downgrades a classification the physical receipt proved.
+   A physical receipt gains a closed optional `preExisting` member `{ absorbed, altered, lost }` of sorted unique baseline paths, present exactly when one list is nonempty; a call's cumulative receipt applies the same rule from its original baseline; a pure projection of an open chain never downgrades a classification the physical receipt proved.
 4. **The Coder is told.**
    Every effect-authorized player prompt carries the pre-existing changes of the call's own baseline as a bounded path list grouped by kind, with one rule: they existed before this call and belong to the Boss; leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.
    An empty baseline adds nothing.

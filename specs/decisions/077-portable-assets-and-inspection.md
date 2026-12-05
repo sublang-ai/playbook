@@ -24,7 +24,7 @@ Replay retains its opaque version-1 envelope, while known host records externali
 A separate visible evidence record preserves the producing actor, call and turn without exposing hidden controller traffic.
 Captain reporting may summarize attributed, bounded excerpts of visible player prose only after the host matches an accepted outcome to its acknowledged repository receipt and producing invocation.
 A diagnosis may also quote, as attributed and bounded evidence, the text of a player call or of a playbook's visible Captain step that no accepted outcome carries, and the judge reply behind a judge's failure ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
-These quotes establish what a player reported, never repository effects, authorization or completion; those remain authoritative settlement facts.
+These quotes establish what was reported, never repository effects, authorization or completion; those remain authoritative settlement facts.
 A host-owned reference saved atomically with the accepted player-step result binds that exact producing boundary and player, including when adopted frames have been disposed.
 Recovery reconstructs quotes only through that reference; older unreferenced or ambiguous results contribute no report.
 The reference copies no report text and changes no compiler or runtime port contract.

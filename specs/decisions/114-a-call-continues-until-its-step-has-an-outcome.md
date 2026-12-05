@@ -65,10 +65,11 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
   | The exchange | Is | By |
   | --- | --- | --- |
   | Fails the repository check (§3), ended aborted, or ended in error | Not read: the call is held, stays open, or stops, under the cause that has today | The runtime |
-  | Gave an empty reply, or declared an outcome whose effect the receipt contradicts | Answered once in a turn of Boss, in fixed words | The runtime |
+  | Gave an empty reply | Answered once in a turn of Boss, in fixed words | The runtime |
   | Gave any other reply | Read as a declared outcome, a question only Boss can answer, not yet an outcome, or one that no declared outcome can fit | The Captain (§4) |
 
-- A reply read as not yet an outcome is followed up, and one that no outcome can fit parks the call (§5).
+- A declared outcome is accepted only where the receipt bears it out; where the receipt contradicts it, the runtime states its finding to the player in fixed words, once in a turn of Boss.
+- A reply is not yet an outcome where it shows unfinished or promised work, is malformed, or leaves work uncommitted: it is followed up, and one that no outcome can fit parks the call (§5).
 - A question for Boss is admitted whatever the call has already committed or edited, and his answer is the call's next exchange.
 - `no-outcome` is a new cause, for a call that stops or parks after an empty reply, a reply not yet an outcome, or one no outcome can fit [[call-continuation-7](../packages/call-continuation.md#call-continuation-7)].
   `runtime-defect` keeps to a failed invariant of the runtime or host ([DR-063](063-failures-explain-themselves.md)).

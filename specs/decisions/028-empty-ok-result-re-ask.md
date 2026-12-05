@@ -23,7 +23,7 @@ The two call boundaries also disagreed on whether `''` counts as empty.
 - Both boundaries use that same empty predicate, closing the `''` asymmetry.
 - Non-`ok` results, thrown calls, and aborts are never retried ([DR-025](025-resilient-captain-control-adjudication.md)'s transport exclusion).
 - A Captain call's second empty result follows the existing failure path.
-- A retry preserves the originating call's continuity policy: player retries follow player-session continuity ([[playbook-runtime-38](../packages/playbook-runtime.md#playbook-runtime-38)]); only the controller Captain's calls join [DR-029](029-session-scoped-conversational-captain.md)'s durable conversation; all other Captain and judge calls keep their existing isolation.
+- A re-issued Captain call preserves the originating call's continuity policy: only the controller Captain's calls join [DR-029](029-session-scoped-conversational-captain.md)'s durable conversation; all other Captain and judge calls keep their existing isolation.
 - When an empty controller result also loses continuity, the journal-seeded reseed is the single corrective call — never a reseed plus another retry.
 
 Rejected: fail-open passthrough (hides faults), multi-retry (loops on deterministic bugs), and adapter-only fixes (the shape stays legal for every adapter).
@@ -31,7 +31,7 @@ The implementing IR carries the item amendments, trace details, and test pins.
 
 ## Consequences
 
-- A transient empty result costs one extra call instead of the whole turn; failure-sink semantics and cligent's contract are unchanged.
+- A transient empty result costs one extra call instead of the whole turn; a Captain call's failure-sink semantics and cligent's contract are unchanged.
 
 ## References
 

@@ -24,7 +24,7 @@ Cligent's Codex, Kimi, and OpenCode adapters reject any `allowedTools` or `disal
 
 ### Captain is a router
 
-Captain shall decide from the exact Boss text, the session conversation, the sanitized playbook catalog, and an engaged run's outline and diagnoses ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) without investigating the task, inspecting the workspace, using tools, or attempting the specialized work.
+Captain shall decide from the exact Boss text, the session conversation, the sanitized playbook catalog, an engaged run's outline, and the diagnoses of a run within reach ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) without investigating the task, inspecting the workspace, using tools, or attempting the specialized work.
 It selects only from the closed action set of [DR-029](029-session-scoped-conversational-captain.md) or replies; it never ends a request by doing the work itself.
 If the available evidence cannot select a useful route, Captain shall ask the smallest question whose answer can do so.
 A reply after a result shall communicate the result or actionable conclusion and shall not merely acknowledge the turn or announce completion.
@@ -43,7 +43,7 @@ Captain's human prose reaches Boss as host-validated Captain speech; a hidden ad
 
 ### Tool-free control calls
 
-Every Captain control call shall carry an explicit empty tool allowlist and run through the host's Captain lane, while the XState runtime remains the sole owner of workflow memory.
+Every Captain control call shall carry an explicit empty tool allowlist and run through the host's Captain lane, while the XState runtime remains the sole owner of workflow memory; an investigation is no control call and reads through tools limited to reading ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 Session-Captain calls resume its durable conversation ([DR-029](029-session-scoped-conversational-captain.md)); every sub-runtime judge call starts a fresh conversation with no resume token.
 An adapter that cannot enforce an explicit empty tool allowlist shall fail closed, except as follows:
 

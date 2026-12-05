@@ -38,6 +38,7 @@ Considered and declined:
    - A run begins when the runtime sends the artifact's deterministic or classified initial entry event or restarts a finished machine. A classified entry from failure resets the exchanges; a reply, a global interrupt alone, or a refused event does not.
    - Each Boss reply the machine receives for a pending question appends one exchange: the question as asked and the reply verbatim.
    - Boss's words that the Captain routes to an open call that asked nothing append one exchange with no question before it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+   - A later exchange of a call may carry, after the exchanges, a follow-up under the Captain's own mark ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - Every player call after the run's first exchange carries every exchange so far, in order, after its role line and before its body, whatever its role and whatever its Source retains.
    - The asking role's continuation keeps its own question and reply blocks and reads that exchange there, not twice.
    - The exchanges travel in the runtime snapshot, so a restored or adopted run keeps them; a snapshot without them heard none.
@@ -51,7 +52,7 @@ Considered and declined:
    A runtime without bindings names the role alone.
    A commit trailer the project's Git spec asks for can then name both.
 4. **The closing reply names each commit and its branch.**
-   - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check before an exchange of a call requires HEAD to still name it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+   - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call requires HEAD to still name it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - A step's commit statements name that branch: DR-088 §3's statements and the commits-before-failure statement of [DR-089](089-judge-replies-take-the-machines-shapes.md) §3.
    - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.`; it is not appended to the reply, and a failed turn states it once, in its commits-before-failure report.
    - The closing-reply prompt names each commit by its hash and its branch as the report gives them.

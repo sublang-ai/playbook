@@ -90,7 +90,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   It never runs by itself: a turn that stops a run ends with the deterministic report, the failure line, and the open call's kept account ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - **Selection.**
   - It is an action the shell advertises as its own, beside its give-up, naming the run it reaches; the Captain selects it by its id, and a host may select it under [DR-051](051-host-selected-runtime-recovery.md).
-  - It is advertised for an ended run while the shell is idle, and behind a retained generation's fence.
+  - For a run that ended short of success it is advertised while the shell is idle, where selecting it needs no engaged leaf, and it is advertised behind a retained generation's fence too.
   - The keys of the closed action set and SLC's controller domain are unchanged [[1]], and `recover` keeps the meaning [DR-069](069-captain-prepares-step-recovery.md) gave it.
 - **It changes nothing.**
   It changes no file, moves no machine, and consumes no pending question [[troubleshooting-8](../packages/troubleshooting.md#troubleshooting-8)].
@@ -99,10 +99,11 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 - **Bounds.**
   Each investigation is one fresh call on the Captain's serialized queue, under the preparation's time limit and Boss's cancellation, never retried in its turn [[troubleshooting-9](../packages/troubleshooting.md#troubleshooting-9)].
   - Where the host can cancel one admitted Captain call and drain it while its turn goes on [[3]], the deadline ends that call alone and the turn goes on to its report.
-  - Elsewhere, as in tmux-play today, the deadline aborts its turn as a preparation's does, and nothing of the run it reached has changed.
+  - Elsewhere, as in tmux-play today, the deadline aborts its turn as a preparation's does: the turn settles as an aborted turn does today, and nothing of the run it reached has changed.
   - It is recorded before it starts and again with its result, so a lost process restores and reports instead of repeating it ([DR-073](073-durable-step-progress.md)).
 - **Hidden.**
-  - Every call with tools that the shell itself makes of the Captain, the preparation and the investigation, stays a hidden call: what it found reaches Boss only through the validated closing reply, and the durable conversation receives only its diagnosis.
+  - Every call with tools that the shell itself makes of the Captain, the preparation and the investigation, stays a hidden call: what it found reaches Boss only through the validated closing reply.
+  - Of an investigation the durable conversation receives only its diagnosis, never its tool activity.
   - Its events, tool activity included, reach the host's observers as every hidden call's do, and a host may show that activity as the Captain's work.
   - Routing decisions, replies, and judge calls keep the control posture of [DR-013](013-routing-only-captain-control.md) and [DR-093](093-captain-control-turns-native-skills-off.md).
 
@@ -112,7 +113,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   An investigation returns a diagnosis: what happened, why, the evidence that shows it, and what the Captain recommends [[troubleshooting-10](../packages/troubleshooting.md#troubleshooting-10)].
   - The closing reply relays it to Boss as it stands, attributed, and not as a summary of it.
   - The failure line and the advertised controls of [DR-063](063-failures-explain-themselves.md) stand beside it unchanged, and an investigation that fails or times out removes neither.
-  - It enters the shell's recovery history as the outcome of its turn, from which a later investigation or preparation of the same run is given it.
+  - It enters the shell's recovery history as the outcome of its turn, from which a later investigation or preparation of the same run is given it, and reaches the durable conversation through the one result path.
 - **What it may show.**
   It states its evidence in the Captain's own words and quotes the record only as bounded, attributed evidence, as an accepted worker report is quoted ([DR-077](077-portable-assets-and-inspection.md)) [[troubleshooting-11](../packages/troubleshooting.md#troubleshooting-11)].
   - Quotable: the text of a player call or of a playbook's own visible Captain step, a script step's command and output, and, where the stopped step's failure cause is a judge's failure ([DR-063](063-failures-explain-themselves.md)), the excerpt of the judge reply that shows it.
@@ -126,10 +127,10 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   - his own words to the player of an open call, delivered as his ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   - a fresh run, which the Captain requests from the diagnosis, adding no work he did not ask for ([DR-029](029-session-scoped-conversational-captain.md)).
 - **Where the run cannot go on.**
-  The diagnosis says what the run's record shows was done and what remains [[troubleshooting-13](../packages/troubleshooting.md#troubleshooting-13)].
+  Where work remains, the diagnosis says what the run's record shows was done and what remains [[troubleshooting-13](../packages/troubleshooting.md#troubleshooting-13)].
   - A playbook that holds no correct transition, or contradicts itself, is a defect the diagnosis explains; it recommends ending the run and, where work remains, a fresh one.
-  - A writable call's uncommitted work is left as it is by an ending, and a fresh run meets it as pre-existing changes ([DR-062](062-pre-existing-changes-are-context.md)), which it may not discard; removing work the diagnosis finds wrong is Boss's to do.
-  - The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)), and the diagnosis tells Boss so where it recommends a fresh run.
+  - A writable call's uncommitted work is left as it is by an ending, and a fresh run meets it as pre-existing changes ([DR-062](062-pre-existing-changes-are-context.md)), which it may build on or commit and may not discard; removing work the diagnosis finds wrong is Boss's to do before the start.
+  - The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)), and where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
 - **A preparation's findings.**
   A preparation repairs the prerequisites of its one continuation as before.
   Where that continuation goes on with a player's call, what the preparation found that the player needs is that exchange's follow-up, within the scope [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md) authors [[troubleshooting-14](../packages/troubleshooting.md#troubleshooting-14)].
