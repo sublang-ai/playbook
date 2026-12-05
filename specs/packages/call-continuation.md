@@ -15,8 +15,9 @@ Where a step calls a player, the runtime shall treat that call as one logical op
 
 - the call is made of exchanges, each one message to the player and the reply to it, and each recorded as a call with its own prompt, text, and trace events [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)];
 - the machine advances only on an accepted outcome and stands meanwhile where the compiled machine puts it: at the step while an exchange runs, in the authored wait while Boss is asked, and in its failure state once the call stops or parks [[call-continuation-14](#call-continuation-14)];
-- while every exchange of the call has left the repository exactly `unchanged` and none has asked Boss a `deferred` question, the call keeps no baseline: its next exchange starts from the repository as it then is, under a baseline of its own, and is proved by its own receipt;
 - from its first exchange that leaves a change, or that asks Boss a question under a `deferred` outcome, the call keeps that exchange's baseline, and only the cumulative receipt from it through the last observation proves an outcome, which the effect ledger keeps as one logical operation [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
+- a baseline kept for a `deferred` question alone is kept no longer once the call, having changed nothing, asks a question under an `unchanged` outcome, which completes that operation [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
+- a call that keeps no baseline has left the repository exactly `unchanged` in every exchange: its next exchange starts from the repository as it then is, under a baseline of its own, and is proved by its own receipt;
 - what the call's own earlier exchanges left in the repository is told to the player as that call's work, never as changes that were there before it.
 
 ### call-continuation-2
@@ -33,12 +34,12 @@ When an exchange ends, before its reply is read, and again before any exchange o
 
 ### call-continuation-3
 
-While a call fails the check of [[call-continuation-2](#call-continuation-2)], the runtime shall read nothing, start no exchange, and hold the call behind unresolved effects under the cause that failure has, where reconciliation and abandonment are Boss's to select:
+While a call fails the check of [[call-continuation-2](#call-continuation-2)], the runtime shall read nothing, start no exchange, and hold the call, the machine where it stands, behind unresolved effects under the cause that failure has, where reconciliation and abandonment are Boss's to select:
 
 | When the runtime has verified that the repository again equals the last of the call's observations that passed the check, its baseline where none did | The call |
 | --- | --- |
 | After the restoration a preparation makes and records for a step that may change nothing [[recovery-12](recovery.md#recovery-12)] | Goes on with the continuation that asked for the restoration, whose message tells the player that the repository was returned to that state |
-| In the reconciliation Boss selects, which restores nothing and starts no player | Waits on its question again, published again and needing a fresh answer, or is parked open again |
+| In the reconciliation Boss selects, which restores nothing and starts no player | Waits on its question again, published again and needing a fresh answer, or where it waited on none is parked open [[call-continuation-14](#call-continuation-14)], whether or not it was parked before |
 
 - The reply of the exchange that failed the check shall stay unread and unaccepted.
 - A message from Boss to a held call shall start no player, and the Captain shall tell him why and what the run advertises.
@@ -118,7 +119,7 @@ When an exchange after the first is composed, other than Boss's answer to a pend
 
 ### call-continuation-11
 
-When the Captain routes Boss's own words to an open call, the runtime shall deliver them to its player unchanged as a Boss exchange with no question before it, whatever they ask, wherever [[call-continuation-2](#call-continuation-2)] allows, and as the call's next exchange where it is parked open:
+When the Captain routes Boss's own words to an open call, the runtime shall deliver them to its player unchanged as a Boss exchange with no question before it, whatever they ask, wherever [[call-continuation-2](#call-continuation-2)] allows, and, where the call is parked open, as the next exchange of the continuation it advertises [[call-continuation-15](#call-continuation-15)]:
 
 - talk that asks nothing of the call starts no exchange.
 
@@ -137,12 +138,12 @@ When a call stops with allowance left, the shell shall offer it to automatic rec
 
 ### call-continuation-14
 
-When a call's allowance is spent, when no declared outcome can fit, when its exchange ended aborted, or when it stopped and automatic recovery did not continue it, the runtime shall park the call open, the machine in its failure state as a failed step leaves it and the call still open:
+When a call's allowance is spent, when no declared outcome can fit, when its exchange ended aborted, when it stopped and automatic recovery did not continue it, or when it returns from a hold waiting on no question [[call-continuation-3](#call-continuation-3)], the runtime shall park the call open, the machine in its failure state as a failed step leaves it and the call still open:
 
 - it is shown to Boss as a failure with the cause of its last exchange [[call-continuation-6](#call-continuation-6)], which the runtime attaches and publishes as it does every failure's [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)];
 - it keeps the account of that exchange: the reading's, or the runtime's cause and evidence where the exchange was not read;
-- a call that stops stands in the same failure state while automatic recovery is offered it [[call-continuation-13](#call-continuation-13)];
-- it advertises its continuation [[call-continuation-15](#call-continuation-15)], the return to an earlier step wherever [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)] offers one, and the existing endings, and no reconciliation.
+- a call that stops stands in the same failure state, advertising the same continuation, while automatic recovery is offered it [[call-continuation-13](#call-continuation-13)];
+- it advertises its continuation [[call-continuation-15](#call-continuation-15)], the return to an earlier step wherever [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)] offers one, which ends the call, and the existing endings, and no reconciliation.
 
 ### call-continuation-15
 
@@ -191,7 +192,7 @@ When integration tests end an exchange in each row's condition, they shall obser
 
 ### call-continuation-22
 
-When integration tests change the repository between and during exchanges, they shall observe the check [[call-continuation-2](#call-continuation-2)] pass a player's own uncommitted work, refuse for any call a rewritten history, a lost earlier change, and a read-only step's stray file, refuse between the exchanges of a call that has left work a foreign edit and a branch switched at the same commit, and let a call that has left nothing go on past both, each stated to its player with the next exchange; a held call start no player on Boss's message and return to its question or its parked state only after a verified restoration or reconciliation [[call-continuation-3](#call-continuation-3)]; a preparation's tracked repair admitted, recorded apart, and counted as present before the player's work, and one that alters the call's work refused [[call-continuation-4](#call-continuation-4)]; and an exchange killed after its recorded start restored and reported without a repeat [[call-continuation-5](#call-continuation-5)].
+When integration tests change the repository between and during exchanges, they shall observe the check [[call-continuation-2](#call-continuation-2)] pass a player's own uncommitted work, refuse for any call a rewritten history, a lost earlier change, and a read-only step's stray file, refuse between the exchanges of a call that has left work a foreign edit and a branch switched at the same commit, and let a call that has left nothing go on past both, its player told with the next exchange that the repository is not as last observed and which branch HEAD names; a held call start no player on Boss's message and return to its question, or be parked open where it waited on none, only after a verified restoration or reconciliation [[call-continuation-3](#call-continuation-3)]; a preparation's tracked repair admitted, recorded apart, and counted as present before the player's work, and one that alters the call's work refused [[call-continuation-4](#call-continuation-4)]; and an exchange killed after its recorded start restored and reported without a repeat [[call-continuation-5](#call-continuation-5)].
 
 ### call-continuation-23
 
