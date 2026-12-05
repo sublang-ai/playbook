@@ -65,7 +65,7 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-063](063-failures-expl
 
    - No reply claims work that was not done, and a reply that rests on something the Captain has not seen says so.
    - The evidence supplied to a report keeps its bounds ([DR-077](077-portable-assets-and-inspection.md)); the Captain relays what it was given and never completes an excerpt from memory.
-   - Reply validation refuses what a reply is, never a word in it:
+   - Reply validation refuses control data and internal identifiers, and no other word:
 
      | In a reply | Validation |
      | --- | --- |
