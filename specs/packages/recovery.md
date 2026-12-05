@@ -67,7 +67,7 @@ A failed, aborted, malformed, or blocked result shall leave the leaf parked and 
 
 ### recovery-8
 
-After a successful preparation, the shell shall release its repository claim, re-read the same leaf's recovery offer, and continue exactly once only if its continuation still matches: deliver the original Boss text for `reply`, or apply the currently advertised runtime action through its ordinary receipt path [[playbook-captain-8](playbook-captain.md#playbook-captain-8)].
+After a successful preparation, the shell shall release its repository claim, re-read the same leaf's recovery offer, and continue exactly once only if its continuation still matches: deliver the original Boss text for `reply`, or apply the currently advertised runtime action through its ordinary receipt path [[playbook-captain-8](playbook-captain.md#playbook-captain-8)], passing with it the preparation's `followUp` where it wrote one [[recovery-7](#recovery-7)].
 Preparation shall grant no bypass of unresolved-effect reconciliation [[playbook-runtime-79](playbook-runtime.md#playbook-runtime-79)].
 The preparation and continuation shall settle as one `recover` turn through the durable uncertainty boundary [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]; process loss shall require reporting before Boss chooses further work [[recovery-27](#recovery-27)].
 

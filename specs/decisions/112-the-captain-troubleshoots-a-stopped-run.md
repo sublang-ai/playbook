@@ -90,7 +90,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   It never runs by itself: a turn that stops a run ends with the deterministic report, the failure line, and the open call's kept account ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - **Selection.**
   - It is an action the shell advertises as its own, beside its give-up, naming the run it reaches; the Captain selects it by its id, and a host may select it under [DR-051](051-host-selected-runtime-recovery.md).
-  - For a run that ended short of success it is advertised while the shell is idle, where selecting it needs no engaged leaf, and it is advertised behind a retained generation's fence too.
+  - For a run that ended short of success it is advertised while the shell is idle, where selecting it needs no engaged leaf, and behind a retained generation's fence the shell also routes it.
   - The keys of the closed action set and SLC's controller domain are unchanged [[1]], and `recover` keeps the meaning [DR-069](069-captain-prepares-step-recovery.md) gave it.
 - **It changes nothing.**
   It changes no file, moves no machine, and consumes no pending question [[troubleshooting-8](../packages/troubleshooting.md#troubleshooting-8)].
