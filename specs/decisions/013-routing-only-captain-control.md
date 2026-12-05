@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-012](012-default-captain-playbook.md).
-Amended by [DR-029](029-session-scoped-conversational-captain.md).
+Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -24,7 +24,7 @@ Cligent's Codex, Kimi, and OpenCode adapters reject any `allowedTools` or `disal
 
 ### Captain is a router
 
-Captain shall decide from the exact Boss text, the session conversation, and the sanitized playbook catalog without investigating the task, inspecting the workspace, using tools, or attempting the specialized work.
+Captain shall decide from the exact Boss text, the session conversation, the sanitized playbook catalog, and an engaged run's outline and diagnoses ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) without investigating the task, inspecting the workspace, using tools, or attempting the specialized work.
 It selects only from the closed action set of [DR-029](029-session-scoped-conversational-captain.md) or replies; it never ends a request by doing the work itself.
 If the available evidence cannot select a useful route, Captain shall ask the smallest question whose answer can do so.
 A reply after a result shall communicate the result or actionable conclusion and shall not merely acknowledge the turn or announce completion.
@@ -38,7 +38,7 @@ The host shall attach the exact original Boss text to the selected event and sha
 ### Control and presentation separation
 
 Guard names, result property names, and other machine-control schema shall be generated from explicit source metadata outside acting-agent blockquotes.
-They shall not appear in a prompt that produces Boss-visible prose.
+They shall not appear in a prompt that produces Boss-visible prose, except as quoted evidence within a diagnosis's quote of the judge reply behind a judge's failure ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 Captain's human prose reaches Boss as host-validated Captain speech; a hidden adjudicator may select a declared guard and structural fields, but it shall not author that prose.
 
 ### Tool-free control calls
@@ -55,7 +55,7 @@ Adapter capability is host knowledge, not runtime knowledge: linked runtimes kee
 When Cligent publishes discoverable tool-restriction capability metadata, a host shall consult it instead of a maintained adapter list.
 
 Conversation and tool isolation do not replace the authored evidence boundary.
-The Captain prompt shall explicitly limit its decision evidence to the supplied Boss text, conversation, catalog, and action results as applicable.
+The Captain prompt shall explicitly limit its decision evidence to the supplied Boss text, conversation, catalog, run outline, diagnoses, and action results as applicable.
 
 ## Consequences
 

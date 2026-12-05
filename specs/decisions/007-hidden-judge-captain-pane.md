@@ -6,7 +6,7 @@
 ## Status
 
 Accepted.
-Amended by [DR-070](070-captain-relays-player-questions.md).
+Amended by [DR-070](070-captain-relays-player-questions.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -26,6 +26,7 @@ The runtime shall identify adjudication prompts as hidden control work and shall
 ### 2. Runtime-owned visible presentation
 
 The runtime shall remain the sole composer of Boss-facing workflow progress, so raw judge JSON never reaches a visible pane.
+The one exception is a diagnosis, which may show Boss, as attributed quoted evidence, the excerpt of the judge reply behind a judge's failure ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 On entry to a Boss-reply wait, it shall emit the full untruncated `<asker> asks: <question>` and the routing marker `◆ awaiting Boss reply · <resumeStateId> · <asker> · <sourceItem>`, both marked as question status [[playbook-runtime-3](../packages/playbook-runtime.md#playbook-runtime-3)].
 Captain receives the full question and explains it briefly in plain language, and the shell shows that reply in place of the marked lines ([DR-070](070-captain-relays-player-questions.md)).
 Telemetry may retain the verbatim pending question for hosts.
@@ -40,4 +41,4 @@ It introduces no CODE-specific host type, adapter, or port beyond the generic co
 - The Boss pane carries human-readable workflow status without duplicate judge JSON.
 - Every enabled workflow receives the same hidden-judge behavior through the generic shell.
 - A suspended player's question reaches Boss through Captain even though its adjudication reply is hidden.
-- The durable session-Captain conversation is not contaminated by fresh judge calls.
+- The durable session-Captain conversation is not contaminated by fresh judge calls, beyond the excerpt a diagnosis quotes.
