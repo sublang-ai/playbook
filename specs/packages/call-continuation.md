@@ -11,13 +11,12 @@ Keep a step's call of a player open across exchanges until the step has an outco
 
 ### call-continuation-1
 
-Where a step calls a player, the runtime shall treat that call as one logical operation that stays open until a declared outcome is accepted or Boss ends it by an existing ending:
+Where a step calls a player, the runtime shall treat that call as one logical operation that stays open until a declared outcome is accepted or Boss ends it, by an existing ending or a return to an earlier step:
 
 - the call is made of exchanges, each one message to the player and the reply to it, and each recorded as a call with its own prompt, text, and trace events [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)];
 - the machine advances only on an accepted outcome and stands meanwhile where the compiled machine puts it: at the step while an exchange runs, in the authored wait while Boss is asked, and in its failure state once the call stops or parks [[call-continuation-14](#call-continuation-14)];
+- while every exchange of the call has left the repository exactly `unchanged` and none has asked Boss a `deferred` question, the call keeps no baseline: its next exchange starts from the repository as it then is, under a baseline of its own, and is proved by its own receipt;
 - from its first exchange that leaves a change, or that asks Boss a question under a `deferred` outcome, the call keeps that exchange's baseline, and only the cumulative receipt from it through the last observation proves an outcome, which the effect ledger keeps as one logical operation [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
-- a baseline kept for a `deferred` question alone is kept no longer once the call, having changed nothing, asks a question under an `unchanged` outcome, which completes that operation [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
-- a call that keeps no baseline has left the repository exactly `unchanged` in every exchange: its next exchange starts from the repository as it then is, under a baseline of its own, and is proved by its own receipt;
 - what the call's own earlier exchanges left in the repository is told to the player as that call's work, never as changes that were there before it.
 
 ### call-continuation-2
@@ -119,7 +118,7 @@ When an exchange after the first is composed, other than Boss's answer to a pend
 
 ### call-continuation-11
 
-When the Captain routes Boss's own words to an open call, the runtime shall deliver them to its player unchanged as a Boss exchange with no question before it, whatever they ask, wherever [[call-continuation-2](#call-continuation-2)] allows, and, where the call is parked open, as the next exchange of the continuation it advertises [[call-continuation-15](#call-continuation-15)]:
+When the Captain routes Boss's own words to an open call, the runtime shall deliver them to its player unchanged as a Boss exchange with no question before it, whatever they ask, wherever [[call-continuation-2](#call-continuation-2)] allows, and, where the call is parked open, by the continuation it advertises [[call-continuation-15](#call-continuation-15)], whose next exchange they are in place of its follow-up:
 
 - talk that asks nothing of the call starts no exchange.
 
