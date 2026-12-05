@@ -35,11 +35,11 @@ The three dispositions, the exclusive claim, the cohort and exclusively-`unchang
    A merge needs no rule of its own: the commits it brings are new to HEAD and are listed.
    No new receipt classifies `multiple-commits`; a recorded one stays readable and keeps failing.
 2. **A named HEAD satisfies a commit outcome.**
-   A commit outcome reconciles with an `unchanged` receipt — or a deferred chain's cumulative `unchanged` receipt — whose HEAD names a commit when the player's final text names that commit as a word, by its full OID or by an abbreviation of at least seven leading hex digits, and the call declares no `unchanged` outcome; effect-owned fields take that HEAD.
+   A commit outcome reconciles with an `unchanged` receipt — or a call's cumulative `unchanged` receipt — whose HEAD names a commit when the player's final text names that commit as a word, by its full OID or by an abbreviation of at least seven leading hex digits, and the call declares no `unchanged` outcome; effect-owned fields take that HEAD.
    The receipt still proves every fact: HEAD and the tree did not move.
    The prose only designates which commit is the work, so it cannot establish a fact the receipt did not prove.
    A call that declares an `unchanged` outcome, such as REVIEW's `rejectedAll`, already has the outcome for "I changed nothing"; accepting a claimed commit there would blur the distinction its author drew.
-   Uncommitted changes, a different named commit, or an unborn HEAD keep the existing `commit-missing` failure, which the runtime now states to the player once, inside the call, before the call stops under it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+   Uncommitted changes, a different named commit, or an unborn HEAD keep the existing `commit-missing` failure, which the runtime now states to the player inside the call, once in a turn of Boss, a second one stopping the call under it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 3. **The Boss sees every commit.**
    Beside [DR-062](062-pre-existing-changes-are-context.md) §5's report, each presented reply states, for each step completed since the last one presented, the new commits when more than one, oldest first, and, for a step reconciled by a named HEAD, that it made no new commit and named the commit already at HEAD, each statement naming the branch the step's commits landed on; a step's one new commit reaches the closing reply's facts ([DR-090](090-every-role-hears-the-boss.md) §4).
    The report of the commits a failed turn made ([DR-089](089-judge-replies-take-the-machines-shapes.md) §3) lists them the same way.

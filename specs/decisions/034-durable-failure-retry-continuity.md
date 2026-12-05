@@ -19,8 +19,7 @@ Amended by [DR-038](038-universal-run-resumption.md), [DR-040](040-outcome-autho
 ## Decision
 
 1. **A failure's retry is derived from durable state.**
-   The retry a parked failure advertises is built from the runtime-owned checkpoint of the interrupted invocation saved with that failure ([DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md)), never from process-local memory, so the process that failed and every process that restores its session advertise the same retry, root or nested leaf, including a failure reached after a Boss reply.
-   A player step's retry is the continuation of its open call, advertised from the same durable state ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+   The retry a parked failure advertises is built from durable state saved with that failure — the runtime-owned checkpoint of the interrupted invocation ([DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md)), or, for a player step, its open call ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) — never from process-local memory, so the process that failed and every process that restores its session advertise the same retry, root or nested leaf, including a failure reached after a Boss reply.
 
 2. **Retry repeats only the interrupted step.**
    Retry of a step that calls no player reenters that invocation with its original context and input, preserving completed predecessor steps and parent/child ownership; a player step's retry is the next exchange of its call and never a new invocation.

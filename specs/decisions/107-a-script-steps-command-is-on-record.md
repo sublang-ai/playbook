@@ -41,7 +41,7 @@ It is the playbook's text for hosts and people, shown as inert text like the out
 - The fact says that the command's output is on the session's record for the host and was not given to the Captain.
 - The fact names no state id, and it claims no cause: it states what ran and how it exited beside the terminal's authored meaning.
 - A later Boss question reads the fact as every settlement fact is read: from the Captain's remembered conversation, or from the outcome journal where that conversation was replaced.
-- The output still enters no judge or player call and no routing decision; an investigation and a preparation read it ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
+- The output still enters no judge or player call, and a routing decision only as a quote within a diagnosis; an investigation and a preparation read it ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 
 ## Consequences
 

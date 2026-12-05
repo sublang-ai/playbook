@@ -88,7 +88,7 @@ Where the Playbook Captain shell is running under tmux-play, while
 a playbook is engaged, when the engaged runtime emits status or
 telemetry, the shell shall pass those emissions through to the host
 in order, except question statuses marked `{ kind: "boss-question" }`, whose wording the Captain supplies from the complete pending questions [[playbook-captain-9](#playbook-captain-9)] in its closing reply.
-The shell shall give the `output` of a passed-through `playbook.script` event [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] to no judge or player call and to no Captain call but an investigation and a preparation [[troubleshooting-8](troubleshooting.md#troubleshooting-8)] [[troubleshooting-14](troubleshooting.md#troubleshooting-14)], so the closing reply of the run that script failed holds it only within a diagnosis's quote [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] ([DR-106](../decisions/106-a-script-step-records-its-output.md)).
+The shell shall give the `output` of a passed-through `playbook.script` event [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] to no judge or player call, and shall let no Captain call but an investigation and a preparation read it [[troubleshooting-8](troubleshooting.md#troubleshooting-8)] [[troubleshooting-14](troubleshooting.md#troubleshooting-14)], so every other Captain call, the closing reply of the run that script failed included, holds it only within a diagnosis's quote [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] ([DR-106](../decisions/106-a-script-step-records-its-output.md)).
 Where the Playbook Captain shell is running under tmux-play, when
 the shell engages, dismisses, or disposes an enabled external root playbook,
 the shell shall emit Boss-visible Captain status lines
@@ -350,6 +350,7 @@ parsing the command:
 | bare `/<command>`, enabled command | any | `respond` only — status or clarification, never a restart |
 | the text a host selection of an advertised runtime action returned, on the turn carrying it [[playbook-captain-60](#playbook-captain-60)] | engaged | `runtime` that selected action id |
 | the text a host selection of the shell's give-up control returned, on the turn carrying it [[playbook-captain-62](#playbook-captain-62)] | engaged | `dismiss` |
+| the text a host selection of the shell's investigation returned, on the turn carrying it [[troubleshooting-7](troubleshooting.md#troubleshooting-7)] | any | `runtime` that investigation's id |
 | exact input armed by `selectInterruptedReport(text, report)` [[recovery-27](recovery.md#recovery-27)] | any | reporting only, without calling the Captain runtime |
 | empty or whitespace-only text with attachment references | any | the shell-owned clarification `respond`, with no model call [[playbook-captain-78](#playbook-captain-78)] |
 | unregistered `/<x>` or ordinary text | any | the session Captain's decision call |
@@ -457,7 +458,8 @@ shall be the shell-authoritative Boss text of
 [[playbook-captain-7](#playbook-captain-7)] — a `deliver` selection carries no text
 payload, and any text carried on one shall be ignored and never
 delivered.
-Where the validated selection is a `runtime` action, the shell shall
+Where the validated selection is the shell's own investigation, the shell shall run it through no leaf [[troubleshooting-9](troubleshooting.md#troubleshooting-9)].
+Where the validated selection is any other `runtime` action, the shell shall
 execute it only through the active leaf's
 `apply({ actionId, key, signal })` with the advertised action id and
 a previously unused idempotency key, consuming its receipt
@@ -537,7 +539,7 @@ followed by its standing and reason where the standing that action reads as is
 not `ready` ([[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)]) plus one sentence
 that a no-op action changes nothing, so a model is never invited to select one,
 composed from the active leaf's `describe()`
-([[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)]), plus the idle shell's capability-bearing retained resumptions as root playbook id, effective command, and retained root-state description — and the catalog digest —
+([[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)]), plus, in the same form and for the idle shell too, the shell's own investigation wherever it advertises one [[troubleshooting-7](troubleshooting.md#troubleshooting-7)], plus the idle shell's capability-bearing retained resumptions as root playbook id, effective command, and retained root-state description — and the catalog digest —
 each enabled playbook's id, effective command, and intent.
 An installed generation lacking `rootStateDescription` shall remain resumable and shall be labeled as having no retained published description rather than exposing its state id; while an engagement is live the digest shall advertise no retained resumption.
 Where the active leaf's runtime implements no control surface, the shell
@@ -1320,7 +1322,7 @@ When the shell presents a Boss turn's reply through the presentation seam of [[p
 
 #### playbook-captain-67
 
-When a Boss turn settles with the active leaf parked in its failure state or behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)], the shell shall append one deterministic Boss-visible report through the presentation seam of [[playbook-captain-58](#playbook-captain-58)] — a failure line `✕ <mark>` recording the failure's cause [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)] and then one line per advertised control, `▸ <label>` where its standing is `ready` and otherwise `▹ <label> · <standing>`, followed by ` · <reason>` where it names a reason [[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)] — assembled with the reply as [[playbook-captain-69](#playbook-captain-69)] states, carrying marks and identifiers and no sentence ([DR-063](../decisions/063-failures-explain-themselves.md), [DR-090](../decisions/090-every-role-hears-the-boss.md) §5):
+When a Boss turn settles with the active leaf parked in its failure state, with a call parked open [[call-continuation-14](call-continuation.md#call-continuation-14)], or behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)], the shell shall append one deterministic Boss-visible report through the presentation seam of [[playbook-captain-58](#playbook-captain-58)] — a failure line `✕ <mark>` recording the failure's cause [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)] and then one line per advertised control, `▸ <label>` where its standing is `ready` and otherwise `▹ <label> · <standing>`, followed by ` · <reason>` where it names a reason [[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)] — assembled with the reply as [[playbook-captain-69](#playbook-captain-69)] states, carrying marks and identifiers and no sentence ([DR-063](../decisions/063-failures-explain-themselves.md), [DR-090](../decisions/090-every-role-hears-the-boss.md) §5):
 
 - the cause is the leaf's published one, or, behind the fence where the leaf publishes none, `receipt-missing` read from the first incomplete entry of that turn's frozen unresolved-effect evidence [[playbook-captain-58](#playbook-captain-58)]; a parked failure whose error publishes no cause is reported as a runtime defect naming that error, so no failure is reported without one;
 - `<mark>` is the cause's code followed, each after ` · `, by its role, its nested playbook's command, for `attribution-ambiguous` its `<required> ⟶ <observed>`, its `<baselineHead>` or `<baselineHead> ⟶ <afterHead>`, a commit OID other than its after HEAD, its paths joined by `, ` — at most 24 and then `+<n>`, the evidence's `truncated` count included — and a nested cause's mark; it holds no recorded reason or message, and where its words fail the reply validation of [[playbook-captain-9](#playbook-captain-9)] it is the code alone;
@@ -1371,7 +1373,7 @@ When the shell puts a failure into words, for the Boss or for a turn's settlemen
 | `attribution-ambiguous` | `the repository change could not be attributed to this step: it should have left <required> but left <observed>.` |
 | `receipt-missing` | `the step's effect on the repository was not fully recorded; the repository stood at <baselineHead> before it.` |
 | `judge-failed` | `the step's outcome could not be decided.`, its closed `reason` and transport `error` staying in the cause's data |
-| `no-outcome` | by its `reply`, `the player returned nothing.` for `empty`, `the player's reply is not yet a result of the step.` for `not-yet`, and `no result the step allows fits the player's reply.` for `none-can-fit`, followed where it carries an `account` by that account quoted by rule 3 |
+| `no-outcome` | by its `reply`, `the player returned nothing.` for `empty`, `the player's reply is not yet a result of the step.` for `not-yet`, and `no result the step allows fits the player's reply.` for `none-can-fit`, followed where it carries an `account` by that account, quoted by rule 3 or shown by rule 4 |
 | `player-failed` | the failure statement of `the <roleId> call` whose reason is its error message by rules 2 to 4, or `the <roleId> call failed.` without one |
 | `aborted` | `the turn was aborted before the work settled.` |
 | `child-failed` | the failure statement of `the nested <playbook> run` for its nested cause, or `the nested <playbook> run failed.` without one, where `<playbook>` is the registered command or, for one not enabled, its id |

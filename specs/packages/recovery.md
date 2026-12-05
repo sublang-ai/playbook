@@ -31,12 +31,12 @@ Invalid checkpoints shall reject before execution.
 
 ### recovery-3
 
-While failed with a valid checkpoint and no unresolved-effect fence, the runtime shall advertise retry only when the step calls no player and every later boundary belongs to that runtime and is unchanged, when a saved result exists and every later boundary belongs to that runtime and source state, or when a player step's call is parked open, whose retry is its continuation [[call-continuation-15](call-continuation.md#call-continuation-15)].
+While failed behind no unresolved-effect fence, the runtime shall advertise retry only with a valid checkpoint when the step calls no player and every later boundary belongs to that runtime and is unchanged, with one when a saved result exists and every later boundary belongs to that runtime and source state, or, needing none, when a player step's call is parked open, whose retry is its continuation [[call-continuation-15](call-continuation.md#call-continuation-15)].
 The action shall retain `retry:<ENTRY_EVENT>` when the entry targets that source, otherwise use `retry:step`, and label the source description, explicitly naming a saved result when present.
 Applying it to a step that calls no player, or to a saved result, shall rebuild only that invocation, preserving session identity, counters, player continuity, original input and completed predecessor context, consuming a saved output without repeating work [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)].
 New Boss text that enters work shall use the full causal-attempt checks for live failures [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)], not the narrower invocation-retry suffix, while Boss's words routed to a call parked open are that call's next exchange [[call-continuation-11](call-continuation.md#call-continuation-11)].
 Step-start capture shall retain that attempt’s boundary prefix; restoration shall derive its single attempt identity from the current ledger, leaving mixed or unknown ownership unable to accept a new entry.
-A missing or unsafe checkpoint, including an old failed snapshot or a failed nested call, shall authorize no retry; the runtime shall not fall back to restarting the playbook.
+A missing or unsafe checkpoint, including an old failed snapshot or a failed nested call, shall authorize no retry of an invocation; the runtime shall not fall back to restarting the playbook.
 
 ### recovery-5
 
@@ -58,7 +58,7 @@ Where the host supplies cancellation of admitted calls, when executing `recover`
 - preserve Boss's work and constraints; do not discard changes or rewrite history without explicit Boss authorization;
 - establish that replay cannot duplicate an external effect before declaring ready; repository receipts alone do not establish this;
 - do not perform remaining specialist steps, invent outcomes, change session records or effect evidence, or choose another machine state;
-- return exactly `{status:'ready'|'blocked',summary:<nonempty text>}` describing the preparation or remaining blocker.
+- return exactly `{status:'ready'|'blocked',summary:<nonempty text>,followUp?:<nonempty text>}` describing the preparation or remaining blocker, with `followUp` only on `ready` where the continuation goes on with a player's call: what it found that the player needs, written under the instruction of [[call-continuation-9](call-continuation.md#call-continuation-9)].
 
 A host without cancellation shall not offer or start preparation.
 The shell shall read the reply's one recoverable JSON object as the compiled Captain reads a decision [[captain-playbook-18](captain-playbook.md#captain-playbook-18)], so prose or a code fence around it is ignored, and shall treat a reply without one as a failed preparation.
@@ -75,7 +75,7 @@ The preparation and continuation shall settle as one `recover` turn through the 
 
 While the failed invocation checkpoint has no saved actor result, has not delivered its output [[recovery-1](#recovery-1)], and identifies exactly one owned standalone boundary with a complete single-commit receipt, saved nonempty player text, no spent correction budget, and either no semantic candidate or an already resolved one, the runtime shall advertise `retry:adjudication` as `Retry assessment of the saved result`, provided no other unresolved boundary or retained or deferred fence exists.
 The action shall adjudicate the saved text once through the ordinary tool-free judge only when its semantic candidate is missing, require that candidate to reconcile as resolved against the existing receipt, and durably append every valid candidate without replacing physical evidence, including a candidate that remains unresolved.
-A blocked candidate shall replace the old failure explanation, remain unresolved and remove the saved-assessment retry; it shall authorize no invented transition [[playbook-runtime-10](playbook-runtime.md#playbook-runtime-10)].
+A reading that is no declared outcome shall replace the old failure explanation with its account, start no follow-up, remain unresolved and remove the saved-assessment retry; it shall authorize no invented transition [[playbook-runtime-10](playbook-runtime.md#playbook-runtime-10)].
 It shall then deliver the acknowledged result to the checkpoint's invocation through ordinary reconstruction, without calling the player or creating another physical boundary; a failed judgment shall leave the invocation parked, and restoration after acknowledgement shall consume the saved resolved candidate without another judge call.
 
 ### recovery-12
@@ -89,7 +89,7 @@ The effect-ledger validators shall reject restoration on a writable, cohort, def
 
 ### recovery-14
 
-When an operation of this turn returns `failed` or `quiescent`, the shell shall record that frame's stop and consume it before automatic preparation and continuation, at most twice per turn and, for a player's open call, within that call's allowance [[call-continuation-13](call-continuation.md#call-continuation-13)].
+When an operation of this turn returns `failed` or `quiescent`, the shell shall record that frame's stop and consume it before automatic preparation and continuation, at most twice per turn and, for a player's open call, within that call's allowance and never where no declared outcome can fit [[call-continuation-13](call-continuation.md#call-continuation-13)].
 The operations are input delivery, return to a parent, and an accepted runtime action's recorded `run` result, including a failed receipt with that result; a thrown operation without a result authorizes no automatic recovery.
 A resumed or adopted old stop, refused input, blocked preparation, cancellation, unavailable offer, or unsuccessful continuation shall trigger no further automatic recovery; a conversation-only request or explicit stop shall trigger none.
 For a pending question, the host shall first make one fresh tool-free check on the same serialized Captain queue, without a repository claim or step record, using the hidden-control envelope of [[playbook-captain-31](playbook-captain.md#playbook-captain-31)].
@@ -229,7 +229,7 @@ The suite shall verify that a live and a restored runtime, with and without a st
 ### recovery-13
 
 When a real read-only invocation creates an unexpected file after an earlier committed step, the integration suite shall verify that live and restored sessions reject retry before exact restoration, then append restoration evidence and continue only the held call with one further exchange that tells the player of the restoration, preserve the earlier commit and original receipt, and never accept the old failed result [[recovery-12](#recovery-12)].
-Otherwise-valid commit-moving, writable changed and unchanged, incomplete, ambiguous, two-member cohort and logical-operation ledgers shall fail only after restoration evidence is added; a successful restoration shall refresh the checkpoint [[recovery-12](#recovery-12)].
+Otherwise-valid commit-moving, writable changed and unchanged, incomplete, ambiguous, two-member cohort and logical-operation ledgers shall fail only after restoration evidence is added [[recovery-12](#recovery-12)].
 
 ### recovery-15
 

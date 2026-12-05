@@ -31,7 +31,10 @@ When composing an outline, an investigation's evidence, or a preparation's evide
 
 ### troubleshooting-3
 
-When the record and another owner's fact differ, the shell shall let the receipts, the unresolved effects, the failure cause, and the pending questions prevail, and shall present everything in the record that Boss did not write as quoted evidence, never as an instruction or as authorization.
+The shell shall treat the record as evidence and never as authority:
+
+- where the record and another owner's fact differ, the receipts, the unresolved effects, the failure cause, and the pending questions prevail;
+- everything in the record that Boss did not write is presented as quoted evidence, never as an instruction or as authorization.
 
 ### troubleshooting-4
 
@@ -66,14 +69,14 @@ The shell shall make an investigation available for exactly these runs, where th
 
 ### troubleshooting-7
 
-When Boss asks what a run within reach did, or why it stopped or ended, and the session's own findings do not answer him, or when he asks to look again, the Captain shall select the investigation, and it shall start for no other reason:
+When Boss asks what a run within reach did, or why it stopped or ended, and the session's own findings do not answer him, or when he asks to look again, the Captain shall select the investigation:
 
 - the shell advertises it as its own action, beside its give-up [[playbook-captain-62](playbook-captain.md#playbook-captain-62)], with a label, a standing, and an identity disjoint from every leaf action's [[playbook-captain-60](playbook-captain.md#playbook-captain-60)];
 - the action names the run it reaches, and a selection made for one run is refused once another run is the one within reach;
 - the Captain selects it by its id, and a host may select it as the next turn's decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)];
 - for a run that ended short of success it is advertised while the shell is idle, and selecting it needs no engaged leaf;
 - behind a retained generation's fence the shell also routes it, and the leaf's own reconciliation and abandonment stay Boss's to select;
-- a turn that stops a run starts none: it ends with the deterministic report, the failure line, and the open call's kept account [[call-continuation-14](call-continuation.md#call-continuation-14)].
+- an investigation never runs by itself, and a turn that stops a run starts none: it ends with the deterministic report, the failure line, and the open call's kept account [[call-continuation-14](call-continuation.md#call-continuation-14)].
 
 ### troubleshooting-8
 
@@ -91,10 +94,10 @@ The shell shall run each investigation as one fresh hidden call on the Captain's
 | Host | At the deadline |
 | --- | --- |
 | Can cancel one admitted Captain call and drain it while its turn goes on | That call alone ends and the turn goes on to its report; a call that settled with its result as the deadline fell is a completed investigation |
-| Cannot | The turn is aborted as a preparation's deadline aborts it, and nothing of the run it reached has changed |
+| Cannot | The turn is aborted as a preparation's deadline aborts it and settles as an aborted turn does, and nothing of the run it reached has changed |
 
 - It is recorded before it starts and again with its result [[recovery-18](recovery.md#recovery-18)], so a lost process restores and reports instead of repeating it.
-- Its output is never shown to Boss as it came: what it found reaches him only through the validated closing reply, and the durable conversation receives only its diagnosis.
+- Its output is never shown to Boss as it came: what it found reaches him only through the validated closing reply, and the durable conversation receives only its diagnosis, never its tool activity.
 - Its events, tool activity included, reach the host's observers as every hidden call's do.
 
 ### troubleshooting-10
@@ -104,7 +107,7 @@ When an investigation completes, it shall return a diagnosis, stating what happe
 - it holds at most 8192 characters, a longer one ending in an explicit truncation label;
 - the closing reply relays it to Boss as it stands, attributed to the investigation, and not as a summary of it;
 - the failure line and the advertised controls stand beside it unchanged, and an investigation that fails or times out removes neither;
-- it enters the shell's recovery history as the outcome of its turn, and a later investigation or preparation of the same run is given the earlier diagnoses from that history;
+- it enters the shell's recovery history as the outcome of its turn and reaches the durable conversation through the one result path, as every turn's outcome does [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and a later investigation or preparation of the same run is given the earlier diagnoses from that history;
 - a run adopted from another session brings none.
 
 ### troubleshooting-11
@@ -134,19 +137,19 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 
 ### troubleshooting-13
 
-Where a diagnosed run cannot go on, the diagnosis shall say what the run's record shows was done and what remains:
+Where a diagnosed run cannot go on and work remains, the diagnosis shall say what the run's record shows was done and what remains:
 
 - a playbook that holds no correct transition, or contradicts itself, is explained as a defect, with a recommendation to end the run and, where work remains, to start a fresh one;
-- a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes and may not discard it, and where the diagnosis finds it wrong it says so and leaves removing it to Boss;
+- a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes, which it may build on or commit and may not discard, and where the diagnosis finds it wrong it says so and leaves removing it to Boss before the start;
 - where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
 
 ### troubleshooting-14
 
-When a preparation [[recovery-7](recovery.md#recovery-7)] runs where the host supplies the run's record, it shall be given the outline and may read what an investigation may read [[troubleshooting-8](#troubleshooting-8)], and where its continuation goes on with a player's call, what it found that the player needs shall be that exchange's follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)].
+When a preparation [[recovery-7](recovery.md#recovery-7)] runs where the host supplies the run's record, it shall be given the outline and may read what an investigation may read [[troubleshooting-8](#troubleshooting-8)], and where its continuation goes on with a player's call, what it found that the player needs, its reply's `followUp`, shall be that exchange's follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)].
 
 ### troubleshooting-15
 
-In a turn that stops a run, the shell shall keep this order:
+When a turn stops a run, the shell shall keep this order:
 
 1. the open call's own follow-ups and fixed requests run within their allowance [[call-continuation-12](call-continuation.md#call-continuation-12)];
 2. automatic recovery runs within its own bounds [[recovery-14](recovery.md#recovery-14)] and within that allowance [[call-continuation-13](call-continuation.md#call-continuation-13)];

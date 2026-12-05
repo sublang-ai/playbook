@@ -7,7 +7,7 @@
 
 Accepted (2026-09-17); revised (2026-11-08).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md).
-Amended by [DR-090](090-every-role-hears-the-boss.md).
+Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
 
@@ -38,7 +38,7 @@ Amended by [DR-090](090-every-role-hears-the-boss.md).
    | `attribution-ambiguous` | any other ambiguous receipt | `required`, `observed`, `baselineHead`, `afterHead?` |
    | `receipt-missing` | a boundary holds no complete receipt | `baselineHead` |
    | `judge-failed` | adjudication transport failed or its candidate stayed invalid | `reason`, `error?` |
-   | `no-outcome` | a player's call stopped or parked without a declared outcome ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) | `reply`, `account?` |
+   | `no-outcome` | a player's call stopped or parked after an empty reply, a reply read as not yet an outcome, or one no outcome can fit ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) | `reply`, `account?` |
    | `player-failed` | a player call errored or reported an `error` result | `roleId`, `playerId?`, `error`, `errorCode?` |
    | `aborted` | the turn's signal aborted the work, or a player or Captain call reported an `aborted` result | none |
    | `child-failed` | a nested playbook failed | `playbookId`, `cause?` |
