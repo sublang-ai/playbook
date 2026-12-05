@@ -19,10 +19,10 @@ Amended by [DR-038](038-universal-run-resumption.md), [DR-040](040-outcome-autho
 ## Decision
 
 1. **A failure's retry is derived from durable state.**
-   The retry a parked failure advertises is built from durable state saved with that failure — the runtime-owned checkpoint of the interrupted invocation ([DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md)), or, for a player step, its open call ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) — never from process-local memory, so the process that failed and every process that restores its session advertise the same retry, root or nested leaf, including a failure reached after a Boss reply.
+   The retry a parked failure advertises is built from durable state saved with that failure — the runtime-owned checkpoint of the interrupted invocation ([DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md)), from which a player step's retry continues its open call ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) — never from process-local memory, so the process that failed and every process that restores its session advertise the same retry, root or nested leaf, including a failure reached after a Boss reply.
 
 2. **Retry repeats only the interrupted step.**
-   Retry of a step that calls no player reenters that invocation with its original context and input, preserving completed predecessor steps and parent/child ownership; a player step's retry is the next exchange of its call and never a new invocation.
+   Retry of a step that calls no player reenters that invocation with its original context and input, preserving completed predecessor steps and parent/child ownership; a player step's retry returns to that step and is the next exchange of its call, never the step started over.
    Without an invocation checkpoint, no whole-playbook retry repeats earlier work ([DR-073](073-durable-step-progress.md)), and an effect-possible unresolved boundary advertises reconciliation as its only retry ([DR-040](040-outcome-authority-effect-reconciliation.md)).
    New Boss input that enters work, unlike a step retry, keeps the effect checks over the whole attempt that a live failure uses; his words routed to an open call are that call's next exchange, under its own repository check.
 

@@ -31,12 +31,12 @@ Invalid checkpoints shall reject before execution.
 
 ### recovery-3
 
-While failed behind no unresolved-effect fence, the runtime shall advertise retry only with a valid checkpoint when the step calls no player and every later boundary belongs to that runtime and is unchanged, with one when a saved result exists and every later boundary belongs to that runtime and source state, or, needing none, when a player step's call is parked open, whose retry is its continuation [[call-continuation-15](call-continuation.md#call-continuation-15)].
+While failed behind no unresolved-effect fence, the runtime shall advertise retry only with a valid checkpoint when the step calls no player and every later boundary belongs to that runtime and is unchanged, with one when a saved result exists and every later boundary belongs to that runtime and source state, or with one, whatever its later boundaries show, when a player step's call is parked open, whose retry returns the machine to that step and continues the call [[call-continuation-15](call-continuation.md#call-continuation-15)].
 The action shall retain `retry:<ENTRY_EVENT>` when the entry targets that source, otherwise use `retry:step`, and label the source description, explicitly naming a saved result when present.
 Applying it to a step that calls no player, or to a saved result, shall rebuild only that invocation, preserving session identity, counters, player continuity, original input and completed predecessor context, consuming a saved output without repeating work [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)].
 New Boss text that enters work shall use the full causal-attempt checks for live failures [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)], not the narrower invocation-retry suffix, while Boss's words routed to a call parked open are that call's next exchange [[call-continuation-11](call-continuation.md#call-continuation-11)].
 Step-start capture shall retain that attempt’s boundary prefix; restoration shall derive its single attempt identity from the current ledger, leaving mixed or unknown ownership unable to accept a new entry.
-A missing or unsafe checkpoint, including an old failed snapshot or a failed nested call, shall authorize no retry of an invocation; the runtime shall not fall back to restarting the playbook.
+A missing or unsafe checkpoint, including an old failed snapshot or a failed nested call, shall authorize no retry; the runtime shall not fall back to restarting the playbook.
 
 ### recovery-5
 
