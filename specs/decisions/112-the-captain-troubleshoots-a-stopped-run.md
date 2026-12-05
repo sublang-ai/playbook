@@ -150,7 +150,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 - Elsewhere, as in tmux-play today, the deadline aborts its turn as a preparation's does: the turn settles as an aborted turn does today, and nothing of the run it reached has changed.
 - In a turn that stops a run, the order is fixed:
   1. the open call's own follow-ups run within their allowance ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
-  2. the automatic recovery of [DR-069](069-captain-prepares-step-recovery.md) runs within its own bounds, two attempts each under the preparation limit;
+  2. the automatic recovery of [DR-069](069-captain-prepares-step-recovery.md) runs within its own bounds, two attempts each under the preparation limit, and within the call's allowance, never for a call whose allowance is spent or that no outcome can fit ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   3. the deterministic report and the closing reply end the turn.
 - Each investigation, like every start of work, is recorded before it starts and again with its result, so a lost process restores and reports instead of repeating it ([DR-073](073-durable-step-progress.md)).
 - Every call with tools that the shell itself makes of the Captain, the preparation and the investigation, stays a hidden call: its output is never shown to Boss as it came, and what it found reaches him only through the validated closing reply.
@@ -178,7 +178,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 - Boss can ask what happened to the engaged run, or to the one that last ended short of success, and be answered from evidence, without reading a player pane.
 - A Boss who asks only for the cause gets only the cause: nothing is carried out until he says so, and then by an action that exists today.
 - The Captain proposes nothing that the shell must keep: no proposal, no approval, and no action of a remedy exist.
-- A healthy run costs nothing more than the outline in its digest, a stop costs no call it did not cost before, and an investigation costs one bounded call on each request §3 admits.
+- A healthy run costs nothing more than the outline in its digest, this record adds no call to a stop, and an investigation costs one bounded call on each request §3 admits.
 - Command output and the text of every call, beyond the stopped step's saved text that preparation already reads, now reach a model that has tools.
   The limits are the quoted-evidence rule, the read-only investigation, the preparation's existing bounds, and the bounded quotes of a diagnosis.
 - The change reaches beyond the Captain's prompts:
