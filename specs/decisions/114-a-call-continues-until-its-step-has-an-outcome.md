@@ -86,7 +86,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 - Between exchanges it compares only where the call keeps a baseline (§1): the repository must still be as last observed, the branch included ([DR-090](090-every-role-hears-the-boss.md)).
   A call that has left nothing goes on from the repository as it is, and its player is told in fixed words that it differs and which branch HEAD names, to verify again whatever it relies on.
 - Where it fails, the call is held and no exchange starts: reconciliation and abandonment are Boss's to select ([DR-040](040-outcome-authority-effect-reconciliation.md)), and a message from him starts no player.
-- A held call returns to where it stood only once the runtime has verified the repository against the call's last passing observation, by a read-only step's recorded restoration ([DR-069](069-captain-prepares-step-recovery.md)) or by the reconciliation Boss selects, which restores nothing and starts no player [[call-continuation-3](../packages/call-continuation.md#call-continuation-3)].
+- A held call returns to its question, or is parked open where it waited on none, only once the runtime has verified the repository against the call's last passing observation, by a read-only step's recorded restoration ([DR-069](069-captain-prepares-step-recovery.md)) or by the reconciliation Boss selects, which restores nothing and starts no player [[call-continuation-3](../packages/call-continuation.md#call-continuation-3)].
 - Any other change a preparation makes is the Captain's own: it is recorded apart from the receipt and counted as present before the player's work ([DR-062](062-pre-existing-changes-are-context.md)), as part of the next exchange's baseline where the call keeps none, and under a kept baseline admitted only where it moves no commit and alters nothing the call's last observation showed as changed [[call-continuation-4](../packages/call-continuation.md#call-continuation-4)].
 - An exchange whose start is on record without its result is unfinished, never passed by this check: its worker may outlive its host, so equal files do not show that it stopped ([DR-073](073-durable-step-progress.md)) [[call-continuation-5](../packages/call-continuation.md#call-continuation-5)].
 - The Captain's reading has no part in the check and cannot waive it.
@@ -114,8 +114,8 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 - A call parks open when its allowance is spent, when no declared outcome can fit, when an exchange ended aborted, or when it stopped and automatic recovery did not continue it [[call-continuation-14](../packages/call-continuation.md#call-continuation-14)]:
   - the machine parks in its failure state, as a failed step leaves it today, and the call stays open;
   - it is shown to Boss as a failure with the cause and account of its last exchange;
-  - it advertises its continuation (§6), the return to an earlier step wherever today's rules offer one, and the existing endings, and no reconciliation;
-  - a message from Boss that the Captain routes to it is its next exchange.
+  - it advertises its continuation (§6), the return to an earlier step wherever today's rules offer one, which ends the call, and the existing endings, and no reconciliation;
+  - a message from Boss that the Captain routes to it is its next exchange, by that continuation.
 - Each exchange, with the allowance it spends, is recorded before it starts and again with its result ([DR-073](073-durable-step-progress.md)) [[call-continuation-16](../packages/call-continuation.md#call-continuation-16)].
 
 ### 6. What retry becomes
