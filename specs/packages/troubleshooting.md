@@ -145,7 +145,7 @@ Where a diagnosed run cannot go on, the diagnosis shall say so and, where work r
 
 ### troubleshooting-14
 
-When a preparation [[recovery-7](recovery.md#recovery-7)] runs where the host supplies the run's record, it shall be given the outline and may read what an investigation may read [[troubleshooting-8](#troubleshooting-8)], and where its continuation goes on with a player's call, what it found that the player needs, its reply's `followUp`, shall be that exchange's follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)].
+When a preparation [[recovery-7](recovery.md#recovery-7)] runs where the host supplies the run's record, it shall be given the outline and may read what an investigation may read [[troubleshooting-8](#troubleshooting-8)], and where its continuation is the retry that continues a player step's call, what it found that the player needs, its reply's `followUp`, shall be that exchange's follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)].
 
 ### troubleshooting-15
 

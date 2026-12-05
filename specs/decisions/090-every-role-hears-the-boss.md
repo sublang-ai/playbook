@@ -52,7 +52,7 @@ Considered and declined:
    A runtime without bindings names the role alone.
    A commit trailer the project's Git spec asks for can then name both.
 4. **The closing reply names each commit and its branch.**
-   - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call that has left work requires HEAD to still name it, a call that has left none being told the branch where it differs ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+   - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call that keeps a baseline requires HEAD to still name it, a call that keeps none being told the branch where it differs ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - A step's commit statements name that branch: DR-088 §3's statements and the commits-before-failure statement of [DR-089](089-judge-replies-take-the-machines-shapes.md) §3.
    - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.`; it is not appended to the reply, and a failed turn states it once, in its commits-before-failure report.
    - The closing-reply prompt names each commit by its hash and its branch as the report gives them.
