@@ -18,7 +18,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 - A retry's re-entry rules protect the repository proof, not the player's context:
   - a new invocation takes a new baseline, and a baseline cannot tell the work the failed call left from changes that were there before it;
   - so a retry is offered only where every boundary since the checkpoint is `unchanged` or restored, and a call that left uncommitted work is fenced behind reconciliation and abandonment, where no player may be called.
-- One case already escapes both limits: a call that asked Boss a question is one logical operation of several exchanges, which keeps its original baseline and is proved only by the cumulative receipt from it ([DR-040](040-outcome-authority-effect-reconciliation.md)).
+- One case already escapes both limits: where the step may change the repository, a call that asked Boss a question is one logical operation of several exchanges, which keeps its original baseline and is proved only by the cumulative receipt from it ([DR-040](040-outcome-authority-effect-reconciliation.md)).
 - The Captain reads every reply and can answer none:
   - the adjudication is a hidden, fresh, tool-free Captain call, given the player's latest text and the declared outcomes, and nothing of the repository or of an earlier exchange;
   - it must pick a declared outcome or answer that none fits, and that answer parks the run for Boss as a runtime defect.
@@ -52,9 +52,9 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 
   | Who | Decides | On what |
   | --- | --- | --- |
-  | The runtime | Whether an exchange may start, and every repository fact | Its own repository evidence (§3) |
+  | The runtime | Whether an exchange may start, and whether the receipt proves an outcome | Its own repository evidence (§3) |
   | The Captain | What a reply is, and what to say to the player | A reading without tools, of bounded evidence, under one authored scope (§4) |
-  | Boss | Everything wider: his own words to the player, going back, an ending | His message, or his or a host's selection of an advertised action |
+  | Boss | What is wider: his own words to the player, going back, an ending | His message, or his or a host's selection of an advertised action |
 
 - By itself the Captain's side starts at most two exchanges of a call in one turn of Boss (§5).
 
@@ -66,7 +66,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
   | --- | --- | --- |
   | Fails the repository check (§3) | Nothing is read, and the call is held behind unresolved effects as today | The cause it has today |
   | Ended aborted, by Boss's cancellation or as its provider reported it | Nothing is read and nothing starts by itself; the call stays open, and whether it may go on is §3's to say | `aborted`, as today |
-  | Ended in error or returned no result | Nothing is read, and the call stops (§5) | `player-failed`, as today |
+  | Ended in error or returned no result | Nothing is read, and the call stops (§5) | The cause it has today, such as `player-failed` |
   | Gave an empty reply | The runtime asks the player, in fixed words, to go on with the step and reply with its result; after a second one in the turn the call stops (§5) | The cause it has today |
   | Is read as a declared outcome that the receipt bears out | The outcome is accepted, as today | |
   | Is read as a declared outcome whose effect the receipt contradicts | The runtime states its finding, in fixed words, and asks for the step's result; after a second one in the turn the call stops (§5) | The cause that contradiction has today, such as `commit-missing` |
@@ -92,7 +92,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
   | Verified by | For |
   | --- | --- |
   | The restoration a preparation makes and records, as today ([DR-069](069-captain-prepares-step-recovery.md)) | A step that may change nothing |
-  | The reconciliation Boss selects, which observes and restores nothing itself ([DR-040](040-outcome-authority-effect-reconciliation.md)) | Any held call |
+  | The reconciliation Boss selects, which observes it so and restores nothing itself ([DR-040](040-outcome-authority-effect-reconciliation.md)) | Any held call |
 
   Its next exchange then starts under the same baseline and receipt, and tells the player that the repository was returned to that state.
   The reply of the exchange that failed the check stays unread and unaccepted.
@@ -100,7 +100,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 
 ### 4. The reading and the follow-up are the Captain's
 
-- The adjudication makes the reading in its one reply, and writes the follow-up there.
+- The adjudication makes the reading in its one reply and, where it reads a reply as not yet an outcome, writes the follow-up there.
   The last two readings of §2 replace its answer that no outcome fits, and a structurally invalid adjudication is still corrected once ([DR-089](089-judge-replies-take-the-machines-shapes.md)).
 - It stays a fresh, tool-free call, and decides no repository fact: an outcome's effect is still proved by the receipt alone.
 - It is given bounded evidence:
@@ -168,10 +168,10 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 
 - Each member of a cohort is a call of its own.
   The members' first exchanges run together as today; a member's later exchange runs exclusively, as its re-ask and its resumption after an answer run today ([DR-067](067-parallel-proposals-through-the-shared-factory.md)).
-- A member that parks open parks its own region, as a region waiting on a question does, and cancels no sibling; a sibling's accepted outcome stands meanwhile.
-- Wherever more than one call or question of the run is open, each is named by its step:
-  - a message from Boss names the member's call, as a pending question is named among several;
-  - a member's continuation is advertised under an identity bound to its step and distinct from every other advertised action's, and applying it is refused unless that member's call is still parked open at that step.
+- A member that parks open parks its own region, as a region waiting on a question does, and cancels no sibling.
+- A member's accepted outcome stands while a sibling's call is open or parked open.
+- A message from Boss names the member's call by its step wherever more than one call or question of the run is open, as a pending question is named among several.
+- A member's continuation is advertised under an identity bound to its step and distinct from every other advertised action's, and applying it is refused unless that member's call is still parked open at that step.
 - A member may change nothing, so §3 admits no repository change by it.
 - What fails a cohort today still fails it as a whole, its accepted members included: a member held by §3, a call that returned no result, and Boss's cancellation.
 
