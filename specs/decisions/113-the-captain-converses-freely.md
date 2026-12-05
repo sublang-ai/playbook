@@ -5,7 +5,7 @@
 
 ## Status
 
-Proposed (2026-12-02).
+Accepted (2026-12-05).
 Amends [DR-013](013-routing-only-captain-control.md), [DR-063](063-failures-explain-themselves.md), [DR-077](077-portable-assets-and-inspection.md).
 
 ## Context
