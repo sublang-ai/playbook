@@ -133,7 +133,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   - The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)), and where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
 - **A preparation's findings.**
   A preparation repairs the prerequisites of its one continuation as before.
-  Where that continuation goes on with a player's call, what the preparation found that the player needs is that exchange's follow-up, within the scope [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md) authors [[troubleshooting-14](../packages/troubleshooting.md#troubleshooting-14)].
+  Where that continuation is the retry that continues a player step's call, what the preparation found that the player needs is that exchange's follow-up, within the scope [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md) authors [[troubleshooting-14](../packages/troubleshooting.md#troubleshooting-14)].
 
 ### 6. Authority
 

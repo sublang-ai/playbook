@@ -32,7 +32,7 @@ This record lets a model- or host-selected recovery action, bounded automatic re
 - Repository observations do not prove that an external publication or other outside action is safe to repeat.
   Captain checks that evidence before declaring preparation ready and asks Boss if repetition cannot be shown safe.
 - Preparation uses a fresh Captain call with the configured permissions, the exact Boss instruction, runtime-owned interrupted-step context, and, where the host supplies the run's record, the run's outline, that record, and its earlier diagnoses ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
-  What it finds that a continued call's player needs is that exchange's follow-up.
+  What it finds that the player needs is the follow-up of the retry that continues a player step's call, never of Boss's answer or of a saved result's assessment.
   It may inspect and repair prerequisites, but may not perform the specialist's remaining task, invent an outcome, select an arbitrary state, edit session storage, or rewrite/discard work without Boss authorization.
 - The shared runtime captures the current invocation before calling its actor and retains that checkpoint with a parked failure or Boss question.
   Retry of a step that calls no player reenters that invocation with its original context and input, preserving completed predecessor steps and parent/child ownership.
@@ -45,7 +45,7 @@ This record lets a model- or host-selected recovery action, bounded automatic re
   A failure or unsatisfied continuation stays parked with its explanation.
 - A read-only step's call that changed the worktree may go on after preparation restores the call's last passing repository observation, its baseline where it has none, with no commit movement.
   The host appends that restoration separately from the original receipt; it authorizes the call's next exchange, not acceptance of the failed result.
-- Any other change a preparation makes is observed and recorded apart from the receipt, and admitted only for a call that is not held, and for one that keeps a baseline only where it moves no commit and alters nothing the call's last observation showed as changed ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+- Any other change a preparation makes is observed and recorded apart from the receipt, and admitted only for a call that is not held, and for one that keeps a baseline only where the repository was still as last observed when the preparation began, it moves no commit, and it alters nothing the call's last observation showed as changed ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - An unexpected child-runtime exception preserves a valid parked child and its parents instead of converting it to a completed workflow failure.
 - Preparation, like every start of work, is recorded before it runs, and its result records what was done; an interrupted preparation restores the paused step for a Boss choice rather than dispatching preparation again ([DR-073](073-durable-step-progress.md)).
 - Uncertain-turn recovery never chooses discard automatically and never replays a whole turn: it restores and reports the saved step, or settles lost progress in the shared host ([DR-073](073-durable-step-progress.md)).
