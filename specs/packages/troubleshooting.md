@@ -121,6 +121,7 @@ A diagnosis shall state its evidence in the Captain's own words, name a step as 
 | A judge reply | Only where the failure cause of the stopped step is a judge's failure: the excerpt that shows the cause from each judge reply the trace records for that step's failed adjudication, named as the judge's |
 | Any other hidden controller or judge traffic | No |
 
+- The shell admits a quote in a diagnosis, when the diagnosis is produced, only where the quote's text stands in an entry this table lets a diagnosis quote: a text is not admitted for standing elsewhere in the record, and a quote not admitted is weighed as the Captain's own words [[playbook-captain-9](playbook-captain.md#playbook-captain-9)].
 - A follow-up to a player, and a request the Captain composes from a diagnosis for a fresh run, are the Captain's own words and quote nothing from the record.
 
 ### troubleshooting-12
@@ -175,7 +176,7 @@ When integration tests run an investigation against a real adapter with a writab
 
 ### troubleshooting-20
 
-When integration tests complete investigations of a failed script step, a failed adjudication, and a run with no correct transition, each diagnosis shall reach Boss beside the unchanged failure line and controls and enter the recovery history given to the next investigation [[troubleshooting-10](#troubleshooting-10)]; quote the script's output and each judge reply the trace records behind a judge's failure, none where the judge's call returned no reply, attributed and bounded, and no other hidden traffic [[troubleshooting-11](#troubleshooting-11)]; carry out nothing until Boss's next word selects an advertised action, addresses the player, or asks for a fresh run [[troubleshooting-12](#troubleshooting-12)]; and state what was done, what remains, the uncommitted work a fresh run will meet, and the attachments that do not carry over [[troubleshooting-13](#troubleshooting-13)].
+When integration tests complete investigations of a failed script step, a failed adjudication, and a run with no correct transition, each diagnosis shall reach Boss beside the unchanged failure line and controls and enter the recovery history given to the next investigation [[troubleshooting-10](#troubleshooting-10)]; quote the script's output and each judge reply the trace records behind a judge's failure, none where the judge's call returned no reply, attributed and bounded, and no other hidden traffic, a quote that holds an internal identifier being admitted only where its text stands in an entry a diagnosis may quote [[troubleshooting-11](#troubleshooting-11)]; carry out nothing until Boss's next word selects an advertised action, addresses the player, or asks for a fresh run [[troubleshooting-12](#troubleshooting-12)]; and state what was done, what remains, the uncommitted work a fresh run will meet, and the attachments that do not carry over [[troubleshooting-13](#troubleshooting-13)].
 
 ### troubleshooting-21
 

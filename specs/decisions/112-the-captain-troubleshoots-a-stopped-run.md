@@ -179,7 +179,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   - the compiler instructions that describe that control surface.
 - `recover`, every compiled working playbook, and the six ports are unchanged.
 - The adoption's trace record and the progress journal gain optional members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
-- Cligent needs no new surface: an investigation ends at its deadline as a preparation does, and a Captain call that can be cancelled alone, proposed there [[3]], would keep that turn's report.
+- Cligent needs no new surface: an investigation ends at its deadline as a preparation does, and a Captain call that can be cancelled alone, decided there [[3]], keeps that turn's report.
 - A read-only investigation is as strong as each adapter's permission and tool mapping.
 - An embedding host adopts the coordinated store upgrade, one more published control, and command output that an agent may now read, which Spex today states is handed to none [[2]].
   To have investigations it supplies the record and can end one at its deadline, by cancelling the call or its turn.
