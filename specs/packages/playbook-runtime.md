@@ -339,8 +339,8 @@ the player prompt ([[playbook-5](playbook.md#playbook-5)] and
 resume selection required by [[playbook-runtime-38](#playbook-runtime-38)]. When the result status is
 `ok` with a non-empty, non-whitespace-only `finalText`, the
 runtime shall adjudicate that text
-([[playbook-runtime-10](#playbook-runtime-10)]) and return the adjudicated `CaptainOutput`
-so the FSM advances. When the result status is `ok` but
+([[playbook-runtime-10](#playbook-runtime-10)]) and, only where the exchange settles as an accepted outcome or as a question for Boss [[call-continuation-6](call-continuation.md#call-continuation-6)], return the adjudicated `CaptainOutput`
+so the FSM advances on that outcome or enters its authored wait, every other settlement delivering no output, the FSM staying at the step for the call's next exchange or taking its error path as stated below. When the result status is `ok` but
 `finalText` is missing, empty, or whitespace-only, the runtime
 shall settle the exchange as an empty reply [[call-continuation-6](call-continuation.md#call-continuation-6)], subject for a governed artifact-schema-3 boundary to the fence of [[playbook-runtime-71](#playbook-runtime-71)]
 ([DR-028](../decisions/028-empty-ok-result-re-ask.md)): one fixed
@@ -351,7 +351,7 @@ session when the first result carried a resume token, on a new session composed 
 it cleared one — traced as its own
 player-call pair, and its result interpreted under these same
 rules, a second empty reply in the turn of Boss stopping the call under `no-outcome`. When the result status is not `ok`, the runtime shall
-start no further exchange by itself. A call that so stops or parks
+start no further exchange by itself. A call that so stops or parks, or that is held while the FSM stands at the step [[call-continuation-3](call-continuation.md#call-continuation-3)],
 routes the FSM through its error path to the failure state and stays open [[call-continuation-14](call-continuation.md#call-continuation-14)]. A rejecting
 player-call trace emission shall trigger no corrective re-ask; it
 remains a control-plane error for the turn's drain, as at the
@@ -1243,9 +1243,9 @@ The recovery matrix shall fail unless a completion write that rejects before or 
 
 #### playbook-runtime-72
 
-When the automatic-replay integration matrix drives governed artifact-schema-3 calls through the shared factory and a current-host effect-ledger capability, it shall fail unless an intentionally blocked start acknowledgement prevents the first player call, a blocked completion acknowledgement after an empty first result prevents a second call, an acknowledged complete receipt of a call that passes its repository check, its own commit or uncommitted edit included, then permits exactly one further exchange and records it as its own physical boundary, and an absent or incomplete receipt plus each classification that fails that check permits no further exchange.
-The matrix shall fail unless a failure reached through a player error, a second empty-`ok` result, or adjudication failure maps no entry event and exposes no explicit-state jump from either `describe` or `apply` whenever any governed boundary in its host attempt is missing, incomplete, or non-`unchanged`, including an earlier nonzero boundary followed by a complete `unchanged` boundary in a legacy snapshot without an invocation checkpoint; unless all-complete-`unchanged` attempts map, advertise, and accept them; unless a parent failure binds a foreign-runtime boundary in the same attempt while a proven pre-effect failure remains retryable; and unless failure snapshots and nested-call suspension across export and restore preserve each decision without a restore-time player call.
-The matrix shall fail unless a failure state whose live snapshot accepts an explicit-state jump to a described resumable state advertises no `jump:` action, refuses that jump from `apply`, and starts no player whenever its host attempt holds a boundary without a complete `unchanged` receipt, or its call parked open is bound to a logical operation though the attempt itself appended only an `unchanged` boundary or none, an interrupt for a fresh directive being refused in both cases, while an all-complete-`unchanged` attempt whose call keeps no baseline advertises the jump beside the retry and applying it starts the target's player call (verifying [[playbook-runtime-71](#playbook-runtime-71)] and [[playbook-runtime-52](#playbook-runtime-52)]).
+When the automatic-replay integration matrix drives governed artifact-schema-3 calls through the shared factory and a current-host effect-ledger capability, it shall fail unless an intentionally blocked start acknowledgement prevents the first player call, a blocked completion acknowledgement after an empty first result prevents a second call, an acknowledged complete receipt of a call that passes its repository check, its own commit or uncommitted edit included, then permits exactly one further exchange and records it as its own physical boundary, and an absent or incomplete receipt plus each classification that fails that check permits no further exchange and settles the FSM in its failure state with the call still open [[playbook-runtime-9](#playbook-runtime-9)].
+The matrix shall fail unless a failure reached through a player error, a second empty-`ok` result, or adjudication failure maps no entry event and exposes no explicit-state jump from either `describe` or `apply` whenever any governed boundary in its host attempt is missing, incomplete, or non-`unchanged`, including an earlier nonzero boundary followed by a complete `unchanged` boundary in a legacy snapshot without an invocation checkpoint; unless all-complete-`unchanged` attempts whose ledger holds no open logical operation map, advertise, and accept them; unless a parent failure binds a foreign-runtime boundary in the same attempt while a proven pre-effect failure remains retryable; and unless failure snapshots and nested-call suspension across export and restore preserve each decision without a restore-time player call.
+The matrix shall fail unless a failure state whose live snapshot accepts an explicit-state jump to a described resumable state advertises no `jump:` action, refuses that jump from `apply`, and starts no player whenever its host attempt holds a boundary without a complete `unchanged` receipt, or its call parked open is bound to a logical operation though the attempt itself appended only an `unchanged` boundary or none, an interrupt for a fresh directive being refused in both cases, while an all-complete-`unchanged` attempt whose ledger holds no open logical operation advertises the jump beside the retry and applying it starts the target's player call (verifying [[playbook-runtime-71](#playbook-runtime-71)] and [[playbook-runtime-52](#playbook-runtime-52)]).
 The matrix shall further fail unless `apply` refuses a `followUp` that is blank or accompanies any action but the retry that continues a player step's call, and that retry's next exchange carries an accepted one as its follow-up (verifying [[playbook-runtime-52](#playbook-runtime-52)]).
 The matrix shall further fail unless nongoverned delegated-player correction, direct-Captain correction, and authored Boss-reply continuation fixtures retain their existing behavior (verifying [[playbook-runtime-71](#playbook-runtime-71)]).
 
@@ -1364,8 +1364,8 @@ under fake ports, the test suite shall fail unless (verifying [[playbook-runtime
   file inspection, and external evidence, and requires exactly one JSON object
   with no prose;
 - the adjudicator prompt keeps the complete role output and distinguishes the current call's affirmative completion, superseded interim questions and later-stage prerequisites from genuine outstanding current-call questions, while forbidding forced completion from a commit statement or contradictory or insufficient evidence;
-- `PlayerResult` `status='ok'` with non-empty `finalText` advances
-  the FSM through `onDone`;
+- `PlayerResult` `status='ok'` with non-empty `finalText` that the adjudication reads as a declared outcome advances
+  the FSM through `onDone`, and one it reads as not yet an outcome delivers no output and runs the Captain's follow-up as the call's next exchange, the step still active;
 - `status='aborted'` and `status='error'` each route the FSM to
   the failure state through `onError`, the call still open, with no repeated
   `callPlayer` call;
@@ -1381,7 +1381,7 @@ under fake ports, the test suite shall fail unless (verifying [[playbook-runtime
   the original adjudicator control error;
 - a `callJudge` reply that omits a field marked `<verbatim final text>` does _not_ throw: the runtime
   substitutes the player's `finalText.trim()` into that field
-  and the FSM advances; any judge-supplied value for those
+  and the FSM advances under the guard that reply names; any judge-supplied value for those
   fields is overwritten by the verbatim text.
 
 #### playbook-runtime-51
@@ -1395,7 +1395,7 @@ test suite shall fail unless (verifying [[playbook-runtime-9](#playbook-runtime-
 
 - a second scripted `ok` result with non-empty `finalText` lets
   the turn recover after exactly two host calls — the player path
-  adjudicates the second text and advances through `onDone`, and
+  adjudicates the second text, reads it as a declared outcome, and advances through `onDone`, and
   the direct-Captain path resolves the second result — with each
   call traced as its own started/finished pair;
 - a second scripted empty result routes the FSM to the failure
@@ -1451,7 +1451,7 @@ When the integration suite drives a fresh nonempty Boss turn through CODE, REVIE
 #### playbook-runtime-25
 
 
-When a runtime is driven at its idle entry, a recoverable failure state that leaves no call parked open, and its reconstructed terminal with nonempty ordinary or slash-prefixed text and with empty or whitespace-only text, the test suite shall fail unless every nonempty input enters through the artifact's deterministic event with no classifier call and every empty input produces only the received and settled trace pair (verifying [[playbook-runtime-1](#playbook-runtime-1)] and [[playbook-runtime-7](#playbook-runtime-7)]).
+When a runtime is driven at its idle entry, a recoverable failure state that leaves no call parked open and no logical operation open in its ledger, and its reconstructed terminal with nonempty ordinary or slash-prefixed text and with empty or whitespace-only text, the test suite shall fail unless every nonempty input enters through the artifact's deterministic event with no classifier call and every empty input produces only the received and settled trace pair (verifying [[playbook-runtime-1](#playbook-runtime-1)] and [[playbook-runtime-7](#playbook-runtime-7)]).
 The suite shall further fail unless an authored mid-workflow checkpoint — parked, no pending question, not one of the three entries, like the acceptance notes fixture's `outline` — classifies its nonempty ordinary and slash-prefixed text alike under its own Boss-event contracts, the classifier prompt carrying no pending-question context and offering no reply contract even while the machine's context retains an answered question, while empty or whitespace-only input there produces the same trace-only no-action as every state: no event, judge call, player call, status emission, or FSM transition (verifying [[playbook-runtime-7](#playbook-runtime-7)]).
 The suite shall further fail unless text delivered at the recoverable failure state a resumed player reached after an answered Boss question, its call parked open, enters through no deterministic event and is classified with that call named, its continuation among the judge's choices, and no reply contract for the retained question, and starts no work where the judge selects no action (verifying [[playbook-runtime-1](#playbook-runtime-1)], [[playbook-runtime-2](#playbook-runtime-2)] and [[playbook-runtime-7](#playbook-runtime-7)]).
 When the integration suite drives a shared-factory machine whose initial event requires a classified mode through an actual Boss question, reply and failure, it shall fail unless a new valid entry clears the run's exchanges while a mid-workflow interrupt and refused classification retain them (verifying [[playbook-runtime-104](#playbook-runtime-104)]).
