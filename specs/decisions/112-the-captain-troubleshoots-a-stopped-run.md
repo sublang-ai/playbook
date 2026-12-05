@@ -50,11 +50,11 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 
 | Reader | Is given | Reaches | May change | Starts |
 | --- | --- | --- | --- | --- |
-| Every decision call | A bounded outline (§3) | The engaged run | Nothing | Always |
+| Every decision call | A bounded outline (§3) | The engaged run | What a decision changes today | Wherever the host supplies the record (§2) |
 | An investigation (§4) | The run's record (§2) | The engaged run, whatever its state; while none is engaged, the run that last ended in this session short of success | Nothing | When Boss asks |
 | A preparation | The outline and the same record | A leaf that advertises a continuation, a waiting question included | The prerequisites of that continuation | As [DR-069](069-captain-prepares-step-recovery.md) decides, unchanged |
 
-- What a reader finds reaches Boss as a diagnosis, which carries out nothing (§5).
+- What an investigation finds reaches Boss as a diagnosis, which carries out nothing (§5).
 - While a run proceeds, its machine decides what happens next and the Captain routes: the routing posture of [DR-013](013-routing-only-captain-control.md) and the closed action set of [DR-029](029-session-scoped-conversational-captain.md) stand.
 - A run waiting on an authored question is not stopped: Boss answers it, and its continuation is prepared as before.
 - Troubleshooting is host and runtime behavior for every playbook; no playbook authors it.
@@ -70,7 +70,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   | Under the root's identity in the trace, or a descendant's by the trace's parent links | Always |
   | Under a source identity that the run's resumption or adoption names | Up to the point at which its retained generation was captured |
   | Carrying no run identity | Only by its place among the run's own trace events: a call's entries between that call's brackets, and a script step's entry at the run's event for that step |
-  | Any other | Never: it is reported as missing |
+  | One that cannot be attributed | Never: it is reported as missing |
 
   An adoption records the capture point with the source identities it names, so the cutoff outlives the retained generation; for an adoption that recorded none, the source's entries are reported as not attributable.
   What the source did after that point is not the run's history, and is read, where it explains a failure, as what happened to the source.
