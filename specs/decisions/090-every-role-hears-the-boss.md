@@ -54,7 +54,7 @@ Considered and declined:
 4. **The closing reply names each commit and its branch.**
    - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call that keeps a baseline requires HEAD to still name it, a call that keeps none being told the branch where it differs ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - A step's commit statements name that branch: DR-088 §3's statements and the commits-before-failure statement of [DR-089](089-judge-replies-take-the-machines-shapes.md) §3.
-   - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.`; it is not appended to the reply, and a turn whose commits-before-failure or unresolved-effect report names it states it there alone ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+   - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.`; it is appended, as a mark, only to a reply that neither a result phase nor a list of those facts makes, as a direct answer after a cancelled closing reply is, and a turn whose commits-before-failure report states it, or whose unresolved-effect report names it as a proven commit or as the last of more than one, states it there alone ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - The closing-reply prompt names each commit by its hash and its branch as the report gives them.
 5. **The shell's own lines carry marks, not sentences.**
    The lines the shell appends to a reply read as structure in any language, while the model's closing reply, which speaks the Boss's language, explains them from the settlement facts, whose words stay:
@@ -67,7 +67,7 @@ Considered and declined:
 - Every player prompt begins with the role line, and calls after a Boss reply grow by the run's exchanges.
 - Compiled artifacts need no recompilation: their composers call the shared continuation helper, and the runtime adds the role line and the exchanges around their result.
 - A Playbook release before this one rejects a runtime snapshot carrying `bossExchanges` and a ledger whose observations carry `branch`; hosts sharing a session store upgrade together.
-- A single commit's hash and branch reach the Boss through the closing reply the model composes; the appended report still states more than one commit and the commit already at HEAD.
+- A single commit's hash and branch reach the Boss through the result-phase reply the model composes from the settlement facts, or the facts a shell-composed reply lists, and otherwise as a mark appended to the reply, as to a direct answer after a cancelled closing reply; the appended report still states more than one commit and the commit already at HEAD.
 - Source-owned retention, such as DEV's discussion history, keeps its own words; only the runtime's framing changes.
 - A compiled artifact's composer keeps the labelled continuation slc's prompt-contract verifier pins; the runtime hands a composer no question and reply and marks them itself, so the verifier of an installed slc keeps passing.
 - A nested playbook runs its own run: the parent's exchanges reach it only through the text the parent hands off.
