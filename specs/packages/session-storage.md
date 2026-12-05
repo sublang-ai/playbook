@@ -182,11 +182,11 @@ When run by hand on one sessions directory, or recursively on a directory under 
 
 ### session-storage-11
 
-The published session API shall offer applications the same create, open, begin-turn, recordProgress [[recovery-18](recovery.md#recovery-18)], settle, retry, discard, abandonment and release operations as both CLIs, using the same store, validators, writer leases and durable effect ledger [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]:
+The published session API shall offer applications the same create, open, begin-turn, recordProgress [[recovery-18](recovery.md#recovery-18)], settle, retry, discard, abandonment and release operations as both CLIs, and the acknowledge operation that the interactive CLI makes after a reply's release [[playbook-cli-51](playbook-cli.md#playbook-cli-51)], using the same store, validators, writer leases and durable effect ledger [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]:
 
 - opening validates required replay/context and destination compatibility before module imports, shell restoration, hint consumption or repository reconciliation [[session-storage-4](#session-storage-4)] [[session-storage-9](#session-storage-9)];
 - hosts supply agent calls, module loading, presentation and repository dependencies; they do not reimplement manifest writes, journal authority or recovery decisions;
-- create/open returns the session ID and a lease-bound lifecycle; begin/settle/retry/discard/abandonment preserve existing state-machine preconditions and durability boundaries;
+- create/open returns the session ID and a lease-bound lifecycle; begin/settle/acknowledge/retry/discard/abandonment preserve existing state-machine preconditions and durability boundaries;
 - release closes admission and drains earlier work before retiring ownership; an ended runtime does not imply a settled checkpoint;
 - read-only owner checks may overlap each other and record writes, so concurrent players can check the same lease; release rejects new checks and drains admitted checks before retiring ownership;
 - existing summary and replay reads remain available and never expose provider hints;
@@ -259,6 +259,7 @@ When the integration suite creates, continues and deletes sessions through inter
 - exact manifest fields for each state [[session-storage-2](#session-storage-2)];
 - shared lifecycle, leases and read-only active/idle/unknown observations without file changes [[session-storage-11](#session-storage-11)];
 - concurrent owner checks and release's admission barrier over the real store [[session-storage-11](#session-storage-11)];
+- an acknowledge after a settled turn applied as the store's acknowledgment write under the held lease, and refused once that lease is released [[session-storage-11](#session-storage-11)];
 - a missing sessions directory and parent created by default yet refused with `createSessionsDir: false` by runtime and management acquisition, deletion and a held lease's record and asset writes, a directory removed or moved during a held acquisition or deletion left absent at its former path with the refusal reported past a failed lease release, and the same store acquiring once it is restored [[session-storage-11](#session-storage-11)];
 - interrupted deletion, safe retries and retained lease directories [[session-storage-12](#session-storage-12)];
 - one codec across hosts [[session-storage-13](#session-storage-13)].
