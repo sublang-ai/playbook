@@ -50,8 +50,8 @@ This protocol was accepted after bounded model exploration, real process-loss te
   Refused input leaves old stops unchanged; an accepted action retains its known run result even in a failed receipt, while a thrown operation without a settled result authorizes no automatic work.
   An unsuccessful continuation ends automatic recovery.
 - The runtime reports acceptance immediately before sending the event; the shell uses that callback for delivery facts and child cancellation ownership.
-- Advance the prefix of repository changes already presented to Boss only when the presented reply carried the report and was emitted without cancellation.
-  Cancellation, crashes and progress writes leave it unchanged, so the next reply that is shown carries the mandatory carried-changes report of [DR-062](062-pre-existing-changes-are-context.md).
+- Record what a reply presented to Boss of the repository's changes — the count of boundaries it read and, for each call not yet finished, what it named of that call — only when the reply was emitted without cancellation, whether or not it had anything to report.
+  Cancellation, crashes and progress writes leave the record unchanged, so the next reply that is shown carries the mandatory carried-changes report of [DR-062](062-pre-existing-changes-are-context.md), and a step completed without a further boundary is still reported [[playbook-captain-65](../packages/playbook-captain.md#playbook-captain-65)].
 
 ### Lost positions settle in the shared host
 

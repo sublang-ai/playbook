@@ -48,7 +48,7 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome
    An empty baseline adds nothing.
    A later exchange of the same call is told what the call's own earlier exchanges left as that call's work, never as changes that were there before it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 5. **The Boss is told.**
-   A settled turn whose accepted commits absorbed or altered pre-existing changes reports it deterministically, bounded to paths, beside the unresolved-effect report DR-040 §4 already requires, in that turn's Boss-visible reply or, where that reply was not presented because the turn was cancelled or lost, in the next reply that is shown ([DR-073](073-durable-step-progress.md)).
+   A settled turn whose commits absorbed or altered pre-existing changes — an accepted outcome's, or those a receipt of a call still open proves ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) — reports it deterministically, bounded to paths and against the commit or range of commits that carried them, beside the unresolved-effect report DR-040 §4 already requires, in that turn's Boss-visible reply or, where that reply was not presented because the turn was cancelled or lost, in the next reply that is shown ([DR-073](073-durable-step-progress.md)).
 
 ## Consequences
 
