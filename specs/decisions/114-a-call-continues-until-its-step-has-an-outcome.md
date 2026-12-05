@@ -36,17 +36,20 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
   - steering a player in mid-turn, or waiting for its background work: no agent runtime offers the first, and none promises that a later turn can reach work an earlier one left;
   - an unbounded exchange: a player that repeats itself is not moved by more of the same words;
   - standing instructions that Boss writes ahead in configuration: his word in the conversation covers the case until a need shows;
-  - a new session opened on the Captain's judgment that the old one's content is at fault: the accepted records permit a fresh attempt only on a definite rejection ([DR-049](049-portable-session-contract.md)), a reading without tools cannot establish that fault, and a session that keeps failing stays Boss's to end.
+  - a new session opened on the Captain's judgment that the old one's content is at fault: the accepted records permit a fresh attempt only on a definite rejection ([DR-049](049-portable-session-contract.md)), a reading without tools cannot establish that fault, and a session that keeps failing stays Boss's to end;
+  - holding a call that has left nothing in the repository because the checkout changed while it waited: nothing of the call is there to protect, and Boss would have to undo his own edit before he could answer;
+  - parking a call with the machine still at its working step, or one region of a cohort alone: every rule that settles a turn, saves a position, or fences a return reads a machine that has left its working states, and a group has no checkpoint to return to.
 
 ## Decision
 
 ### 1. The model
 
 - A step's call of a player is one logical operation that stays open until a declared outcome is accepted, or Boss ends it by one of the existing endings.
-  The machine stays at the step meanwhile, and advances only on an accepted outcome.
+  The machine advances only on an accepted outcome, and stands meanwhile where the compiled machine puts it today: at the step while an exchange runs, in the authored wait while Boss is asked, and in its failure state once the call stops or parks (§5).
 - A call is made of exchanges: one message to the player and the reply to it.
   Each exchange is a call on record as today, with its own prompt, text, and trace entries.
-- It keeps one baseline [[call-continuation-1](../packages/call-continuation.md#call-continuation-1)], observed before its first exchange, and only the cumulative receipt from that baseline through the last observation proves an outcome: the proof an answered question already has ([DR-040](040-outcome-authority-effect-reconciliation.md)), now every call's.
+- From its first exchange that leaves a change, or that asks Boss a `deferred` question, it keeps one baseline [[call-continuation-1](../packages/call-continuation.md#call-continuation-1)], and only the cumulative receipt from that baseline through the last observation proves an outcome: the proof an answered question already has ([DR-040](040-outcome-authority-effect-reconciliation.md)), now every such call's.
+  Until then the call has left nothing to keep: each exchange starts from the repository as it then is, and is proved by its own receipt.
   What the call's own earlier exchanges left in the repository is told to the player as that call's work, never as changes that were there before it ([DR-062](062-pre-existing-changes-are-context.md)).
 - Three parties each decide one thing:
 
@@ -78,11 +81,13 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 ### 3. The repository check is the runtime's
 
 - The runtime makes the check when an exchange ends, before its reply is read, and again before the next exchange starts, whoever asks for that exchange [[call-continuation-2](../packages/call-continuation.md#call-continuation-2)].
-- It passes only what this call may do from its baseline, on a repository that is still as last observed, the branch included ([DR-090](090-every-role-hears-the-boss.md)).
-  A player's own unfinished work therefore passes: a commit not yet made, or edits not yet committed, in a step that may change the repository.
+- It passes only what this call may do from its baseline.
+  A player's own unfinished work therefore passes: a commit not yet made, edits not yet committed, or a commit with work left beside it, in a step that may change the repository.
+- Between exchanges it compares only where the call keeps a baseline (§1): the repository must still be as last observed, the branch included ([DR-090](090-every-role-hears-the-boss.md)).
+  A call that has left nothing goes on from the repository as it is, and its player is told in fixed words that it differs and which branch HEAD names, to verify again whatever it relies on.
 - Where it fails, the call is held and no exchange starts: reconciliation and abandonment are Boss's to select ([DR-040](040-outcome-authority-effect-reconciliation.md)), and a message from him starts no player.
 - A held call returns to where it stood only once the runtime has verified the repository against the call's last passing observation, by a read-only step's recorded restoration ([DR-069](069-captain-prepares-step-recovery.md)) or by the reconciliation Boss selects, which restores nothing and starts no player [[call-continuation-3](../packages/call-continuation.md#call-continuation-3)].
-- Any other change a preparation makes is the Captain's own: it is recorded apart from the receipt, admitted only where it moves no commit and alters nothing the call's last observation showed as changed, and counted as present before the player's work ([DR-062](062-pre-existing-changes-are-context.md)), under the call's one baseline [[call-continuation-4](../packages/call-continuation.md#call-continuation-4)].
+- Any other change a preparation makes is the Captain's own: it is recorded apart from the receipt and counted as present before the player's work ([DR-062](062-pre-existing-changes-are-context.md)), as part of the next exchange's baseline where the call keeps none, and under a kept baseline admitted only where it moves no commit and alters nothing the call's last observation showed as changed [[call-continuation-4](../packages/call-continuation.md#call-continuation-4)].
 - An exchange whose start is on record without its result is unfinished, never passed by this check: its worker may outlive its host, so equal files do not show that it stopped ([DR-073](073-durable-step-progress.md)) [[call-continuation-5](../packages/call-continuation.md#call-continuation-5)].
 - The Captain's reading has no part in the check and cannot waive it.
 
@@ -106,7 +111,8 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 - In one turn of Boss the Captain's side starts at most two exchanges of a call by itself: a follow-up, the runtime's fixed words, and a continuation that automatic recovery starts each count as one [[call-continuation-12](../packages/call-continuation.md#call-continuation-12)].
 - An exchange that Boss's message starts, or his or a host's selection of an action, is his and opens a turn.
 - A call that stops with allowance left is automatic recovery's to take on as [DR-069](069-captain-prepares-step-recovery.md) decides, and its continuation is the call's next exchange [[call-continuation-13](../packages/call-continuation.md#call-continuation-13)].
-- A call parks open, the machine at its step, when its allowance is spent, when no declared outcome can fit, when an exchange ended aborted, or when it stopped and automatic recovery did not continue it [[call-continuation-14](../packages/call-continuation.md#call-continuation-14)]:
+- A call parks open when its allowance is spent, when no declared outcome can fit, when an exchange ended aborted, or when it stopped and automatic recovery did not continue it [[call-continuation-14](../packages/call-continuation.md#call-continuation-14)]:
+  - the machine parks in its failure state, as a failed step leaves it today, and the call stays open;
   - it is shown to Boss as a failure with the cause and account of its last exchange;
   - it advertises its continuation (§6), the return to an earlier step wherever today's rules offer one, and the existing endings, and no reconciliation;
   - a message from Boss that the Captain routes to it is its next exchange.
@@ -121,8 +127,8 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 | Run again | The same invocation once more, as today | The step calls no player: a script step, or a direct Captain step |
 | Go back | A new invocation of an earlier step | Today's rules offer it, which they do not once the attempt changed the repository, and Boss chooses it |
 
-- A retry of a player step is never a new invocation of its state [[call-continuation-15](../packages/call-continuation.md#call-continuation-15)].
-  A parked call advertises its continuation under today's retry identities and labels, a cohort member's under an identity of its own (§7), and applying one continues the call, subject to §3.
+- A retry of a player step returns the machine to that step from its invocation checkpoint and continues the call there, never starting the step over [[call-continuation-15](../packages/call-continuation.md#call-continuation-15)].
+  A parked call advertises its continuation under today's retry identities and labels, and applying one continues the call, subject to §3.
 - What falls away for a player step: the rule that a retry needs unchanged boundaries, and the fence over a call that left a commit unmade or its own work uncommitted.
 - What stays:
   - receipts, the repository claim, and the journal;
@@ -133,14 +139,11 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 
 ### 7. A member of a parallel cohort
 
-- Each member of a cohort is a call of its own [[call-continuation-17](../packages/call-continuation.md#call-continuation-17)].
-  The members' first exchanges run together as today; a member's later exchange runs exclusively, as its re-ask and its resumption after an answer run today ([DR-067](067-parallel-proposals-through-the-shared-factory.md)).
-- A member that parks open parks its own region, as a region waiting on a question does, and cancels no sibling.
-- A member's accepted outcome stands while a sibling's call is open or parked open.
-- A message from Boss names the member's call by its step wherever more than one call or question of the run is open, as a pending question is named among several.
-- A member's continuation is advertised under an identity bound to its step and distinct from every other advertised action's, and applying it is refused unless that member's call is still parked open at that step.
+- Each member of a cohort is a call of its own until the cohort settles [[call-continuation-17](../packages/call-continuation.md#call-continuation-17)].
+  The members' first exchanges run together as today; a member's later exchange runs exclusively, within its own allowance, as its re-ask and its resumption after an answer run today ([DR-067](067-parallel-proposals-through-the-shared-factory.md)).
 - A member may change nothing, so §3 admits no repository change by it.
-- What fails a cohort today still fails it as a whole, its accepted members included: a member held by §3, a call that returned no result, and Boss's cancellation.
+- A member whose call is held, stops, or parks fails the cohort as a whole, as a member's failure does today, its accepted members included.
+- The failure ends every member's call: a group has no checkpoint to return to [[recovery-1](../packages/recovery.md#recovery-1)], so a failed cohort offers what it offers today and no continuation.
 
 ### 8. Adoption
 
@@ -153,16 +156,16 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 | --- | --- |
 | [DR-005](005-boss-reply-suspension-path.md) | A Boss message routed to an open call continues it as his answer does, with no question pending (§4) |
 | [DR-028](028-empty-ok-result-re-ask.md) | A player's empty reply is followed up once in a turn of Boss, as an exchange of its call, wherever §3 allows, and a second one stops the call under `no-outcome`; the re-ask of a Captain call is unchanged |
-| [DR-034](034-durable-failure-retry-continuity.md) | A retry of a player step continues its call; the invocation checkpoint serves steps that call no player and steps gone back to |
-| [DR-040](040-outcome-authority-effect-reconciliation.md) | One baseline and cumulative receipt serve every continuation, each gated by §3; the adjudication gains evidence and still decides no repository fact (§4); a call's own unfinished work is continued, not fenced; a question is admitted after the call's own commits (§2); a reconciliation returns any held call to where it stood, not only one with a pending question (§3) |
-| [DR-062](062-pre-existing-changes-are-context.md) | Within a call, its own earlier work is the call's, and a preparation's change counts as present before the player's work (§3) |
+| [DR-034](034-durable-failure-retry-continuity.md) | A retry of a player step returns to it from the invocation checkpoint and continues its call, whatever its boundaries show |
+| [DR-040](040-outcome-authority-effect-reconciliation.md) | One baseline and cumulative receipt serve every continuation of a call that has left work, each gated by §3; the adjudication gains evidence and still decides no repository fact (§4); a call's own unfinished work is continued, not fenced; a question is admitted after the call's own commits (§2); a reconciliation returns any held call to where it stood, not only one with a pending question (§3) |
+| [DR-062](062-pre-existing-changes-are-context.md) | Within a call, its own earlier work is the call's, and a preparation's change counts as present before the player's work (§3); the prompt and the report to Boss claim of such changes only that the player did not make them |
 | [DR-063](063-failures-explain-themselves.md) | The closed causes gain `no-outcome`, and `runtime-defect` narrows: it no longer names a twice-empty reply or one that fits no outcome |
-| [DR-067](067-parallel-proposals-through-the-shared-factory.md) | A cohort member that parks open parks its region alone and cancels no sibling, its later exchanges run exclusively, and its continuation has an identity bound to its step |
-| [DR-069](069-captain-prepares-step-recovery.md) | A retry of a player step continues its call; automatic recovery takes on a stopped call within its allowance, and never one that no outcome can fit (§5); a read-only step's restoration is followed by the call's next exchange, and a preparation's own change is observed, recorded apart from the receipt, and admitted only where the call is not held, no commit moves, and nothing its last observation showed as changed is altered (§3) |
+| [DR-067](067-parallel-proposals-through-the-shared-factory.md) | A member's later exchanges run exclusively within its own allowance, and a member whose call stops or parks fails the cohort |
+| [DR-069](069-captain-prepares-step-recovery.md) | A retry of a player step continues its call; automatic recovery takes on a stopped call within its allowance, and never one that no outcome can fit (§5); a read-only step's restoration is followed by the call's next exchange, and a preparation's own change is observed, recorded apart from the receipt, and, under a kept baseline, admitted only where the call is not held, no commit moves, and nothing its last observation showed as changed is altered (§3) |
 | [DR-073](073-durable-step-progress.md) | The journal records each exchange and the allowance it spends |
 | [DR-088](088-a-commit-outcome-takes-every-new-commit.md) | A commit claimed and not borne out by the receipt is stated to the player before it fails as `commit-missing` (§2); the retry fence it cites no longer bars a player step's continuation |
 | [DR-089](089-judge-replies-take-the-machines-shapes.md) | The adjudication's reply gains the readings of §2 in place of its answer that none fits |
-| [DR-090](090-every-role-hears-the-boss.md) | A prompt may carry Captain-marked follow-ups after the exchanges, and its first block the instruction to finish, wait, and verify (§4); §3's check reads the branch an observation recorded, for every step, and no receipt does; Boss's words routed to an open call are an exchange with no question before them |
+| [DR-090](090-every-role-hears-the-boss.md) | A prompt may carry Captain-marked follow-ups after the exchanges, and its first block the instruction to finish, wait, and verify (§4); §3's check reads the branch an observation recorded, for a call that has left work, a call that has left none is told the branch, and no receipt reads it; Boss's words routed to an open call are an exchange with no question before them |
 
 ## Consequences
 
@@ -175,8 +178,8 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
   - a follow-up can steer only within a step whose outcomes and receipt are not its to change.
 - A stubborn failure costs at most two more turns of a player in a turn of Boss before it parks.
 - The session Captain's controller and its closed actions are unchanged [[1]], and no working playbook's source changes.
-- The change is in the runtime and the shell: the adjudication's instruction, evidence, and reply, the player prompt's blocks, the gate and continuation of a logical operation, a region parked open, the journal, the result contract, the linker definition, and the published cause.
-- A host sees each follow-up as another call of the same step by the same player, and one new cause; Spex's catalogue of causes gains it.
+- The change is in the runtime and the shell: the adjudication's instruction, evidence, and reply, the player prompt's blocks, the gate and continuation of a logical operation, the journal, the result contract, the linker definition, and the published cause.
+- A host sees each follow-up as another call of the same step by the same player, a parked call as the failed step it sees today, and one new cause; Spex's catalogue of causes gains it.
 - The saved logical operation and the journal gain members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
 - Cligent can make the unfinished case a fact instead of a reading, by reporting work a turn left running [[2]]; nothing here waits for it, and neither that report nor its absence shows what finished.
 

@@ -11,10 +11,12 @@ Keep a step's call of a player open across exchanges until the step has an outco
 
 ### call-continuation-1
 
-Where a step calls a player, the runtime shall treat that call as one logical operation that stays open, with the machine at that step, until a declared outcome is accepted or Boss ends it by an existing ending:
+Where a step calls a player, the runtime shall treat that call as one logical operation that stays open until a declared outcome is accepted or Boss ends it by an existing ending:
 
 - the call is made of exchanges, each one message to the player and the reply to it, and each recorded as a call with its own prompt, text, and trace events [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)];
-- the call keeps the baseline observed before its first exchange, and only the cumulative receipt from that baseline through the last observation proves an outcome, which the effect ledger keeps for a call that waits on no question as it does for one that asked [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
+- the machine advances only on an accepted outcome and stands meanwhile where the compiled machine puts it: at the step while an exchange runs, in the authored wait while Boss is asked, and in its failure state once the call stops or parks [[call-continuation-14](#call-continuation-14)];
+- while every exchange of the call has left the repository exactly `unchanged` and none has asked Boss a `deferred` question, the call keeps no baseline: its next exchange starts from the repository as it then is, under a baseline of its own, and is proved by its own receipt;
+- from its first exchange that leaves a change, or that asks Boss a question under a `deferred` outcome, the call keeps that exchange's baseline, and only the cumulative receipt from it through the last observation proves an outcome, which the effect ledger keeps as one logical operation [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
 - what the call's own earlier exchanges left in the repository is told to the player as that call's work, never as changes that were there before it.
 
 ### call-continuation-2
@@ -22,10 +24,11 @@ Where a step calls a player, the runtime shall treat that call as one logical op
 When an exchange ends, before its reply is read, and again before any exchange of the call starts, whoever asks for it, the runtime shall let the call go on only where all of these hold:
 
 - the exchange that ended has a complete after observation;
-- from the call's baseline, that observation shows only commits that descend from the baseline and changes in the worktree, and those only where the step declares an outcome that changes the repository;
-- it shows no rewritten history, no change another party made but a preparation's admitted one [[call-continuation-4](#call-continuation-4)], and no loss of content that was there before the call;
-- the repository still equals that observation, and HEAD names the branch that observation recorded, or none where it recorded none;
-- so a commit not yet made, and edits not yet committed, pass in a step that may change the repository;
+- from the baseline in force, the one the call keeps or else the exchange's own [[call-continuation-1](#call-continuation-1)], that observation shows only commits that descend from the baseline and changes in the worktree, and those only where the step declares an outcome that changes the repository;
+- it shows no rewritten history, no change another party made but a preparation's admitted one [[call-continuation-4](#call-continuation-4)], and no loss of content that was there at the baseline;
+- so a commit not yet made, edits not yet committed, and a commit with work left beside it pass in a step that may change the repository, whatever class their receipt takes [[playbook-runtime-67](playbook-runtime.md#playbook-runtime-67)];
+- where the call keeps a baseline, the repository still equals the call's last observation, and HEAD names the branch that observation recorded, or none where it recorded none;
+- where it keeps none, nothing is compared between exchanges: the observation made before the next exchange passes and is that exchange's baseline, and where it or its branch is not as the call last observed, the exchange's message, Boss's answer to a pending question included, says so in fixed words, names the branch HEAD now names, and asks the player to verify again whatever it relies on;
 - the Captain's reading has no part in this check and cannot waive it.
 
 ### call-continuation-3
@@ -44,9 +47,10 @@ While a call fails the check of [[call-continuation-2](#call-continuation-2)], t
 
 When a preparation [[recovery-7](recovery.md#recovery-7)] runs for an open call, the runtime shall observe the repository before and after it under the preparation's claim and record what the preparation changed, other than a restoration [[call-continuation-3](#call-continuation-3)], on the call and apart from the receipt:
 
-- the change is admitted only for a call that is not held, and only where HEAD did not move and nothing was altered or removed that the call's last observation showed as changed, whether before the call or by it;
+- for a call that keeps no baseline [[call-continuation-1](#call-continuation-1)] and is not held, the change is part of the baseline its next exchange takes;
+- for one that keeps a baseline, the change is admitted only where the call is not held, HEAD did not move, and nothing was altered or removed that the call's last observation showed as changed, whether before the call or by it;
 - any other change holds the call [[call-continuation-3](#call-continuation-3)];
-- the baseline stays, and the observation after an admitted change takes the place of the one before it in the last condition of [[call-continuation-2](#call-continuation-2)];
+- a kept baseline stays, and the observation after an admitted change takes the place of the one before it as the call's last observation [[call-continuation-2](#call-continuation-2)];
 - the receipt, still drawn from the baseline, counts an admitted change as present before the player's work, never as the player's;
 - a preparation for a call that waits on a question still preserves that call's tracked and non-ignored checkpoint [[recovery-7](recovery.md#recovery-7)].
 
@@ -109,6 +113,7 @@ When an exchange after the first is composed, other than Boss's answer to a pend
 | The player's own session | The run's exchanges with Boss, then the follow-up, without the step's prompt again |
 | A new session | The step's composed prompt, then what the cumulative receipt shows this call has already done, then the follow-up |
 
+- The runtime's fixed words for a repository that is not as the call last observed it [[call-continuation-2](#call-continuation-2)] shall come first in the message.
 - No follow-up shall ask a player to repeat what the step did outside the repository, and a new session shall be told that it may already have been done.
 
 ### call-continuation-11
@@ -132,15 +137,16 @@ When a call stops with allowance left, the shell shall offer it to automatic rec
 
 ### call-continuation-14
 
-When a call's allowance is spent, when no declared outcome can fit, when its exchange ended aborted, or when it stopped and automatic recovery did not continue it, the runtime shall park the call open with the machine at its step:
+When a call's allowance is spent, when no declared outcome can fit, when its exchange ended aborted, or when it stopped and automatic recovery did not continue it, the runtime shall park the call open, the machine in its failure state as a failed step leaves it and the call still open:
 
-- it is shown to Boss as a failure with the cause of its last exchange [[call-continuation-6](#call-continuation-6)], and the runtime's status, control view, run result, and exported snapshot carry that cause as a failure state's do [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)], only the machine's position differing;
+- it is shown to Boss as a failure with the cause of its last exchange [[call-continuation-6](#call-continuation-6)], which the runtime attaches and publishes as it does every failure's [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)];
 - it keeps the account of that exchange: the reading's, or the runtime's cause and evidence where the exchange was not read;
+- a call that stops stands in the same failure state while automatic recovery is offered it [[call-continuation-13](#call-continuation-13)];
 - it advertises its continuation [[call-continuation-15](#call-continuation-15)], the return to an earlier step wherever [[playbook-runtime-71](playbook-runtime.md#playbook-runtime-71)] offers one, and the existing endings, and no reconciliation.
 
 ### call-continuation-15
 
-When a retry of a player step is applied, the runtime shall continue the step's open call, subject to [[call-continuation-2](#call-continuation-2)], and never start a new invocation of its state:
+When a retry of a player step is applied, the runtime shall return the machine to that step from its invocation checkpoint and continue the step's open call there, subject to [[call-continuation-2](#call-continuation-2)], never starting the step over:
 
 | Case | The next exchange |
 | --- | --- |
@@ -158,15 +164,12 @@ Before each exchange starts, and again with its result, the runtime shall record
 
 ### call-continuation-17
 
-Where a step's player calls run as one parallel cohort, the runtime shall treat each member as a call of its own:
+Where a step's player calls run as one parallel cohort, the runtime shall treat each member as a call of its own until the cohort settles:
 
-- the members' first exchanges run together, and a member's later exchange runs exclusively;
-- a member that parks open parks its own region and cancels no sibling;
-- a member's accepted outcome stands while a sibling's call is open or parked open;
-- a message from Boss names the member's call by its step wherever more than one call or question of the run is open;
-- a member's continuation is advertised under an identity bound to its step and distinct from every other advertised action's, and applying it is refused unless that member's call is still parked open at that step;
+- the members' first exchanges run together, and a member's later exchange runs exclusively, within that member's own allowance;
 - a member may change nothing, so [[call-continuation-2](#call-continuation-2)] admits no repository change by it;
-- what fails a cohort [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)] still fails it as a whole, its accepted members included: a member held by [[call-continuation-3](#call-continuation-3)], a member's call that returned no result, and Boss's cancellation among them.
+- a member whose call is held [[call-continuation-3](#call-continuation-3)], stops, or parks fails the cohort as a whole, its accepted members included, as a member's failure does [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)];
+- the cohort's failure ends every member's call: a group has no checkpoint to return to [[recovery-1](recovery.md#recovery-1)], so a failed cohort advertises no continuation.
 
 ### call-continuation-18
 
@@ -180,23 +183,23 @@ Where a player call's result carries the optional observation of work its turn l
 
 ### call-continuation-20
 
-When integration tests give a writable step a player whose first reply promises unfinished work and whose second reply commits and reports, they shall observe one follow-up on the player's own session carrying the run's Boss exchanges and no second copy of the step's prompt [[call-continuation-10](#call-continuation-10)], written within the authored instruction [[call-continuation-9](#call-continuation-9)], the outcome accepted on the cumulative receipt from the call's first baseline with the machine at its step throughout [[call-continuation-1](#call-continuation-1)], the reading given the call's exchanges and the runtime's finding [[call-continuation-8](#call-continuation-8)], and the instruction to finish, wait, and verify in every player prompt [[call-continuation-18](#call-continuation-18)].
+When integration tests give a writable step a player whose first reply promises unfinished work, in one run leaving an edit uncommitted and in another changing nothing, and whose second reply commits and reports, they shall observe one follow-up on the player's own session carrying the run's Boss exchanges and no second copy of the step's prompt [[call-continuation-10](#call-continuation-10)], written within the authored instruction [[call-continuation-9](#call-continuation-9)], the outcome accepted on the cumulative receipt from the first exchange's baseline where the first reply left the edit and on the second exchange's own receipt where it changed nothing [[call-continuation-1](#call-continuation-1)], the reading given the call's exchanges and the runtime's finding [[call-continuation-8](#call-continuation-8)], and the instruction to finish, wait, and verify in every player prompt [[call-continuation-18](#call-continuation-18)].
 
 ### call-continuation-21
 
-When integration tests end an exchange in each row's condition, they shall observe that row's result and cause [[call-continuation-6](#call-continuation-6)]: an aborted exchange followed by none, an error stopping the call unread, one fixed request after an empty reply and a stop after the second, one stated finding after a contradicted outcome, a question admitted after the call's own commit with Boss's answer as the next exchange, a `no-outcome` cause whose evidence names each of its three cases [[call-continuation-7](#call-continuation-7)], and a call parked under the row's cause where its allowance was already spent.
+When integration tests end an exchange in each row's condition, they shall observe that row's result and cause [[call-continuation-6](#call-continuation-6)]: an aborted exchange followed by none, an error stopping the call unread, one fixed request after an empty reply and a stop after the second, one stated finding after a contradicted outcome, a question admitted after the call's own commit with an edit left beside it and Boss's answer as the next exchange, a `no-outcome` cause whose evidence names each of its three cases [[call-continuation-7](#call-continuation-7)], and a call parked under the row's cause where its allowance was already spent.
 
 ### call-continuation-22
 
-When integration tests change the repository between and during exchanges, they shall observe the check [[call-continuation-2](#call-continuation-2)] pass a player's own uncommitted work and refuse a foreign edit, a rewritten history, a lost earlier change, a read-only step's stray file, and a branch switched at the same commit; a held call start no player on Boss's message and return to its question or its parked state only after a verified restoration or reconciliation [[call-continuation-3](#call-continuation-3)]; a preparation's tracked repair admitted, recorded apart, and counted as present before the player's work, and one that alters the call's work refused [[call-continuation-4](#call-continuation-4)]; and an exchange killed after its recorded start restored and reported without a repeat [[call-continuation-5](#call-continuation-5)].
+When integration tests change the repository between and during exchanges, they shall observe the check [[call-continuation-2](#call-continuation-2)] pass a player's own uncommitted work, refuse for any call a rewritten history, a lost earlier change, and a read-only step's stray file, refuse between the exchanges of a call that has left work a foreign edit and a branch switched at the same commit, and let a call that has left nothing go on past both, each stated to its player with the next exchange; a held call start no player on Boss's message and return to its question or its parked state only after a verified restoration or reconciliation [[call-continuation-3](#call-continuation-3)]; a preparation's tracked repair admitted, recorded apart, and counted as present before the player's work, and one that alters the call's work refused [[call-continuation-4](#call-continuation-4)]; and an exchange killed after its recorded start restored and reported without a repeat [[call-continuation-5](#call-continuation-5)].
 
 ### call-continuation-23
 
-When integration tests drive a player that never reaches an outcome, they shall observe at most two exchanges started by the Captain's side in one turn of Boss, each recorded with its spent allowance before it starts [[call-continuation-12](#call-continuation-12)] [[call-continuation-16](#call-continuation-16)]; automatic recovery taking on a stopped call only with allowance left and never one that no outcome can fit [[call-continuation-13](#call-continuation-13)]; the call parked open with its account, its continuation, and no reconciliation [[call-continuation-14](#call-continuation-14)]; a selected retry and a routed Boss message each running as the call's next exchange on the resumed session, or on a new one with the receipt's account of the call's work [[call-continuation-15](#call-continuation-15)] [[call-continuation-11](#call-continuation-11)]; and Boss's talk starting none.
+When integration tests drive a player that never reaches an outcome, they shall observe at most two exchanges started by the Captain's side in one turn of Boss, each recorded with its spent allowance before it starts [[call-continuation-12](#call-continuation-12)] [[call-continuation-16](#call-continuation-16)]; automatic recovery taking on a stopped call only with allowance left and never one that no outcome can fit [[call-continuation-13](#call-continuation-13)]; the call parked open in the machine's failure state with its account, its continuation, and no reconciliation [[call-continuation-14](#call-continuation-14)]; a selected retry and a routed Boss message each running as the call's next exchange on the resumed session, or on a new one with the receipt's account of the call's work [[call-continuation-15](#call-continuation-15)] [[call-continuation-11](#call-continuation-11)]; and Boss's talk starting none.
 
 ### call-continuation-24
 
-When integration tests park two members of a DECIDE cohort open, they shall observe each region parked alone with its sibling's accepted outcome standing, two continuations under distinct step-bound identities with a stale one refused, a later exchange running exclusively, and the cohort failing whole for a held member [[call-continuation-17](#call-continuation-17)].
+When integration tests give a DECIDE cohort a member whose first reply promises unfinished work and a member that never reaches an outcome, they shall observe the first member's follow-up run exclusively and its outcome accepted, the cohort fail as a whole under the second member's cause once that member's allowance is spent, and no continuation advertised [[call-continuation-17](#call-continuation-17)].
 
 ### call-continuation-25
 

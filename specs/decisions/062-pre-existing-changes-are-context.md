@@ -44,7 +44,7 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome
 3. **The receipt records the accounting.**
    A physical receipt gains a closed optional `preExisting` member `{ absorbed, altered, lost }` of sorted unique baseline paths, present exactly when one list is nonempty; a call's cumulative receipt applies the same rule from its original baseline; a pure projection of an open chain never downgrades a classification the physical receipt proved.
 4. **The Coder is told.**
-   Every effect-authorized player prompt carries the pre-existing changes of the call's own baseline as a bounded path list grouped by kind, with one rule: they existed before this call and belong to the Boss; leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.
+   Every effect-authorized player prompt carries the pre-existing changes of the baseline in force as a bounded path list grouped by kind, with one rule: they are not the player's own, having been there before its work as the Boss's or as a preparation's for this call ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.
    An empty baseline adds nothing.
    A later exchange of the same call is told what the call's own earlier exchanges left as that call's work, never as changes that were there before it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 5. **The Boss is told.**
