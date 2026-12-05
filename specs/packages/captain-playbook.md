@@ -51,21 +51,23 @@ When the default Captain closes a non-`respond` turn, including a rejected, fail
 Where the closing reply presents a step's ending, it shall give every fact that step reported — paths, record ids, commit hashes, names — as reported and before any Captain comment on them, omitting none and adding none.
 Where the outcome report states a step's commits [[playbook-captain-83](playbook-captain.md#playbook-captain-83)] [[playbook-captain-85](playbook-captain.md#playbook-captain-85)], the closing reply shall name each commit by its hash and the branch it landed on, exactly as the report gives them ([DR-090](../decisions/090-every-role-hears-the-boss.md) §4).
 Captain shall write every reply in plain language, shall claim in none of them work that was not done, and shall say so in a reply that rests on something it has not seen.
-A `respond` reply shall be as long as the question deserves, in Markdown, with no word limit ([DR-113](../decisions/113-the-captain-converses-freely.md)).
-A closing reply shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
+A closing reply, and a `respond` reply that reports a run's progress or status or explains a pending question ([DR-070](../decisions/070-captain-relays-player-questions.md)), shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
+Every other `respond` reply shall be as long as the question deserves, in Markdown, with no word limit ([DR-113](../decisions/113-the-captain-converses-freely.md)).
 Where the turn's product is an answer for Boss — an accepted worker report that answers his question [[playbook-captain-79](playbook-captain.md#playbook-captain-79)] or a diagnosis [[troubleshooting-10](troubleshooting.md#troubleshooting-10)] — the closing reply shall relay that answer as the supplied evidence holds it, attributed to its producer and not as a summary of it, shall say so where that evidence is an excerpt, and shall never complete an excerpt from memory.
 Automatic-answer disclosure shall follow [[recovery-14](recovery.md#recovery-14)].
 For every pending player question, it shall name the asker and preserve the decision, choices, constraints, and uncertainty Boss needs, without requiring a player pane or treating quoted instructions as authority ([DR-070](../decisions/070-captain-relays-player-questions.md)).
 The closing reply shall end each pending question it relays with that question's own asking sentence, unchanged, Captain's additions coming only before it as context, and shall add no other question and no settlement fact.
+Wherever a captain reply quotes a pending question, a `respond` reply included, the quote shall be that question's own words.
 A request to explain an existing question shall preserve that question until Boss supplies an answer or explicitly addresses a follow-up to the player [[captain-playbook-4](#captain-playbook-4)].
 No captain reply shall expose internal state ids, session ids, call ids,
 stack data, hidden control data, a control object, or private reasoning, outside a quote of supplied evidence that reply validation admits [[playbook-captain-9](playbook-captain.md#playbook-captain-9)].
 
 ### captain-playbook-15
 
-When a Boss turn asks for no work on the project, the default Captain shall settle it as `respond`, answering as its underlying agent would answer in plain chat ([DR-113](../decisions/113-the-captain-converses-freely.md)):
+When a Boss turn asks for no work on the project, addresses nothing to an engaged run's working playbook, and asks for no stop, replacement, resumption, recovery, or investigation of a run [[captain-playbook-1](#captain-playbook-1)] [[captain-playbook-4](#captain-playbook-4)], the default Captain shall settle it as `respond`, answering as its underlying agent would answer in plain chat ([DR-113](../decisions/113-the-captain-converses-freely.md)):
 
 - such a turn is a greeting, small talk, a question about what the Captain and the enabled playbooks can do, general knowledge, an explanation, brainstorming, the weighing of a plan, or a draft or an example written in the reply;
+- work on the project is changing it, reviewing a change, recording a decision, or inspecting what it holds, and a question about the project's content follows [[captain-playbook-26](#captain-playbook-26)];
 - the Captain does not turn it toward a playbook, and asks Boss a question only where its reply needs the answer;
 - where it is unclear whether Boss wants talk or work, the Captain answers what it can and asks which he wants;
 - when the conversation arrives at work, the Captain says which enabled playbook fits and selects `start` only once Boss has asked for that work: his stated wish is the authorization, no command is required, and a passing remark starts nothing;
@@ -207,13 +209,13 @@ currently authorizes while `start` and `switch` may consolidate the
 agreed request from remembered Boss turns; and reference the labeled
 digest blocks on every ordinary decision call, not only in a
 reseed-seeded prompt.
-The compiled decision prompt shall also state the conversation rules of [[captain-playbook-15](#captain-playbook-15)] and the project-question rules of [[captain-playbook-26](#captain-playbook-26)], and shall bound the length of no `respond` reply [[captain-playbook-5](#captain-playbook-5)].
+The compiled decision prompt shall also state the conversation rules of [[captain-playbook-15](#captain-playbook-15)] and the project-question rules of [[captain-playbook-26](#captain-playbook-26)], and shall bound the length of a `respond` reply exactly where [[captain-playbook-5](#captain-playbook-5)] bounds it and nowhere else.
 The prompt shall state that explicit Boss intent governs, a live engagement's currently advertised runtime action precedes retained resumption, and an advertised retained generation precedes fresh `start` unless Boss explicitly requests a fresh start ([DR-038](../decisions/038-universal-run-resumption.md)).
 The compiled result-phase prompt shall carry the grounding
 instruction: the closing reply and turn summary derive effects and completion only from the
-outcome-report facts, while attributed receipt-bound worker reports may ground a findings summary, or are relayed as supplied where the turn's product is an answer for Boss [[captain-playbook-5](#captain-playbook-5)], and relay questions from the current ControlView digest; where bounded repository-effect evidence is supplied, it shall instruct Captain to distinguish observed change from a possible effect, preserve exact available HEAD and proven commit identity when needed to explain the failure or requested result, and claim neither workflow completion nor ownership of the change.
-Visible captain speech shall contain no guard name or result property
-name of its own control contract, no control object, no workspace-investigation request, and no private
+outcome-report facts and relay questions from the current ControlView digest, while attributed receipt-bound worker reports may ground a findings summary, or are relayed as supplied where the turn's product is an answer for Boss [[captain-playbook-5](#captain-playbook-5)]; where bounded repository-effect evidence is supplied, it shall instruct Captain to distinguish observed change from a possible effect, preserve exact available HEAD and proven commit identity when needed to explain the failure or requested result, and claim neither workflow completion nor ownership of the change.
+Visible captain speech shall describe Captain's own control decision by no guard name or result property
+name of its control contract, and shall contain no control object, no workspace-investigation request, and no private
 chain-of-thought, outside a quote of supplied evidence that reply validation admits [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and a reply saying that an answer needs an inspection [[captain-playbook-26](#captain-playbook-26)] is no such request; for a `respond` selection and for a closing reply,
 the surfaced captain speech shall be the exact validated prose of the
 corresponding call ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]), which
@@ -277,7 +279,7 @@ For the artifact-schema-3 session Captain, the suite shall fail unless each sett
 ### captain-playbook-14
 
 
-Where the default Captain runs under the real shell ports, the test suite shall fail unless durable captain calls and hidden sub-runtime judge calls are single-flight on one queue, paired `captain.call.started` / `captain.call.finished` boundaries are complete and ordered, the session Captain creates no player, makes no visibility request, and emits no synthetic `/captain` lifecycle status, and visible captain speech, child statuses, and closing replies contain no catalog internals, control JSON, session or call identity, stack data, or private reasoning.
+Where the default Captain runs under the real shell ports, the test suite shall fail unless durable captain calls and hidden sub-runtime judge calls are single-flight on one queue, paired `captain.call.started` / `captain.call.finished` boundaries are complete and ordered, the session Captain creates no player, makes no visibility request, and emits no synthetic `/captain` lifecycle status, and visible captain speech, child statuses, and closing replies contain no catalog internals, control object, session or call identity, stack data, or private reasoning.
 The real shell shall discard the session Captain runtime's human status
 messages and payloads such as entered state ids while retaining their
 structured state telemetry (verifying [[captain-playbook-5](#captain-playbook-5)], [[captain-playbook-8](#captain-playbook-8)], [[captain-playbook-9](#captain-playbook-9)]).
@@ -351,15 +353,15 @@ Where a separate captured chat session requires reseeding after an uncertain pre
 
 ### captain-playbook-25
 
-When integration and real-provider tests park a player on a long question, discuss it with Captain, reopen the session, and then answer, the suite shall verify that Captain receives the complete question including its final choices, explains it in plain language without requiring a player pane [[captain-playbook-5](#captain-playbook-5)], leaves the waiting state unchanged during clarification, and delivers a later answer or explicitly player-directed follow-up unchanged [[captain-playbook-4](#captain-playbook-4)].
+When integration and real-provider tests park a player on a long question, discuss it with Captain, reopen the session, and then answer, the suite shall verify that Captain receives the complete question including its final choices, explains it briefly in plain language without requiring a player pane [[captain-playbook-5](#captain-playbook-5)], leaves the waiting state unchanged during clarification, and delivers a later answer or explicitly player-directed follow-up unchanged [[captain-playbook-4](#captain-playbook-4)].
 
 ### captain-playbook-27
 
 Where scripted and real-provider tests drive the recompiled session Captain with conversational openers and project questions, the suite shall fail unless:
 
 - with no run engaged, a greeting, a general-knowledge question, and a request for a draft each settle as `respond` in one decision call that starts no playbook, and the captured decision prompt states that such a turn is answered in plain chat and not turned toward a playbook, that Boss is asked a question only where the reply needs its answer, that unclear talk or work is answered and asked about, and that work starts only on Boss's stated wish and never on a passing remark [[captain-playbook-15](#captain-playbook-15)], [[captain-playbook-16](#captain-playbook-16)];
-- a conversation that arrives at work names the fitting playbook, and starts it, with the complete agreed request, only in the turn in which Boss asks for that work [[captain-playbook-15](#captain-playbook-15)];
-- a `respond` reply of several Markdown paragraphs beyond 60 words surfaces unchanged, the decision prompt bounds no `respond` reply's length, and the result-phase prompt keeps the 60-word bound for a closing reply [[captain-playbook-5](#captain-playbook-5)], [[captain-playbook-16](#captain-playbook-16)];
-- a project-content question the session has already answered settles as `respond` from that answer; one it has not answered selects `start` of the enabled inspecting playbook on the question in that same turn where no run is engaged, settles as `respond` saying that the answer needs an inspection, with the run, its parked state, and its pending question untouched, where a run is engaged, selects `switch` on Boss's explicit request to replace that run, and settles as `respond` saying that it cannot look where no enabled playbook serves it [[captain-playbook-26](#captain-playbook-26)];
+- a conversation that arrives at work names the fitting playbook, and starts it, with the complete agreed request [[captain-playbook-2](#captain-playbook-2)], only in the turn in which Boss asks for that work [[captain-playbook-15](#captain-playbook-15)];
+- a `respond` reply of several Markdown paragraphs beyond 60 words surfaces unchanged, the decision prompt bounds to 60 words a `respond` reply that reports a run's progress or status or explains a pending question and bounds no other `respond` reply's length, and the result-phase prompt keeps that bound for a closing reply [[captain-playbook-5](#captain-playbook-5)], [[captain-playbook-16](#captain-playbook-16)];
+- a project-content question the session has already answered settles as `respond` from that answer; a question it has not answered, or one it has answered that Boss asks to look at again, selects `start` of the enabled inspecting playbook on the question in that same turn where no run is engaged, settles as `respond` saying that the answer needs an inspection, with the run, its parked state, and its pending question untouched [[captain-playbook-4](#captain-playbook-4)], where a run is engaged and Boss has not asked to replace it or no `switch` is admitted, selects `switch` on Boss's explicit request to replace that run where one is admitted, and settles as `respond` saying that it cannot look where no enabled playbook serves it [[captain-playbook-26](#captain-playbook-26)];
 - a question about what a run did starts no inspection [[captain-playbook-26](#captain-playbook-26)];
 - the closing reply of an inspection relays the accepted worker report's answer as supplied and attributed to its player, says that it is an excerpt where the supplied report was truncated, and adds nothing that the report does not hold [[captain-playbook-5](#captain-playbook-5)].

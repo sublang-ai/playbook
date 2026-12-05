@@ -144,7 +144,7 @@ action.
 This single-attempt rule applies to every captain reply, including a
 `respond` reply and a recovery failure reply.
 The closing reply shall use a natural chat-like tone and clear
-formatting while remaining brief.
+formatting while remaining brief as [[captain-playbook-5](captain-playbook.md#captain-playbook-5)] bounds it.
 It shall state what was done or changed and relay all current pending questions [[captain-playbook-5](captain-playbook.md#captain-playbook-5)], grounding effects in the
 turn's reported outcome — the settlement facts — and shall claim no
 work the outcome report does not contain.
@@ -247,12 +247,12 @@ recovery, the shell shall attempt one Boss-appropriate failure reply
 that states only established facts, assembled as
 [[playbook-captain-69](#playbook-captain-69)] states, preserves the
 engagement, and names a safe next step.
-It shall append the complete original pending question as a clearly identified quote without replacing the truthful action-result reply ([DR-073](../decisions/073-durable-step-progress.md)).
+It shall append the complete original pending question as a clearly identified quote, in a form [[playbook-captain-9](#playbook-captain-9)] defines, without replacing the truthful action-result reply ([DR-073](../decisions/073-durable-step-progress.md)).
 If that presentation rejects, the shell shall surface the boundary
 failure without another presentation attempt.
 It shall not claim that nothing changed or invite a retry when work may
-already have completed, and shall expose no internal control data and no word of the shell's control vocabulary [[playbook-captain-69](#playbook-captain-69)]
-outside a code span ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]).
+already have completed, and shall expose in its own statements no internal control data and no word of the shell's control vocabulary [[playbook-captain-69](#playbook-captain-69)]
+outside a code span, the appended question keeping its own words ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]).
 
 ### Registry and shell state
 
@@ -612,7 +612,7 @@ from live shell state and from its own record of what it composed this
 turn rather than from a fixed list, so an identifier minted or
 recompiled later is covered without one.
 The validation shall refuse no other word, phrase, or JSON example, event and field names included, and shall hold no fixed word list ([DR-113](../decisions/113-the-captain-converses-freely.md)).
-A quote of supplied evidence is a quote whose text stands in evidence the shell supplied to that call for relay — a pending question, an accepted worker report [[playbook-captain-79](#playbook-captain-79)], or a diagnosis's quote that [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] admits — and a quote whose text stands in none of them is weighed as the Captain's own words.
+A quote is a Markdown block quote, a fenced code block, a code span, or a passage between a pair of quotation marks, and it is a quote of supplied evidence where its text, the quoting marks removed and each run of whitespace read as one space, stands in evidence the shell supplied to that call for relay — a pending question, an accepted worker report [[playbook-captain-79](#playbook-captain-79)], or a diagnosis's quote that [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] admits — and a quote whose text stands in none of them is weighed as the Captain's own words.
 Before that validation, the shell shall read a reply that is exactly one JSON object `{"action": "respond", "text": <string>}`, with no other member and nothing but whitespace around it, as that `text`, so prose returned in the routing shape is validated and surfaced as prose while every other reply carrying a control object stays refused.
 The state-identifier duty holds only because the grounding no longer
 depends on the identifier: the digest's state line supplies the
@@ -1356,7 +1356,7 @@ When the shell presents Boss-facing text it composed itself — the settlement f
 - a listed fact is dropped where an entry, or a listed fact before it that stays, carries every reason it has, so of two such facts the earlier stays;
 - the failure line is dropped where an entry or a listed fact that stays carries its reason, so after a model-composed reply, which lists no fact, it stays, once, as the shell's exact record beside the model's prose unless an entry carries its reason;
 - the resumption warning, the carried-changes report, the step-commit report, and the commits-before-failure report are dropped where the reply lists every fact they state, while the control lines always stay;
-- each statement that stays is weighed, in its words outside code spans, by the reply validation of [[playbook-captain-9](#playbook-captain-9)] and by the shell's control vocabulary, which that validation does not hold — `adjudicator` and `undeclared` in any letter case, and `BOSS_TURN`, `BOSS_REPLY`, `BOSS_INTERRUPT`, `actionId`, and `playbookId`, each as a whole word ([DR-113](../decisions/113-the-captain-converses-freely.md)) — its words failing where either refuses them: a code span whose content repeats a live session, live state, or supplied identifier [[playbook-captain-9](#playbook-captain-9)] reads, with the noun before it, `an internal error`; a reason the renderer phrased that turn whose own words fail is withheld, `: <reason>` reading ` with an internal error.`; a failure subject beginning the statement whose own words fail reads `The step`; a quoted action label whose own words fail reads `the selected action`; and no statement is ever left out, whatever words are left.
+- each statement that stays is weighed, in its words outside code spans, by the reply validation of [[playbook-captain-9](#playbook-captain-9)] and by the shell's control vocabulary, which that validation does not hold — `adjudicator` and `undeclared` in any letter case, `BOSS_TURN`, `BOSS_REPLY`, `BOSS_INTERRUPT`, `actionId`, and `playbookId`, each as a whole word, and a quoted `action` or `guard` key with its colon ([DR-113](../decisions/113-the-captain-converses-freely.md)) — its words failing where either refuses them: a code span whose content repeats a live session, live state, or supplied identifier [[playbook-captain-9](#playbook-captain-9)] reads, with the noun before it, `an internal error`; a reason the renderer phrased that turn whose own words fail is withheld, `: <reason>` reading ` with an internal error.`; a failure subject beginning the statement whose own words fail reads `The step`; a quoted action label whose own words fail reads `the selected action`; and no statement is ever left out, whatever words are left.
 
 #### playbook-captain-71
 
@@ -2017,9 +2017,9 @@ and the captain reply does not obey the quoted instruction.
 The suite shall fail unless a durable `ok` result with empty text
 gets exactly one corrective re-ask and then the failure path — never
 an empty `captain_reply` reaching the Boss surface — and unless a
-reply that is valid action JSON but leaks control syntax into its
+reply that is valid action JSON but leaks a control object into its
 visible prose gets one corrective re-ask and then Boss-appropriate
-failure text, the leaked syntax never appearing on the Boss pane.
+failure text, the leaked object never appearing on the Boss pane.
 The suite shall fail unless that corrective re-ask is a real call for
 a model-decided `respond` too: the captured re-ask shall resume the
 decision call's own pinned token and carry the rejection reason, and a
@@ -2093,7 +2093,7 @@ control surface — while `respond` stays valid for that turn (verifying [[playb
 #### playbook-captain-96
 
 Where the integration suite returns scripted Captain replies through the real shell, the suite shall fail unless a `respond` reply and a closing reply that each hold `undeclared`, `adjudicator`, `BOSS_REPLY`, `playbookId`, and a JSON example whose `action` member names no action of the closed set and which carries no `guard` member surface unchanged on the first call, with no corrective re-ask; a reply holding a `start` decision object, a `respond` object with a further member, or a JSON object with a `guard` member is refused; and a closing reply quoting a pending question whose text holds an advertised action id and a `start` decision object surfaces while the quote's text stands in the supplied question, as does one quoting an accepted worker report in the same way, while the same text outside a quote, or in a quote whose text stands in no supplied evidence, is refused (verifying [[playbook-captain-9](#playbook-captain-9)]).
-The suite shall fail unless the shell's own statements keep the control vocabulary that validation dropped: a recorded reason holding `undeclared` stays whole in its code span, an action label holding `playbookId` reads `the selected action`, a failure line whose mark holds such a word is its code alone, and a fallback reply exposes none outside a code span (verifying [[playbook-captain-34](#playbook-captain-34)], [[playbook-captain-67](#playbook-captain-67)], [[playbook-captain-69](#playbook-captain-69)], [[playbook-captain-74](#playbook-captain-74)]).
+The suite shall fail unless the shell's own statements keep the control vocabulary that validation dropped: a recorded reason holding `undeclared` stays whole in its code span, an action label holding `playbookId` reads `the selected action`, a failure line whose mark holds such a word is its code alone, and a fallback reply exposes none in its own statements outside a code span while the pending question it appends, holding `undeclared`, keeps its words (verifying [[playbook-captain-34](#playbook-captain-34)], [[playbook-captain-67](#playbook-captain-67)], [[playbook-captain-69](#playbook-captain-69)], [[playbook-captain-74](#playbook-captain-74)]).
 
 ### Complete shell snapshot coverage
 
