@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-012](012-default-captain-playbook.md).
-Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-113](113-the-captain-converses-freely.md).
 
 ## Context
 
@@ -26,7 +26,8 @@ Cligent's Codex, Kimi, and OpenCode adapters reject any `allowedTools` or `disal
 
 Captain shall decide from the exact Boss text, the session conversation, the sanitized playbook catalog, an engaged run's outline, and the diagnoses of a run within reach ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) without investigating the task, inspecting the workspace, using tools, or attempting the specialized work.
 It selects only from the closed action set of [DR-029](029-session-scoped-conversational-captain.md) or replies; it never ends a request by doing the work itself.
-If the available evidence cannot select a useful route, Captain shall ask the smallest question whose answer can do so.
+For a request for work, if the available evidence cannot select a useful route, Captain shall ask the smallest question whose answer can do so.
+A turn that asks for no work is answered rather than routed, and there Captain asks Boss a question only where its reply needs the answer ([DR-113](113-the-captain-converses-freely.md)).
 A reply after a result shall communicate the result or actionable conclusion and shall not merely acknowledge the turn or announce completion.
 
 ### Exact input provenance

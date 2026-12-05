@@ -157,7 +157,7 @@ example:
 The closing reply shall not include counts for plan or
 implementation steps, tests-green state ids, other internal states,
 raw state names, transitions, guard names, prompts, tools, hidden
-calls, or reasoning, outside a quote that a diagnosis admits [[troubleshooting-11](troubleshooting.md#troubleshooting-11)].
+calls, or reasoning, outside a quote of supplied evidence [[playbook-captain-9](#playbook-captain-9)].
 Where the counting owner defined by [[playbook-captain-20](#playbook-captain-20)] declares a summary
 policy, while the turn's counted activity — the saved interruptions,
 saved copy-pastes, and summary-visible rounds counted per
@@ -251,7 +251,7 @@ It shall append the complete original pending question as a clearly identified q
 If that presentation rejects, the shell shall surface the boundary
 failure without another presentation attempt.
 It shall not claim that nothing changed or invite a retry when work may
-already have completed, and shall expose no internal control data
+already have completed, and shall expose no internal control data and no word of the shell's control vocabulary [[playbook-captain-69](#playbook-captain-69)]
 outside a code span ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]).
 
 ### Registry and shell state
@@ -602,16 +602,18 @@ the missing-or-empty predicate and its single corrective re-ask
 ([DR-028](../decisions/028-empty-ok-result-re-ask.md)) and shall
 surface exactly two kinds of validated prose as captain speech
 through cligent `CaptainContext.emitReply`: a `respond` selection's
-`text` and an acting turn's closing reply; a reply carrying control
-JSON, internal control vocabulary, a live session identifier — the
+`text` and an acting turn's closing reply; a reply carrying a control
+object — a controller decision, being a JSON object whose `action` member names an action of the closed set [[playbook-captain-7](#playbook-captain-7)], other than the `respond` envelope read below, or a judge reply, being a JSON object with a `guard` member — a live session identifier — the
 session Captain's own session id or any engagement frame's — a live
 internal state identifier of the engagement stack, or a machine-shaped
-identifier the shell itself placed in one of this turn's prompts, in each case outside a quote that a diagnosis admits [[troubleshooting-11](troubleshooting.md#troubleshooting-11)], shall
+identifier the shell itself placed in one of this turn's prompts, in each case outside a quote of supplied evidence, shall
 not be surfaced, and the shell shall read all three identifier sets
 from live shell state and from its own record of what it composed this
 turn rather than from a fixed list, so an identifier minted or
 recompiled later is covered without one.
-Before that validation, the shell shall read a reply that is exactly one JSON object `{"action": "respond", "text": <string>}`, with no other member and nothing but whitespace around it, as that `text`, so prose returned in the routing shape is validated and surfaced as prose while every other reply carrying control JSON stays refused.
+The validation shall refuse no other word, phrase, or JSON example, event and field names included, and shall hold no fixed word list ([DR-113](../decisions/113-the-captain-converses-freely.md)).
+A quote of supplied evidence is a quote whose text stands in evidence the shell supplied to that call for relay — a pending question, an accepted worker report [[playbook-captain-79](#playbook-captain-79)], or a diagnosis's quote that [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] admits — and a quote whose text stands in none of them is weighed as the Captain's own words.
+Before that validation, the shell shall read a reply that is exactly one JSON object `{"action": "respond", "text": <string>}`, with no other member and nothing but whitespace around it, as that `text`, so prose returned in the routing shape is validated and surfaced as prose while every other reply carrying a control object stays refused.
 The state-identifier duty holds only because the grounding no longer
 depends on the identifier: the digest's state line supplies the
 runtime's published state description
@@ -1328,7 +1330,7 @@ When the shell presents a Boss turn's reply through the presentation seam of [[p
 When a Boss turn settles with the active leaf parked in its failure state or behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)], the shell shall append one deterministic Boss-visible report through the presentation seam of [[playbook-captain-58](#playbook-captain-58)] — a failure line `✕ <mark>` recording the failure's cause [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)] and then one line per advertised control, `▸ <label>` where its standing is `ready` and otherwise `▹ <label> · <standing>`, followed by ` · <reason>` where it names a reason [[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)] — assembled with the reply as [[playbook-captain-69](#playbook-captain-69)] states, carrying marks and identifiers and no sentence ([DR-063](../decisions/063-failures-explain-themselves.md), [DR-090](../decisions/090-every-role-hears-the-boss.md) §5):
 
 - the cause is the leaf's published one, or, behind the fence where the leaf publishes none, `receipt-missing` read from the first incomplete entry of that turn's frozen unresolved-effect evidence [[playbook-captain-58](#playbook-captain-58)]; a parked failure whose error publishes no cause is reported as a runtime defect naming that error, so no failure is reported without one;
-- `<mark>` is the cause's code followed, each after ` · `, by its role, its nested playbook's command, for `attribution-ambiguous` its `<required> ⟶ <observed>`, its `<baselineHead>` or `<baselineHead> ⟶ <afterHead>`, a commit OID other than its after HEAD, its paths joined by `, ` — at most 24 and then `+<n>`, the evidence's `truncated` count included — and a nested cause's mark; it holds no recorded reason or message, and where its words fail the reply validation of [[playbook-captain-9](#playbook-captain-9)] it is the code alone;
+- `<mark>` is the cause's code followed, each after ` · `, by its role, its nested playbook's command, for `attribution-ambiguous` its `<required> ⟶ <observed>`, its `<baselineHead>` or `<baselineHead> ⟶ <afterHead>`, a commit OID other than its after HEAD, its paths joined by `, ` — at most 24 and then `+<n>`, the evidence's `truncated` count included — and a nested cause's mark; it holds no recorded reason or message, and where its words fail the reply validation of [[playbook-captain-9](#playbook-captain-9)] or hold a word of the shell's control vocabulary [[playbook-captain-69](#playbook-captain-69)] it is the code alone;
 - the controls are the leaf's advertised actions under the fence rule of [[playbook-captain-60](#playbook-captain-60)], each read at the standing of [[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)], followed by the shell's own [[playbook-captain-62](#playbook-captain-62)], and a nested playbook is named by its registered command;
 - the cause joins that turn's settlement facts once, so its result-phase prompt reads one statement for one failure: where a fact that turn already stated the leaf's parked failure — the leaf's failed run result, or a runtime action's failed receipt or a thrown first turn, delivery, or runtime action whose error message equals the leaf's recorded error message once each has its control characters spaced, its ends trimmed, and its length bounded as [[playbook-captain-74](#playbook-captain-74)] states — that fact is restated in its place with the cause as its reason, and otherwise the cause joins as the leaf's own failure statement `/<command> failed: <reason>.` [[playbook-captain-71](#playbook-captain-71)];
 - the report supplements the unresolved-effect and carried-changes reports, exposes no file content, player output, or internal identity, and enters no run result or unresolved-effect list.
@@ -1354,7 +1356,7 @@ When the shell presents Boss-facing text it composed itself — the settlement f
 - a listed fact is dropped where an entry, or a listed fact before it that stays, carries every reason it has, so of two such facts the earlier stays;
 - the failure line is dropped where an entry or a listed fact that stays carries its reason, so after a model-composed reply, which lists no fact, it stays, once, as the shell's exact record beside the model's prose unless an entry carries its reason;
 - the resumption warning, the carried-changes report, the step-commit report, and the commits-before-failure report are dropped where the reply lists every fact they state, while the control lines always stay;
-- each statement that stays is weighed by the reply validation of [[playbook-captain-9](#playbook-captain-9)] in its words outside code spans: a code span whose content repeats a live session, live state, or supplied identifier [[playbook-captain-9](#playbook-captain-9)] reads, with the noun before it, `an internal error`; a reason the renderer phrased that turn whose own words fail is withheld, `: <reason>` reading ` with an internal error.`; a failure subject beginning the statement whose own words fail reads `The step`; a quoted action label whose own words fail reads `the selected action`; and no statement is ever left out, whatever words are left.
+- each statement that stays is weighed, in its words outside code spans, by the reply validation of [[playbook-captain-9](#playbook-captain-9)] and by the shell's control vocabulary, which that validation does not hold — `adjudicator` and `undeclared` in any letter case, and `BOSS_TURN`, `BOSS_REPLY`, `BOSS_INTERRUPT`, `actionId`, and `playbookId`, each as a whole word ([DR-113](../decisions/113-the-captain-converses-freely.md)) — its words failing where either refuses them: a code span whose content repeats a live session, live state, or supplied identifier [[playbook-captain-9](#playbook-captain-9)] reads, with the noun before it, `an internal error`; a reason the renderer phrased that turn whose own words fail is withheld, `: <reason>` reading ` with an internal error.`; a failure subject beginning the statement whose own words fail reads `The step`; a quoted action label whose own words fail reads `the selected action`; and no statement is ever left out, whatever words are left.
 
 #### playbook-captain-71
 
@@ -1393,7 +1395,7 @@ When a failure statement [[playbook-captain-71](#playbook-captain-71)] or the ru
 
 | What it is | Shown as |
 | --- | --- |
-| prose: it begins with no error-class name, holds a space, begins with a capital letter, ends in `.`, `!`, or `?`, holds no word that is a machine-shaped identifier of [[playbook-captain-9](#playbook-captain-9)] — one carrying an internal capital, a digit, an underscore, a dot, a hyphen, or a colon — and holds nothing the reply validation of [[playbook-captain-9](#playbook-captain-9)] refuses | quoted, ending in exactly one terminal mark: a run of marks at its end collapses to its first |
+| prose: it begins with no error-class name, holds a space, begins with a capital letter, ends in `.`, `!`, or `?`, holds no word that is a machine-shaped identifier of [[playbook-captain-9](#playbook-captain-9)] — one carrying an internal capital, a digit, an underscore, a dot, a hyphen, or a colon — and holds nothing the reply validation of [[playbook-captain-9](#playbook-captain-9)] refuses and no word of the shell's control vocabulary [[playbook-captain-69](#playbook-captain-69)] | quoted, ending in exactly one terminal mark: a run of marks at its end collapses to its first |
 | anything else, such as `callPlayer status "error".`, `Rate limit exceeded`, `The config.yaml file is missing.`, `TypeError: Cannot read properties of undefined (reading 'x').`, or `ENOENT: no such file or directory` | whole and unchanged in a Markdown code span whose backtick fence is longer than any backtick run it holds, as ``<Subject> failed with the error `<reason>`.`` or ``The runtime refused "<action>" with the reason `<reason>`.``, never replaced by a sentence that hides it except where [[playbook-captain-69](#playbook-captain-69)] withholds an identifier it repeats |
 | nothing | nothing: `<Subject> failed.` or `The runtime refused "<action>".` |
 
@@ -2087,6 +2089,11 @@ and throws is reported as a control view that could not be read —
 naming the normalized failure, reporting the advertised actions as
 unknown rather than none, and never claiming the leaf advertises no
 control surface — while `respond` stays valid for that turn (verifying [[playbook-captain-7](#playbook-captain-7)], [[playbook-captain-9](#playbook-captain-9)]).
+
+#### playbook-captain-96
+
+Where the integration suite returns scripted Captain replies through the real shell, the suite shall fail unless a `respond` reply and a closing reply that each hold `undeclared`, `adjudicator`, `BOSS_REPLY`, `playbookId`, and a JSON example whose `action` member names no action of the closed set and which carries no `guard` member surface unchanged on the first call, with no corrective re-ask; a reply holding a `start` decision object, a `respond` object with a further member, or a JSON object with a `guard` member is refused; and a closing reply quoting a pending question whose text holds an advertised action id and a `start` decision object surfaces while the quote's text stands in the supplied question, as does one quoting an accepted worker report in the same way, while the same text outside a quote, or in a quote whose text stands in no supplied evidence, is refused (verifying [[playbook-captain-9](#playbook-captain-9)]).
+The suite shall fail unless the shell's own statements keep the control vocabulary that validation dropped: a recorded reason holding `undeclared` stays whole in its code span, an action label holding `playbookId` reads `the selected action`, a failure line whose mark holds such a word is its code alone, and a fallback reply exposes none outside a code span (verifying [[playbook-captain-34](#playbook-captain-34)], [[playbook-captain-67](#playbook-captain-67)], [[playbook-captain-69](#playbook-captain-69)], [[playbook-captain-74](#playbook-captain-74)]).
 
 ### Complete shell snapshot coverage
 
