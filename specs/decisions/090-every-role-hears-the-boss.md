@@ -54,11 +54,11 @@ Considered and declined:
 4. **The closing reply names each commit and its branch.**
    - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call that keeps a baseline requires HEAD to still name it, a call that keeps none being told the branch where it differs ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - A step's commit statements name that branch: DR-088 §3's statements and the commits-before-failure statement of [DR-089](089-judge-replies-take-the-machines-shapes.md) §3.
-   - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.`; it is not appended to the reply, and a failed turn states it once, in its commits-before-failure report.
+   - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.`; it is not appended to the reply, and a turn whose commits-before-failure or unresolved-effect report names it states it there alone ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - The closing-reply prompt names each commit by its hash and its branch as the report gives them.
 5. **The shell's own lines carry marks, not sentences.**
    The lines the shell appends to a reply read as structure in any language, while the model's closing reply, which speaks the Boss's language, explains them from the settlement facts, whose words stay:
-   - a step's commits read `✓ <commits> ⎇ <branch>`, a commit already at HEAD `✓ = <head> ⎇ <branch>`, and commits before a failure `✓ <baselineHead> ⟶ <commits> ⎇ <branch>`;
+   - a step's commits read `✓ <commits> ⎇ <branch>`, a commit already at HEAD `✓ = <head> ⎇ <branch>`, and commits before a failure, or of an unfinished call, `✓ <baselineHead> ⟶ <commits> ⎇ <branch>`;
    - the failure line reads `✕ <code>` and the identities its cause carries — role, nested playbook, heads, commit, paths — joined by ` · `, and no recorded reason or message, so nothing the shell would withhold reaches it;
    - each control reads `▸ <label>`, or `▹ <label> · <standing> · <reason>` where it is not ready, by the closed standing and reason identifiers.
 
