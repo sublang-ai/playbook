@@ -180,7 +180,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 ### 7. A turn that stops a run
 
 - The order is fixed:
-  1. the open call's own follow-ups run within their allowance, and end where an exchange is not read or its reading writes none ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
+  1. the open call's own follow-ups and fixed requests run within their allowance, as that record decides ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   2. the automatic recovery of [DR-069](069-captain-prepares-step-recovery.md) runs within its own bounds, two attempts each under the preparation limit, and within the call's allowance, never for a call whose allowance is spent or that no outcome can fit ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   3. the deterministic report and the closing reply end the turn.
 - Each deadline and the size bounds of the outline and of a diagnosis are the spec items' to state.
