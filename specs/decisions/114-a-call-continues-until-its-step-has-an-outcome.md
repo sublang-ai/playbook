@@ -64,12 +64,13 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 
   | The exchange | Is | By |
   | --- | --- | --- |
-  | Fails the repository check (§3), ended aborted, or ended in error | Not read: the call is held, stays open, or stops, under the cause that has today | The runtime |
+  | Fails the repository check (§3), ended aborted, ended in error, or returned no result | Not read: the call is held, parks open, or stops, under the cause each has today | The runtime |
   | Gave an empty reply | Answered once in a turn of Boss, in fixed words | The runtime |
   | Gave any other reply | Read as a declared outcome, a question only Boss can answer, not yet an outcome, or one that no declared outcome can fit | The Captain (§4) |
 
+- A reply the adjudication cannot read, its call failing or its reply staying invalid after one correction, stops the call under the cause that failure has today.
 - A declared outcome is accepted only where the receipt bears it out; where the receipt contradicts it, the runtime states its finding to the player in fixed words, once in a turn of Boss.
-- A reply is not yet an outcome where it shows unfinished or promised work, is malformed, or leaves work uncommitted: it is followed up, and one that no outcome can fit parks the call (§5).
+- A reply read as not yet an outcome, such as unfinished or promised work, a malformed reply, or work left uncommitted, is followed up, or stops the call where the reading writes no follow-up; one that no outcome can fit parks the call (§5).
 - A question for Boss is admitted whatever the call has already committed or edited, and his answer is the call's next exchange.
 - `no-outcome` is a new cause, for a call that stops or parks after an empty reply, a reply not yet an outcome, or one no outcome can fit [[call-continuation-7](../packages/call-continuation.md#call-continuation-7)].
   `runtime-defect` keeps to a failed invariant of the runtime or host ([DR-063](063-failures-explain-themselves.md)).
@@ -105,7 +106,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 - In one turn of Boss the Captain's side starts at most two exchanges of a call by itself: a follow-up, the runtime's fixed words, and a continuation that automatic recovery starts each count as one [[call-continuation-12](../packages/call-continuation.md#call-continuation-12)].
 - An exchange that Boss's message starts, or his or a host's selection of an action, is his and opens a turn.
 - A call that stops with allowance left is automatic recovery's to take on as [DR-069](069-captain-prepares-step-recovery.md) decides, and its continuation is the call's next exchange [[call-continuation-13](../packages/call-continuation.md#call-continuation-13)].
-- A call parks open, the machine at its step, when its allowance is spent, when no declared outcome can fit, or when it stopped and automatic recovery did not continue it [[call-continuation-14](../packages/call-continuation.md#call-continuation-14)]:
+- A call parks open, the machine at its step, when its allowance is spent, when no declared outcome can fit, when an exchange ended aborted, or when it stopped and automatic recovery did not continue it [[call-continuation-14](../packages/call-continuation.md#call-continuation-14)]:
   - it is shown to Boss as a failure with the cause and account of its last exchange;
   - it advertises its continuation (§6), the return to an earlier step wherever today's rules offer one, and the existing endings, and no reconciliation;
   - a message from Boss that the Captain routes to it is its next exchange.
@@ -159,7 +160,7 @@ Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result
 | [DR-067](067-parallel-proposals-through-the-shared-factory.md) | A cohort member that parks open parks its region alone and cancels no sibling, its later exchanges run exclusively, and its continuation has an identity bound to its step |
 | [DR-069](069-captain-prepares-step-recovery.md) | A retry of a player step continues its call; automatic recovery takes on a stopped call within its allowance, and never one that no outcome can fit (§5); a read-only step's restoration is followed by the call's next exchange, and a preparation's own change is observed, recorded apart from the receipt, and admitted only where the call is not held, no commit moves, and nothing its last observation showed as changed is altered (§3) |
 | [DR-073](073-durable-step-progress.md) | The journal records each exchange and the allowance it spends |
-| [DR-088](088-a-commit-outcome-takes-every-new-commit.md) | A commit claimed and not borne out by the receipt is followed up before it fails as `commit-missing` (§2); the retry fence it cites no longer bars a player step's continuation |
+| [DR-088](088-a-commit-outcome-takes-every-new-commit.md) | A commit claimed and not borne out by the receipt is stated to the player before it fails as `commit-missing` (§2); the retry fence it cites no longer bars a player step's continuation |
 | [DR-089](089-judge-replies-take-the-machines-shapes.md) | The adjudication's reply gains the readings of §2 in place of its answer that none fits |
 | [DR-090](090-every-role-hears-the-boss.md) | A prompt may carry Captain-marked follow-ups after the exchanges, and its first block the instruction to finish, wait, and verify (§4); §3's check reads the branch an observation recorded, for every step, and no receipt does; Boss's words routed to an open call are an exchange with no question before them |
 

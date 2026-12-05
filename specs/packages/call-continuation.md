@@ -14,7 +14,7 @@ Keep a step's call of a player open across exchanges until the step has an outco
 Where a step calls a player, the runtime shall treat that call as one logical operation that stays open, with the machine at that step, until a declared outcome is accepted or Boss ends it by an existing ending:
 
 - the call is made of exchanges, each one message to the player and the reply to it, and each recorded as a call with its own prompt, text, and trace events [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)];
-- the call keeps the baseline observed before its first exchange, and only the cumulative receipt from that baseline through the last observation proves an outcome, as one logical operation of the effect ledger [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)] whether or not it waits on a question;
+- the call keeps the baseline observed before its first exchange, and only the cumulative receipt from that baseline through the last observation proves an outcome, which the effect ledger keeps for a call that waits on no question as it does for one that asked [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)];
 - what the call's own earlier exchanges left in the repository is told to the player as that call's work, never as changes that were there before it.
 
 ### call-continuation-2
@@ -61,9 +61,10 @@ When an exchange ends, the runtime shall settle it by the first row that applies
 | The exchange | Then | Cause, where the call then parks or is held |
 | --- | --- | --- |
 | Fails the check of [[call-continuation-2](#call-continuation-2)] | The call is held [[call-continuation-3](#call-continuation-3)] | The cause that failure has |
-| Ended aborted, by Boss's cancellation or as its provider reported it | Nothing is read and nothing starts by itself; the call stays open | `aborted` |
+| Ended aborted, by Boss's cancellation or as its provider reported it | Nothing is read and nothing starts by itself; the call parks open | `aborted` |
 | Ended in error or returned no result | Nothing is read, and the call stops | The cause that failure has, such as `player-failed` |
 | Gave an empty reply | The runtime asks the player, in fixed words, to go on with the step and reply with its result; after a second one in the turn of Boss the call stops | `no-outcome` |
+| Holds text the adjudication could not read, by a failed call or a reply still invalid after its one correction | Nothing is accepted, and the call stops | The cause that failure has, `judge-failed` |
 | Is read as a declared outcome that the receipt bears out | The outcome is accepted | |
 | Is read as a declared outcome whose effect the receipt contradicts | The runtime states its finding, in fixed words, and asks for the step's result; after a second one in the turn of Boss the call stops | The cause that contradiction has, such as `commit-missing` |
 | Is read as a question only Boss can answer | Boss is asked; the call waits open, whatever it has already committed or edited, and his answer is its next exchange | |
@@ -101,7 +102,7 @@ When the adjudication writes a follow-up, it shall write it under this instructi
 
 ### call-continuation-10
 
-When an exchange after the first is composed, other than Boss's answer to a pending question, which continues as [[playbook-runtime-104](playbook-runtime.md#playbook-runtime-104)] states, the runtime shall build its message by the session it runs on, carrying a follow-up under the Captain's own mark and recording it with the exchange:
+When an exchange after the first is composed, other than Boss's answer to a pending question, which continues as [[playbook-runtime-7](playbook-runtime.md#playbook-runtime-7)] states, the runtime shall build its message by the session it runs on, carrying a follow-up under the Captain's own mark and recording it with the exchange:
 
 | The exchange runs on | Its message is |
 | --- | --- |
@@ -131,7 +132,7 @@ When a call stops with allowance left, the shell shall offer it to automatic rec
 
 ### call-continuation-14
 
-When a call's allowance is spent, when no declared outcome can fit, or when it stopped and automatic recovery did not continue it, the runtime shall park the call open with the machine at its step:
+When a call's allowance is spent, when no declared outcome can fit, when its exchange ended aborted, or when it stopped and automatic recovery did not continue it, the runtime shall park the call open with the machine at its step:
 
 - it is shown to Boss as a failure with the cause of its last exchange [[call-continuation-6](#call-continuation-6)], and the runtime's status, control view, run result, and exported snapshot carry that cause as a failure state's do [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)], only the machine's position differing;
 - it keeps the account of that exchange: the reading's, or the runtime's cause and evidence where the exchange was not read;
@@ -144,7 +145,7 @@ When a retry of a player step is applied, the runtime shall continue the step's 
 | Case | The next exchange |
 | --- | --- |
 | The player's session can be resumed | Runs on that session, carrying as its follow-up what a preparation found for the player, its reply's `followUp` [[recovery-7](recovery.md#recovery-7)], else the reading's kept account, else the fixed request to go on with the step and reply with its result |
-| The player holds no token, or the provider definitely rejected the one held | Runs on a new session [[call-continuation-10](#call-continuation-10)] |
+| The player holds no token, or the provider definitely rejected the one held | Runs on a new session, with the same follow-up [[call-continuation-10](#call-continuation-10)] |
 
 - The continuation is advertised under the retry identities and labels of [[recovery-3](recovery.md#recovery-3)].
 - A retry needs no `unchanged` boundaries, and a call that left a commit unmade or its own work uncommitted is not fenced for that.
