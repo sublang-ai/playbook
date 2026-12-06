@@ -122,6 +122,12 @@ export type PlaybookSemanticReconciliation = {
     readonly status: 'resolved' | 'deferred';
     readonly output: PlaybookReconciledSemanticOutput;
     readonly evidence: PlaybookRetainedSemanticEvidence;
+    /**
+     * PBRT-77 / DR-115: the commit already at HEAD by which a commit
+     * outcome resolved, which the reconciled boundary's own final text
+     * named; absent for every other resolution.
+     */
+    readonly namedCommit?: string;
 } | {
     readonly status: 'reading';
     readonly reading: PlaybookSemanticReading;

@@ -184,6 +184,15 @@ export interface RuntimeBoundaryCalls {
     output: PlaybookActorOutput,
   ): void;
   /**
+   * playbook-runtime-77: before a commit outcome resolved by the commit
+   * already at HEAD is delivered, record that commit as `namedCommit` on the
+   * boundary whose final text named it, once.
+   */
+  recordNamedCommit?(
+    result: PlayerResult,
+    settlement: GovernedPlayerSettlement,
+  ): Promise<void>;
+  /**
    * DR-063 §2: decorate the failure the bridge builds for a non-`ok` result
    * with the cause the boundary decided at the call itself, where the role,
    * the resolved player, and the reported error are known.
@@ -226,6 +235,25 @@ export interface RuntimeBoundaryCalls {
     settlement: PlayerExchangeSettlement,
     account?: string,
   ): Promise<void>;
+  /**
+   * call-continuation-17: the cancellation of the cohort a member's call
+   * belongs to until the cohort settles, carried by its later exchanges.
+   */
+  cohortCancellation?(call: OpenPlayerCall): AbortSignal | undefined;
+  /**
+   * call-continuation-17: a member's outcome waits until every member of its
+   * cohort has one; it rejects with the cohort's failure where one fails.
+   */
+  deliverCohortMember?(call: OpenPlayerCall): Promise<void> | undefined;
+  /**
+   * call-continuation-17 / playbook-runtime-90: a member's call that ended
+   * without an outcome fails its cohort as a whole; resolves to the cohort's
+   * failure, or undefined for a call that belongs to no unsettled cohort.
+   */
+  failCohortMember?(
+    call: OpenPlayerCall,
+    error: unknown,
+  ): Promise<unknown> | undefined;
   callJudge(
     purpose: JudgePurpose,
     stateId: string | undefined,
@@ -245,6 +273,11 @@ type GovernedPlayerSettlement =
   | {
       readonly status: 'resolved';
       readonly output: PlaybookActorOutput;
+      /**
+       * playbook-runtime-77: the commit already at HEAD by which the outcome
+       * resolved, recorded as the boundary's `namedCommit` before delivery.
+       */
+      readonly namedCommit?: string;
     }
   | {
       readonly status: 'reading';
@@ -2598,7 +2631,7 @@ export function createPlayerBridge(
   onControlPlaneError?: (error: unknown) => void,
 ): PromiseActorLogic<PlaybookActorOutput, PlaybookPlayerInput> {
   const execute = async ({ input, signal }: { input: PlaybookPlayerInput; signal: AbortSignal }): Promise<PlaybookActorOutput> => {
-      const activeSignal = combineAbortSignals(signal, getActiveSignal?.());
+      let activeSignal = combineAbortSignals(signal, getActiveSignal?.());
       let roleId: string;
       let prompt: string;
       try {
@@ -2706,6 +2739,8 @@ export function createPlayerBridge(
       };
       let emptyAsked = false;
       let findingStated = false;
+      let cohortCancellation: AbortSignal | undefined;
+      const runCall = async (): Promise<PlaybookActorOutput> => {
       for (;;) {
         await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
         let result: PlayerResult;
@@ -2716,6 +2751,14 @@ export function createPlayerBridge(
             isAbortFailure(error, activeSignal) ? 'aborted' : 'failed',
           );
           throw error;
+        }
+        // call-continuation-17: a cohort member's later exchanges carry its
+        // cohort's cancellation until the cohort settles.
+        if (cohortCancellation === undefined) {
+          cohortCancellation = boundary?.cohortCancellation?.(call);
+          if (cohortCancellation !== undefined) {
+            activeSignal = combineAbortSignals(activeSignal, cohortCancellation);
+          }
         }
         previous = result;
         // call-continuation-6, first row: an exchange that failed the
@@ -2827,6 +2870,9 @@ export function createPlayerBridge(
                 );
           boundary?.recordGovernedPlayerOutput?.(result, output);
           validateBossReplyOutput(input, output, spec.resumableStateIds);
+          if (governed?.status === 'resolved') {
+            await boundary?.recordNamedCommit?.(result, governed);
+          }
           return output;
         } catch (error) {
           if (!settled) {
@@ -2843,6 +2889,20 @@ export function createPlayerBridge(
           throw error;
         }
       }
+      };
+      // call-continuation-17: a cohort member's outcome is delivered only
+      // once every member has one, and a member's call that ends without one
+      // fails the cohort as a whole, its accepted members included.
+      let output: PlaybookActorOutput;
+      try {
+        output = await runCall();
+      } catch (error) {
+        const cohortFailure = boundary?.failCohortMember?.(call, error);
+        if (cohortFailure === undefined) throw error;
+        throw await cohortFailure;
+      }
+      await boundary?.deliverCohortMember?.(call);
+      return output;
     };
   return fromPromise<PlaybookActorOutput, PlaybookPlayerInput>((args) => spec.run
     ? spec.run(args.input, args.signal, () => execute(args)) : execute(args));
@@ -3278,6 +3338,17 @@ interface XStateCohortMember {
   ) => Promise<PlayerResult>;
   readonly reportCollision: (callSignal: AbortSignal) => Promise<never>;
   readonly settled: DeferredValue<PlayerResult>;
+}
+
+/**
+ * call-continuation-17: one member's call of a cohort that has not settled —
+ * its later exchanges carry the cohort's cancellation, its outcome waits for
+ * every member's, and its failure fails the cohort.
+ */
+interface CohortMembership {
+  readonly cancellation: AbortSignal;
+  deliver(): Promise<void>;
+  fail(error: unknown): Promise<unknown>;
 }
 
 /** The cohort of one parallel state within one public boundary. */
@@ -5536,6 +5607,10 @@ export function createXStatePlaybookRuntime<
     let publicBoundarySequence = 0;
     const consumedCohortBoundaries = new Map<string, number>();
     const pendingCohorts = new Map<string, PendingCohort>();
+    // call-continuation-17: each member's call of a cohort whose first
+    // exchanges were acknowledged, until every member has an outcome or one
+    // member's call ends without one.
+    const cohortMemberships = new Map<OpenPlayerCall, CohortMembership>();
     const cohortCompletionQueue = new PQueue({ concurrency: 1 });
     // DR-067 §1: every player, judge, and nested call a parallel machine
     // starts, so a boundary's drain waits for a cancelled sibling whose port
@@ -5969,6 +6044,9 @@ export function createXStatePlaybookRuntime<
         settlement: {
           status: 'resolved',
           output: persisted.reconciliation.output as PlaybookActorOutput,
+          ...(persisted.reconciliation.namedCommit === undefined
+            ? {}
+            : { namedCommit: persisted.reconciliation.namedCommit }),
         },
       };
     }
@@ -7515,6 +7593,10 @@ export function createXStatePlaybookRuntime<
       governedSettlementsByBoundaryId.set(completion.boundary.boundaryId, {
         status: 'resolved',
         output,
+        ...(reconciliation.status === 'resolved' &&
+        reconciliation.namedCommit !== undefined
+          ? { namedCommit: reconciliation.namedCommit }
+          : {}),
       });
       governedCompletionEvidenceByBoundaryId.set(
         completion.boundary.boundaryId,
@@ -7727,6 +7809,61 @@ export function createXStatePlaybookRuntime<
       } catch {
         // Preserve the repository failure. A mirror that cannot be read or
         // validated supplies no evidence authorizing replay.
+      }
+    }
+
+    /**
+     * playbook-runtime-69 / -77 (DR-115): the update that precedes a commit
+     * outcome's delivery records the commit already at HEAD by which it
+     * resolved as `namedCommit` on the complete boundary whose final text
+     * named it — once: a boundary that already carries it, as a restored one
+     * may, is not rewritten.
+     */
+    async function recordBoundaryNamedCommit(
+      boundaryId: string,
+      namedCommit: string,
+    ): Promise<void> {
+      const current = currentEffectLedger();
+      const expected = current.boundaries.find(
+        (candidate) => candidate.boundaryId === boundaryId,
+      );
+      if (expected === undefined || expected.physicalReceipt === undefined) {
+        throw new TypeError(
+          `${label} named commit has no complete boundary to record it on`,
+        );
+      }
+      if (expected.namedCommit !== undefined) {
+        if (expected.namedCommit !== namedCommit) {
+          throw new TypeError(
+            `${label} boundary already names a different commit`,
+          );
+        }
+        return;
+      }
+      const next: PlaybookEffectBoundary = { ...expected, namedCommit };
+      const acknowledged = assertPlaybookEffectLedger(
+        await effectLedgerCapability!.writeAhead([
+          { kind: 'replace-boundaries', replacements: [{ expected, next }] },
+        ]),
+        `${label} named commit effect ledger`,
+      );
+      if (
+        !isDeepStrictEqual(
+          acknowledged.boundaries.find(
+            (candidate) => candidate.boundaryId === boundaryId,
+          ),
+          next,
+        )
+      ) {
+        throw new TypeError(
+          `${label} effect ledger did not acknowledge the named commit`,
+        );
+      }
+      effectLedgerMirror = acknowledged;
+      // A replayed delivery is accepted against the boundary as it now
+      // stands, its named commit included.
+      if (reconstructedAcceptancePending?.boundaryId === boundaryId) {
+        reconstructedAcceptancePending = next;
       }
     }
 
@@ -9113,31 +9250,94 @@ export function createXStatePlaybookRuntime<
           );
         }
       }
+      // The cohort's failure: the failure of the member decided first,
+      // whenever it was decided — at the members' first exchanges or at a
+      // member's later one (call-continuation-17).
+      const cohortFailure = (fallback: unknown): unknown => {
+        const first = [...decided.values()].sort(
+          (left, right) => left.sequence - right.sequence,
+        )[0];
+        const failure =
+          first?.error ??
+          fallback ??
+          markFsmResultFailure(
+            new Error(
+              `${label} parallel state ${parallelState.stateId} cohort failed`,
+            ),
+          );
+        const cause = first?.cause ?? failureCauses.causeOf(failure);
+        if (cause !== undefined) {
+          failureCauses.retain(failure, cause);
+          attachPlaybookFailureCause(failure, cause);
+        }
+        return failure;
+      };
       if (failures.size === 0) {
+        if (members.some(({ call }) => call === undefined)) {
+          for (const member of releaseOrder) {
+            member.settled.resolve(acknowledged.get(member)!);
+          }
+          return;
+        }
+        // call-continuation-17: each member stays a call of its own until
+        // the cohort settles — a member read not yet, empty, or contradicted
+        // goes on exclusively within its own allowance — and the members'
+        // outcomes are delivered together, in the order they were reached,
+        // once every member has one. A member's call that ends without one
+        // fails the cohort as a whole, the accepted members included.
+        const ended = new Set<XStateCohortMember>();
+        const reached: Array<{
+          readonly member: XStateCohortMember;
+          readonly gate: DeferredValue<void>;
+        }> = [];
+        let memberFailed = false;
+        let fallbackFailure: unknown;
+        const everyMemberEnded = deferredValue<void>();
+        const cohortFailed = deferredValue<unknown>();
+        const end = (member: XStateCohortMember): void => {
+          if (ended.has(member)) return;
+          ended.add(member);
+          if (ended.size === members.length) everyMemberEnded.resolve();
+        };
+        for (const member of members) {
+          cohortMemberships.set(member.call!, {
+            cancellation: cancellation.signal,
+            deliver: () => {
+              const gate = deferredValue<void>();
+              reached.push({ member, gate });
+              end(member);
+              return gate.promise;
+            },
+            fail: async (error) => {
+              memberFailed = true;
+              fallbackFailure ??= error;
+              if (!isCancellation(error)) decide(member, error);
+              if (!cancellation.signal.aborted) cancellation.abort(error);
+              end(member);
+              return await cohortFailed.promise;
+            },
+          });
+        }
         for (const member of releaseOrder) {
           member.settled.resolve(acknowledged.get(member)!);
         }
+        await everyMemberEnded.promise;
+        for (const member of members) cohortMemberships.delete(member.call!);
+        if (!memberFailed) {
+          for (const { gate } of reached) gate.resolve();
+          return;
+        }
+        const failure = cohortFailure(fallbackFailure);
+        cohortFailed.resolve(failure);
+        for (const { gate } of reached) gate.reject(failure);
         return;
       }
       for (const result of acknowledged.values()) {
         governedPlayerSettlements.delete(result);
       }
-      const first = [...decided.values()].sort(
-        (left, right) => left.sequence - right.sequence,
-      )[0];
-      const failure =
-        first?.error ??
-        failures.get(releaseOrder.find((member) => failures.has(member))!) ??
-        markFsmResultFailure(
-          new Error(
-            `${label} parallel state ${parallelState.stateId} cohort failed`,
-          ),
-        );
-      const cause = first?.cause ?? failureCauses.causeOf(failure);
-      if (cause !== undefined) {
-        failureCauses.retain(failure, cause);
-        attachPlaybookFailureCause(failure, cause);
-      }
+      const failure = cohortFailure(
+        failures.get(releaseOrder.find((member) => failures.has(member))!),
+      );
       for (const member of members) member.settled.reject(failure);
     }
 
@@ -9824,7 +10024,11 @@ export function createXStatePlaybookRuntime<
                     context?.baseline,
                   ),
                   signal,
-                  undefined,
+                  // call-continuation-17: a cohort member's later exchange
+                  // is cancelled with its cohort, deciding no cause.
+                  exchange === undefined
+                    ? undefined
+                    : cohortMemberships.get(exchange.call)?.cancellation,
                   restoredCall
                     ? undefined
                     : keeplessMovedNotice(
@@ -9990,6 +10194,26 @@ export function createXStatePlaybookRuntime<
             ...(account === undefined ? {} : { account }),
           },
         });
+      },
+
+      cohortCancellation(call) {
+        return cohortMemberships.get(call)?.cancellation;
+      },
+
+      async recordNamedCommit(result, settlement) {
+        if (settlement.status !== 'resolved') return;
+        const namedCommit = settlement.namedCommit;
+        const boundaryId = playerBoundaryReceipts.get(result)?.boundaryId;
+        if (namedCommit === undefined || boundaryId === undefined) return;
+        await recordBoundaryNamedCommit(boundaryId, namedCommit);
+      },
+
+      deliverCohortMember(call) {
+        return cohortMemberships.get(call)?.deliver();
+      },
+
+      failCohortMember(call, error) {
+        return cohortMemberships.get(call)?.fail(error);
       },
 
       markPlayerResultFailure(error, result): Error {

@@ -70,6 +70,12 @@ export interface RuntimeBoundaryCalls {
     takeGovernedPlayerOutput?(result: PlayerResult): GovernedPlayerSettlement | undefined;
     recordGovernedPlayerOutput?(result: PlayerResult, output: PlaybookActorOutput): void;
     /**
+     * playbook-runtime-77: before a commit outcome resolved by the commit
+     * already at HEAD is delivered, record that commit as `namedCommit` on the
+     * boundary whose final text named it, once.
+     */
+    recordNamedCommit?(result: PlayerResult, settlement: GovernedPlayerSettlement): Promise<void>;
+    /**
      * DR-063 §2: decorate the failure the bridge builds for a non-`ok` result
      * with the cause the boundary decided at the call itself, where the role,
      * the resolved player, and the reported error are known.
@@ -102,6 +108,22 @@ export interface RuntimeBoundaryCalls {
     startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
     /** call-continuation-16: record an exchange that delivered no output. */
     settleExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
+    /**
+     * call-continuation-17: the cancellation of the cohort a member's call
+     * belongs to until the cohort settles, carried by its later exchanges.
+     */
+    cohortCancellation?(call: OpenPlayerCall): AbortSignal | undefined;
+    /**
+     * call-continuation-17: a member's outcome waits until every member of its
+     * cohort has one; it rejects with the cohort's failure where one fails.
+     */
+    deliverCohortMember?(call: OpenPlayerCall): Promise<void> | undefined;
+    /**
+     * call-continuation-17 / playbook-runtime-90: a member's call that ended
+     * without an outcome fails its cohort as a whole; resolves to the cohort's
+     * failure, or undefined for a call that belongs to no unsettled cohort.
+     */
+    failCohortMember?(call: OpenPlayerCall, error: unknown): Promise<unknown> | undefined;
     callJudge(purpose: JudgePurpose, stateId: string | undefined, prompt: string, signal: AbortSignal): Promise<string>;
     callCaptain?(input: PlaybookCaptainInput, prompt: string, signal: AbortSignal, callOptions?: XStateCaptainCallOptions): Promise<CaptainResult>;
 }
@@ -109,6 +131,11 @@ export interface RuntimeBoundaryCalls {
 type GovernedPlayerSettlement = {
     readonly status: 'resolved';
     readonly output: PlaybookActorOutput;
+    /**
+     * playbook-runtime-77: the commit already at HEAD by which the outcome
+     * resolved, recorded as the boundary's `namedCommit` before delivery.
+     */
+    readonly namedCommit?: string;
 } | {
     readonly status: 'reading';
     readonly reading: PlaybookSemanticReading;
