@@ -8,11 +8,24 @@
 // re-export these names rather than redefining them
 // (PBRT-5, PBRT-34, DR-004 Addendum A4).
 
+/**
+ * One piece of work a player's turn left running when it ended, as the host's
+ * agent runtime reported it (call-continuation-19). The runtime relays it to
+ * the reading and decides nothing from it.
+ */
+export interface PlayerBackgroundTask {
+  readonly kind: string;
+  readonly description: string;
+  readonly subagentType?: string;
+}
+
 export interface PlayerResult {
   status: 'ok' | 'aborted' | 'error';
   resumeToken?: string;
   finalText?: string;
   error?: string;
+  /** Present, and nonempty, only where the agent runtime reported any. */
+  backgroundTasks?: readonly PlayerBackgroundTask[];
 }
 
 export interface PlayerCallOptions {
@@ -71,11 +84,25 @@ export const PLAYBOOK_FAILURE_CODES = [
   'attribution-ambiguous',
   'receipt-missing',
   'judge-failed',
+  'no-outcome',
   'player-failed',
   'aborted',
   'child-failed',
   'runtime-defect',
 ] as const;
+
+/**
+ * What a player's last reply was when its call stopped or parked without an
+ * outcome (call-continuation-7).
+ */
+export const PLAYBOOK_NO_OUTCOME_REPLIES = [
+  'empty',
+  'not-yet',
+  'none-can-fit',
+] as const;
+
+export type PlaybookNoOutcomeReply =
+  (typeof PLAYBOOK_NO_OUTCOME_REPLIES)[number];
 
 export type PlaybookFailureCode = (typeof PLAYBOOK_FAILURE_CODES)[number];
 
@@ -108,6 +135,10 @@ export interface PlaybookFailureEvidence {
   readonly commitOid?: string;
   readonly paths?: PlaybookFailurePaths;
   readonly reason?: string;
+  /** `no-outcome`: what the call's last reply was. */
+  readonly reply?: PlaybookNoOutcomeReply;
+  /** `no-outcome`: the reading's account of that reply, where it was read. */
+  readonly account?: string;
   readonly error?: PlaybookFailureErrorEvidence;
   readonly errorCode?: string;
   readonly roleId?: string;
@@ -180,6 +211,7 @@ const FAILURE_EVIDENCE_MEMBERS: Readonly<
   },
   'receipt-missing': { required: ['baselineHead'], optional: [], paths: [] },
   'judge-failed': { required: ['reason'], optional: ['error'], paths: [] },
+  'no-outcome': { required: ['reply'], optional: ['account'], paths: [] },
   'player-failed': {
     required: ['roleId', 'error'],
     optional: ['playerId', 'errorCode'],
@@ -353,6 +385,13 @@ function validateFailureCause(
     } else if (member === 'observed') {
       if (!RECEIPT_CLASSIFICATIONS.includes(memberValue as never)) {
         throw new TypeError(`${memberPath} must be a receipt classification`);
+      }
+      evidence[member] = memberValue;
+    } else if (member === 'reply') {
+      if (!PLAYBOOK_NO_OUTCOME_REPLIES.includes(memberValue as never)) {
+        throw new TypeError(
+          `${memberPath} must be one of ${PLAYBOOK_NO_OUTCOME_REPLIES.join(', ')}`,
+        );
       }
       evidence[member] = memberValue;
     } else if (member === 'paths') {

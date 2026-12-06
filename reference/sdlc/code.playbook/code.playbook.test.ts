@@ -13,6 +13,7 @@ import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-c
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
+  PLAYER_FINISH_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 
 import createPlaybookRuntime, {
@@ -29,6 +30,16 @@ import {
   validateCodeOptions,
 } from './code.registry.js';
 import { createRepositoryEffectCapabilities } from './bin/repository-effects.js';
+
+// DR-090 §3, call-continuation-18: the block that opens a bound coder's
+// prompt — its role line, then the instruction to finish, wait, and verify.
+const CODER_BLOCK = `Role: coder · Model: GPT-5.6 Sol\n${PLAYER_FINISH_INSTRUCTION}\n\n`;
+
+/** The prompt after its opening block, asserting the block is there. */
+function afterCoderBlock(prompt: string | undefined): string {
+  expect(prompt?.startsWith(CODER_BLOCK)).toBe(true);
+  return prompt!.slice(CODER_BLOCK.length);
+}
 
 const APPROVED = {
   evaluatedRevision: 'review-rev',
@@ -433,8 +444,8 @@ describe('linked CODE runtime', () => {
     });
     // DR-065: the prompt leads with its instructions after the role line
     // (DR-090 §3); the relayed request follows the last instruction line.
-    expect(host.playerCalls[0]?.prompt).toMatch(
-      /^Role: coder · Model: GPT-5\.6 Sol\n\nFirst determine whether the request starts a new change intent/,
+    expect(afterCoderBlock(host.playerCalls[0]?.prompt)).toMatch(
+      /^First determine whether the request starts a new change intent/,
     );
     expect(host.playerCalls[0]?.prompt).toContain(
       'Credit every AI that contributed to this commit: Coder GPT-5.6 Sol.\n\n' +
@@ -920,12 +931,12 @@ describe('linked CODE runtime', () => {
       'coder-question',
       'coder-2',
     ]);
-    expect(host.playerCalls[1]?.prompt).toMatch(
-      /^Role: coder · Model: GPT-5\.6 Sol\n\nRead the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
+    expect(afterCoderBlock(host.playerCalls[1]?.prompt)).toMatch(
+      /^Read the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
     );
     expect(host.playerCalls[2]?.prompt).not.toContain('Which compatibility boundary should I use?');
     expect(host.playerCalls[2]?.prompt).toContain(
-      'Role: coder · Model: GPT-5.6 Sol\n\nBoss ⟶\nPreserve the narrow compatibility boundary.\n\n',
+      CODER_BLOCK + 'Boss ⟶\nPreserve the narrow compatibility boundary.\n\n',
     );
     for (const prompt of [
       host.playerCalls[2]?.prompt,
@@ -935,8 +946,8 @@ describe('linked CODE runtime', () => {
       expect(prompt).toContain('> IR number: 040');
     }
     // DR-090 §1: the later task's call hears the run's Boss exchange.
-    expect(host.playerCalls[3]?.prompt).toMatch(
-      /^Role: coder · Model: GPT-5\.6 Sol\n\n\? ⟶\nWhich compatibility boundary should I use\?\n\nBoss ⟶\nPreserve the narrow compatibility boundary\.\n\nRead the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
+    expect(afterCoderBlock(host.playerCalls[3]?.prompt)).toMatch(
+      /^\? ⟶\nWhich compatibility boundary should I use\?\n\nBoss ⟶\nPreserve the narrow compatibility boundary\.\n\nRead the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
     );
     // DR-102: one REVIEW after the final task names every phase commit oldest
     // first and relays the IR number; the reentered IR-task leaf ran the

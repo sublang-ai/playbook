@@ -1,8 +1,20 @@
+/**
+ * One piece of work a player's turn left running when it ended, as the host's
+ * agent runtime reported it (call-continuation-19). The runtime relays it to
+ * the reading and decides nothing from it.
+ */
+export interface PlayerBackgroundTask {
+    readonly kind: string;
+    readonly description: string;
+    readonly subagentType?: string;
+}
 export interface PlayerResult {
     status: 'ok' | 'aborted' | 'error';
     resumeToken?: string;
     finalText?: string;
     error?: string;
+    /** Present, and nonempty, only where the agent runtime reported any. */
+    backgroundTasks?: readonly PlayerBackgroundTask[];
 }
 export interface PlayerCallOptions {
     resume: string | false;
@@ -32,7 +44,13 @@ export interface CaptainResult {
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-export declare const PLAYBOOK_FAILURE_CODES: readonly ["commit-missing", "commit-residual", "pre-existing-lost", "commits-more-than-one", "history-rewritten", "foreign-change", "observation-unstable", "attribution-ambiguous", "receipt-missing", "judge-failed", "player-failed", "aborted", "child-failed", "runtime-defect"];
+export declare const PLAYBOOK_FAILURE_CODES: readonly ["commit-missing", "commit-residual", "pre-existing-lost", "commits-more-than-one", "history-rewritten", "foreign-change", "observation-unstable", "attribution-ambiguous", "receipt-missing", "judge-failed", "no-outcome", "player-failed", "aborted", "child-failed", "runtime-defect"];
+/**
+ * What a player's last reply was when its call stopped or parked without an
+ * outcome (call-continuation-7).
+ */
+export declare const PLAYBOOK_NO_OUTCOME_REPLIES: readonly ["empty", "not-yet", "none-can-fit"];
+export type PlaybookNoOutcomeReply = (typeof PLAYBOOK_NO_OUTCOME_REPLIES)[number];
 export type PlaybookFailureCode = (typeof PLAYBOOK_FAILURE_CODES)[number];
 /** The bounded path lists one failure code's evidence may carry (DR-063 §1). */
 export interface PlaybookFailurePaths {
@@ -61,6 +79,10 @@ export interface PlaybookFailureEvidence {
     readonly commitOid?: string;
     readonly paths?: PlaybookFailurePaths;
     readonly reason?: string;
+    /** `no-outcome`: what the call's last reply was. */
+    readonly reply?: PlaybookNoOutcomeReply;
+    /** `no-outcome`: the reading's account of that reply, where it was read. */
+    readonly account?: string;
     readonly error?: PlaybookFailureErrorEvidence;
     readonly errorCode?: string;
     readonly roleId?: string;

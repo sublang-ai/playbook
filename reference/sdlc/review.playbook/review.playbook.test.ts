@@ -14,6 +14,7 @@ import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-c
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
+  PLAYER_FINISH_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 
 import type {
@@ -366,7 +367,7 @@ describe('linked REVIEW runtime', () => {
     // DR-065: the instructions lead, after the role line (DR-090 §3), and
     // the relayed caller input trails.
     expect(playerCalls[0].prompt.startsWith(
-      'Role: reviewer · Model: Claude Opus 5\n\nA new review begins for the review scope.\n',
+      'Role: reviewer · Model: Claude Opus 5\n' + PLAYER_FINISH_INSTRUCTION + '\n\nA new review begins for the review scope.\n',
     )).toBe(true);
     expect(playerCalls[0].prompt.endsWith(
       '\n\n> Original request: Review the feature.\n> Run result: focused suite passed.',

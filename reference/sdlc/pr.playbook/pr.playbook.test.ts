@@ -22,6 +22,7 @@ import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-c
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
+  PLAYER_FINISH_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 import createPlaybookRuntime, {
   type PlaybookCallRequest,
@@ -645,7 +646,7 @@ describe('linked PR runtime', () => {
     expect(host.playerCalls).toHaveLength(1);
     expect(host.playerCalls[0]).toMatchObject({ playerId: 'coder', resume: false });
     // The prefix pass puts the instructions first and the relay last (DR-065).
-    expect(host.playerCalls[0]?.prompt.startsWith('Role: coder · Model: Claude Opus 5\n\nPublish the branch')).toBe(true);
+    expect(host.playerCalls[0]?.prompt.startsWith('Role: coder · Model: Claude Opus 5\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPublish the branch')).toBe(true);
     expect(host.playerCalls[0]?.prompt).toContain(
       `with its reason.\n\n> Original request: ${CALLER_INPUT.replaceAll('\n', '\n> ')}`,
     );

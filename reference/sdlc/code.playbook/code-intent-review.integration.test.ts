@@ -71,8 +71,8 @@ function adapterFor(evidence: Evidence) {
     readonly agent = 'claude-code';
     async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent> {
       let result: string;
-      // DR-090 §3: a player prompt opens with its role line.
-      const body = prompt.replace(/^Role: [^\n]*\n\n/, '');
+      // DR-090 §3, call-continuation-18: a player prompt opens with its role line and the instruction line.
+      const body = prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '');
       if (options?.model === 'synthetic-coder') evidence.allCoderPrompts.push(prompt);
       if (prompt.includes('Check whether existing instructions already answer')) {
         result = '{"instructionIndex":null}';

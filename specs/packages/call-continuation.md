@@ -203,7 +203,7 @@ When composing any player prompt, the runtime shall place in the block that name
 
 ### call-continuation-19
 
-Where a player call's result carries the optional observation of work its turn left running — the `backgroundTasks` of the host's Cligent result — the player result contract and the host's bridge that validates each result shall admit it, and its absence shall change nothing.
+Where a player call's result carries the optional observation of work its turn left running — the `backgroundTasks` of the host's Cligent result — the player result contract and the host's bridge that validates each result shall admit it, a nonempty list of exact `{ kind, description, subagentType? }` entries whose `kind` and `subagentType` are nonempty strings and whose `description` is a string, and its absence shall change nothing.
 
 ## Verification
 

@@ -732,12 +732,17 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       expect(src).not.toMatch(/\brequire\s*\(/); // require()
     }
     // DR-063 §1: the module's only value exports are the closed failure-code
-    // list and its validator; everything else it publishes is a type.
+    // list, the closed `no-outcome` reply list (call-continuation-7), and the
+    // validator; everything else it publishes is a type.
     expect(
       [...runtimeSource.matchAll(/^export\s+(?:const|function)\s+(\w+)/gm)].map(
         ([, name]) => name,
       ),
-    ).toEqual(['PLAYBOOK_FAILURE_CODES', 'assertPlaybookFailureCause']);
+    ).toEqual([
+      'PLAYBOOK_FAILURE_CODES',
+      'PLAYBOOK_NO_OUTCOME_REPLIES',
+      'assertPlaybookFailureCause',
+    ]);
     expect(runtimeSource).not.toMatch(/^\s*(?:export\s+)?(?:let|var|class)\b/m);
   });
 
@@ -857,6 +862,10 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
         error: { name: 'Error', message: 'provider refused' },
       },
     },
+    'no-outcome': {
+      code: 'no-outcome',
+      evidence: { reply: 'not-yet', account: 'The player said it would finish later.' },
+    },
     'player-failed': {
       code: 'player-failed',
       evidence: {
@@ -896,7 +905,35 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
     }
   });
 
+  // call-continuation-7: each reply the cause names, with and without the
+  // reading's account.
+  it.each(
+    ['empty', 'not-yet', 'none-can-fit'].flatMap((reply) => [
+      { reply },
+      { reply, account: 'The reply named no outcome.' },
+    ]),
+  )('accepts a no-outcome cause with evidence %j', async (evidence) => {
+    const { assertPlaybookFailureCause } = (await import(
+      new URL('runtime.js', import.meta.url).href
+    )) as typeof import('./runtime.js');
+    const source = { code: 'no-outcome', evidence };
+    expect(assertPlaybookFailureCause(source)).toEqual(source);
+  });
+
   const rejections: readonly [string, unknown][] = [
+    ['a no-outcome cause missing its reply', { code: 'no-outcome', evidence: {} }],
+    [
+      'a no-outcome cause with an unknown reply',
+      { code: 'no-outcome', evidence: { reply: 'later' } },
+    ],
+    [
+      'a no-outcome cause with an empty account',
+      { code: 'no-outcome', evidence: { reply: 'empty', account: '' } },
+    ],
+    [
+      'a no-outcome cause with an extra member',
+      { code: 'no-outcome', evidence: { reply: 'empty', roleId: 'coder' } },
+    ],
     ['a non-object', 'commit-missing'],
     ['a class instance', new Error('boom')],
     ['an unknown code', { code: 'disk-full', evidence: {} }],

@@ -994,6 +994,7 @@ function everyClassificationUnresolvedEffectTestLedger(
     multiple: 'c'.repeat(40),
     rewritten: 'd'.repeat(40),
     foreign: 'e'.repeat(40),
+    ambiguous: 'f'.repeat(40),
   };
   const rows: readonly {
     readonly classification: PlaybookCaptainUnresolvedEffect['classification'];
@@ -1012,6 +1013,7 @@ function everyClassificationUnresolvedEffectTestLedger(
     },
     { classification: 'concurrent-or-foreign-change', after: observation(heads.foreign), receipt: true, dispositions: ['unchanged'] },
     { classification: 'observation-ambiguous', receipt: true, dispositions: ['one-descendant-commit'] },
+    { classification: 'observation-ambiguous', after: observation(heads.ambiguous), receipt: true, dispositions: ['one-descendant-commit'] },
     { classification: 'incomplete', receipt: false, dispositions: ['one-descendant-commit'] },
   ];
   const boundaries = rows.map((row, index) => ({
@@ -3791,10 +3793,10 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     const rendered = context.replies[0] ?? '';
     // Each classification in Boss words, never its code (CAPTAIN-58).
     expect(rendered).toContain(
-      `1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
+      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
     );
     expect(rendered).toContain(
-      `2. Observed repository change: the step made one new commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
+      `2. Observed repository change: the repository gained one new commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
     );
     expect(rendered).not.toMatch(/\((?:multiple-commits|one-descendant-commit)\)/);
     expect(rendered).not.toContain('/current/worktree');
@@ -3841,13 +3843,14 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
 
     const base = UNRESOLVED_EFFECT_BASELINE_HEAD;
     const lines = [
-      `1. Observed repository change: the step made one new commit; HEAD moved from ${base} to the proven commit ${heads.proven}.`,
-      `2. Observed repository change: the step made more than one commit; HEAD moved from ${base} to ${heads.multiple}.`,
+      `1. Observed repository change: the repository gained one new commit; HEAD moved from ${base} to the proven commit ${heads.proven}.`,
+      `2. Observed repository change: the repository gained more than one commit; HEAD moved from ${base} to ${heads.multiple}.`,
       `3. Observed repository change: the repository history was rewritten; HEAD moved from ${base} to ${heads.rewritten}.`,
-      `4. Observed repository change: the step left changes uncommitted; HEAD stayed at ${base}.`,
-      `5. Observed repository change: the repository changed outside this step; HEAD moved from ${base} to ${heads.foreign}.`,
+      `4. Observed repository change: changes were left uncommitted; HEAD stayed at ${base}.`,
+      `5. Observed repository change: the repository changed during a step that required no changes; HEAD moved from ${base} to ${heads.foreign}.`,
       `6. Possible repository effect, which could not be excluded: the repository could not be observed after the step; the repository stood at ${base} before it; no HEAD was available after it.`,
-      `7. Possible repository effect, which could not be excluded: the step's effect on the repository was not fully recorded; the repository stood at ${base} before it; no HEAD was available after it.`,
+      `7. Possible repository effect, which could not be excluded: what changed in the repository could not be attributed; HEAD moved from ${base} to ${heads.ambiguous}.`,
+      `8. Possible repository effect, which could not be excluded: the step's effect on the repository was not fully recorded; the repository stood at ${base} before it; no HEAD was available after it.`,
     ];
     const reply = context.replies[0] ?? '';
     expect(reply).toContain(
@@ -4199,7 +4202,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
       },
     ]);
     expect(context.replies[0]).toContain(
-      `1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${STEP_LAST_COMMIT}.`,
+      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${STEP_LAST_COMMIT}.`,
     );
     await shell.dispose?.();
   });
@@ -4264,7 +4267,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
       },
     ]);
     expect(context.replies[0]).toContain(
-      `1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
+      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
     );
     await shell.dispose?.();
   });
@@ -4402,7 +4405,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     expect(reply).toMatch(/^I could not finish reporting that turn/);
     expect(reply.split('Repository-effect evidence:')).toHaveLength(2);
     expect(reply).toContain(
-      `- 1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
+      `- 1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
     );
     await shell.dispose?.();
   });
@@ -12606,6 +12609,104 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     await shell.dispose?.();
   });
 
+  // CAPTAIN-67: behind the fence, where the leaf publishes no cause and no
+  // entry is incomplete, the report holds no failure line and still lists
+  // every control; the unresolved-effect entry states what was observed.
+  it('lists every control and no failure line for a fenced run whose effects are all complete', async () => {
+    const committed = 'b'.repeat(40);
+    const incomplete = incompleteRetainedLedger();
+    const after = { ...retainedObservation, head: committed };
+    const authoritativeLedger = assertPlaybookEffectLedger({
+      ...incomplete,
+      boundaries: [
+        {
+          ...incomplete.boundaries[0]!,
+          after,
+          physicalReceipt: {
+            classification: 'one-descendant-commit',
+            baseline: retainedObservation,
+            after,
+            commitOid: committed,
+          },
+        },
+      ],
+    });
+    const code = fakeCodeEntry();
+    enableGenerationRetention(
+      code,
+      [],
+      async (runtime, _session, snapshot, context) => {
+        runtime.snapshot = {
+          ...runtime.snapshot!,
+          effectLedger: authoritativeLedger,
+          retainedEffectSourceSessionId: context.sourceSessionId,
+          retainedEffectReconciliation: {
+            sourceSessionId: context.sourceSessionId,
+            checkpoint: snapshot.effectLedger,
+          },
+        };
+        runtime.describe = () => ({
+          state: runtime.snapshot!.state,
+          pendingQuestions: [],
+          actions: [
+            {
+              id: 'reconcile:unresolved-effect',
+              label: 'Retry unresolved effect reconciliation',
+              standing: 'ready',
+            },
+            {
+              id: 'abandon:unresolved-effect',
+              label: 'Abandon unresolved workflow attempt',
+              standing: 'ready',
+            },
+          ],
+        });
+        runtime.unresolvedEffectEnvelopes = () => [
+          {
+            kind: 'boundary',
+            boundaryId: authoritativeLedger.boundaries[0]!.boundaryId,
+          },
+        ];
+      },
+    );
+    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
+      ...fakeHostCapabilities(code.entry, 'retained-complete-effect-lease'),
+      effectLedger: Object.freeze({
+        snapshot: vi.fn(() => authoritativeLedger),
+        writeAhead: vi.fn(async () => authoritativeLedger),
+      }),
+    });
+    const shell = makeShell(code, {
+      sessionIds: [TARGET_ROOT_ID],
+      hostCapabilities: { code: capabilities },
+    });
+    await shell.init!(stubSession(roster).session);
+    await shell.installRetainedGenerations({
+      code: retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode'),
+    });
+    const resumed = stubContext([
+      captainJson({ action: 'resume', playbookId: 'code' }),
+      {
+        status: 'ok',
+        turnId: 1,
+        finalText: 'The retained edit remains parked for reconciliation.',
+      },
+    ]);
+    await shell.handleBossTurn(turn('continue safely'), resumed.context);
+
+    const reply = resumed.replies[0]!;
+    expect(reply).toContain(
+      `- 1. Observed repository change: the repository gained one new commit; HEAD moved from ${retainedObservation.head} to the proven commit ${committed}.`,
+    );
+    expect(reply).not.toMatch(/^✕ /m);
+    expect(reply).toMatch(
+      /\n\n▸ Retry unresolved effect reconciliation\n▸ Abandon unresolved workflow attempt\n▸ Stop \/code$/,
+    );
+    // No cause is made up for the settlement facts either.
+    expect(turnSummaryCalls(resumed)[0]?.prompt).not.toContain('/code failed');
+    await shell.dispose?.();
+  });
+
   it('routes retained reconciliation and opens the root fence only after safe proof', async () => {
     let authoritativeLedger = incompleteRetainedLedger();
     let applyCalls = 0;
@@ -14585,7 +14686,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       // not state them again.
       expect(reply).toMatch(/^✕ /m);
       expect(reply).toContain(
-        `the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
+        `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
       );
       expect(reply).not.toContain(`✓ ${UNRESOLVED_EFFECT_BASELINE_HEAD} ⟶`);
       expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
@@ -14769,7 +14870,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           paths: { changed: ['README.md'] },
         },
       },
-      sentence: 'the repository changed outside this step: README.md.',
+      sentence: 'the repository changed during a step that required no changes: README.md.',
     },
     {
       cause: {
@@ -14794,6 +14895,60 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       sentence:
         'the repository change could not be attributed to this step: it should have left one new commit but left a state that could not be read.',
     },
+    {
+      cause: {
+        code: 'attribution-ambiguous',
+        evidence: {
+          required: 'one-descendant-commit',
+          observed: 'observation-ambiguous',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_AFTER,
+        },
+      },
+      sentence:
+        'the repository change could not be attributed to this step: it should have left one new commit but left a change that could not be attributed.',
+    },
+    {
+      cause: {
+        code: 'attribution-ambiguous',
+        evidence: {
+          required: 'unchanged',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_AFTER,
+        },
+      },
+      sentence:
+        'the repository change could not be attributed to this step: it should have left no change but left a change where the step required none.',
+    },
+    // A `no-outcome` cause says what the reply was, then the reading's
+    // account quoted as prose or shown once as recorded (CAPTAIN-71).
+    ...(
+      [
+        ['empty', 'the player returned nothing.'],
+        ['not-yet', "the player's reply is not yet a result of the step."],
+        ['none-can-fit', "no result the step allows fits the player's reply."],
+      ] as const
+    ).flatMap(([reply, phrase]) => [
+      {
+        cause: { code: 'no-outcome' as const, evidence: { reply } },
+        sentence: phrase,
+      },
+      {
+        cause: {
+          code: 'no-outcome' as const,
+          evidence: { reply, account: 'The coder only described a plan.' },
+        },
+        sentence: `${phrase} The coder only described a plan.`,
+      },
+      {
+        cause: {
+          code: 'no-outcome' as const,
+          evidence: { reply, account: 'plan_only' },
+        },
+        sentence: `${phrase} \`plan_only\`.`,
+      },
+    ]),
     {
       cause: { code: 'receipt-missing', evidence: { baselineHead: HEAD_BEFORE } },
       sentence: `the step's effect on the repository was not fully recorded; the repository stood at ${HEAD_BEFORE} before it.`,
@@ -15610,7 +15765,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     }
     if (path === 'a failed run beside unresolved repository effects') {
       expect(reply).toContain(
-        `- 1. Observed repository change: the step made more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`,
+        `- 1. Observed repository change: the repository gained more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`,
       );
     }
     // A parked leaf's controls stay whatever the statements said.
@@ -15623,8 +15778,8 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
 
   // CAPTAIN-69/76: probe rows beside the matrix — a reason whose words
   // CAPTAIN-9 withholds, a runtime's refusal, a label or subject CAPTAIN-9
-  // refuses, and a repository failure beside the unresolved-effect entry that
-  // carries its reason — each stated exactly once, nothing raw outside a code
+  // refuses, and a repository failure beside an unresolved-effect entry —
+  // each stated exactly once, nothing raw outside a code
   // span, and never zero times.
   const MORE_THAN_ONE_COMMIT: PlaybookFailureCause = {
     code: 'commits-more-than-one',
@@ -15636,6 +15791,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     },
   };
   const MORE_THAN_ONE_COMMIT_REASON = `the step made more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}`;
+  const MORE_THAN_ONE_COMMIT_ENTRY = `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`;
   const ADJUDICATOR_PATH_CAUSE: PlaybookFailureCause = {
     code: 'commit-missing',
     evidence: {
@@ -15840,34 +15996,33 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       withheld: ['adjudicator'],
     },
     {
-      // The entry carries the failure's reason, so it stays alone and names
-      // the reason and the baseline once.
-      row: 'a repository failure beside the unresolved-effect entry carrying its reason',
+      // The entry names what was observed, never who made it (CAPTAIN-58),
+      // so it carries no failure's reason: the failure's fact stays beside
+      // it, and the entry is never dropped or merged.
+      row: 'a repository failure beside the unresolved-effect entry',
       path: 'a failed run beside unresolved repository effects',
       message: 'the step made more than one commit',
       cause: MORE_THAN_ONE_COMMIT,
       marks: 'more than one commit',
-      boss: [`1. Observed repository change: ${MORE_THAN_ONE_COMMIT_REASON}.`],
+      boss: [`/code failed: ${MORE_THAN_ONE_COMMIT_REASON}.`, MORE_THAN_ONE_COMMIT_ENTRY],
       prompt: [`/code failed: ${MORE_THAN_ONE_COMMIT_REASON}.`],
     },
     {
-      // An entry is never dropped for a fact that says more: the delivery's
-      // statement goes, whatever else it says, parked leaf or not.
-      row: 'a thrown delivery beside the unresolved-effect entry carrying its reason',
+      row: 'a thrown delivery beside the unresolved-effect entry',
       path: 'a thrown delivery beside unresolved repository effects',
       message: 'the step made more than one commit',
       cause: MORE_THAN_ONE_COMMIT,
       marks: 'more than one commit',
-      boss: [`1. Observed repository change: ${MORE_THAN_ONE_COMMIT_REASON}.`],
+      boss: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`, MORE_THAN_ONE_COMMIT_ENTRY],
       prompt: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`],
     },
     {
-      row: 'a thrown delivery beside the unresolved-effect entry carrying its reason on a ready leaf',
+      row: 'a thrown delivery beside the unresolved-effect entry on a ready leaf',
       path: 'a thrown delivery beside unresolved repository effects on a ready leaf',
       message: 'the step made more than one commit',
       cause: MORE_THAN_ONE_COMMIT,
       marks: 'more than one commit',
-      boss: [`1. Observed repository change: ${MORE_THAN_ONE_COMMIT_REASON}.`],
+      boss: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`, MORE_THAN_ONE_COMMIT_ENTRY],
       prompt: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`],
     },
   ];
@@ -15897,7 +16052,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     if (row.path.includes('beside unresolved repository effects')) {
       expect(reply.split(MORE_THAN_ONE_COMMIT_REASON)).toHaveLength(2);
       expect(reply).toContain(
-        `- 2. Observed repository change: the step made one new commit; HEAD moved from ${HEAD_BEFORE} to the proven commit ${'b'.repeat(40)}.`,
+        `- 2. Observed repository change: the repository gained one new commit; HEAD moved from ${HEAD_BEFORE} to the proven commit ${'b'.repeat(40)}.`,
       );
       expect(reply).toContain(
         'This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.',
@@ -16700,6 +16855,46 @@ describe('portable provider continuity (session-storage-8)', () => {
       await shell.dispose?.();
     },
   );
+});
+
+describe('delegated player results carrying work left running', () => {
+  const task = { kind: 'local_agent', description: 'Index the docs', subagentType: 'Explore' };
+  it.each([
+    ['a valid list', [task, { kind: 'local_bash', description: '' }], true],
+    ['an own-undefined member', undefined, true],
+    ['an empty list', [], false],
+    ['an entry with an unknown member', [{ ...task, taskId: 't-1' }], false],
+    ['an entry without a kind', [{ description: 'Index the docs' }], false],
+    ['an entry with an empty subagent type', [{ ...task, subagentType: '' }], false],
+  ] as const)('admits or rejects %s', async (_case, backgroundTasks, admitted) => {
+    const outcomes: unknown[] = [];
+    const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
+      try {
+        outcomes.push(await runtime.ports!.callPlayer('coder', 'work', runtimeTurn.signal, { resume: false }));
+      } catch (error) {
+        outcomes.push(error);
+      }
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return quiescentResult();
+    });
+    registry.entry.requiredRoleIds = ['coder'];
+    const shell = makeShell(registry);
+    await shell.init!(stubSession().session);
+    const context = stubContext();
+    context.context.callPlayer = async (playerId) =>
+      ({ status: 'ok', playerId, turnId: 1, finalText: 'done', backgroundTasks }) as never;
+    await shell.handleBossTurn(turn('/code work'), context.context);
+    const [outcome] = outcomes;
+    if (!admitted) {
+      expect(outcome).toBeInstanceOf(TypeError);
+      expect(String(outcome)).toContain('backgroundTasks');
+    } else if (backgroundTasks === undefined) {
+      expect(outcome).toEqual({ status: 'ok', finalText: 'done' });
+    } else {
+      expect(outcome).toEqual({ status: 'ok', finalText: 'done', backgroundTasks });
+    }
+    await shell.dispose?.();
+  });
 });
 
 describe('attachment scope across Captain engagement boundaries (playbook-captain-77)', () => {

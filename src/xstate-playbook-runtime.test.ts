@@ -46,6 +46,7 @@ import {
   defaultExtractRequiredFields,
   emptyPlaybookEffectLedger,
   normalizePlaybookSnapshot,
+  PLAYER_FINISH_INSTRUCTION,
   reconcilePlaybookSemanticEvidence,
   resumableStateIdsFromMachine,
   RUNTIME_ABI,
@@ -78,6 +79,9 @@ import { prMachine } from '../reference/sdlc/pr.playbook/pr.fsm.js';
 import { _internal as prArtifact } from '../reference/sdlc/pr.playbook/pr.playbook.js';
 import { reviewMachine } from '../reference/sdlc/review.playbook/review.fsm.js';
 import { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
+
+const escapeRegExp = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const meta = (stateId: string) => ({
   playbook: { stateId, description: `${stateId} state` },
@@ -1854,7 +1858,7 @@ describe('player + script workflow over the shared factory', () => {
     expect(judgePrompts[0]).toContain('genuinely unanswered question');
     expect(judgePrompts[0]).toContain('A commit statement alone does not establish semantic completion');
     // Default composer substituted the machine-carried field.
-    expect(playerPrompts).toEqual(['Role: coder\n\nImplement this task: build the widget']);
+    expect(playerPrompts).toEqual(['Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget']);
 
     expect(result.outcome).toBe('terminal');
     expect(result.state.stateId).toBe('done');
@@ -2390,7 +2394,7 @@ describe('player + script workflow over the shared factory', () => {
     // preceded the second player prompt's body (DR-090 §2, §3).
     expect(playerInputsSeen[1]).toBe(
       [
-        'Role: coder',
+        `Role: coder\n${PLAYER_FINISH_INSTRUCTION}`,
         '? ⟶\nWhich database should I use?',
         'Boss ⟶\nuse sqlite',
         'Implement this task: build storage',
@@ -2436,7 +2440,7 @@ describe('player + script workflow over the shared factory', () => {
 
     const restarted = await runtime.handleBossInput(turn('new task'));
     expect(restarted.outcome).toBe('terminal');
-    expect(playerPrompts[1]).toBe('Role: coder\n\nImplement this task: new task');
+    expect(playerPrompts[1]).toBe('Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: new task');
     await runtime.dispose();
   });
 
@@ -2472,7 +2476,7 @@ describe('player + script workflow over the shared factory', () => {
     // slc/link.md §Boss-event mapping: the derived BOSS_INTERRUPT contract
     // carries the runtime-owned `bossIntent` text field without the linker
     // supplying `bossEvents`, and the judge is never offered it.
-    expect(playerPrompts[1]).toBe('Role: coder\n\nImplement this task: continue now');
+    expect(playerPrompts[1]).toBe('Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: continue now');
     expect(classifierPrompts[0]).not.toContain('"bossIntent"');
     await runtime.dispose();
   });
@@ -2515,7 +2519,7 @@ describe('player + script workflow over the shared factory', () => {
 
     const interrupted = await runtime.handleBossInput(turn('continue exactly'));
     expect(interrupted.outcome).toBe('terminal');
-    expect(playerPrompts[1]).toBe('Role: coder\n\nImplement this task: continue exactly');
+    expect(playerPrompts[1]).toBe('Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: continue exactly');
     expect(classifierPrompts[0]).toContain('"targetId": "implement"');
     expect(classifierPrompts[0]).toContain('"mode": "resume"');
     expect(classifierPrompts[0]).not.toContain('"bossIntent"');
@@ -4302,7 +4306,7 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
     expect(pair[1].payload).toMatchObject({
       status: 'error',
       error: { message: 'started sink offline' },
-      prompt: 'Role: coder\n\nImplement this task: build the widget',
+      prompt: 'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
       roleId: 'coder',
     });
     await runtime.dispose();
@@ -7106,7 +7110,7 @@ describe('parked-session snapshot over the shared factory', () => {
       // identity line.
       expect(playerCalls[0].prompt).toMatch(
         new RegExp(
-          `^Role: coder · Model: ${targetPromptIdentity}\\n\\n(?:\\? ⟶\\nWhich database should I use\\?\\n\\n)?Boss ⟶\\nuse sqlite\\n\\n\\[${targetPromptIdentity}\\]\\n`,
+          `^Role: coder · Model: ${targetPromptIdentity}\\n${escapeRegExp(PLAYER_FINISH_INSTRUCTION)}\\n\\n(?:\\? ⟶\\nWhich database should I use\\?\\n\\n)?Boss ⟶\\nuse sqlite\\n\\n\\[${targetPromptIdentity}\\]\\n`,
         ),
       );
       expect(playerSessions.select).toHaveBeenCalledTimes(1);
@@ -8021,8 +8025,8 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     // payload: the second player prompt is byte-equal to the first, and no
     // judge call was a Boss-text classification.
     expect(playerPrompts).toEqual([
-      'Role: coder\n\nImplement this task: build the widget',
-      'Role: coder\n\nImplement this task: build the widget',
+      'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
+      'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
     ]);
     for (const prompt of judgePrompts.slice(judgeCallsBefore)) {
       expect(prompt).not.toContain('Classify the following Boss message');
@@ -8714,7 +8718,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       signal: sigOf(),
     });
     expect(receipt.disposition).toBe('executed');
-    expect(playerPrompts).toEqual(['Role: coder\n\nImplement this task: <task>']);
+    expect(playerPrompts).toEqual(['Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: <task>']);
     // slc/link.md §Playbook trace: every apply finish adds the receipt
     // disposition and carries no start-only field. Assert over *every*
     // finish in the trace — the best-effort one the start-sink rejection
@@ -12146,8 +12150,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(host.cohortCalls).toHaveLength(2);
     expect(host.exclusiveCalls).toEqual([]);
     expect([...prompts.slice(2)].sort()).toEqual([
-      'Role: alpha\n\nPropose a design for Pick a queue design instead..',
-      'Role: beta\n\nPropose a design for Pick a queue design instead..',
+      'Role: alpha\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design instead..',
+      'Role: beta\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design instead..',
     ]);
     await runtime.dispose();
   });
@@ -12561,8 +12565,11 @@ describe('every role hears the Boss (DR-090)', () => {
     await expect(first.handleBossInput(turn('the spring launch'))).resolves
       .toMatchObject({ state: { stateId: 'awaitBossReply' } });
     expect(calls[0]!.prompt).toBe(
-      'Role: analyst · Model: gpt-6.1-sol\n\nPlan: the spring launch',
+      'Role: analyst · Model: gpt-6.1-sol\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPlan: the spring launch',
     );
+    // call-continuation-18: the block's second line is exactly the
+    // instruction to finish, wait, and verify.
+    expect(calls[0]!.prompt.split('\n')[1]).toBe(PLAYER_FINISH_INSTRUCTION);
     expect(first.exportSnapshot!()).not.toHaveProperty('bossExchanges');
 
     await expect(first.handleBossInput(turn(A1))).resolves.toMatchObject({
@@ -12572,7 +12579,7 @@ describe('every role hears the Boss (DR-090)', () => {
     // each after its marker line, no English framing (PBRT-92).
     expect(calls[1]!.prompt).toBe(
       [
-        'Role: analyst · Model: gpt-6.1-sol',
+        `Role: analyst · Model: gpt-6.1-sol\n${PLAYER_FINISH_INSTRUCTION}`,
         `? ⟶\n${Q1}`,
         `Boss ⟶\n${A1}`,
         'Plan: the spring launch',
@@ -12595,7 +12602,7 @@ describe('every role hears the Boss (DR-090)', () => {
     // The second continuation hears the first exchange before its own.
     expect(calls[2]!.prompt).toBe(
       [
-        'Role: analyst · Model: gpt-6.1-sol',
+        `Role: analyst · Model: gpt-6.1-sol\n${PLAYER_FINISH_INSTRUCTION}`,
         `? ⟶\n${Q1}`,
         `Boss ⟶\n${A1}`,
         `? ⟶\n${Q2}`,
@@ -12607,7 +12614,7 @@ describe('every role hears the Boss (DR-090)', () => {
     expect(calls[3]).toEqual({
       roleId: 'lead',
       prompt: [
-        'Role: lead · Model: claude-opus-5',
+        `Role: lead · Model: claude-opus-5\n${PLAYER_FINISH_INSTRUCTION}`,
         `? ⟶\n${Q1}`,
         `Boss ⟶\n${A1}`,
         `? ⟶\n${Q2}`,
@@ -12622,7 +12629,7 @@ describe('every role hears the Boss (DR-090)', () => {
     // A new entry event begins a run that has heard nothing.
     await restored.handleBossInput(turn('the autumn launch'));
     expect(calls[4]!.prompt).toBe(
-      'Role: analyst · Model: gpt-6.1-sol\n\nPlan: the autumn launch',
+      'Role: analyst · Model: gpt-6.1-sol\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPlan: the autumn launch',
     );
     await restored.dispose();
   });
@@ -12642,7 +12649,8 @@ describe('every role hears the Boss (DR-090)', () => {
     );
     await runtime.init(session);
     await runtime.handleBossInput(turn('the spring launch'));
-    expect(calls[0]).toBe('Role: analyst\n\nPlan: the spring launch');
+    expect(calls[0]).toBe('Role: analyst\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPlan: the spring launch');
+    expect(calls[0]!.split('\n')[1]).toBe(PLAYER_FINISH_INSTRUCTION);
     const snapshot = JSON.parse(
       JSON.stringify(runtime.exportSnapshot!()),
     ) as PlaybookRuntimeSnapshot;
