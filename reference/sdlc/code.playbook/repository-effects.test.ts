@@ -4444,8 +4444,15 @@ describe('repository check and call baselines', () => {
       check: 'failed',
       callReceipt: { baseline: first.receipt.baseline },
     });
+    // playbook-runtime-73 / call-continuation-3: the held call is bound
+    // again at the observation its failed exchange started from, with the
+    // player continuation it was bound with, its restoration eligible.
     const open = second.effectLedger.logicalOperations[0];
-    expect(open).not.toHaveProperty('checkpoint');
+    expect(open.checkpoint).toEqual(second.effectLedger.boundaries[1].baseline);
+    expect(open.checkpoint).toEqual(first.receipt.after);
+    expect(open.playerContinuation).toBe('thread-1');
+    expect(open.checkpointRestorationEligible).toBe(true);
+    expect(open).not.toHaveProperty('pendingQuestion');
     expect(open).not.toHaveProperty('logicalReceipt');
   });
 
@@ -4500,6 +4507,59 @@ describe('repository check and call baselines', () => {
     expect(parked.effectLedger.logicalOperations[0]).not.toHaveProperty(
       'playerContinuation',
     );
+  });
+
+  it('holds a call whose first exchange rewrote history at the observation it started from and returns it only there, its branch included', async () => {
+    const repo = await initRepository('playbook-check-held-first-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    const branch = await git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const original = await git(repo, 'rev-parse', 'HEAD');
+    const first = await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await git(repo, 'commit', '--quiet', '--amend', '--allow-empty', '-m', 'rewritten');
+      },
+      completeEffectBoundary: ({ check }: any) => {
+        expect(check).toBe('failed');
+        return { deferred: { operationId, playerContinuation: 'thread-1' } };
+      },
+    });
+    expect(first).toMatchObject({
+      check: 'failed',
+      deferredStatus: 'unresolved',
+      receipt: { classification: 'rewritten-or-non-descendant' },
+    });
+    const held = first.effectLedger.logicalOperations[0];
+    expect(held).toMatchObject({
+      checkpoint: first.receipt.baseline,
+      playerContinuation: 'thread-1',
+      checkpointRestorationEligible: true,
+    });
+    expect(held).not.toHaveProperty('pendingQuestion');
+    expect(
+      await capability.repository.runDeferred({ mode: 'restore', operationId }),
+    ).toMatchObject({ status: 'checkpoint-mismatch' });
+    await git(repo, 'reset', '--quiet', '--hard', original);
+    await git(repo, 'switch', '--quiet', '-c', 'elsewhere');
+    expect(
+      await capability.repository.runDeferred({ mode: 'restore', operationId }),
+    ).toMatchObject({ status: 'checkpoint-mismatch' });
+    await git(repo, 'switch', '--quiet', branch);
+    const restored = await capability.repository.runDeferred({
+      mode: 'restore',
+      operationId,
+    });
+    expect(restored).toMatchObject({ status: 'restored' });
+    expect(restored.effectLedger.logicalOperations[0]).toMatchObject({
+      checkpoint: first.receipt.baseline,
+      playerContinuation: 'thread-1',
+      checkpointRestorationEligible: false,
+    });
+    expect(restored.effectLedger.boundaries[0]).toMatchObject({
+      check: 'failed',
+      physicalReceipt: first.receipt,
+    });
   });
 
   it('records the call receipt and no check on a later boundary completed in recovery', async () => {
