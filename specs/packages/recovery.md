@@ -78,7 +78,7 @@ The preparation and continuation shall settle as one `recover` turn through the 
 
 While the failed invocation checkpoint has no saved actor result, has not delivered its output [[recovery-1](#recovery-1)], and identifies exactly one owned boundary, that of its call's only exchange, whether standalone or bound to that call's logical operation [[playbook-runtime-73](playbook-runtime.md#playbook-runtime-73)], with a complete single-commit receipt, saved nonempty player text, no spent correction budget, and either no semantic candidate or an already resolved one, the runtime shall advertise `retry:adjudication` as `Retry assessment of the saved result`, provided no other unresolved boundary or retained or deferred fence exists, the operation that boundary belongs to not counting as one; where it is advertised, the recovery offer [[recovery-5](#recovery-5)] shall name it as its continuation in place of the call's next exchange, which stays advertised where the call is parked open [[call-continuation-14](call-continuation.md#call-continuation-14)].
 The action shall adjudicate the saved text once through the ordinary tool-free judge only when its semantic candidate is missing, require that candidate to reconcile as resolved against the existing receipt, which for a bound boundary is equally its operation's cumulative receipt [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)], and durably append every valid candidate without replacing physical evidence, including a candidate that remains unresolved.
-A candidate so resolved for a boundary bound to a logical operation shall complete that operation in the same acknowledged update, which writes its cumulative `logicalReceipt` and clears its bound group [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)], so the next presented reply states what the step committed [[playbook-captain-83](playbook-captain.md#playbook-captain-83)].
+A candidate so resolved for a boundary bound to a logical operation shall complete that operation in the same acknowledged update, which writes its cumulative `logicalReceipt` and clears its bound group [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)], so the next presented reply tells what of the step's commits and carried changes its exchanges did not prove [[playbook-captain-97](playbook-captain.md#playbook-captain-97)].
 A reading that is no declared outcome shall replace the old failure explanation with its account, start no follow-up, leave its candidate unresolved and an open call parked with its continuation [[call-continuation-14](call-continuation.md#call-continuation-14)], and remove the saved-assessment retry; it shall authorize no invented transition [[playbook-runtime-10](playbook-runtime.md#playbook-runtime-10)].
 It shall then deliver the acknowledged result to the checkpoint's invocation through ordinary reconstruction, without calling the player or creating another physical boundary; a failed judgment shall leave the invocation parked, and restoration after acknowledgement shall consume the saved resolved candidate without another judge call.
 
@@ -128,7 +128,7 @@ Before external work, a durable host shall atomically save the uncertain attempt
 - `completion` stores the final root state, optional authored description and terminal outcome, and the runtime's retention decision (`clear` or `keep`, with older omission meaning `clear`); `answer` stores the pending asker/question objects and exact selected instruction; these known facts are written once with their results;
 - preparation saves its parked position before tools; custom runtime calls without a supplied position record starts and returned status with an unavailable position;
 - a result save does not move the saved position; after work drains, an optional save advances to the actual stopped stack or completed root without changing the action result on failure;
-- progress changes no durable retained generations, unresolved effects, presented prefix or presented operations; a progress write applies only already-decided retention updates — pending updates and decided root clears, never a capture of the live root — to the in-memory offer catalog, and settlement alone captures the live root; the record remains token-free [[session-storage-7](session-storage.md#session-storage-7)]; all lease writes serialize;
+- progress changes no durable retained generations, unresolved effects or reported evidence; a progress write applies only already-decided retention updates — pending updates and decided root clears, never a capture of the live root — to the in-memory offer catalog, and settlement alone captures the live root; the record remains token-free [[session-storage-7](session-storage.md#session-storage-7)]; all lease writes serialize;
 - required save failure stops further work; atomic write loss preserves either the previous complete record or the next complete record;
 - the shared exported `isUncertainTurnDiscardable(record)` shall allow an uncertain turn only with no abandonment, no recorded steps and a ledger equal to its pre-turn snapshot; store discard, CLI/SDK guidance and no-work restoration shall use it; retry never chooses discard automatically, and a stopped snapshot alone does not forbid discard.
 
@@ -139,6 +139,7 @@ The host shall store no continuation selection or copied report.
 ### recovery-20
 
 When a turn throws or its signal is aborted while progress exists, including cancellation after reply emission followed by a normal shell return, after admitted calls drain the shared host shall settle its current exportable stack and acknowledged evidence before disposal, preserving completed results and preparation edits and allowing a new Boss instruction [[playbook-cli-23](playbook-cli.md#playbook-cli-23)].
+That settlement shall take a settlement export of its own from the shell, never one made before the abort or failure, so it records nothing of the withheld reply as reported [[playbook-captain-97](playbook-captain.md#playbook-captain-97)].
 Settlement failure shall preserve the original failure, attempt safe disposal, and retain uncertainty; process loss shall retain acknowledged progress [[recovery-18](#recovery-18)].
 
 ### recovery-21
@@ -163,7 +164,7 @@ When explicit uncertain retry opens an interrupted attempt, the shared host shal
 - derive retained-root clears from completion records that decided `clear` and from the lost-position owner rule above, applying them only in the report settlement; an unfinished final state that decided `keep` preserves its preceding generation;
 - admit the recorded attempt and report through the shell without a Captain decision, player, script or preparation call, and without writing progress; the Captain conversation shall catch up on its next ordinary turn;
 - report changed boundaries and logical operations in ledger order, counting logical chains once, through the bounded evidence projection [[playbook-captain-58](playbook-captain.md#playbook-captain-58)];
-- derive carried Boss edits from the ledger and completed roots, unfinished calls, preparation and selected answers from the journal; preserve complete pending questions and validate no host-written evidence as model prose;
+- derive completed roots, unfinished calls, preparation and selected answers from the journal, leaving commits and carried Boss edits to the lines the shell adds to the report [[playbook-captain-97](playbook-captain.md#playbook-captain-97)]; preserve complete pending questions and validate no host-written evidence as model prose;
 - record a truthful report outcome through the ordinary single-reply failure path;
 - explain the restored position or lost-position limit, publish available controls, and require Boss to check outside actions and stop any surviving worker before repeating unfinished work;
 - only a later explicit Boss input or action may continue; a second crash follows the same rule.
@@ -179,7 +180,7 @@ When integration tests interrupt preparation, they shall reopen the store and re
 
 ### recovery-23
 
-When integration tests cancel or fail a turn with saved progress, they shall verify drained settlement through CLI, interactive and SDK, including immediate disposal, completed results and retained-root changes surviving closing cancellation, cancellation after reply emission even when the shell returns normally, settlement failure preserving both errors, and no report of an earlier attempt [[recovery-20](#recovery-20)] [[recovery-21](#recovery-21)].
+When integration tests cancel or fail a turn with saved progress, they shall verify drained settlement through CLI, interactive and SDK, including immediate disposal, completed results and retained-root changes surviving closing cancellation, cancellation after reply emission even when the shell returns normally, whose settlement leaves the withheld reply's facts unreported, settlement failure preserving both errors, and no report of an earlier attempt [[recovery-20](#recovery-20)] [[recovery-21](#recovery-21)].
 
 ### recovery-24
 
@@ -188,6 +189,7 @@ When system tests kill real hosts during ordinary and nested player or script wo
 ### recovery-28
 
 When system tests kill root and nested DECIDE runs during parallel proposals without a supported position, they shall verify preserved commits and evidence, no stale runtime or player execution, and an explained safe exit to Captain [[recovery-27](#recovery-27)].
+When a system test kills a host after a step's receipt proves a commit that carried a pre-existing file and before any reply, it shall verify that the retried report carries that commit and that file once each, in the lines the shell adds, and nowhere in the report's own text [[recovery-27](#recovery-27)].
 When loss instead occurs in the sequential step after the join, they shall verify restoration of that step without repeating its proposals [[recovery-1](#recovery-1)] [[recovery-27](#recovery-27)].
 
 ### recovery-25
