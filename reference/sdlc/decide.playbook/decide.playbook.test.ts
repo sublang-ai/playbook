@@ -4613,7 +4613,7 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
       reviewerLater: (): PlayerResult => ({ status: 'ok', finalText: 'Reviewer proposal' }),
       cause: { code: 'foreign-change', evidence: { required: 'unchanged' } },
     },
-  ])("fails the cohort and stops the Coder still following up where the Reviewer's call $name (playbook-runtime-43)", async ({ host: makeHost, reviewerLater, cause }) => {
+  ])("fails the cohort and never starts the Coder's follow-up waiting its turn where the Reviewer's call $name (playbook-runtime-43)", async ({ host: makeHost, reviewerLater, cause }) => {
     const calls = { coder: 0, reviewer: 0 };
     let coderSignal: AbortSignal | undefined;
     const telemetry: Array<{ topic: string; payload: unknown }> = [];
@@ -4622,7 +4622,12 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     await runtime.init(session(completePorts({
       callPlayer: async (roleId, _prompt, callSignal) => {
         const count = ++calls[roleId as 'coder' | 'reviewer'];
-        if (count === 1) return { status: 'ok', finalText: STILL };
+        if (count === 1) {
+          // The Reviewer finishes first, is read first, and follows up first;
+          // the Coder's follow-up waits its turn behind it (call-continuation-17).
+          if (roleId === 'coder') await new Promise((resolve) => setTimeout(resolve, 10));
+          return { status: 'ok', finalText: STILL };
+        }
         if (roleId === 'reviewer') {
           await new Promise((resolve) => setTimeout(resolve, 2));
           return reviewerLater();
@@ -4641,7 +4646,56 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
     expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
     expect(runtime.describe!().lastError?.cause).toMatchObject(cause);
-    expect(calls).toEqual({ coder: 2, reviewer: 2 });
+    // The Coder's follow-up, decided but waiting its turn, never started.
+    expect(calls).toEqual({ coder: 1, reviewer: 2 });
+    expect(coderSignal).toBeUndefined();
+    expect(finishes(telemetry).filter(({ roleId }) => roleId === 'coder')).toEqual([
+      { roleId: 'coder', status: 'ok' },
+    ]);
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    noContinuation(runtime);
+    await runtime.dispose();
+  });
+
+  it("fails the cohort and stops the Coder's follow-up in flight where the Reviewer's call parks at its first reading (playbook-runtime-43)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    let coderSignal: AbortSignal | undefined;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, _prompt, callSignal) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          return { status: 'ok', finalText: roleId === 'coder' ? STILL : 'I will not propose.' };
+        }
+        coderSignal = callSignal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          callSignal.addEventListener('abort', () => reject(callSignal.reason), { once: true });
+        });
+      },
+      // The Reviewer's call parks only once the record of its settlement is
+      // saved, by which time the Coder's follow-up is in flight.
+      recordStep: async (step) => {
+        if (step.result?.exchange !== 'none-can-fit') return;
+        while (coderSignal === undefined) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL
+          ? notYet('The proposal is promised, not given.')
+          : JSON.stringify({ reading: 'none-can-fit', account: 'It refuses the step.' }),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(runtime.describe!().lastError?.cause).toEqual({
+      code: 'no-outcome',
+      evidence: { reply: 'none-can-fit', account: 'It refuses the step.' },
+    });
+    expect(calls).toEqual({ coder: 2, reviewer: 1 });
     expect(coderSignal?.aborted).toBe(true);
     expect(finishes(telemetry).filter(({ roleId }) => roleId === 'coder').at(-1)).toEqual({
       roleId: 'coder',
@@ -4743,5 +4797,179 @@ describe('DECIDE empty reply over a stray file through the real shell (playbook-
       await controller.dispose();
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+// call-continuation-17 / playbook-runtime-43: with both members read not yet,
+// each member is followed up within its own allowance in turn — at most one
+// later exchange among the cohort's members in flight, the next starting once
+// the one before it settles — whatever the timing of their first exchanges.
+describe('DECIDE cohort member follow-ups beside a sibling still following up', () => {
+  const STILL = 'Still working on the proposal.';
+  const notYet = (account: string) =>
+    JSON.stringify({ reading: 'not-yet', account, followUp: 'Give the proposal now.' });
+  const activeLeaves = (telemetry: readonly { topic: string; payload: unknown }[]) =>
+    telemetry
+      .filter(({ topic }) => topic === 'playbook.fsm.state')
+      .flatMap(({ payload }) => (payload as { state: { activeStateIds: string[] } }).state.activeStateIds);
+  const finishes = (telemetry: readonly { topic: string; payload: unknown }[]) =>
+    telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+
+  it("fails the cohort under the Reviewer's no-outcome cause once its allowance is spent after the Coder's follow-up answers late, its proposal not delivered", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const later: string[] = [];
+    let laterInFlight = 0;
+    let laterMost = 0;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return { status: 'ok', finalText: STILL };
+        }
+        later.push(roleId);
+        laterMost = Math.max(laterMost, ++laterInFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 60 : 2));
+        } finally {
+          laterInFlight -= 1;
+        }
+        return { status: 'ok', finalText: roleId === 'coder' ? 'Coder proposal' : STILL };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('Still no proposal.') : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(runtime.describe!().lastError?.cause).toEqual({
+      code: 'no-outcome',
+      evidence: { reply: 'not-yet', account: 'Still no proposal.' },
+    });
+    // The Coder, read first, follows up first; the Reviewer's follow-ups wait
+    // for it to settle, then spend the Reviewer's own allowance.
+    expect(calls).toEqual({ coder: 2, reviewer: 3 });
+    expect(later).toEqual(['coder', 'reviewer', 'reviewer']);
+    expect(laterMost).toBe(1);
+    // The Coder's accepted proposal is not delivered: no join, no merge.
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    await runtime.dispose();
+  });
+
+  it("holds the Reviewer's follow-up behind the Coder's follow-up that never answers, starting none of it before Boss cancels the turn", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    let coderSignal: AbortSignal | undefined;
+    const controller = new AbortController();
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, _prompt, callSignal) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1 || roleId === 'reviewer') {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return { status: 'ok', finalText: STILL };
+        }
+        coderSignal = callSignal;
+        // Long enough for the Reviewer's reading and its follow-up to run,
+        // were it not waiting its turn.
+        setTimeout(() => controller.abort(new Error('Boss cancelled')), 40);
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          callSignal.addEventListener('abort', () => reject(callSignal.reason), { once: true });
+        });
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('Still no proposal.') : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({
+      text: 'Choose the durable design.',
+      signal: controller.signal,
+    });
+    expect(run).toMatchObject({ outcome: 'aborted' });
+    // The Coder's follow-up was first in turn; the Reviewer's, waiting behind
+    // it, never started.
+    expect(calls).toEqual({ coder: 2, reviewer: 1 });
+    expect(coderSignal?.aborted).toBe(true);
+    expect(finishes(telemetry).filter(({ roleId }) => roleId === 'coder').at(-1)).toEqual({
+      roleId: 'coder',
+      status: 'aborted',
+    });
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    await runtime.dispose();
+  });
+
+  it.each([
+    { name: 'the Coder', first: 'coder' as const },
+    { name: 'the Reviewer', first: 'reviewer' as const },
+  ])('settles the cohort and delivers both proposals where each is read not yet once and $name finishes its first exchange first', async ({ first }) => {
+    const calls = { coder: 0, reviewer: 0 };
+    const later: Array<{ roleId: string; event: 'start' | 'finish' }> = [];
+    let laterInFlight = 0;
+    let laterMost = 0;
+    let commitPrompt: string | undefined;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, prompt) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          await new Promise((resolve) => setTimeout(resolve, roleId === first ? 2 : 15));
+          return { status: 'ok', finalText: STILL };
+        }
+        if (roleId === 'coder' && count === 3) {
+          commitPrompt = prompt;
+          return { status: 'ok', finalText: 'Committed proposal' };
+        }
+        later.push({ roleId, event: 'start' });
+        laterMost = Math.max(laterMost, ++laterInFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        } finally {
+          laterInFlight -= 1;
+          later.push({ roleId, event: 'finish' });
+        }
+        return {
+          status: 'ok',
+          finalText: roleId === 'coder' ? 'Coder proposal' : 'Reviewer proposal',
+        };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('Still no proposal.') : judgeReply(prompt),
+      callPlaybook: async () => ({ state: 'suspended', childSessionId: 'review-child' }),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    // Both proposals reached the join and the Coder's commit, which carries
+    // the Reviewer's (the Coder's own is on its session); no defect.
+    expect(run).toMatchObject({ outcome: 'suspended' });
+    expect(runtime.describe!().lastError).toBeUndefined();
+    expect(calls).toEqual({ coder: 3, reviewer: 2 });
+    expect(activeLeaves(telemetry)).toContain('synthesizeCommit');
+    expect(commitPrompt).toContain("> Reviewer's independent proposal: Reviewer proposal");
+    // The later exchanges never overlapped, the member read first going first.
+    expect(laterMost).toBe(1);
+    const second = first === 'coder' ? 'reviewer' : 'coder';
+    expect(later).toEqual([
+      { roleId: first, event: 'start' },
+      { roleId: first, event: 'finish' },
+      { roleId: second, event: 'start' },
+      { roleId: second, event: 'finish' },
+    ]);
+    await runtime.dispose();
   });
 });

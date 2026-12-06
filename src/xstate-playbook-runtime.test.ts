@@ -12361,7 +12361,10 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
-  it('cancels a member still following up when its sibling fails a later exchange, failing the cohort under the cause decided first', async () => {
+  // call-continuation-17: a member's later exchange runs exclusively, so a
+  // sibling whose follow-up waits its turn behind a member's failing later
+  // exchange never starts.
+  it('never starts a member waiting its turn behind a sibling that fails a later exchange, failing the cohort under the cause decided first', async () => {
     const host = cohortHost();
     const calls = { alpha: 0, beta: 0 };
     let betaSignal: AbortSignal | undefined;
@@ -12394,9 +12397,135 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       state: { stateId: 'failed' },
       error: { cause },
     });
-    expect(calls).toEqual({ alpha: 2, beta: 2 });
-    expect(betaSignal?.aborted).toBe(true);
+    // Alpha, released first, followed up first; beta's follow-up waited
+    // its turn and never started once the cohort failed.
+    expect(calls).toEqual({ alpha: 2, beta: 1 });
+    expect(betaSignal).toBeUndefined();
+    expect(host.exclusiveCalls).toEqual(['askAlpha']);
     expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    await runtime.dispose();
+  });
+
+  it("cancels a member's follow-up in flight when its sibling's first reading parks its call, failing the cohort under the sibling's cause", async () => {
+    const host = cohortHost();
+    const calls = { alpha: 0, beta: 0 };
+    let betaSignal: AbortSignal | undefined;
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        const count = ++calls[roleId as PairRole];
+        if (count === 1) {
+          return {
+            status: 'ok',
+            finalText: roleId === 'alpha' ? 'I will not propose anything.' : STILL_WORKING,
+          };
+        }
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      callJudge: async (prompt) =>
+        pairRoleOf(prompt) === 'alpha'
+          ? JSON.stringify({ reading: 'none-can-fit', account: 'It refuses the step.' })
+          : notYetReading,
+      // Alpha's call parks only once the record of its settlement is saved,
+      // by which time beta's follow-up is in flight.
+      recordStep: async (step) => {
+        if (step.result?.exchange !== 'none-can-fit') return;
+        while (betaSignal === undefined) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      },
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    const cause = {
+      code: 'no-outcome',
+      evidence: { reply: 'none-can-fit', account: 'It refuses the step.' },
+    };
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause },
+    });
+    expect(calls).toEqual({ alpha: 1, beta: 2 });
+    expect(betaSignal?.aborted).toBe(true);
+    const finishes = playbookTraces(telemetry)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+    expect(finishes.filter(({ roleId }) => roleId === 'beta').at(-1)).toEqual({
+      roleId: 'beta',
+      status: 'aborted',
+    });
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    await runtime.dispose();
+  });
+
+  // call-continuation-17: with both members read not yet, each is followed
+  // up within its own allowance in turn, whichever finished its first
+  // exchange first, and the cohort settles with every outcome.
+  it.each([
+    { name: 'alpha', first: 'alpha' as const },
+    { name: 'beta', first: 'beta' as const },
+  ])('follows up both members read not yet one at a time and delivers both outcomes where $name finishes its first exchange first', async ({ first }) => {
+    const host = cohortHost();
+    const calls = { alpha: 0, beta: 0 };
+    const later: Array<{ roleId: string; event: 'start' | 'finish' }> = [];
+    let laterInFlight = 0;
+    let laterMost = 0;
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as PairRole];
+        if (count === 1) {
+          await new Promise((resolve) => setTimeout(resolve, roleId === first ? 1 : 10));
+          return { status: 'ok', finalText: STILL_WORKING };
+        }
+        later.push({ roleId, event: 'start' });
+        laterMost = Math.max(laterMost, ++laterInFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        } finally {
+          laterInFlight -= 1;
+          later.push({ roleId, event: 'finish' });
+        }
+        return { status: 'ok', finalText: `${roleId} proposal` };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL_WORKING
+          ? notYetReading
+          : JSON.stringify({ guard: 'proposed' }),
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      output: {
+        proposals: { alpha: 'alpha proposal', beta: 'beta proposal' },
+      },
+    });
+    expect(runtime.describe!().lastError).toBeUndefined();
+    expect(calls).toEqual({ alpha: 2, beta: 2 });
+    // The later exchanges never overlapped, the member read first going first.
+    expect(laterMost).toBe(1);
+    const second = first === 'alpha' ? 'beta' : 'alpha';
+    expect(later).toEqual([
+      { roleId: first, event: 'start' },
+      { roleId: first, event: 'finish' },
+      { roleId: second, event: 'start' },
+      { roleId: second, event: 'finish' },
+    ]);
+    expect(host.exclusiveCalls).toEqual(
+      first === 'alpha' ? ['askAlpha', 'askBeta'] : ['askBeta', 'askAlpha'],
+    );
     await runtime.dispose();
   });
 

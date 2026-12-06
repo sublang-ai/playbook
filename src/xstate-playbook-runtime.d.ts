@@ -122,6 +122,14 @@ export interface RuntimeBoundaryCalls {
      */
     cohortCancellation?(call: OpenPlayerCall): AbortSignal | undefined;
     /**
+     * call-continuation-17: a cohort member's later exchange runs exclusively —
+     * it waits for the one before it among its cohort's members to settle and
+     * resolves to the release of its own turn; undefined for a call that is no
+     * member of an unsettled cohort. It rejects, starting nothing, where the
+     * signal or the cohort's cancellation aborts while it waits.
+     */
+    takeCohortTurn?(call: OpenPlayerCall, signal: AbortSignal): Promise<() => void> | undefined;
+    /**
      * call-continuation-17: a member's outcome waits until every member of its
      * cohort has one; it rejects with the cohort's failure where one fails.
      */

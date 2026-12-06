@@ -1475,8 +1475,20 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
         let emptyAsked = false;
         let findingStated = false;
         let cohortCancellation;
+        // call-continuation-17: the turn a cohort member's later exchange holds
+        // from before it starts until it settles.
+        let cohortTurn;
+        const releaseCohortTurn = () => {
+            const release = cohortTurn;
+            cohortTurn = undefined;
+            release?.();
+        };
         const runCall = async () => {
             for (;;) {
+                releaseCohortTurn();
+                const turn = boundary?.takeCohortTurn?.(call, activeSignal);
+                if (turn !== undefined)
+                    cohortTurn = await turn;
                 await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
                 let result;
                 try {
@@ -1595,16 +1607,20 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
         // call-continuation-17: a cohort member's outcome is delivered only
         // once every member has one, and a member's call that ends without one
         // fails the cohort as a whole, its accepted members included.
+        // A failing member's turn is released only once its cohort has been
+        // cancelled, so no sibling waiting its turn starts after the failure.
         let output;
         try {
             output = await runCall();
         }
         catch (error) {
             const cohortFailure = boundary?.failCohortMember?.(call, error);
+            releaseCohortTurn();
             if (cohortFailure === undefined)
                 throw error;
             throw await cohortFailure;
         }
+        releaseCohortTurn();
         await boundary?.deliverCohortMember?.(call);
         return output;
     };
@@ -6217,9 +6233,40 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     if (ended.size === members.length)
                         everyMemberEnded.resolve();
                 };
+                // call-continuation-17: one chain per cohort, so at most one later
+                // exchange among its members is in flight; each waits for the one
+                // before it to settle, and the cohort's cancellation ends a waiting
+                // member before its player starts.
+                let exchangeTurns = Promise.resolve();
+                const takeTurn = async (signal) => {
+                    const previous = exchangeTurns;
+                    const released = deferredValue();
+                    exchangeTurns = released.promise;
+                    const release = () => released.resolve();
+                    const waitSignal = combineAbortSignals(signal, cancellation.signal);
+                    try {
+                        waitSignal.throwIfAborted();
+                        await new Promise((resolve, reject) => {
+                            const aborted = () => reject(waitSignal.reason);
+                            waitSignal.addEventListener('abort', aborted, { once: true });
+                            void previous.then(() => {
+                                waitSignal.removeEventListener('abort', aborted);
+                                resolve();
+                            });
+                        });
+                        waitSignal.throwIfAborted();
+                    }
+                    catch (error) {
+                        // A member that never takes its turn passes it on in order.
+                        void previous.then(release);
+                        throw error;
+                    }
+                    return release;
+                };
                 for (const member of members) {
                     cohortMemberships.set(member.call, {
                         cancellation: cancellation.signal,
+                        takeTurn,
                         deliver: () => {
                             const gate = deferredValue();
                             reached.push({ member, gate });
@@ -6882,6 +6929,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
             },
             cohortCancellation(call) {
                 return cohortMemberships.get(call)?.cancellation;
+            },
+            takeCohortTurn(call, signal) {
+                return cohortMemberships.get(call)?.takeTurn(signal);
             },
             async recordNamedCommit(result, settlement) {
                 if (settlement.status !== 'resolved')
