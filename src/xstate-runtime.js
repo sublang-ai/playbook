@@ -1313,10 +1313,12 @@ export function reconcilePlaybookSemanticEvidence(input) {
             candidate.guard === 'needsBossReply' &&
             Object.entries(input.outcomes).some(([guard, declared]) => guard !== candidate.guard &&
                 declared.repositoryDisposition === 'one-descendant-commit') &&
-            (receipt.classification === 'unchanged' ||
-                receipt.classification === 'worktree-only-change') &&
             receipt.after !== undefined &&
-            receipt.after.head === receipt.baseline.head);
+            (input.check === undefined
+                ? (receipt.classification === 'unchanged' ||
+                    receipt.classification === 'worktree-only-change') &&
+                    receipt.after.head === receipt.baseline.head
+                : input.check === 'passed'));
     if (!dispositionMatches) {
         return unresolvedSemanticEvidence('repository-disposition-mismatch', evidence, playbookRepositoryFailureCause(disposition, receipt), {
             required: disposition,

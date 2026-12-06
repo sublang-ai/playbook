@@ -856,9 +856,20 @@ describe('linked REVIEW runtime', () => {
             resumeToken: 'coder-1',
             repositoryEffect,
           },
+          // call-continuation-6: the call keeps its baseline, so the
+          // contradiction is stated once before the call stops.
+          {
+            status: 'ok',
+            finalText:
+              guard === 'committed'
+                ? 'Accepted and committed.'
+                : 'Rejected every finding with evidence.',
+            resumeToken: 'coder-1',
+          },
         ],
         judgeReplies: [
           '{"guard":"hasFindings"}',
+          JSON.stringify({ guard }),
           JSON.stringify({ guard }),
         ],
       });
@@ -877,7 +888,11 @@ describe('linked REVIEW runtime', () => {
       expect(playerCalls.map(({ playerId }) => playerId)).toEqual([
         'reviewer',
         'coder',
+        'coder',
       ]);
+      expect(playerCalls[2]?.prompt).toContain(
+        'The repository does not bear out your reply',
+      );
       expect(host.effectLedger.snapshot().boundaries[1]?.physicalReceipt)
         .toMatchObject({ classification });
       expect(acceptedOutcomes(host)).toEqual([
