@@ -4505,6 +4505,65 @@ describe('repository check and call baselines', () => {
     expect(second.effectLedger.boundaries[0]).not.toHaveProperty('callReceipt');
   });
 
+  // call-continuation-22 / playbook-cli-66: a held call returned to the
+  // observation its failed later exchange started from continues the chain
+  // there, though that exchange's end could not be observed.
+  it('continues a call restored after a later exchange with no after observation, its chain kept valid', async () => {
+    const repo = await initRepository('playbook-check-no-after-restored-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+      },
+      completeEffectBoundary: () => ({
+        deferred: { operationId, playerContinuation: 'thread-1' },
+      }),
+    });
+    const second = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('60000000-0000-4000-8000-000000000006', 2),
+      operation: async () => {
+        await writeFile(join(repo, 'more.txt'), 'more\n', 'utf8');
+      },
+      afterObservation: {
+        afterFirstSample: () =>
+          writeFile(join(repo, 'racing.txt'), 'racing\n', 'utf8'),
+      },
+      completeEffectBoundary: () => ({
+        deferred: { playerContinuation: 'thread-2' },
+      }),
+    });
+    expect(second.effectLedger.boundaries[1]).not.toHaveProperty('after');
+    await rm(join(repo, 'more.txt'));
+    await rm(join(repo, 'racing.txt'));
+    expect(
+      await capability.repository.runDeferred({ mode: 'restore', operationId }),
+    ).toMatchObject({ status: 'restored' });
+    const player = vi.fn(async () => 'thread-3');
+    const third = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('70000000-0000-4000-8000-000000000007', 3),
+      operation: player,
+      completeEffectBoundary: () => ({
+        deferred: { playerContinuation: 'thread-3' },
+      }),
+    });
+    expect(third).toMatchObject({
+      status: 'continued',
+      check: 'passed',
+      deferredStatus: 'bound',
+    });
+    expect(player).toHaveBeenCalledTimes(1);
+    expect(third.effectLedger.boundaries).toHaveLength(3);
+    expect(third.effectLedger.logicalOperations[0].boundaryIds).toEqual(
+      third.effectLedger.boundaries.map(({ boundaryId }: any) => boundaryId),
+    );
+  });
+
   it('refuses a branch switched at the same commit and restores once it is switched back', async () => {
     const repo = await initRepository('playbook-check-branch-');
     const backing = fakeEffectLedgerService();

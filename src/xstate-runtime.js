@@ -1655,13 +1655,14 @@ function effectLogicalOperation(value, index, boundaryById) {
             continue;
         const previous = boundaries[boundaryIndex - 1];
         // A held call returned to the observation its failed exchange started
-        // from continues from that observation (call-continuation-3), and a
-        // preparation's admitted change extends the observation the call last
-        // passed (call-continuation-4).
+        // from continues from that observation (call-continuation-3), whether
+        // or not that exchange's end could be observed, and a preparation's
+        // admitted change extends the observation the call last passed
+        // (call-continuation-4).
         const previousPassing = lastPassingObservation(previous);
         if (previous.physicalReceipt === undefined ||
-            previous.after === undefined ||
-            !(observedStatesEqual(boundary.baseline, previous.after) ||
+            !((previous.after !== undefined &&
+                observedStatesEqual(boundary.baseline, previous.after)) ||
                 (previous.check === 'failed' &&
                     observedStatesEqual(boundary.baseline, previous.baseline)) ||
                 (previousPassing !== undefined &&

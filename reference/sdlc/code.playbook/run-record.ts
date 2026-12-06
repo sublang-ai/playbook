@@ -605,6 +605,8 @@ interface OutlineStep {
   readonly exitStatus?: number;
   result?: string;
   settled?: string;
+  /** An outcome of the step was accepted: its call is over. */
+  closed?: boolean;
   /** Every call of the step, the hidden controller and judge calls included. */
   readonly traffic: StepCall[];
 }
@@ -646,9 +648,12 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
         continue;
       case 'player':
         if (event.phase === 'finished') continue;
-        // A call's exchanges: consecutive calls of one state and role.
+        // A call's exchanges: consecutive calls of one state and role, until
+        // an outcome is accepted. A state entered again after that is a new
+        // step, so a visit that passed never reads as the visit that stopped.
         if (
           current?.kind === 'player' &&
+          current.closed !== true &&
           current.stateId === event.stateId &&
           current.roleId === event.roleId
         ) {
@@ -722,6 +727,7 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
         if (current !== undefined && event.source === current.stateId) {
           current.result = `result ${event.acceptedOutcome}`;
           current.settled = current.result;
+          current.closed = true;
         }
         continue;
       case 'transition':
@@ -1103,7 +1109,7 @@ export function renderRunRecord(
     return message === undefined ? name : name === undefined ? message : `${name}: ${message}`;
   };
 
-  const blocks: string[] = [];
+  const blocks: string[][] = [];
   for (const { step, line } of [...outline.steps].reverse()) {
     const sessionId = step.session.sessionId;
     const lines = [line ?? '- Calls outside any step'];
@@ -1207,28 +1213,53 @@ export function renderRunRecord(
         lines.push('  Script output: not recorded');
       }
     }
-    blocks.push(lines.join('\n'));
+    blocks.push(lines);
   }
 
   const room = RUN_RECORD_LIMIT;
   const kept: string[] = [];
   let used = outline.closing.join('\n').length;
   let omitted = 0;
-  for (const [at, block] of blocks.entries()) {
+  const stepsLeftOut = (count: number): string =>
+    count === 1 ? '1 earlier step is left out.' : `${count} earlier steps are left out.`;
+  const entriesLeftOut = (count: number): string =>
+    count === 1
+      ? '  1 earlier entry of this step is left out.'
+      : `  ${count} earlier entries of this step are left out.`;
+  for (const [at, lines] of blocks.entries()) {
+    const block = lines.join('\n');
     const tail = blocks.length - at - 1;
-    const leftOut = tail === 0 ? '' : `${tail} earlier steps are left out.`;
-    if (used + block.length + 1 + leftOut.length + 1 > room) {
-      omitted = blocks.length - at;
-      break;
+    const leftOut = tail === 0 ? '' : stepsLeftOut(tail);
+    if (used + block.length + 1 + leftOut.length + 1 <= room) {
+      kept.push(block);
+      used += block.length + 1;
+      continue;
     }
-    kept.push(block);
-    used += block.length + 1;
+    omitted = blocks.length - at;
+    if (at === 0) {
+      // troubleshooting-8: the latest step — the one the run stopped in — is
+      // never left out whole. Where it alone exceeds the bound it keeps its
+      // heading and its latest entries, the count of the rest stated.
+      const [heading = '', ...entries] = lines;
+      let size =
+        used + heading.length + 1 +
+        entriesLeftOut(entries.length).length + 1 +
+        (tail === 0 ? 0 : leftOut.length + 1);
+      let from = entries.length;
+      while (from > 0 && size + entries[from - 1]!.length + 1 <= room) {
+        from -= 1;
+        size += entries[from]!.length + 1;
+      }
+      kept.push(
+        [heading, ...(from === 0 ? [] : [entriesLeftOut(from)]), ...entries.slice(from)].join('\n'),
+      );
+      omitted -= 1;
+    }
+    break;
   }
   const textLines = [
     ...(kept.length === 0 && omitted === 0 ? ['No step is recorded.'] : kept),
-    ...(omitted === 0
-      ? []
-      : [omitted === 1 ? '1 earlier step is left out.' : `${omitted} earlier steps are left out.`]),
+    ...(omitted === 0 ? [] : [stepsLeftOut(omitted)]),
     ...outline.closing,
   ];
   let body = textLines.join('\n');

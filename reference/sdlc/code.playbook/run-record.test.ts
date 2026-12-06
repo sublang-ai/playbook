@@ -379,6 +379,23 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     expect(text).not.toContain('deadbeef');
   });
 
+  it('troubleshooting-5: lists a state entered again after its accepted result as a step of its own, one call\'s exchanges as one step', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, { work: 'Do one unit of work' });
+    record.player(r, 'player-1', 'work', 'coder', 'dev.coder');
+    record.accept(r, 'work', 'again', 'work');
+    record.player(r, 'player-2', 'work', 'coder', 'dev.coder');
+    record.player(r, 'player-3', 'work', 'coder', 'dev.coder');
+    record.fail(r, 'work', 'no-outcome');
+    expect(outline(record, ROOT)).toBe(
+      [
+        '- Do one unit of work — role coder, player dev.coder; result again',
+        '- Do one unit of work — role coder, player dev.coder, 2 exchanges; failed: no-outcome',
+      ].join('\n'),
+    );
+  });
+
   it('keeps the latest steps within 8192 characters and states how many earlier ones it leaves out', () => {
     const record = new Record();
     const r = root(ROOT);
@@ -525,6 +542,33 @@ describe('the run record rendering and the roots within reach (troubleshooting-2
     const omitted = Number(/^(\d+) earlier steps are left out\.$/.exec(last)![1]);
     expect(omitted).toBeGreaterThan(0);
     expect(bounded.text.split('\n').filter((line) => line.startsWith('- ')).length + omitted).toBe(40);
+  });
+
+  it('troubleshooting-8: never leaves out the latest step whole: its heading, the count of its earlier entries, and its latest entries', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, { early: 'Early step', late: 'Late step' });
+    record.player(r, 'player-early', 'early', 'coder', 'dev.coder');
+    record.accept(r, 'early', 'done', 'late');
+    for (let n = 1; n <= 9; n += 1) {
+      const text = `LATE-${n}-${'y'.repeat(RUN_RECORD_TEXT_LIMIT - 10)}`;
+      record.trace(r, 'player.call.started', { stateId: 'late', roleId: 'coder', playerId: 'dev.coder', prompt: text }, `player-late-${n}`);
+      record.trace(r, 'player.call.finished', { stateId: 'late', roleId: 'coder', playerId: 'dev.coder', status: 'ok', finalText: text }, `player-late-${n}`);
+    }
+    record.fail(r, 'late', 'no-outcome');
+    const evidence = render(record, ROOT);
+    expect(evidence.text.length).toBeLessThanOrEqual(RUN_RECORD_LIMIT);
+    const lines = evidence.text.split('\n');
+    expect(lines[0]).toBe('- Late step — role coder, player dev.coder, 9 exchanges; failed: no-outcome');
+    const entries = Number(/^ {2}(\d+) earlier entries of this step are left out\.$/.exec(lines[1]!)![1]);
+    // The rest of the step's entries follow, latest last; only the early step is left out whole.
+    expect(lines.slice(2, -1).length + entries).toBe(18);
+    expect(lines.at(-2)).toContain('exchange 9 final text: "LATE-9-');
+    expect(lines.at(-1)).toBe('1 earlier step is left out.');
+    expect(evidence.text).not.toContain('Early step');
+    expect(evidence.text).not.toContain('LATE-1-');
+    // A record that fits is rendered whole, with nothing stated as left out.
+    expect(render(freshRun().record, ROOT).text).not.toContain('left out');
   });
 
   it('states missing and not attributable entries in the outline\'s fixed words for adopted runs (troubleshooting-2 rows)', () => {

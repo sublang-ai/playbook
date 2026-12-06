@@ -51,6 +51,7 @@ While a run is engaged and the host supplies its record, every decision call's d
 
 - it names a step by its published description, the one its session's start records for that step's state [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)], and says so where none was published;
 - it holds no player prose, no command output, and no internal identifier;
+- the exchanges of one call are one step, and a state entered again after its result was accepted is another;
 - where the steps exceed its bound, it keeps the latest and states how many earlier ones it leaves out.
 
 ### troubleshooting-6
@@ -85,7 +86,8 @@ While an investigation runs, it shall change no file, move no machine, and consu
 - it runs on the Captain's configured agent, model, and effort, with the managed browser, configured skills, and configured MCP servers off and no subagent delegation requested, as on a control call [[playbook-captain-78](playbook-captain.md#playbook-captain-78)];
 - its tools are limited to reading, by a read-only permission policy where the Captain's adapter accepts one and by a tool list where the adapter enforces one;
 - what the adapter cannot enforce, natively configured servers and the runtime's own delegation included, rests on the authored prompt's restriction alone;
-- it may read every entry of its run's record, with the failure cause and its evidence, the receipts, the unresolved effects, the pending questions, the Boss exchanges, the run's attachment references, and the earlier diagnoses of that run.
+- it may read every entry of its run's record, with the failure cause and its evidence, the receipts, the unresolved effects, the pending questions, the Boss exchanges, the run's attachment references, and the earlier diagnoses of that run;
+- the shell supplies that record within 60000 characters, the latest step first and each text keeping its end within 4000 characters: the latest step is always present, with its latest entries where it alone exceeds the bound, and the record states how many earlier steps, entries, and characters it leaves out.
 
 ### troubleshooting-9
 
@@ -112,7 +114,7 @@ When an investigation completes, it shall return a diagnosis, stating what happe
 
 ### troubleshooting-11
 
-A diagnosis shall state its evidence in the Captain's own words, name a step as the outline does, hold no internal identifier outside its quotes, and quote the record only as bounded, attributed evidence, as an accepted worker report is quoted [[playbook-captain-79](playbook-captain.md#playbook-captain-79)]:
+A diagnosis shall state its evidence in the Captain's own words, name a step as the outline does, hold no internal identifier and no control object [[playbook-captain-9](playbook-captain.md#playbook-captain-9)] outside its quotes, and quote the record only as bounded, attributed evidence, as an accepted worker report is quoted [[playbook-captain-79](playbook-captain.md#playbook-captain-79)]:
 
 | Text in the record | Quoted |
 | --- | --- |
@@ -122,6 +124,7 @@ A diagnosis shall state its evidence in the Captain's own words, name a step as 
 | Any other hidden controller or judge traffic | No |
 
 - The shell admits a quote in a diagnosis, when the diagnosis is produced, only where the quote's text stands in an entry this table lets a diagnosis quote: a text is not admitted for standing elsewhere in the record, and a quote not admitted is weighed as the Captain's own words [[playbook-captain-9](playbook-captain.md#playbook-captain-9)].
+- A diagnosis that holds an internal identifier or a control object outside an admitted quote reaches no one: its investigation is reported as failed, and nothing of it enters the recovery history.
 - A follow-up to a player, and a request the Captain composes from a diagnosis for a fresh run, are the Captain's own words and quote nothing from the record.
 
 ### troubleshooting-12
@@ -160,11 +163,11 @@ When a turn stops a run, the shell shall keep this order:
 
 ### troubleshooting-16
 
-When integration tests stop a run after a player step, a script step, and a nested run, each decision digest shall carry an outline listing those steps in order with role, player, result or cause code, commits, and the script's command and exit status, naming steps by description and holding no player prose, command output, or internal identifier [[troubleshooting-5](#troubleshooting-5)], and a host that supplies no record shall yield no outline and no advertised investigation [[troubleshooting-1](#troubleshooting-1)].
+When integration tests stop a run after a player step, a script step, and a nested run, each decision digest shall carry an outline listing those steps in order with role, player, result or cause code, commits, and the script's command and exit status, naming steps by description, listing a state entered again after its accepted result as a step of its own, and holding no player prose, command output, or internal identifier [[troubleshooting-5](#troubleshooting-5)], and a host that supplies no record shall yield no outline and no advertised investigation [[troubleshooting-1](#troubleshooting-1)].
 
 ### troubleshooting-17
 
-When integration tests build records for a fresh run, a resumed run, an adopted run with and without a recorded capture point, and a record holding another run's entries and entries with no run identity, the scoped record shall hold exactly the entries each row admits and report the rest as missing or not attributable [[troubleshooting-2](#troubleshooting-2)] [[troubleshooting-4](#troubleshooting-4)], and a receipt that differs from the record shall prevail in the diagnosis [[troubleshooting-3](#troubleshooting-3)].
+When integration tests build records for a fresh run, a resumed run, an adopted run with and without a recorded capture point, and a record holding another run's entries and entries with no run identity, the scoped record shall hold exactly the entries each row admits and report the rest as missing or not attributable [[troubleshooting-2](#troubleshooting-2)] [[troubleshooting-4](#troubleshooting-4)], a receipt that differs from the record shall prevail in the diagnosis [[troubleshooting-3](#troubleshooting-3)], and a record whose latest step alone exceeds the bound shall keep that step's heading and latest entries and state how many of its entries and how many earlier steps it leaves out [[troubleshooting-8](#troubleshooting-8)].
 
 ### troubleshooting-18
 
@@ -176,7 +179,7 @@ When integration tests run an investigation against a real adapter with a writab
 
 ### troubleshooting-20
 
-When integration tests complete investigations of a failed script step, a failed adjudication, and a run with no correct transition, each diagnosis shall reach Boss beside the unchanged failure line and controls and enter the recovery history given to the next investigation [[troubleshooting-10](#troubleshooting-10)]; quote the script's output and each judge reply the trace records behind a judge's failure, none where the judge's call returned no reply, attributed and bounded, and no other hidden traffic, a quote that holds an internal identifier being admitted only where its text stands in an entry a diagnosis may quote [[troubleshooting-11](#troubleshooting-11)]; carry out nothing until Boss's next word selects an advertised action, addresses the player, or asks for a fresh run [[troubleshooting-12](#troubleshooting-12)]; and state what was done, what remains, the uncommitted work a fresh run will meet, and the attachments that do not carry over [[troubleshooting-13](#troubleshooting-13)].
+When integration tests complete investigations of a failed script step, a failed adjudication, and a run with no correct transition, each diagnosis shall reach Boss beside the unchanged failure line and controls and enter the recovery history given to the next investigation [[troubleshooting-10](#troubleshooting-10)]; quote the script's output and each judge reply the trace records behind a judge's failure, none where the judge's call returned no reply, attributed and bounded, and no other hidden traffic, a quote that holds an internal identifier being admitted only where its text stands in an entry a diagnosis may quote, and a diagnosis holding a control object outside such a quote reaching Boss in no reply, the fallback reply included [[troubleshooting-11](#troubleshooting-11)]; carry out nothing until Boss's next word selects an advertised action, addresses the player, or asks for a fresh run [[troubleshooting-12](#troubleshooting-12)]; and state what was done, what remains, the uncommitted work a fresh run will meet, and the attachments that do not carry over [[troubleshooting-13](#troubleshooting-13)].
 
 ### troubleshooting-21
 

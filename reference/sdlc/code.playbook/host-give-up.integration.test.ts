@@ -104,7 +104,7 @@ class ScriptedAdapter implements AgentAdapter {
           const file = ScriptedAdapter.changeBeforeFailure;
           await writeFile(file, 'unresolved edit\n');
           const cwd = join(file, '..');
-          await execFileAsync('git', ['commit', '-qa', '--amend', '--no-edit'], { cwd });
+          await execFileAsync('git', ['-c', 'user.name=Playbook Test', '-c', 'user.email=playbook-test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qa', '--amend', '--no-edit'], { cwd });
         }
         yield createEvent(
           'done',

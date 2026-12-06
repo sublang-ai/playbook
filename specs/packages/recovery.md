@@ -93,7 +93,7 @@ The effect-ledger validators shall reject restoration on a writable, cohort, def
 
 ### recovery-14
 
-When an operation of this turn returns `failed` or `quiescent`, the shell shall record that frame's stop and consume it before automatic preparation and continuation, at most twice per turn and, for a player's open call, within that call's allowance and never where no declared outcome can fit [[call-continuation-13](call-continuation.md#call-continuation-13)].
+When an operation of this turn returns `failed` or `quiescent`, the shell shall record that frame's stop and consume it before automatic preparation and continuation, at most twice per turn and, for a player's open call, within that call's allowance and never where its exchange ended aborted or no declared outcome can fit [[call-continuation-13](call-continuation.md#call-continuation-13)].
 The operations are input delivery, return to a parent, and an accepted runtime action's recorded `run` result, including a failed receipt with that result; a thrown operation without a result authorizes no automatic recovery.
 A resumed or adopted old stop, refused input, refused or blocked preparation, cancellation, unavailable offer, or unsuccessful continuation shall trigger no further automatic recovery; a conversation-only request or explicit stop shall trigger none.
 For a pending question, the host shall first make one fresh tool-free check on the same serialized Captain queue, without a repository claim or step record, using the hidden-control envelope of [[playbook-captain-31](playbook-captain.md#playbook-captain-31)].
