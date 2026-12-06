@@ -1024,9 +1024,9 @@ no-op and puts a machine identifier into Boss-facing text
 target publishes no description shall therefore not be advertised —
 borrowing another state's description would name the wrong state — and a
 retry shall not be advertised when its invocation source has no description.
-`apply({ actionId, key, signal, followUp? })` shall revalidate against the live
+`apply({ actionId, key, signal, followUp?, automatic? })` shall revalidate against the live
 state and settle `{ disposition: 'rejected', reason }` with no effect
-when the action is not currently advertised, or when it carries a `followUp` that is blank or accompanies any action but the retry that continues a player step's call, whose next exchange carries it as its follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)]; an accepted action shall
+when the action is not currently advertised, when it carries a `followUp` that is blank or accompanies any action but the retry that continues a player step's call, whose next exchange carries it as its follow-up [[call-continuation-15](call-continuation.md#call-continuation-15)], or when it carries an `automatic` that is not `true`, that accompanies any action but that retry, or that finds the call's allowance spent or no declared outcome able to fit [[call-continuation-12](call-continuation.md#call-continuation-12)]; an accepted action shall
 execute at most once per idempotency `key`, driving the validated event
 through the same actor drive, boundaries, and emissions as a Boss turn,
 and settle `executed` with the projected run result or `failed` with

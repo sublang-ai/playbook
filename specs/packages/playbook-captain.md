@@ -461,10 +461,10 @@ delivered.
 Where the validated selection is the shell's own investigation, the shell shall run it through no leaf [[troubleshooting-9](troubleshooting.md#troubleshooting-9)].
 Where the validated selection is any other `runtime` action, the shell shall
 execute it only through the active leaf's
-`apply({ actionId, key, signal, followUp? })` with the advertised action id and
+`apply({ actionId, key, signal, followUp?, automatic? })` with the advertised action id and
 a previously unused idempotency key, consuming its receipt
 ([[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)]); the shell shall fabricate
-no action id and shall pass no free text into `apply` but a preparation's `followUp` [[recovery-8](recovery.md#recovery-8)].
+no action id, shall pass no free text into `apply` but a preparation's `followUp` [[recovery-8](recovery.md#recovery-8)], and shall mark `automatic: true` only the continuation of a player's open call that automatic recovery starts [[recovery-14](recovery.md#recovery-14)].
 The shell shall not pre-classify playbook events, choose
 `BOSS_INTERRUPT` targets, expose jumpable state lists through the
 registry, or otherwise decide in-playbook FSM events.

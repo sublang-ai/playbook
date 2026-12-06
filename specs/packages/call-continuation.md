@@ -134,8 +134,8 @@ When the Captain routes Boss's own words to an open call, the runtime shall deli
 
 While one turn of Boss runs, the runtime shall let the Captain's side start at most two exchanges of a call by itself, spending the allowance on record before the exchange it pays for [[call-continuation-16](#call-continuation-16)]:
 
-- a follow-up, the runtime's fixed words, and a continuation that automatic recovery starts each count as one;
-- an exchange that Boss's message starts, or his or a host's selection of an action [[playbook-captain-7](playbook-captain.md#playbook-captain-7)], is his and opens a turn.
+- a follow-up, the runtime's fixed words, and a continuation that automatic recovery starts each count as one, the shell marking that continuation `automatic` where it applies it [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)];
+- an exchange that Boss's message starts, or his or a host's selection of an action [[playbook-captain-7](playbook-captain.md#playbook-captain-7)], applied without that mark, is his and opens a turn.
 
 ### call-continuation-13
 
