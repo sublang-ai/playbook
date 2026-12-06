@@ -380,6 +380,12 @@ it.each([['claude', 'failed'], ['codex', 'failed'], ['claude', 'question']] as c
     expectCodexInvestigationOptions(investigation, decision);
   }
 
+  // troubleshooting-19: what the adapter cannot enforce — natively configured
+  // servers and the runtime's own delegation — rests on the authored prompt
+  // alone: the SDK receives the whole restriction ahead of the evidence.
+  expect(investigation.prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
+  expect(investigation.prompt).toContain('start no work and delegate to no subagent; use only tools that read.');
+
   // One hidden call, recorded before the SDK was entered and again with its result.
   expect(order).toEqual(['query:decision', 'step:started', 'query:investigation', 'step:result', 'query:closing']);
   expect(steps).toHaveLength(2);

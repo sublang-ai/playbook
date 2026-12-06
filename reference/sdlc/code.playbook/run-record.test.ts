@@ -469,6 +469,25 @@ describe('the run record rendering and the roots within reach (troubleshooting-2
     });
   });
 
+  it('troubleshooting-20: admits nothing from a judge call that returned no reply, even behind the step\'s judge failure', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'intent', prompt: 'JUDGE PROMPT' }, 'judge-2');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'intent', status: 'error', error: { name: 'Error', message: 'JUDGE TRANSPORT FAILED' } }, 'judge-2');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'intent', prompt: 'JUDGE PROMPT 2' }, 'judge-3');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'intent', status: 'aborted' }, 'judge-3');
+    record.fail(r, 'intent', 'judge-failed');
+    const judged = render(record, ROOT, { judgeFailure: true });
+    expect(judged.text).toContain('JUDGE TRANSPORT FAILED');
+    expect(judged.text).toContain('returned no reply');
+    for (const hidden of ['JUDGE PROMPT', 'JUDGE PROMPT 2', 'JUDGE TRANSPORT FAILED', 'Error: JUDGE TRANSPORT FAILED']) {
+      expect(judged.quotable).not.toContain(hidden);
+    }
+    expect(judged.quotable).toEqual([PROMPT, FINAL]);
+  });
+
   it('keeps each text\'s end within its bound, marks an engine-truncated output, and states the left-out steps and what is missing', () => {
     const record = new Record();
     const r = root(ROOT);

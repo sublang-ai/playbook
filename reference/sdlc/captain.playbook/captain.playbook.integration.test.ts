@@ -2590,6 +2590,11 @@ function realArtifactHarness(
           repositoryClassifications: script.repositoryClassifications,
         }),
     captain: (prompt) => {
+      // An investigation's record quotes the run's judge traffic, so it is
+      // told apart by its own first line before any marker it quotes.
+      if (prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!)) {
+        return okReply(script.investigate?.(prompt) ?? 'No diagnosis.');
+      }
       if (prompt.includes(CLASSIFIER_MARKER)) {
         return okReply(JSON.stringify(classifyFromPrompt(prompt)));
       }
@@ -2602,9 +2607,6 @@ function realArtifactHarness(
             script.adjudicate?.(prompt) ?? { guard: 'needsBossReply' },
           ),
         );
-      }
-      if (prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!)) {
-        return okReply(script.investigate?.(prompt) ?? 'No diagnosis.');
       }
       if (isShellDecisionPrompt(prompt)) {
         return okReply(
@@ -8008,6 +8010,78 @@ describe('DR-113 the Captain converses freely (captain-playbook-27)', () => {
     expect(inspect.runtimes[0]!.inputs).toEqual([question]);
   });
 
+  // captain-playbook-27: a question the session already answered, asked to
+  // be looked at again, starts the inspecting playbook on it again in that
+  // turn once no run is engaged; the authored line names both cases.
+  it('starts the inspecting playbook again on a question Boss asks to look at again, with no run engaged', async () => {
+    const inspect = shellEntry('inspect', 'inspect', {
+      onInput: (_text, runtime) => ({
+        outcome: 'terminal',
+        state: { ...runtime.state(), status: 'done' },
+      }),
+    });
+    const question = 'Which parser module handles comments?';
+    const harness = makeShellHarness(
+      [shellEntry('code', 'code'), inspect],
+      [
+        decisionReply({ action: 'start', playbookId: 'inspect', input: question }),
+        { status: 'ok', finalText: 'The inspection found the comment handling in the lexer.' },
+        decisionReply({ action: 'start', playbookId: 'inspect', input: question }),
+        { status: 'ok', finalText: 'The new inspection found it there again.' },
+      ],
+    );
+    await harness.init();
+    await harness.turn(question, 1);
+    expect(inspect.runtimes).toHaveLength(1);
+
+    await harness.turn('look again: which parser module handles comments?', 2);
+    expect(harness.decisionPrompts()).toHaveLength(2);
+    const decision = harness.decisionPrompts()[1]!;
+    expect(decision).toContain(
+      "Answer a question whose answer lies in the project's content from what this session established — the conversation, the reported outcomes, and the ControlView digest — where that answers it, and never from a guess. Only where it does not, or where Boss asks to look again, does the answer need a worker's inspection.",
+    );
+    expect(inspect.runtimes).toHaveLength(2);
+    expect(inspect.runtimes[1]!.inputs).toEqual([question]);
+    expect(harness.surfaced.at(-1)).toBe('The new inspection found it there again.');
+  });
+
+  // captain-playbook-27: where a run is engaged and no `switch` is admitted —
+  // the inspecting playbook already stands on the active path — the shell
+  // refuses a `switch` and the run stays as it was; the Captain's answer is
+  // `respond`, saying the answer needs an inspection.
+  it('settles as respond, the engaged run untouched, where no switch is admitted, and refuses a switch there', async () => {
+    const inspect = shellEntry('inspect', 'inspect');
+    const question = 'Which parser module handles comments?';
+    const reply = 'That needs a fresh inspection, which can start once the current one is no longer engaged.';
+    const harness = makeShellHarness(
+      [shellEntry('code', 'code'), inspect],
+      [
+        decisionReply({ action: 'start', playbookId: 'inspect', input: 'Which module parses strings?' }),
+        { status: 'ok', finalText: 'Started an inspection.' },
+        decisionReply({ action: 'switch', playbookId: 'inspect', input: question }),
+        { status: 'ok', finalText: 'I could not replace the inspection with another.' },
+        decisionReply({ action: 'respond', text: reply }),
+      ],
+    );
+    await harness.init();
+    await harness.turn('Which module parses strings?', 1);
+    expect(inspect.runtimes).toHaveLength(1);
+
+    await harness.turn(`replace this run and look up: ${question}`, 2);
+    expect(harness.decisionPrompts().at(-1)).toContain('Active path: /inspect');
+    expect(harness.closingPrompts().at(-1)).toContain('Settlement status: rejected');
+    expect(harness.closingPrompts().at(-1)).toContain('- Rejected: /inspect is already on the active path.');
+    expect(inspect.runtimes).toHaveLength(1);
+    expect(inspect.runtimes[0]!.disposeCount).toBe(0);
+    expect(inspect.runtimes[0]!.inputs).toEqual(['Which module parses strings?']);
+
+    await harness.turn(question, 3);
+    expect(harness.surfaced.at(-1)).toBe(reply);
+    expect(inspect.runtimes).toHaveLength(1);
+    expect(inspect.runtimes[0]!.disposeCount).toBe(0);
+    expect(inspect.runtimes[0]!.inputs).toEqual(['Which module parses strings?']);
+  });
+
   it('says it cannot look when no enabled playbook serves the question', async () => {
     const code = shellEntry('code', 'code');
     const reply = 'I cannot look into the project for that: no enabled playbook inspects it.';
@@ -8164,6 +8238,61 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     expect(harness.playerCalls).toHaveLength(playerCalls);
     // The closing reply still relays the question.
     expect(harness.closingPrompts().at(-1)).toContain(CODE_PENDING_QUESTION);
+    await harness.shell.dispose?.();
+  });
+
+  // troubleshooting-17: a receipt that differs from the record prevails —
+  // the coder's text claims a commit the ledger does not prove; the
+  // investigation is given the ledger's receipt beside the record's claim,
+  // under the authored line that the receipts prevail over the record.
+  it('gives the investigation the ledger\'s receipt where the record claims another commit, under the line that receipts prevail', async () => {
+    const CLAIMED = 'feedface'.repeat(5);
+    const PROVED = (2).toString(16).padStart(40, '0');
+    let coderCalls = 0;
+    const decideEntry = realEntry(decideRegistryEntry);
+    const review = shellEntry('review', 'review', {
+      onInput: (_text, runtime) => ({ outcome: 'aborted', state: runtime.state() }),
+    });
+    const harness = realArtifactHarness(
+      [decideEntry, review],
+      {
+        players: (playerId) => {
+          if (playerId.endsWith('-reviewer')) return { status: 'ok', finalText: 'Reviewer proposal' };
+          coderCalls += 1;
+          return { status: 'ok', finalText: coderCalls === 1 ? 'Coder proposal' : `The spec-design change is committed as ${CLAIMED}.` };
+        },
+        repositoryClassifications: ['unchanged', 'one-descendant-commit'],
+        adjudicate: (prompt) =>
+          decideSourceItemOf(prompt) === 'DECIDE-3' ? { guard: 'committed' } : { guard: 'proposed' },
+        decide: (prompt, _advertised, boss) => {
+          const investigation = investigationIdOf(prompt);
+          return /why/i.test(boss) && investigation !== undefined
+            ? { action: 'runtime', actionId: investigation }
+            : { action: 'respond', text: 'Nothing is engaged.' };
+        },
+        investigate: () => `The decision was committed as ${PROVED}, not as the coder's text says; review aborted.`,
+        closing: () => 'The investigation found the decision committed.',
+      },
+      { runRecord: true },
+    );
+    await harness.init();
+    await harness.turn('/decide choose the durable design', 1);
+    await harness.turn('Why did the decision fail?', 2);
+    expect(investigations(harness)).toHaveLength(1);
+    const prompt = investigations(harness)[0]!.prompt;
+    expect(prompt).toContain(INVESTIGATION_INSTRUCTION[3]!);
+    expect(INVESTIGATION_INSTRUCTION[3]).toBe(
+      'Where the record and another block differ, the receipts, the unresolved effects, the failure cause, and the pending questions prevail over the record.',
+    );
+    const record = prompt.split('\n\n[Run record]\n')[1]!.split('\n\n[Failure]\n')[0]!;
+    const receipts = prompt.split('\n\n[Receipts]\n')[1]!.split('\n\n[Pending questions]\n')[0]!;
+    // The record holds the coder's claim; the receipts the ledger's commit alone.
+    expect(record).toContain(CLAIMED);
+    expect(receipts).toBe(
+      `- The repository gained one new commit, ${PROVED}, after the step started; its record does not show who made it.`,
+    );
+    // The diagnosis that follows the receipt is relayed as it stands.
+    expect(harness.closingPrompts().at(-1)).toContain(`${PROVED}, not as the coder's text says`);
     await harness.shell.dispose?.();
   });
 
