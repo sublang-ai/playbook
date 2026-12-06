@@ -4069,6 +4069,9 @@ const EFFECT_BOUNDARY_OPTIONAL_KEYS = [
   'initialSemanticCandidate',
   'cohortId',
   'logicalOperationId',
+  'check',
+  'callReceipt',
+  'namedCommit',
 ];
 const EFFECT_LOGICAL_START_KEYS = [
   'operationId',
@@ -4649,12 +4652,28 @@ function assertMonotonicBoundaryReplacement(expected, next, path) {
     'restored',
     'finalText',
     'initialSemanticCandidate',
+    'check',
+    'callReceipt',
+    'namedCommit',
   ]) {
     if (
       expected[key] !== undefined &&
       !isDeepStrictEqual(expected[key], next[key])
     ) {
       throw new Error(`${path}.next cannot remove or replace boundary field ${key}`);
+    }
+  }
+  // DR-115: the check and call receipt are written with the physical receipt
+  // in the same replacement; namedCommit alone may follow it once.
+  for (const key of ['check', 'callReceipt']) {
+    if (
+      expected.physicalReceipt !== undefined &&
+      expected[key] === undefined &&
+      next[key] !== undefined
+    ) {
+      throw new Error(
+        `${path}.next cannot add boundary field ${key} to a complete boundary`,
+      );
     }
   }
   if (

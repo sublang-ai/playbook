@@ -1920,28 +1920,78 @@ function withoutDeferredBinding(operation, boundaryIds = operation.boundaryIds) 
   };
 }
 
-function hasDeferredBinding(operation) {
+// A bound call keeps its checkpoint and player continuation; a pending
+// question is bound with them only where the call waits on one.
+function hasBoundCall(operation) {
   return (
     operation.checkpoint !== undefined &&
-    operation.pendingQuestion !== undefined &&
     Object.prototype.hasOwnProperty.call(operation, 'playerContinuation')
   );
 }
 
-function deferredCheckpointEligible(originalBaseline, effectReceipt) {
-  return (
-    effectReceipt.after !== undefined &&
-    effectReceipt.after.head === originalBaseline.head &&
-    (effectReceipt.classification === 'unchanged' ||
-      effectReceipt.classification === 'worktree-only-change')
-  );
+// call-continuation-2: what the repository check finds at an exchange's end.
+// `receiptInForce` is the receipt from the baseline the call keeps, the
+// exchange's own physical receipt where it keeps none.
+function repositoryCheck({
+  dispositions,
+  physicalReceipt,
+  receiptInForce = physicalReceipt,
+  cohort = false,
+}) {
+  if (physicalReceipt.after === undefined) return 'failed';
+  if (cohort || !dispositions.includes('one-descendant-commit')) {
+    return physicalReceipt.classification === 'unchanged' ? 'passed' : 'failed';
+  }
+  // HEAD neither equals nor descends from the commit this exchange started at.
+  if (physicalReceipt.classification === 'rewritten-or-non-descendant') {
+    return 'failed';
+  }
+  if (
+    receiptInForce.after === undefined ||
+    receiptInForce.classification === 'rewritten-or-non-descendant' ||
+    (receiptInForce.preExisting?.lost.length ?? 0) > 0
+  ) {
+    return 'failed';
+  }
+  return 'passed';
 }
 
+// A binding without a question keeps a baseline for a call whose step may
+// change the repository; a question keeps the existing deferred authority.
+function assertDeferredBindingAuthority(deferred, dispositions) {
+  if (Object.prototype.hasOwnProperty.call(deferred, 'pendingQuestion')) {
+    if (!dispositions.includes('deferred')) {
+      throw new TypeError(
+        'repository completion cannot bind a deferred operation for a boundary without deferred authority',
+      );
+    }
+    return;
+  }
+  if (!dispositions.includes('one-descendant-commit')) {
+    throw new TypeError(
+      'repository completion cannot keep a baseline for a boundary that may change nothing',
+    );
+  }
+}
+
+function boundCallGroup(checkpoint, deferred) {
+  return {
+    checkpoint,
+    ...(Object.prototype.hasOwnProperty.call(deferred, 'pendingQuestion')
+      ? { pendingQuestion: deferred.pendingQuestion }
+      : {}),
+    playerContinuation: deferred.playerContinuation,
+  };
+}
+
+// The call-continuation-2 comparison: the repository and the branch HEAD
+// names both equal the call's last observation.
 function checkpointMatches(checkpoint, observation) {
   return (
     checkpoint.worktree === observation.worktree &&
     checkpoint.gitDir === observation.gitDir &&
     checkpoint.head === observation.head &&
+    (checkpoint.branch ?? null) === (observation.branch ?? null) &&
     checkpoint.projectionDigest === observation.projectionDigest &&
     projectionText(checkpoint.projection) ===
       projectionText(observation.projection)
@@ -1961,13 +2011,18 @@ async function cumulativeLogicalReceipt(
   });
 }
 
-function completedBoundary(boundary, effectReceipt) {
+// DR-115: `check` and `callReceipt` are written with the physical receipt.
+function completedBoundary(boundary, effectReceipt, recorded = {}) {
   return {
     ...boundary,
     ...(effectReceipt.after === undefined
       ? {}
       : { after: effectReceipt.after }),
     physicalReceipt: effectReceipt,
+    ...(recorded.check === undefined ? {} : { check: recorded.check }),
+    ...(recorded.callReceipt === undefined
+      ? {}
+      : { callReceipt: recorded.callReceipt }),
   };
 }
 
@@ -1985,6 +2040,7 @@ async function effectCompletion({
   operation,
   receipt: effectReceipt,
   outcomeReceipt = effectReceipt,
+  check,
   roleId,
 }) {
   if (callback === undefined) {
@@ -1996,6 +2052,7 @@ async function effectCompletion({
       operation,
       receipt: effectReceipt,
       outcomeReceipt,
+      ...(check === undefined ? {} : { check }),
       ...(roleId === undefined ? {} : { roleId }),
     }),
   );
@@ -2064,7 +2121,6 @@ async function effectCompletion({
           key !== 'pendingQuestion' &&
           key !== 'playerContinuation',
       ) ||
-      !Object.prototype.hasOwnProperty.call(value.deferred, 'pendingQuestion') ||
       !Object.prototype.hasOwnProperty.call(value.deferred, 'playerContinuation')
     ) {
       throw new TypeError(
@@ -2114,7 +2170,14 @@ async function effectCompletion({
   };
 }
 
-function rebaseEffectCompletion(boundary, effectReceipt, evidence) {
+function rebaseEffectCompletion(boundary, effectReceipt, evidence, recorded) {
+  // DR-115: `check` and `callReceipt` go only with the replacement that first
+  // writes the physical receipt. A mapper that already wrote it (a spent
+  // semantic correction) leaves the boundary as it completed it.
+  const receiptMembers =
+    boundary.physicalReceipt === undefined
+      ? recorded
+      : { check: boundary.check, callReceipt: boundary.callReceipt };
   const candidateChanged =
     Object.prototype.hasOwnProperty.call(boundary, 'semanticCandidate') &&
     Object.prototype.hasOwnProperty.call(evidence, 'semanticCandidate') &&
@@ -2149,6 +2212,7 @@ function rebaseEffectCompletion(boundary, effectReceipt, evidence) {
         : {}),
     },
     effectReceipt,
+    receiptMembers,
   );
   for (const key of [
     'after',
@@ -2156,6 +2220,8 @@ function rebaseEffectCompletion(boundary, effectReceipt, evidence) {
     'finalText',
     'initialSemanticCandidate',
     'logicalOperationId',
+    'check',
+    'callReceipt',
   ]) {
     if (
       Object.prototype.hasOwnProperty.call(boundary, key) &&
@@ -2330,6 +2396,10 @@ async function runDurableExclusive({ coordinator, host, ledgerService, options }
       }),
       'exclusive repository receipt',
     );
+    const check = repositoryCheck({
+      dispositions: current.dispositions,
+      physicalReceipt: effectReceipt,
+    });
     let latest = boundaryById(
       ledgerService.snapshot(),
       seed.boundaryId,
@@ -2340,31 +2410,26 @@ async function runDurableExclusive({ coordinator, host, ledgerService, options }
       operation,
       receipt: effectReceipt,
       outcomeReceipt: effectReceipt,
+      check,
     });
     latest = boundaryById(ledgerService.snapshot(), seed.boundaryId);
     let completedBoundaryValue = rebaseEffectCompletion(
       latest,
       effectReceipt,
       completion.evidence,
+      { check },
     );
     let deferredStatus;
     let deferredCommands = [];
     if (completion.deferred !== undefined) {
-      if (!current.dispositions.includes('deferred')) {
-        throw new TypeError(
-          'repository completion cannot bind a deferred operation for a boundary without deferred authority',
-        );
-      }
+      assertDeferredBindingAuthority(completion.deferred, current.dispositions);
       const operationId = completion.deferred.operationId;
       if (typeof operationId !== 'string' || !UUID_PATTERN.test(operationId)) {
         throw new TypeError(
           'initial deferred repository completion requires an operationId UUID',
         );
       }
-      const eligible = deferredCheckpointEligible(
-        latest.baseline,
-        effectReceipt,
-      );
+      const eligible = check === 'passed';
       completedBoundaryValue = {
         ...completedBoundaryValue,
         logicalOperationId: operationId,
@@ -2380,12 +2445,7 @@ async function runDurableExclusive({ coordinator, host, ledgerService, options }
               boundaryIds: [latest.boundaryId],
               originalBaseline: latest.baseline,
               ...(eligible
-                ? {
-                    checkpoint: effectReceipt.after,
-                    pendingQuestion: completion.deferred.pendingQuestion,
-                    playerContinuation:
-                      completion.deferred.playerContinuation,
-                  }
+                ? boundCallGroup(effectReceipt.after, completion.deferred)
                 : {}),
               checkpointRestorationEligible: false,
             },
@@ -2410,16 +2470,17 @@ async function runDurableExclusive({ coordinator, host, ledgerService, options }
     recovery = { ...recovery, commands, commandsAcknowledged: false };
     const completed = await ledgerService.writeAhead(authority, commands);
     assertEffectCommandBatchResult(completed, commands);
-    const completedReceipt = boundaryById(
-      completed,
-      seed.boundaryId,
-    ).physicalReceipt;
+    const completedRecord = boundaryById(completed, seed.boundaryId);
+    const completedReceipt = completedRecord.physicalReceipt;
     recovery = { ...recovery, commandsAcknowledged: true };
     await releaseRepositoryClaim(claim);
     return Object.freeze({
       baseline,
       operation,
       receipt: completedReceipt,
+      ...(completedRecord.check === undefined
+        ? {}
+        : { check: completedRecord.check }),
       effectLedger: completed,
       ...(deferredStatus === undefined ? {} : { deferredStatus }),
     });
@@ -2518,7 +2579,7 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
     );
 
     if (mode === 'park') {
-      if (!hasDeferredBinding(logicalOperation)) {
+      if (!hasBoundCall(logicalOperation)) {
         await releaseRepositoryClaim(claim);
         return Object.freeze({ status: 'parked', effectLedger: ledger });
       }
@@ -2541,7 +2602,7 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
       return Object.freeze({ status: 'parked', effectLedger: ledger });
     }
 
-    if (!hasDeferredBinding(logicalOperation)) {
+    if (!hasBoundCall(logicalOperation)) {
       await releaseRepositoryClaim(claim);
       return Object.freeze({ status: 'ineligible', effectLedger: ledger });
     }
@@ -2710,12 +2771,18 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
       effectReceipt,
       latestBoundary.dispositions,
     );
+    const check = repositoryCheck({
+      dispositions: currentBoundary.dispositions,
+      physicalReceipt: effectReceipt,
+      receiptInForce: logicalReceipt,
+    });
     const completion = await effectCompletion({
       callback: options.completeEffectBoundary,
       boundary: latestBoundary,
       operation,
       receipt: effectReceipt,
       outcomeReceipt: logicalReceipt,
+      check,
     });
     const afterCompletion = ledgerService.snapshot();
     latestBoundary = boundaryById(afterCompletion, seed.boundaryId);
@@ -2724,6 +2791,7 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
       latestBoundary,
       effectReceipt,
       completion.evidence,
+      { check, callReceipt: logicalReceipt },
     );
     if (
       completion.commands.length > 0 ||
@@ -2735,19 +2803,19 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
         'deferred repository continuation completion cannot override its host-owned logical operation',
       );
     }
-    const eligibleDeferred =
-      completion.deferred !== undefined &&
-      deferredCheckpointEligible(
-        latestOperation.originalBaseline,
-        effectReceipt,
+    if (completion.deferred !== undefined) {
+      assertDeferredBindingAuthority(
+        completion.deferred,
+        currentBoundary.dispositions,
       );
+    }
+    const eligibleDeferred =
+      completion.deferred !== undefined && check === 'passed';
     const nextOperation =
       completion.deferred !== undefined && eligibleDeferred
         ? {
-            ...latestOperation,
-            checkpoint: effectReceipt.after,
-            pendingQuestion: completion.deferred.pendingQuestion,
-            playerContinuation: completion.deferred.playerContinuation,
+            ...withoutDeferredBinding(latestOperation),
+            ...boundCallGroup(effectReceipt.after, completion.deferred),
             checkpointRestorationEligible: false,
           }
         : completion.deferred !== undefined || completion.unresolved === true
@@ -2768,10 +2836,8 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
     recovery = { ...recovery, commands, commandsAcknowledged: false };
     ledger = await ledgerService.writeAhead(authority, commands);
     assertEffectCommandBatchResult(ledger, commands);
-    const completedReceipt = boundaryById(
-      ledger,
-      seed.boundaryId,
-    ).physicalReceipt;
+    const completedRecord = boundaryById(ledger, seed.boundaryId);
+    const completedReceipt = completedRecord.physicalReceipt;
     const completedLogicalReceipt =
       completion.deferred !== undefined || completion.unresolved === true
         ? undefined
@@ -2783,6 +2849,9 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
       baseline: checkpointObservation,
       operation,
       receipt: completedReceipt,
+      ...(completedRecord.check === undefined
+        ? {}
+        : { check: completedRecord.check }),
       ...(completion.deferred !== undefined || completion.unresolved === true
         ? {}
         : { logicalReceipt: completedLogicalReceipt }),
@@ -2882,6 +2951,11 @@ async function runDurableCohort({
       }),
       'repository cohort receipt',
     );
+    const check = repositoryCheck({
+      dispositions: ['unchanged'],
+      physicalReceipt: effectReceipt,
+      cohort: true,
+    });
     const beforeCompletion = ledgerService.snapshot();
     const callbackBoundaries = seeds.map((seed) =>
       boundaryById(beforeCompletion, seed.boundaryId),
@@ -2894,6 +2968,7 @@ async function runDurableCohort({
           operation: settled[index],
           receipt: effectReceipt,
           outcomeReceipt: effectReceipt,
+          check,
           roleId: roleIds[index],
         }),
       ),
@@ -2914,6 +2989,7 @@ async function runDurableCohort({
         boundary,
         effectReceipt,
         completions[index].evidence,
+        { check },
       ),
     );
     const commands = snapshotJsonValue([
@@ -2945,6 +3021,9 @@ async function runDurableCohort({
       invocationId: options.invocationId,
       operations: Object.freeze(operations),
       receipts: Object.freeze(receipts),
+      ...(boundaryById(completed, seeds[0].boundaryId).check === undefined
+        ? {}
+        : { check: boundaryById(completed, seeds[0].boundaryId).check }),
       effectLedger: completed,
     });
   } catch (error) {
@@ -3154,6 +3233,27 @@ export async function recoverIncompleteRepositoryEffects({
             cohort.length > 1 ? ['unchanged'] : saved.dispositions,
           ...(cohort.length > 1 ? { cohort: true } : {}),
         });
+        // DR-115: recovery records no check, but a later boundary of a
+        // logical operation still records its call's receipt.
+        const owningOperation =
+          saved.logicalOperationId === undefined
+            ? undefined
+            : ledger.logicalOperations.find(
+                (operation) =>
+                  operation.operationId === saved.logicalOperationId,
+              );
+        const callReceipt =
+          owningOperation === undefined ||
+          owningOperation.boundaryIds[0] === saved.boundaryId
+            ? undefined
+            : snapshotJsonValue(
+                await cumulativeLogicalReceipt(
+                  owningOperation.originalBaseline,
+                  effectReceipt,
+                  saved.dispositions,
+                ),
+                'repository recovery call receipt',
+              );
         recovery = {
           ...recovery,
           commands: [
@@ -3161,7 +3261,9 @@ export async function recoverIncompleteRepositoryEffects({
               kind: 'replace-boundaries',
               replacements: cohort.map((boundary) => ({
                 expected: boundary,
-                next: completedBoundary(boundary, effectReceipt),
+                next: completedBoundary(boundary, effectReceipt, {
+                  callReceipt,
+                }),
               })),
             },
           ],
