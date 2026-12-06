@@ -839,7 +839,19 @@ describe('Captain preparation through a durable session', () => {
             const recovered = await controller.recover();
             expect(recovered.state).toBe('settled');
             expect(recovered.snapshot.mode).toBe('engaged.parked');
-            expect(recovered.unresolvedEffects).not.toEqual([]);
+            // call-continuation-21: the continuation's question after its own
+            // commit keeps the call's baseline, so the commit is held by the
+            // call's operation with that question rather than reported as an
+            // unresolved effect.
+            const head = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+            const operations = recovered.snapshot.frames!.at(-1)!.runtime.effectLedger!.logicalOperations;
+            expect(recovered.unresolvedEffects).toEqual([]);
+            expect(operations).toEqual([
+              expect.objectContaining({
+                checkpoint: expect.objectContaining({ head }),
+                pendingQuestion: expect.objectContaining({ question: 'Boss question: Which test target should I use?' }),
+              }),
+            ]);
             expect(RecoveryAdapter.calls.slice(calls).every(({ kind }) => kind === 'closing')).toBe(true);
             expect(Number((await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd })).stdout.trim())).toBe(beforeCommits + 1);
             return;

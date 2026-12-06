@@ -103,6 +103,18 @@ type GovernedPlayerSettlement = {
  * allowance before each exchange the Captain's side starts.
  */
 export interface OpenPlayerCall {
+    /**
+     * The call's stable identity: the logical operation it continues where
+     * Boss's answer re-enters the step, else a fresh UUID. Any logical
+     * operation the call binds takes it as its `operationId`.
+     */
+    id: string;
+    /**
+     * The logical operation that keeps the call's baseline, set once the
+     * acknowledged ledger shows an exchange's boundary bound to it
+     * (call-continuation-1); a later exchange then continues that operation.
+     */
+    operationId?: string;
     readonly exchanges: PlayerCallExchange[];
     allowance: number;
 }
@@ -568,6 +580,14 @@ export interface GovernedReadingEvidence {
 }
 /** call-continuation-9: the instruction every follow-up is written under. */
 export declare const PLAYER_FOLLOW_UP_INSTRUCTION: readonly string[];
+/**
+ * call-continuation-10: what a new session is told the call has already
+ * done, in fixed words, from the receipt in force.
+ */
+export declare function playerReceiptAccount(exchanges: number, made: readonly string[] | {
+    readonly from: string;
+    readonly to: string;
+}, uncommitted: boolean): string;
 export interface PlayerAdjudicationSpec {
     buildJudgePrompt?: (input: PlaybookPlayerInput, finalText: string) => string;
     extractRequiredFields?: (description: string) => string[];
@@ -592,7 +612,7 @@ interface PlayerBridgeSpec {
      * Whether the exchange that ended with this result may be followed by a
      * further exchange of the same call (call-continuation-2).
      */
-    allowsFurtherExchange?: (result: PlayerResult) => boolean;
+    allowsFurtherExchange?: (result: PlayerResult, call: OpenPlayerCall) => boolean;
     run?: (input: PlaybookPlayerInput, signal: AbortSignal, execute: () => Promise<PlaybookActorOutput>) => Promise<PlaybookActorOutput>;
 }
 export declare function createPlayerBridge(spec: PlayerBridgeSpec, ports: PlaybookPorts, getActiveSignal?: () => AbortSignal | undefined, boundary?: RuntimeBoundaryCalls, onControlPlaneError?: (error: unknown) => void): PromiseActorLogic<PlaybookActorOutput, PlaybookPlayerInput>;

@@ -1460,6 +1460,14 @@ export interface PlaybookSemanticEvidenceInput {
   readonly receipt?: unknown;
   readonly runtimeFields?: unknown;
   /**
+   * What the repository check found at the exchange's end
+   * (call-continuation-2): a `deferred` arm beside a commit arm matches
+   * where it `passed`, whatever the call committed or edited. Absent on a
+   * boundary recorded before the check, where the arm keeps requiring the
+   * same HEAD with at most a worktree change.
+   */
+  readonly check?: unknown;
+  /**
    * DR-089: the shape the compiled machine admits for each semantic-owned
    * field, keyed by outcome; a field it leaves out takes any JSON value
    * (DR-091).
@@ -1993,10 +2001,12 @@ export function reconcilePlaybookSemanticEvidence(
           guard !== candidate.guard &&
           declared.repositoryDisposition === 'one-descendant-commit',
       ) &&
-      (receipt.classification === 'unchanged' ||
-        receipt.classification === 'worktree-only-change') &&
       receipt.after !== undefined &&
-      receipt.after.head === receipt.baseline.head);
+      (input.check === undefined
+        ? (receipt.classification === 'unchanged' ||
+            receipt.classification === 'worktree-only-change') &&
+          receipt.after.head === receipt.baseline.head
+        : input.check === 'passed'));
   if (!dispositionMatches) {
     return unresolvedSemanticEvidence(
       'repository-disposition-mismatch',

@@ -2234,6 +2234,33 @@ describe('semantic outcome reconciliation', () => {
     },
   );
 
+  // call-continuation-2 / -6: a question after the call's own commit is
+  // admitted where the exchange passed its repository check, and refused
+  // where it failed or, without a recorded check, where HEAD moved.
+  it.each([
+    ['passed', 'deferred'],
+    ['failed', 'unresolved'],
+    [undefined, 'unresolved'],
+  ] as const)(
+    'reads a question over a commit with check %s as %s',
+    (check, status) => {
+      const committedHead = '2'.repeat(40);
+      const result = reconcilePlaybookSemanticEvidence({
+        outcomes,
+        semanticCandidate: { guard: 'needsBossReply' },
+        finalText: 'Which target should I update next?',
+        receipt: {
+          classification: 'one-descendant-commit',
+          baseline: EFFECT_BASELINE,
+          after: effectObservation({}, committedHead),
+          commitOid: committedHead,
+        },
+        ...(check === undefined ? {} : { check }),
+      });
+      expect(result.status).toBe(status);
+    },
+  );
+
   // DR-063 §1: an unresolved reconciliation carries a structured cause read
   // from the disposition the accepted arm required and the receipt the host
   // proved. Nothing here infers a repository fact; the receipt states it.

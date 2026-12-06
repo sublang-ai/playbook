@@ -228,6 +228,18 @@ type GovernedPlayerSettlement =
  * allowance before each exchange the Captain's side starts.
  */
 export interface OpenPlayerCall {
+  /**
+   * The call's stable identity: the logical operation it continues where
+   * Boss's answer re-enters the step, else a fresh UUID. Any logical
+   * operation the call binds takes it as its `operationId`.
+   */
+  id: string;
+  /**
+   * The logical operation that keeps the call's baseline, set once the
+   * acknowledged ledger shows an exchange's boundary bound to it
+   * (call-continuation-1); a later exchange then continues that operation.
+   */
+  operationId?: string;
   readonly exchanges: PlayerCallExchange[];
   allowance: number;
 }
@@ -2139,6 +2151,74 @@ function readingEvidenceLines(evidence: GovernedReadingEvidence): string[] {
  * receipt), whether the step may change the repository, and what is left of
  * the call's allowance.
  */
+/**
+ * call-continuation-8: what a receipt in force shows the call did — the
+ * commits it made, read from the receipt's own commit list, and whether the
+ * after observation holds work the baseline did not.
+ */
+function receiptFinding(receipt: PlaybookRepositoryReceipt): {
+  readonly commits: readonly string[] | 'not determined';
+  readonly uncommitted: 'yes' | 'no' | 'not determined';
+} {
+  const after = receipt.after;
+  const commits: readonly string[] | 'not determined' =
+    receipt.commits ??
+    (receipt.commitOid !== undefined
+      ? [receipt.commitOid]
+      : after !== undefined && after.head === receipt.baseline.head
+        ? []
+        : 'not determined');
+  let uncommitted: 'yes' | 'no' | 'not determined' = 'not determined';
+  if (after !== undefined) {
+    const before = receipt.baseline.projection as Readonly<Record<string, unknown>>;
+    const now = after.projection as Readonly<Record<string, unknown>>;
+    uncommitted = Object.keys(now).some(
+      (path) =>
+        !Object.prototype.hasOwnProperty.call(before, path) ||
+        !isDeepStrictEqual(now[path], before[path]),
+    )
+      ? 'yes'
+      : 'no';
+  }
+  return { commits, uncommitted };
+}
+
+/**
+ * call-continuation-10: what a new session is told the call has already
+ * done, in fixed words, from the receipt in force.
+ */
+export function playerReceiptAccount(
+  exchanges: number,
+  made: readonly string[] | { readonly from: string; readonly to: string },
+  uncommitted: boolean,
+): string {
+  const madeText = Array.isArray(made)
+    ? made.length === 0
+      ? 'no new commit'
+      : `commits ${made.join(', ')}`
+    : `a HEAD move from ${(made as { from: string }).from} to ${(made as { to: string }).to}`;
+  return `This step's call already ran ${exchanges} exchange(s) with you in an earlier session. The repository shows it made ${madeText} and left ${uncommitted ? 'some' : 'no'} work uncommitted. What the step does outside the repository may already have been done; do not repeat it.`;
+}
+
+/** The receipt account of a call over the receipt in force, or none. */
+function receiptAccountFor(
+  exchanges: number,
+  receipt: PlaybookRepositoryReceipt | undefined,
+): string {
+  if (receipt === undefined) return playerReceiptAccount(exchanges, [], false);
+  const { commits, uncommitted } = receiptFinding(receipt);
+  return playerReceiptAccount(
+    exchanges,
+    commits === 'not determined'
+      ? {
+          from: receipt.baseline.head,
+          to: receipt.after?.head ?? 'an unobserved HEAD',
+        }
+      : commits,
+    uncommitted !== 'no',
+  );
+}
+
 function governedReadingEvidence(
   outcomes: Readonly<Record<string, XStateGovernedOutcomeSpec>>,
   receipt: PlaybookRepositoryReceipt,
@@ -2147,27 +2227,7 @@ function governedReadingEvidence(
   backgroundTasks: readonly PlayerBackgroundTask[] | undefined,
   bossExchanges: readonly PlaybookBossExchange[],
 ): GovernedReadingEvidence {
-  let commits: GovernedReadingEvidence['finding']['commits'];
-  let uncommitted: GovernedReadingEvidence['finding']['uncommitted'];
-  switch (receipt.classification) {
-    case 'unchanged':
-      commits = [];
-      uncommitted = 'no';
-      break;
-    case 'worktree-only-change':
-      commits = [];
-      uncommitted = 'yes';
-      break;
-    case 'one-descendant-commit':
-      commits =
-        receipt.commits ??
-        (receipt.commitOid === undefined ? 'not determined' : [receipt.commitOid]);
-      uncommitted = 'not determined';
-      break;
-    default:
-      commits = 'not determined';
-      uncommitted = 'not determined';
-  }
+  const { commits, uncommitted } = receiptFinding(receipt);
   return {
     exchanges: [...exchanges],
     bossExchanges,
@@ -2351,7 +2411,8 @@ function validateBossReplyOutput(
 // whitespace-only finalText earns one fixed request to go on, a governed
 // reading of not yet an outcome its follow-up, and a contradicted outcome one
 // stated finding, each within the call's allowance and only where the
-// exchange left the repository unchanged; a non-`ok` result, a second such
+// exchange left the repository unchanged or the call keeps its baseline as a
+// bound logical operation (call-continuation-1); a non-`ok` result, a second such
 // empty result, or a call that cannot go on throws so XState routes via
 // onError to the FSM's failure sink.
 //
@@ -2370,7 +2431,7 @@ interface PlayerBridgeSpec {
    * Whether the exchange that ended with this result may be followed by a
    * further exchange of the same call (call-continuation-2).
    */
-  allowsFurtherExchange?: (result: PlayerResult) => boolean;
+  allowsFurtherExchange?: (result: PlayerResult, call: OpenPlayerCall) => boolean;
   run?: (input: PlaybookPlayerInput, signal: AbortSignal, execute: () => Promise<PlaybookActorOutput>) => Promise<PlaybookActorOutput>;
 }
 
@@ -2396,6 +2457,7 @@ export function createPlayerBridge(
         throw error;
       }
       const call: OpenPlayerCall = {
+        id: randomUUID(),
         exchanges: [],
         allowance: PLAYER_CALL_ALLOWANCE,
       };
@@ -2452,7 +2514,7 @@ export function createPlayerBridge(
           );
           throw boundary?.markPlayerResultFailure?.(failure, result) ?? failure;
         }
-        const mayContinue = spec.allowsFurtherExchange?.(result) ?? true;
+        const mayContinue = spec.allowsFurtherExchange?.(result, call) ?? true;
         // call-continuation-12: the Captain's side starts at most the
         // allowance's exchanges by itself, spending it before each one. An
         // abort that lands between an exchange's end and the next ends the
@@ -5025,6 +5087,9 @@ export function createXStatePlaybookRuntime<
       }
     >();
     const unresolvedSemanticBoundaryIds = new Set<string>();
+    // Boundaries whose completion asked the host to keep the call's baseline
+    // without a question (call-continuation-1), until acknowledged.
+    const keptBaselineBoundaryIds = new Set<string>();
     let reconstructedGovernedDelivery:
       | {
           readonly boundary: PlaybookEffectBoundary;
@@ -5359,6 +5424,7 @@ export function createXStatePlaybookRuntime<
           semanticCandidate: candidate.semanticCandidate,
           finalText: candidate.finalText,
           receipt,
+          ...(candidate.check === undefined ? {} : { check: candidate.check }),
           semanticValueShapes: semanticValueShapes.get(candidate.sourceStateId),
         });
         if (
@@ -5398,6 +5464,25 @@ export function createXStatePlaybookRuntime<
     ): boolean {
       if (!runtimeBoundaryIsOwned(candidate)) return false;
       if (boundaryExcludesEffect(candidate)) return false;
+      // call-continuation-1: an earlier exchange of a call that keeps its
+      // baseline is proved by the operation's cumulative receipt, not by its
+      // own; one whose recorded check passed needs no reconciliation of its
+      // own. Without a recorded check it must still prove a deferred arm.
+      if (
+        candidate.logicalOperationId !== undefined &&
+        candidate.check === 'passed'
+      ) {
+        const operation = ledger.logicalOperations.find(
+          ({ operationId }) => operationId === candidate.logicalOperationId,
+        );
+        if (
+          operation !== undefined &&
+          operation.boundaryIds.includes(candidate.boundaryId) &&
+          operation.boundaryIds.at(-1) !== candidate.boundaryId
+        ) {
+          return false;
+        }
+      }
       if (governedOutcomesForBoundary(candidate) === undefined) return true;
       const persisted = persistedBoundaryReconciliation(candidate, ledger);
       if (persisted !== undefined) {
@@ -6452,11 +6537,78 @@ export function createXStatePlaybookRuntime<
             { call, backgroundTasks: operation.value.backgroundTasks },
           );
         }
+        evidence = keptBaselineEvidence(
+          evidence,
+          completion,
+          roleId,
+          playerId,
+          operationId ?? call?.id,
+          operation.status === 'fulfilled' &&
+            operation.value.status === 'ok' &&
+            isEmptyFinalText(operation.value.finalText),
+        );
         rememberGovernedCompletionEvidence(
           completion.boundary.boundaryId,
           evidence,
         );
         return evidence;
+      };
+    }
+
+    /**
+     * call-continuation-1 / playbook-runtime-73: an exchange that leaves the
+     * call open without a question keeps the call's baseline — binds its
+     * boundary to the call's logical operation with the checkpoint and player
+     * continuation and no question — where the exchange passed its check in
+     * a step that may commit and either already belongs to the call's
+     * operation or left the repository changed. Every other open exchange
+     * stays unresolved as before; an accepted outcome or a question binds as
+     * it always has.
+     */
+    function keptBaselineEvidence(
+      evidence: XStateRepositoryCompletionEvidence,
+      completion: XStateRepositoryExclusiveCompletion<unknown>,
+      roleId: string,
+      playerId: string | undefined,
+      operationId: string | undefined,
+      emptyReply: boolean,
+    ): XStateRepositoryCompletionEvidence {
+      const boundaryId = completion.boundary.boundaryId;
+      // A reading, a contradicted outcome, and an empty reply leave the call
+      // open for a further exchange. An adjudication that could not read the
+      // reply, and an aborted, failed, or rejected player call, end this
+      // invocation's call at once, so they stay unresolved as before and the
+      // existing adjudication and step recovery keep their way.
+      const settlement = governedSettlementsByBoundaryId.get(boundaryId);
+      const open =
+        settlement === undefined
+          ? emptyReply
+          : settlement.status === 'reading' ||
+            (settlement.status === 'unresolved' &&
+              settlement.contradiction !== undefined);
+      if (
+        operationId === undefined ||
+        evidence.deferred !== undefined ||
+        !open ||
+        completion.check !== 'passed' ||
+        !completion.boundary.dispositions.includes('one-descendant-commit') ||
+        (completion.boundary.logicalOperationId === undefined &&
+          completion.outcomeReceipt.classification === 'unchanged')
+      ) {
+        return evidence;
+      }
+      keptBaselineBoundaryIds.add(boundaryId);
+      return {
+        ...(evidence.finalText === undefined
+          ? {}
+          : { finalText: evidence.finalText }),
+        ...(evidence.semanticCandidate === undefined
+          ? {}
+          : { semanticCandidate: evidence.semanticCandidate }),
+        deferred: {
+          operationId,
+          playerContinuation: detachedPlayerContinuation(roleId, playerId),
+        },
       };
     }
 
@@ -6514,11 +6666,12 @@ export function createXStatePlaybookRuntime<
     }
 
     async function spendSemanticCorrectionBudget(
-      completedBoundary: PlaybookEffectBoundary,
-      receipt: PlaybookRepositoryReceipt,
+      completion: XStateRepositoryExclusiveCompletion<unknown>,
       finalText: string,
       semanticCandidate: JsonValue | undefined,
     ): Promise<PlaybookEffectBoundary | undefined> {
+      const completedBoundary = completion.boundary;
+      const receipt = completion.receipt;
       if (effectLedgerCapability === undefined) return undefined;
       const currentLedger = currentEffectLedger();
       const current = currentLedger.boundaries.find(
@@ -6556,10 +6709,26 @@ export function createXStatePlaybookRuntime<
           `${label} correction budget boundary conflicts with its retained semantic candidate`,
         );
       }
+      // DR-115: this write completes the boundary, so it carries the
+      // exchange's check and, on a later boundary of a logical operation
+      // (one started bound to it), the receipt from the operation's original
+      // baseline, as the host writes them with any other receipt.
+      const recorded =
+        current.physicalReceipt !== undefined
+          ? {}
+          : {
+              ...(completion.check === undefined
+                ? {}
+                : { check: completion.check }),
+              ...(current.logicalOperationId === undefined
+                ? {}
+                : { callReceipt: completion.outcomeReceipt }),
+            };
       const next: PlaybookEffectBoundary = {
         ...current,
         ...(receipt.after === undefined ? {} : { after: receipt.after }),
         physicalReceipt: receipt,
+        ...recorded,
         finalText,
         ...(semanticCandidate === undefined ? {} : { semanticCandidate }),
         correctionBudget: { limit: 1, spent: true },
@@ -6592,6 +6761,10 @@ export function createXStatePlaybookRuntime<
             ...member,
             ...(receipt.after === undefined ? {} : { after: receipt.after }),
             physicalReceipt: receipt,
+            ...(member.physicalReceipt !== undefined ||
+            completion.check === undefined
+              ? {}
+              : { check: completion.check }),
           },
         };
       }) as [
@@ -6716,6 +6889,7 @@ export function createXStatePlaybookRuntime<
           semanticCandidate: candidate,
           finalText,
           receipt: completion.outcomeReceipt,
+          ...(completion.check === undefined ? {} : { check: completion.check }),
           semanticValueShapes: semanticValueShapes.get(input.stateId),
         });
       } catch (error) {
@@ -6729,8 +6903,7 @@ export function createXStatePlaybookRuntime<
         let spent: PlaybookEffectBoundary | undefined;
         try {
           spent = await spendSemanticCorrectionBudget(
-            completion.boundary,
-            completion.receipt,
+            completion,
             finalText,
             retainedSemanticCandidate,
           );
@@ -6795,6 +6968,7 @@ export function createXStatePlaybookRuntime<
             semanticCandidate: candidate,
             finalText,
             receipt: completion.outcomeReceipt,
+            ...(completion.check === undefined ? {} : { check: completion.check }),
             semanticValueShapes: semanticValueShapes.get(input.stateId),
           });
         } catch (error) {
@@ -6860,7 +7034,7 @@ export function createXStatePlaybookRuntime<
         return { finalText, semanticCandidate };
       }
       const pending = boundPendingQuestion(input, roleId, output);
-      const bindingId = operationId ?? randomUUID();
+      const bindingId = operationId ?? reading.call?.id ?? randomUUID();
       expectedBoundPendingQuestion = pending;
       return {
         finalText,
@@ -6896,6 +7070,22 @@ export function createXStatePlaybookRuntime<
           `${label} deferred continuation completed without active runtime context`,
         );
       }
+      const keepBaseline = (
+        evidence: XStateRepositoryCompletionEvidence,
+        emptyReply = false,
+      ): XStateRepositoryCompletionEvidence => {
+        if (continuation.roleId === undefined) return evidence;
+        const { unresolved: _unresolved, ...open } = evidence;
+        const kept = keptBaselineEvidence(
+          open,
+          completion,
+          continuation.roleId,
+          continuation.playerId,
+          continuation.operationId,
+          emptyReply,
+        );
+        return kept.deferred === undefined ? evidence : kept;
+      };
       const result = continuation.result;
       if (
         completion.operation.status !== 'fulfilled' ||
@@ -6911,6 +7101,18 @@ export function createXStatePlaybookRuntime<
         ) {
           return remember({});
         }
+        const evidence = keepBaseline(
+          {
+            ...(result?.status !== 'ok' || result.finalText === undefined
+              ? {}
+              : { finalText: result.finalText }),
+            unresolved: true,
+          },
+          completion.operation.status === 'fulfilled' &&
+            continuation.callError === undefined &&
+            result?.status === 'ok' &&
+            isEmptyFinalText(result.finalText),
+        );
         governedSettlementsByBoundaryId.set(
           completion.boundary.boundaryId,
           unresolvedGovernedSettlement(
@@ -6918,12 +7120,7 @@ export function createXStatePlaybookRuntime<
             continuation.callError,
           ),
         );
-        return remember({
-          ...(result?.status !== 'ok' || result.finalText === undefined
-            ? {}
-            : { finalText: result.finalText }),
-          unresolved: true,
-        });
+        return remember(evidence);
       }
       const input = continuation.input;
       const roleId = continuation.roleId;
@@ -6934,15 +7131,17 @@ export function createXStatePlaybookRuntime<
         );
       }
       return remember(
-        await reconcileGovernedCompletion(
-          input,
-          roleId,
-          continuation.playerId,
-          result.finalText!,
-          signal,
-          continuation.operationId,
-          completion,
-          { call: continuation.call, backgroundTasks: result.backgroundTasks },
+        keepBaseline(
+          await reconcileGovernedCompletion(
+            input,
+            roleId,
+            continuation.playerId,
+            result.finalText!,
+            signal,
+            continuation.operationId,
+            completion,
+            { call: continuation.call, backgroundTasks: result.backgroundTasks },
+          ),
         ),
       );
     }
@@ -7059,6 +7258,7 @@ export function createXStatePlaybookRuntime<
       syncDeferredReconciliationOverlay();
       refreshUnresolvedSemanticReconciliation(ledger);
       recordActiveGovernedAttempt(completed);
+      const keptBaseline = keptBaselineBoundaryIds.delete(boundaryId);
       if (value.operation.status === 'rejected') {
         if (!Object.prototype.hasOwnProperty.call(value.operation, 'reason')) {
           throw new TypeError(
@@ -7105,7 +7305,7 @@ export function createXStatePlaybookRuntime<
           ? undefined
           : governedOutcomesForBoundary(completed)?.[governedOutput.guard]
               ?.repositoryDisposition;
-      if (source === 'runExclusive' && governedDisposition === 'deferred') {
+      if (source !== 'runCohort' && governedDisposition === 'deferred') {
         if (
           value.deferredStatus !== 'bound' &&
           value.deferredStatus !== 'unresolved'
@@ -7142,10 +7342,49 @@ export function createXStatePlaybookRuntime<
           );
           governedOutput = undefined;
         }
-      } else if (source !== 'runDeferred' && value.deferredStatus !== undefined) {
+      } else if (keptBaseline) {
+        // call-continuation-1: a call kept open without a question is bound
+        // to its operation only where the host acknowledges the binding.
+        const operation = ledger.logicalOperations.find(
+          ({ operationId }) => operationId === completed.logicalOperationId,
+        );
+        if (
+          value.deferredStatus !== 'bound' ||
+          operation === undefined ||
+          operation.logicalReceipt !== undefined ||
+          operation.pendingQuestion !== undefined ||
+          operation.checkpoint === undefined ||
+          !Object.prototype.hasOwnProperty.call(operation, 'playerContinuation') ||
+          operation.boundaryIds.at(-1) !== boundaryId
+        ) {
+          throw new TypeError(
+            `${label} open call settlement did not acknowledge its kept baseline`,
+          );
+        }
+      } else if (value.deferredStatus !== undefined) {
         throw new TypeError(
           `${label} non-deferred settlement returned a deferred binding status`,
         );
+      }
+      if (
+        source === 'runDeferred' &&
+        governedSettlement?.status === 'resolved' &&
+        governedDisposition !== 'deferred'
+      ) {
+        // playbook-runtime-73: an outcome of a continued call is proved only
+        // by the operation's acknowledged cumulative receipt.
+        const operation = ledger.logicalOperations.find(
+          ({ operationId }) => operationId === completed.logicalOperationId,
+        );
+        if (
+          value.logicalReceipt === undefined ||
+          operation?.logicalReceipt === undefined ||
+          !isDeepStrictEqual(operation.logicalReceipt, value.logicalReceipt)
+        ) {
+          throw new TypeError(
+            `${label} continued call did not acknowledge its cumulative receipt`,
+          );
+        }
       }
       if (governedSettlement !== undefined) {
         governedSettlementsByBoundaryId.delete(boundaryId);
@@ -7165,16 +7404,97 @@ export function createXStatePlaybookRuntime<
       return result;
     }
 
-    function acknowledgedBoundaryIsUnchanged(result: PlayerResult): boolean {
+    /** The call's logical operation while it is bound with no question. */
+    function boundOpenCallOperation(
+      operationId: string | undefined,
+    ): PlaybookEffectLogicalOperation | undefined {
+      if (operationId === undefined) return undefined;
+      const operation = effectLedgerMirror.logicalOperations.find(
+        (candidate) => candidate.operationId === operationId,
+      );
+      return operation !== undefined &&
+        operation.logicalReceipt === undefined &&
+        operation.pendingQuestion === undefined &&
+        operation.checkpoint !== undefined &&
+        Object.prototype.hasOwnProperty.call(operation, 'playerContinuation') &&
+        !operation.checkpointRestorationEligible
+        ? operation
+        : undefined;
+    }
+
+    /**
+     * call-continuation-1: once the acknowledged ledger shows an exchange's
+     * boundary bound to a logical operation, the call keeps that operation's
+     * baseline and its later exchanges continue it.
+     */
+    function noteCallOperation(
+      call: OpenPlayerCall | undefined,
+      boundaryId: string,
+    ): void {
+      if (call === undefined) return;
+      const operationId = effectLedgerMirror.boundaries.find(
+        (candidate) => candidate.boundaryId === boundaryId,
+      )?.logicalOperationId;
+      if (operationId === undefined) return;
+      const operation = effectLedgerMirror.logicalOperations.find(
+        (candidate) => candidate.operationId === operationId,
+      );
+      if (
+        operation?.logicalReceipt === undefined &&
+        operation?.checkpoint !== undefined &&
+        Object.prototype.hasOwnProperty.call(operation, 'playerContinuation')
+      ) {
+        call.id = operationId;
+        call.operationId = operationId;
+      }
+    }
+
+    /**
+     * call-continuation-2 / playbook-runtime-71: the exchange that ended may
+     * be followed by another of its call only where its acknowledged boundary
+     * left the repository exactly `unchanged` in no operation, or is the
+     * latest boundary of the call's own operation, bound with no question
+     * after a passed check.
+     */
+    function exchangeMayGoOn(
+      result: PlayerResult,
+      call: OpenPlayerCall,
+    ): boolean {
       if (outcomeAuthority === undefined) return true;
       const identity = playerBoundaryReceipts.get(result);
       if (identity === undefined) return false;
       const boundary = effectLedgerMirror.boundaries.find(
         (candidate) => candidate.boundaryId === identity.boundaryId,
       );
+      if (boundary?.attemptId !== identity.attemptId) return false;
+      if (boundary.logicalOperationId === undefined) {
+        return boundary.physicalReceipt?.classification === 'unchanged';
+      }
+      if (boundary.logicalOperationId !== call.operationId) return false;
+      const operation = boundOpenCallOperation(call.operationId);
       return (
-        boundary?.attemptId === identity.attemptId &&
-        boundary.physicalReceipt?.classification === 'unchanged'
+        operation !== undefined &&
+        operation.boundaryIds.at(-1) === boundary.boundaryId &&
+        boundary.physicalReceipt !== undefined &&
+        boundary.check === 'passed'
+      );
+    }
+
+    /**
+     * The fence before an exchange lets a call's own follow-up through only
+     * where everything unresolved belongs to that call's bound operation.
+     */
+    function unresolvedBelongsToCall(call: OpenPlayerCall): boolean {
+      const operation = boundOpenCallOperation(call.operationId);
+      if (
+        operation === undefined ||
+        retainedEffectReconciliationRequired ||
+        deferredReconciliationOperationId !== operation.operationId
+      ) {
+        return false;
+      }
+      return [...unresolvedSemanticBoundaryIds].every((boundaryId) =>
+        operation.boundaryIds.includes(boundaryId),
       );
     }
 
@@ -8129,9 +8449,17 @@ export function createXStatePlaybookRuntime<
           roleId,
         );
         if (reconstructed !== undefined) return reconstructed;
+        // call-continuation-1: a follow-up of a call that keeps its baseline
+        // continues that call's logical operation.
+        const keptOperationId =
+          deferredContinuation === undefined &&
+          exchange?.followUp !== undefined
+            ? exchange.call.operationId
+            : undefined;
         if (
           deferredContinuation === undefined &&
-          hasUnresolvedReconciliation()
+          hasUnresolvedReconciliation() &&
+          !(keptOperationId !== undefined && unresolvedBelongsToCall(exchange!.call))
         ) {
           throw markFsmResultFailure(
             new Error(
@@ -8160,6 +8488,37 @@ export function createXStatePlaybookRuntime<
           exchange?.followUp === undefined
             ? undefined
             : captainFollowUpBlock(exchange.followUp);
+        const keptOperation =
+          keptOperationId === undefined
+            ? undefined
+            : effectLedgerMirror.logicalOperations.find(
+                ({ operationId }) => operationId === keptOperationId,
+              );
+        // call-continuation-10: on a new session the step's prompt is
+        // followed by what the receipt in force shows the call has done —
+        // the cumulative receipt where it keeps a baseline, else nothing,
+        // since only an exchange that left the repository unchanged is
+        // followed up without one.
+        const receiptAccount =
+          followUpBlock === undefined ||
+          outcomeAuthority?.governedPlayerStates[input.stateId] === undefined
+            ? undefined
+            : (() => {
+                if (keptOperation === undefined) {
+                  return receiptAccountFor(exchange!.call.exchanges.length, undefined);
+                }
+                const latest = effectLedgerMirror.boundaries.find(
+                  ({ boundaryId }) =>
+                    boundaryId === keptOperation.boundaryIds.at(-1),
+                );
+                return receiptAccountFor(
+                  Math.max(
+                    exchange!.call.exchanges.length,
+                    keptOperation.boundaryIds.length,
+                  ),
+                  latest?.callReceipt ?? latest?.physicalReceipt,
+                );
+              })();
         const prompt = selectedResume === false
           ? freshPrompt
           : followUpBlock === undefined
@@ -8210,7 +8569,11 @@ export function createXStatePlaybookRuntime<
           const callFreshPrompt =
             followUpBlock === undefined
               ? withPreExisting(freshPrompt)
-              : `${withPreExisting(freshPrompt)}\n\n${followUpBlock}`;
+              : [
+                  withPreExisting(freshPrompt),
+                  ...(receiptAccount === undefined ? [] : [receiptAccount]),
+                  followUpBlock,
+                ].join('\n\n');
           const callPrompt =
             resume === false
               ? callFreshPrompt
@@ -8397,6 +8760,145 @@ export function createXStatePlaybookRuntime<
           throw error;
         };
 
+        // call-continuation-1 / playbook-runtime-73: a later exchange of a
+        // call that keeps its baseline runs as the next exchange of its
+        // logical operation: the host compares the repository with the
+        // checkpoint, appends the exchange's boundary, and the reading and
+        // any outcome are judged on the cumulative receipt from the original
+        // baseline. A refused comparison starts no player; the call is held.
+        const continueOpenCall = async (
+          operationId: string,
+          operation: PlaybookEffectLogicalOperation | undefined,
+          effectBoundary: XStateEffectBoundarySeed | undefined,
+          call: OpenPlayerCall,
+        ): Promise<PlayerResult> => {
+          const latestBoundary =
+            operation === undefined
+              ? undefined
+              : effectLedgerMirror.boundaries.find(
+                  ({ boundaryId }) =>
+                    boundaryId === operation.boundaryIds.at(-1),
+                );
+          if (
+            operation === undefined ||
+            latestBoundary === undefined ||
+            effectBoundary === undefined ||
+            repositoryCapability === undefined ||
+            effectBoundary.runtimeSessionId !== operation.runtimeSessionId ||
+            effectBoundary.roleId !== latestBoundary.roleId ||
+            effectBoundary.sourceStateId !== latestBoundary.sourceStateId ||
+            !isDeepStrictEqual(
+              effectBoundary.sourceOutcomeSchema,
+              latestBoundary.sourceOutcomeSchema,
+            ) ||
+            !isDeepStrictEqual(
+              effectBoundary.dispositions,
+              latestBoundary.dispositions,
+            )
+          ) {
+            throw new TypeError(
+              `${label} open call continuation did not invoke its bound player boundary`,
+            );
+          }
+          const expectedContinuation = detachedPlayerContinuation(
+            roleId,
+            playerId,
+          );
+          activeGovernedBoundarySeen = true;
+          try {
+            const continued = await repositoryCapability.runDeferred({
+              mode: 'continue',
+              signal,
+              operationId,
+              effectBoundary,
+              operation: async (context) => {
+                if (
+                  !isDeepStrictEqual(
+                    snapshotJsonValue(context?.playerContinuation),
+                    expectedContinuation,
+                  )
+                ) {
+                  throw new TypeError(
+                    `${label} bound open call player continuation is invalid`,
+                  );
+                }
+                return runTracedPlayerCall(
+                  selectedResume,
+                  effectAuthorizedPreExistingBlock(
+                    effectBoundary,
+                    operation.originalBaseline,
+                  ),
+                );
+              },
+              // An exchange of an open call that failed, aborted, or gave
+              // nothing to read without keeping the baseline leaves the
+              // call's operation unresolved, never closed.
+              completeEffectBoundary: async (completion) => {
+                const evidence = await completionEvidenceFor(
+                  input,
+                  roleId,
+                  playerId,
+                  signal,
+                  operationId,
+                  call,
+                )(completion);
+                const { operation: playerOperation } = completion;
+                if (
+                  evidence.deferred !== undefined ||
+                  (playerOperation.status === 'fulfilled' &&
+                    playerOperation.value.status === 'ok' &&
+                    !isEmptyFinalText(playerOperation.value.finalText))
+                ) {
+                  return evidence;
+                }
+                const unresolvedEvidence: XStateRepositoryCompletionEvidence = {
+                  ...evidence,
+                  unresolved: true,
+                };
+                rememberGovernedCompletionEvidence(
+                  completion.boundary.boundaryId,
+                  unresolvedEvidence,
+                );
+                return unresolvedEvidence;
+              },
+            });
+            if (continued.status !== 'continued') {
+              effectLedgerMirror = assertPlaybookEffectLedger(
+                continued.effectLedger,
+                `${label} open call continuation effect ledger`,
+              );
+              refreshRetainedEffectReconciliation(effectLedgerMirror);
+              syncDeferredReconciliationOverlay();
+              refreshUnresolvedSemanticReconciliation(effectLedgerMirror);
+              throw markFsmResultFailure(
+                new Error(`${label} deferred continuation remains unresolved`),
+              );
+            }
+            const acknowledged = acknowledgeGovernedPlayerResult(
+              continued,
+              effectBoundary.boundaryId,
+              'runDeferred',
+            );
+            noteCallOperation(call, effectBoundary.boundaryId);
+            return acknowledged;
+          } catch (error) {
+            if (expectedBoundPendingQuestion !== undefined) {
+              closeAfterIndeterminateDeferredSettlement(operationId, error);
+            }
+            expectedBoundPendingQuestion = undefined;
+            keptBaselineBoundaryIds.delete(effectBoundary.boundaryId);
+            governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
+            governedCompletionEvidenceByBoundaryId.delete(
+              effectBoundary.boundaryId,
+            );
+            refreshGovernedBoundaryStart(effectBoundary.boundaryId);
+            if (!isAbortFailure(error, signal) && !isFsmResultFailure(error)) {
+              controlPlaneError ??= error;
+            }
+            throw error;
+          }
+        };
+
         // DR-067 §1: the working leaves of one parallel state entered
         // together run as one all-`unchanged` repository cohort, at most once
         // per public boundary; a corrective re-ask and a single region
@@ -8485,12 +8987,24 @@ export function createXStatePlaybookRuntime<
             deferredContinuation.playerId = playerId;
             deferredContinuation.signal = signal;
             deferredContinuation.call = exchange?.call;
+            // call-continuation-1: the call Boss's answer continues keeps the
+            // operation's identity.
+            if (exchange !== undefined) {
+              exchange.call.id = deferredContinuation.operationId;
+            }
+            // call-continuation-1: what the call's own earlier exchanges left
+            // is its work, so the pre-existing changes are those at the
+            // operation's original baseline, never at its checkpoint.
+            const originalBaseline = effectLedgerMirror.logicalOperations.find(
+              ({ operationId }) =>
+                operationId === deferredContinuation.operationId,
+            )?.originalBaseline;
             try {
               deferredContinuation.result = await runTracedPlayerCall(
                 selectedResume,
                 effectAuthorizedPreExistingBlock(
                   effectBoundary,
-                  deferredContinuation.baseline,
+                  originalBaseline ?? deferredContinuation.baseline,
                 ),
               );
             } catch (error) {
@@ -8499,6 +9013,14 @@ export function createXStatePlaybookRuntime<
               deferredContinuation.rawPlayerSettled.resolve();
             }
             return await deferredContinuation.delivery.promise;
+          }
+          if (keptOperationId !== undefined) {
+            return await continueOpenCall(
+              keptOperationId,
+              keptOperation,
+              effectBoundary,
+              exchange!.call,
+            );
           }
           // Await inside this try so its finally retains the player-key
           // exclusion until the host operation actually settles.
@@ -8543,15 +9065,18 @@ export function createXStatePlaybookRuntime<
                 exchange?.call,
               ),
             });
-            return acknowledgeGovernedPlayerResult(
+            const acknowledged = acknowledgeGovernedPlayerResult(
               exclusive,
               effectBoundary.boundaryId,
             );
+            noteCallOperation(exchange?.call, effectBoundary.boundaryId);
+            return acknowledged;
           } catch (error) {
             if (expectedBoundPendingQuestion !== undefined) {
               closeAfterIndeterminateDeferredSettlement(undefined, error);
             }
             expectedBoundPendingQuestion = undefined;
+            keptBaselineBoundaryIds.delete(effectBoundary.boundaryId);
             governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
             governedCompletionEvidenceByBoundaryId.delete(
               effectBoundary.boundaryId,
@@ -8833,8 +9358,10 @@ export function createXStatePlaybookRuntime<
       // and judge call it started.
       const untrackedCallPlayer = boundary.callPlayer;
       const untrackedCallJudge = boundary.callJudge;
-      boundary.callPlayer = (input, roleId, freshPrompt, signal) =>
-        trackBoundaryCall(untrackedCallPlayer(input, roleId, freshPrompt, signal));
+      boundary.callPlayer = (input, roleId, freshPrompt, signal, exchange) =>
+        trackBoundaryCall(
+          untrackedCallPlayer(input, roleId, freshPrompt, signal, exchange),
+        );
       boundary.callJudge = (purpose, stateId, prompt, signal) =>
         trackBoundaryCall(untrackedCallJudge(purpose, stateId, prompt, signal));
     }
@@ -8856,7 +9383,7 @@ export function createXStatePlaybookRuntime<
           composePlayerPrompt: composeBoundPlayerPrompt,
           adjudication,
           resumableStateIds,
-          allowsFurtherExchange: acknowledgedBoundaryIsUnchanged,
+          allowsFurtherExchange: exchangeMayGoOn,
         },
         ports,
         () => activeSignal,
@@ -10771,6 +11298,17 @@ export function createXStatePlaybookRuntime<
         );
         governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
         governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
+        // call-continuation-1: an answered call that stays open, bound again
+        // without a question, goes back to the bridge as an ordinary result
+        // whose follow-up continues the same operation.
+        if (keptBaselineBoundaryIds.delete(effectBoundary.boundaryId)) {
+          if (result.deferredStatus !== 'bound') {
+            throw new TypeError(
+              `${label} open call settlement did not acknowledge its kept baseline`,
+            );
+          }
+          noteCallOperation(continuation.call, effectBoundary.boundaryId);
+        }
         if (
           settlement?.status === 'resolved' &&
           settlement.output.guard === 'needsBossReply' &&
@@ -10838,6 +11376,10 @@ export function createXStatePlaybookRuntime<
           if (settlement !== undefined) {
             governedPlayerSettlements.set(continuation.result, settlement);
           }
+          playerBoundaryReceipts.set(continuation.result, {
+            boundaryId: completed.boundaryId,
+            attemptId: completed.attemptId,
+          });
           // The bound answer authorizes exactly this one player call. Clear
           // its live delivery scope before XState can advance through a
           // nested call and invoke a later governed player in the same turn.
@@ -10859,6 +11401,7 @@ export function createXStatePlaybookRuntime<
         return 'continued';
       } catch (error) {
         let failure = error;
+        keptBaselineBoundaryIds.delete(effectBoundary.boundaryId);
         governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
         governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
         if (continuationStarted && !deliverySettled) {

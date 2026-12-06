@@ -22,6 +22,7 @@ import { createActor } from 'xstate';
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
+  playerReceiptAccount,
 } from '../../../src/xstate-runtime.js';
 import type {
   PlaybookEffectBoundary,
@@ -4067,10 +4068,11 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     await harness.turn('/code continue IR-036 task 4', 1);
 
     // The go-on request happened: with no session to resume, the player is
-    // sent the step's prompt again with the Captain's request after it.
+    // sent the step's prompt again, what the call already did, and the
+    // Captain's request after it (call-continuation-10).
     expect(harness.playerCalls).toEqual(['code-coder', 'code-coder']);
     expect(harness.playerPrompts[1]).toBe(
-      `${harness.playerPrompts[0]}\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
+      `${harness.playerPrompts[0]}\n\n${playerReceiptAccount(1, [], false)}\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
     );
     // Normal lifecycle markers only: no failure marker anywhere.
     expect(harness.statuses[0]).toBe('◇ /code started');

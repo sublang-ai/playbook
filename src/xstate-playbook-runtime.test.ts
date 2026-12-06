@@ -50,6 +50,7 @@ import {
   PLAYER_FINISH_INSTRUCTION,
   PLAYER_FOLLOW_UP_INSTRUCTION,
   PLAYER_GO_ON_REQUEST,
+  playerReceiptAccount,
   reconcilePlaybookSemanticEvidence,
   resumableStateIdsFromMachine,
   RUNTIME_ABI,
@@ -4162,9 +4163,10 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
     expect(result.outcome).toBe('terminal');
     expect(resumes).toEqual([false, false]);
     // call-continuation-10: on a new session the step's prompt comes again,
+    // then what the call already did — an exchange that changed nothing —
     // then the request under the Captain's mark.
     expect(prompts[1]).toBe(
-      `${prompts[0]}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
+      `${prompts[0]}\n\n${playerReceiptAccount(1, [], false)}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
     );
     await runtime.dispose();
   });
