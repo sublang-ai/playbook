@@ -2253,6 +2253,46 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.release();
   });
 
+  it('gives a legacy record\'s recovery batch reported evidence omitting the boundary it completes (playbook-cli-51)', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const execution = retentionSchema3ExecutionProjection();
+    const started = startedEffectLedger();
+    const { reportedEvidence: _omitted, ...legacy } = shellSnapshot(
+      execution,
+    ) as Record<string, unknown>;
+    // An earlier release's prefix passed the boundary while it was incomplete.
+    await writeRecordFixture(
+      sessionsDir,
+      settledRecord({
+        structuralProjection: projectCaptainSessionStructure(execution),
+        lastAppliedExecutionProjection: execution,
+        snapshot: { ...legacy, effectLedger: started, presentedEffectPrefix: 1 },
+        effectLedger: started,
+        retainedGenerations: { code: retainedCodeGeneration() },
+      }),
+    );
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const expected = started.boundaries[0];
+    const after = effectObservation();
+    const next = {
+      ...expected,
+      after,
+      physicalReceipt: { classification: 'unchanged', baseline: expected.baseline, after },
+    };
+    const completed = await lease.writeEffectLedger(effectAuthority(execution), [
+      { kind: 'replace-boundaries', replacements: [{ expected, next }] },
+    ]);
+    const record = await lease.read();
+    expect(record.snapshot.effectLedger).toEqual(completed);
+    expect(record.snapshot.reportedEvidence).toEqual({
+      boundaries: [],
+      operations: [],
+      named: [],
+    });
+    expect(record.snapshot).not.toHaveProperty('presentedEffectPrefix');
+    await lease.release();
+  });
+
   it('recovers a settled abandoned boundary without changing its frozen list', async () => {
     const { sessionsDir } = await fixtureDir();
     const execution = schema3ExecutionProjection();
@@ -4115,6 +4155,62 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     expect(validateCaptainSessionRecord(targetAfter)).toEqual(targetAfter);
     await lease.release();
   });
+
+  it.each([
+    ['names', true],
+    ['reads by the legacy rule', false],
+  ] as const)(
+    'transfers the reported evidence the source snapshot %s to the target turn-zero mirror (playbook-cli-53)',
+    async (_label, explicit) => {
+      const { sessionsDir } = await fixtureDir();
+      const sourceId = adoptionSessionId(80 + (explicit ? 0 : 2));
+      const targetId = adoptionSessionId(81 + (explicit ? 0 : 2));
+      const execution = retentionSchema3ExecutionProjection();
+      const authoritativeLedger = completedUnchangedEffectLedger();
+      const boundaryId = authoritativeLedger.boundaries[0]!.boundaryId;
+      const reported = { boundaries: [boundaryId], operations: [], named: [] };
+      const { reportedEvidence: _omitted, ...base } = shellSnapshot(
+        execution,
+        1,
+        'source-reported',
+      ) as Record<string, unknown>;
+      const sourceSnapshot = {
+        ...base,
+        effectLedger: authoritativeLedger,
+        lastAction: 'runtime',
+        ...(explicit ? { reportedEvidence: reported } : {}),
+      };
+      const source = settledRecord({
+        sessionId: sourceId,
+        createdAt: '2026-08-11T21:00:00.000Z',
+        updatedAt: '2026-08-11T21:00:00.040Z',
+        structuralProjection: projectCaptainSessionStructure(execution),
+        lastAppliedExecutionProjection: execution,
+        snapshot: sourceSnapshot,
+        effectLedger: authoritativeLedger,
+        retainedGenerations: { code: retainedCodeGeneration() },
+      });
+      const target = freshAdoptionTargetRecord({ id: targetId, execution });
+      await writeRecordFixture(sessionsDir, source);
+
+      const store = sequencedStore(sessionsDir, 80);
+      const lease = await store.acquire(targetId);
+      const targetAfter = await lease.initializeSettledWithPredecessor({
+        cwd: target.cwd,
+        structuralProjection: target.structuralProjection,
+        executionProjection: target.lastAppliedExecutionProjection,
+        snapshot: target.snapshot,
+      });
+
+      // Both forms read as the one complete boundary reported: the legacy
+      // omitted prefix stands for every boundary of the ledger.
+      expect(targetAfter.snapshot.effectLedger).toEqual(authoritativeLedger);
+      expect(targetAfter.snapshot.reportedEvidence).toEqual(reported);
+      expect((await store.read(sourceId)).snapshot.reportedEvidence).toEqual(reported);
+      expect(validateCaptainSessionRecord(targetAfter)).toEqual(targetAfter);
+      await lease.release();
+    },
+  );
 
   it('preserves a marked generation capture mirror while record authority advances', async () => {
     const { sessionsDir } = await fixtureDir();

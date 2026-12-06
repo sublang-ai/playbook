@@ -15,6 +15,8 @@ import { executionConfigFromPlan, restoreInterruptedProgress } from '../bin/run.
 import { runPlaybookCli } from '../bin/playbook.js';
 import { loadLaunchPlan } from '../bin/launch-config.js';
 
+// CAPTAIN-65: the carried-change fact's statement, which is also its line.
+const CARRIED = 'carried changes the player did not make';
 const [dir, scenario, phase] = process.argv.slice(2);
 const sessionId = '97000000-0000-4000-8000-000000000001';
 const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -154,12 +156,12 @@ if (carriedCancellation && scenario.includes('-cli')) {
   const message = scenario.includes('command') ? '/flow' : 'Please report';
   const next = await runPlaybookCli({ ...options, argv: ['run', '--session', record.sessionId, message] });
   assert.equal(next.code, 0, stderr);
-  assert.equal(stdout.split('Pre-existing changes carried by commit').length, 2, stdout);
+  assert.equal(stdout.split(CARRIED).length, 2, stdout);
   const reported = await store.read(record.sessionId);
-  assert.equal(reported.snapshot.presentedEffectPrefix, reported.effectLedger.boundaries.length);
+  assert(reported.snapshot.reportedEvidence.boundaries.length > 0, JSON.stringify(reported.snapshot.reportedEvidence));
   stdout = '';
   assert.equal((await runPlaybookCli({ ...options, argv: ['run', '--session', record.sessionId, '/flow'] })).code, 0, stderr);
-  assert(!stdout.includes('Pre-existing changes carried by commit'), stdout);
+  assert(!stdout.includes(CARRIED), stdout);
   assert.equal(await readFile(join(dir, 'calls'), 'utf8'), 'player\n');
   console.log(JSON.stringify({ settled: true })); process.exit(0);
 }
@@ -208,17 +210,19 @@ if (phase === 'start') {
     await assert.rejects(host.handleBossTurn('/flow Keep the accepted Boss instruction'));
     const stopped = await host.read();
     assert.equal(stopped.state, 'settled');
-    assert.equal(stopped.snapshot.presentedEffectPrefix, scenario === 'carried-after-reply' ? stopped.effectLedger.boundaries.length : 0);
+    // CAPTAIN-97: a turn cancelled before its settlement export, after its
+    // reply was emitted or not, reports nothing.
+    assert.deepEqual(stopped.snapshot.reportedEvidence, { boundaries: [], operations: [], named: [] });
     if (scenario === 'carried-after-reply') {
       assert(closingCancelled, 'cancellation must follow an emitted reply');
-      assert.equal(events.find((e) => e.type === 'captain_reply').text.split('Pre-existing changes carried by commit').length, 2);
+      assert.equal(events.find((e) => e.type === 'captain_reply').text.split(CARRIED).length, 2);
     }
     const next = await host.handleBossTurn(scenario.includes('command') ? '/flow' : 'Please report');
     const reply = next.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload;
-    assert.equal(reply.split('Pre-existing changes carried by commit').length, scenario === 'carried-after-reply' ? 1 : 2, reply);
-    assert.equal(next.snapshot.presentedEffectPrefix, next.effectLedger.boundaries.length);
+    assert.equal(reply.split(CARRIED).length, 2, reply);
+    assert(next.snapshot.reportedEvidence.boundaries.length > 0, JSON.stringify(next.snapshot.reportedEvidence));
     const third = await host.handleBossTurn('/flow');
-    assert(!third.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes('Pre-existing changes carried by commit'));
+    assert(!third.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes(CARRIED));
     assert.equal(await readFile(join(dir, 'calls'), 'utf8'), 'player\n');
     await host.dispose(); console.log(JSON.stringify({ settled: true })); process.exit(0);
   }
@@ -335,7 +339,7 @@ await assert.rejects(host.lease.discard({ attemptId: record.uncertain.attemptId 
 const recovered = await host.recover();
 assert.equal(recovered.state, 'settled');
 if (!script && !preparation && !['waiting-question', 'reserved-question', 'player-before-change'].includes(scenario)) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(git('rev-parse', 'HEAD')));
-if (scenario.startsWith('carried')) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes('Pre-existing changes carried by commit'));
+if (scenario.startsWith('carried')) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(CARRIED));
 if (recovered.unresolvedEffects.length || recovered.effectLedger.boundaries.some((b) => b.physicalReceipt?.classification !== 'unchanged')) assert(recovered.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes('This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.'));
 assert.equal(await readFile(join(dir, 'calls'), 'utf8'), beforeCalls, 'reporting must start no work');
 if (['player-result', 'nested-player'].includes(scenario)) {

@@ -2394,6 +2394,9 @@ async function createLease({
             retainedGenerations,
             nextTimestamp(now(), targetTimestampFloor),
             source.effectLedger,
+            // PBCLI-53: the target's turn-zero mirror names the evidence a
+            // reply of the source reported.
+            source.snapshot.reportedEvidence,
           );
 
           const inheritedAssets = new Map(Object.values(retainedGenerations).flatMap((generation) => generation.frames.flatMap((frame) => frame.attachments ?? [])).map((reference) => [reference.assetId, reference]));
@@ -3487,10 +3490,10 @@ function validateCanonicalCaptainSessionRecord(
   record,
   artifactSchemas = CURRENT_ARTIFACT_SCHEMAS,
 ) {
-  record = requireRecord(
+  record = withReportedEvidence(requireRecord(
     snapshotJsonValue(record, 'Captain session record'),
     'Captain session record',
-  );
+  ));
   if (record.state !== 'settled' && record.state !== 'uncertain') {
     throw new Error('Captain session record state is not supported');
   }
@@ -3728,7 +3731,7 @@ function validateCanonicalCaptainSessionRecord(
       if (progress.snapshot !== null) {
         const prepared = assertPlaybookCaptainShellSnapshot(progress.snapshot);
         assertSnapshotMatchesStructure(prepared, structural, artifactSchemas);
-        if ((Object.hasOwn(progress.snapshot, 'presentedEffectPrefix') && prepared.presentedEffectPrefix !== snapshot.presentedEffectPrefix) ||
+        if (!isDeepStrictEqual(prepared.reportedEvidence, snapshot.reportedEvidence) ||
             !isDeepStrictEqual(prepared.captain, snapshot.captain) ||
             !isDeepStrictEqual(prepared.journal, snapshot.journal) ||
             !isDeepStrictEqual(prepared.sequences, snapshot.sequences) ||
@@ -3859,6 +3862,44 @@ function validateCanonicalCaptainSessionRecord(
   }
 
   return record;
+}
+
+// PBCLI-51 (DR-115 §3): a record whose settled snapshot holds no
+// `reportedEvidence`, as a release before it wrote, takes the one CAPTAIN-41
+// reads from that snapshot's `presentedEffectPrefix` against its own ledger
+// as stored, and every snapshot of the record, saved progress included,
+// holds that in the prefix's place, so reporting history comes from the last
+// settled turn alone.
+function withReportedEvidence(record) {
+  const settled = record.snapshot;
+  if (
+    settled === null ||
+    typeof settled !== 'object' ||
+    Array.isArray(settled) ||
+    Object.hasOwn(settled, 'reportedEvidence')
+  ) {
+    return record;
+  }
+  const { reportedEvidence } = assertPlaybookCaptainShellSnapshot(settled);
+  const converted = (snapshot) => {
+    const { presentedEffectPrefix: _prefix, ...rest } = snapshot;
+    return { ...rest, reportedEvidence };
+  };
+  const progress = record.uncertain?.progress;
+  return {
+    ...record,
+    snapshot: converted(settled),
+    ...(progress?.snapshot !== null &&
+    typeof progress?.snapshot === 'object' &&
+    !Array.isArray(progress.snapshot)
+      ? {
+          uncertain: {
+            ...record.uncertain,
+            progress: { ...progress, snapshot: converted(progress.snapshot) },
+          },
+        }
+      : {}),
+  };
 }
 
 function projectPreEffectCaptainSessionRecordForValidation(record) {
@@ -5512,6 +5553,7 @@ function settledRecordWithRetainedGenerations(
   retainedGenerations,
   updatedAt,
   effectLedger = record.effectLedger,
+  reportedEvidence = record.snapshot.reportedEvidence,
 ) {
   if (record.state !== 'settled') {
     throw new Error('Captain session adoption exchange requires settled records');
@@ -5528,7 +5570,7 @@ function settledRecordWithRetainedGenerations(
     lastAppliedExecutionProjection: record.lastAppliedExecutionProjection,
     snapshot: isDeepStrictEqual(record.snapshot.effectLedger, effectLedger)
       ? record.snapshot
-      : { ...record.snapshot, effectLedger },
+      : { ...record.snapshot, effectLedger, reportedEvidence },
     effectLedger,
     unresolvedEffects: record.unresolvedEffects,
     retainedGenerations,

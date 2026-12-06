@@ -170,6 +170,8 @@
     "reference/sdlc/code.playbook/asset-types.d.ts",
     "reference/sdlc/code.playbook/worker-evidence.js",
     "reference/sdlc/code.playbook/worker-evidence.d.ts",
+    "reference/sdlc/code.playbook/ledger-facts.js",
+    "reference/sdlc/code.playbook/ledger-facts.d.ts",
     "reference/sdlc/inspect.md",
     "reference/sdlc/inspect.playbook/inspect.gears.md",
     "reference/sdlc/inspect.playbook/inspect.fsm.ts",

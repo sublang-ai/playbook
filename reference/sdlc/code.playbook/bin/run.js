@@ -1306,6 +1306,9 @@ export async function installRetainedGenerationsForLaunch({
   reconcileRepositoryEffects,
 }) {
   let authoritative = retainedGenerations;
+  // PBCLI-53: a fresh target takes the reported evidence of the record its
+  // initialization published, a transferred predecessor's included.
+  let reported;
   if (freshBoundary !== undefined) {
     const record = await lease.initializeSettledWithPredecessor({
       ...freshBoundary,
@@ -1313,12 +1316,15 @@ export async function installRetainedGenerationsForLaunch({
       onInvalidRecord,
     });
     authoritative = record.retainedGenerations ?? {};
+    reported = record.snapshot.reportedEvidence;
   }
   await reconcileRepositoryEffects?.();
   if (freshBoundary !== undefined) {
     onFreshRecord?.(await lease.read());
   }
-  await shell.installRetainedGenerations(authoritative);
+  await (reported === undefined
+    ? shell.installRetainedGenerations(authoritative)
+    : shell.installRetainedGenerations(authoritative, reported));
   await lease.assertOwner();
   return authoritative;
 }

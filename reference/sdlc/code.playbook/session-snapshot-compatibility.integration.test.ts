@@ -41,7 +41,7 @@ const loadModule = async () => ({ default: {
 } });
 
 it.each(['SDK continue', 'CLI session', 'CLI continue', 'CLI retry', 'SDK recover'])(
-  '%s reads a stored snapshot with an omitted presentation prefix', async (path) => {
+  '%s reads a stored snapshot holding neither reported evidence nor a presentation prefix', async (path) => {
     const dir = await mkdtemp(join(tmpdir(), 'snapshot-compatibility-'));
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     const calls: string[] = [];
@@ -69,7 +69,17 @@ it.each(['SDK continue', 'CLI session', 'CLI continue', 'CLI retry', 'SDK recove
       expect(initial.snapshot.lastSettlementStatus).toBe('ok');
       const prefix = initial.effectLedger.boundaries.length;
       expect(prefix).toBeGreaterThan(0);
-      expect(initial.snapshot.presentedEffectPrefix).toBe(prefix);
+      // CAPTAIN-41: the shell always exports `reportedEvidence`; an unchanged
+      // step proves no fact, so its settlement names nothing.
+      expect(initial.snapshot.reportedEvidence).toEqual({ boundaries: [], operations: [], named: [] });
+      expect(initial.snapshot).not.toHaveProperty('presentedEffectPrefix');
+      // The omitted prefix reads as the ledger's boundary count: every
+      // complete boundary of no logical operation counts as reported.
+      const legacy = {
+        boundaries: initial.effectLedger.boundaries.map(({ boundaryId }: { boundaryId: string }) => boundaryId),
+        operations: [],
+        named: [],
+      };
       const uncertain = path === 'CLI retry' || path === 'SDK recover';
       if (uncertain) {
         await controller.lease.beginTurn({ input: '/flow', attemptId: randomUUID(), attemptedExecutionProjection: config });
@@ -80,14 +90,14 @@ it.each(['SDK continue', 'CLI session', 'CLI continue', 'CLI retry', 'SDK recove
       // Simulate the supported older shape without changing the replay stream.
       const manifestPath = join(store.sessionsDir, `${sessionId}.json`);
       const manifest = await readFixtureManifest(manifestPath);
-      delete manifest.snapshot.presentedEffectPrefix;
-      if (manifest.uncertain?.progress?.snapshot) delete manifest.uncertain.progress.snapshot.presentedEffectPrefix;
+      delete manifest.snapshot.reportedEvidence;
+      if (manifest.uncertain?.progress?.snapshot) delete manifest.uncertain.progress.snapshot.reportedEvidence;
       await writeFile(manifestPath, JSON.stringify(manifest));
       expect((await store.validate(sessionId)).integrityValid).toBe(true);
       const callCount = calls.length;
       if (path.startsWith('SDK')) {
         controller = await openSessionHost({ ...options, sessionId, mode: uncertain ? 'recover' : 'continue' });
-        expect(controller.shell.exportSnapshot()?.presentedEffectPrefix).toBe(prefix);
+        expect(controller.shell.exportSnapshot()?.reportedEvidence).toEqual(legacy);
         if (uncertain) await controller.recover();
         else await controller.handleBossTurn('/flow');
       } else {
@@ -100,7 +110,8 @@ it.each(['SDK continue', 'CLI session', 'CLI continue', 'CLI retry', 'SDK recove
       }
       const settled = await store.read(sessionId);
       expect(settled.state).toBe('settled');
-      expect(settled.snapshot.presentedEffectPrefix).toBe(prefix);
+      expect(settled.snapshot.reportedEvidence).toEqual(legacy);
+      expect(settled.snapshot).not.toHaveProperty('presentedEffectPrefix');
       if (uncertain) expect(calls).toHaveLength(callCount);
     } finally {
       await controller?.dispose();

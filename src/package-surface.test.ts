@@ -3195,6 +3195,8 @@ void inspectCapabilities;
         `${CODE_BASE}asset-types.d.ts`,
         `${CODE_BASE}worker-evidence.js`,
         `${CODE_BASE}worker-evidence.d.ts`,
+        `${CODE_BASE}ledger-facts.js`,
+        `${CODE_BASE}ledger-facts.d.ts`,
         `${CODE_BASE}bin/session-media.js`,
         `${CODE_BASE}host-capabilities.js`,
         `${CODE_BASE}host-capabilities.d.ts`,

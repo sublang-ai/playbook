@@ -5935,15 +5935,19 @@ describe('pre-existing changes carried by a real commit (DR-062)', () => {
       "> Leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.",
     )).toBe(true);
 
-    // The Boss reads the provenance from this turn's own reply.
-    expect(out.stdout).toContain(
-      `Pre-existing changes carried by commit ${commitOid}:`,
-    );
-    expect(out.stdout).toContain('- absorbed as found: tracked.txt');
-    expect(out.stdout).toContain(
-      'These changes were uncommitted before the step.',
-    );
+    // The Boss reads the provenance from this turn's own reply: the
+    // boundary's commit line, then its carried-change line (CAPTAIN-97).
+    const carried = `The commit ${commitOid} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found tracked.txt.`;
+    expect(out.stdout).toMatch(new RegExp(`✓ ${commitOid}( ⎇ [^\\n]+)?\\n${carried.replace(/[.]/g, '\\.')}`));
+    expect(out.stdout.split(carried)).toHaveLength(2);
     expect(out.stdout).not.toContain('feature.txt');
+    // CAPTAIN-97: the settled record names the boundary whose facts the
+    // reply carried (PBCLI-18).
+    expect(out.result.record.snapshot.reportedEvidence).toEqual({
+      boundaries: [out.result.record.effectLedger.boundaries[0].boundaryId],
+      operations: [],
+      named: [],
+    });
   });
 });
 

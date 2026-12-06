@@ -4044,8 +4044,15 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       'runtime published no result description',
     );
     for (const key of hiddenOutputKeys) expect(closing).not.toContain(key);
+    // CAPTAIN-97/83: the committing step's receipt proves one new commit;
+    // this test host records no repository check for it, so the reply
+    // carries its `~` line and the prompt reads that its maker is not shown.
+    const commitOid = '2'.padStart(40, '0');
+    expect(closing).toContain(
+      `The repository gained one new commit, ${commitOid}, after the step started; its record does not show who made it.`,
+    );
     expect(harness.surfaced).toEqual([
-      'DECIDE finished with its authored terminal meaning.',
+      `DECIDE finished with its authored terminal meaning.\n\n~ ${commitOid}`,
     ]);
   });
 

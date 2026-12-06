@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+import { describe, expect, it } from 'vitest';
+import type {
+  PlaybookEffectBoundary,
+  PlaybookEffectLedger,
+  PlaybookEffectLogicalOperation,
+  PlaybookRepositoryReceipt,
+} from '../../../src/runtime.js';
+import {
+  addReportedEvidence,
+  assertReportedEvidence,
+  emptyReportedEvidence,
+  isReportedEvidence,
+  legacyReportedEvidence,
+  readLedgerFacts,
+} from './ledger-facts.js';
+
+// DR-115: the facts the effect ledger proves, read from hand-built ledgers
+// for every evidence row of CAPTAIN-83 and every bullet of CAPTAIN-65.
+
+const oid = (seed: string) => seed.repeat(40 / seed.length);
+const BASE = oid('a');
+const C1 = oid('c1');
+const C2 = oid('c2');
+const C3 = oid('c3');
+const BRANCH = 'feature/work';
+const uuid = (n: number) => `9a000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+const observation = (head: string, branch?: string) => ({
+  worktree: '/w',
+  gitDir: '/w/.git',
+  head,
+  ...(branch === undefined ? {} : { branch }),
+  projection: {},
+  projectionDigest: 'sha256:00',
+});
+
+function commitReceipt(
+  baseHead: string,
+  commits: readonly string[],
+  options: { branch?: string; absorbed?: string[]; altered?: string[] } = {},
+): PlaybookRepositoryReceipt {
+  const after = observation(commits.at(-1)!, options.branch);
+  const absorbed = options.absorbed ?? [];
+  const altered = options.altered ?? [];
+  return {
+    classification: 'one-descendant-commit',
+    baseline: observation(baseHead),
+    after,
+    commitOid: commits.at(-1)!,
+    ...(commits.length > 1 ? { commits } : {}),
+    ...(absorbed.length + altered.length > 0
+      ? { preExisting: { absorbed, altered, lost: [] } }
+      : {}),
+  };
+}
+
+function otherReceipt(
+  classification: PlaybookRepositoryReceipt['classification'],
+  baseHead: string,
+  afterHead: string,
+  branch?: string,
+): PlaybookRepositoryReceipt {
+  return {
+    classification,
+    baseline: observation(baseHead),
+    after: observation(afterHead, branch),
+  };
+}
+
+interface BoundaryInput {
+  readonly id: number;
+  readonly receipt?: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
+  readonly callReceipt?: PlaybookRepositoryReceipt;
+  readonly namedCommit?: string;
+  readonly operation?: number;
+}
+
+function ledger(
+  boundaries: readonly BoundaryInput[],
+  operations: readonly { id: number; boundaries: number[]; logicalReceipt?: PlaybookRepositoryReceipt }[] = [],
+): PlaybookEffectLedger {
+  return {
+    schemaVersion: 1,
+    revision: 1,
+    boundaries: boundaries.map((input, index): PlaybookEffectBoundary => ({
+      sequence: index + 1,
+      boundaryId: uuid(input.id),
+      attemptId: uuid(900),
+      attemptNumber: 1,
+      playbookId: 'code',
+      runtimeSessionId: uuid(901),
+      turnId: 1,
+      callId: `code:coder:${input.id}`,
+      roleId: 'coder',
+      sourceStateId: 'working',
+      sourceOutcomeSchema: {},
+      dispositions: ['one-descendant-commit'],
+      canonicalWorktree: { worktree: '/w', gitDir: '/w/.git' },
+      baseline: input.receipt?.baseline ?? observation(BASE),
+      ...(input.receipt?.after === undefined ? {} : { after: input.receipt.after }),
+      ...(input.receipt === undefined ? {} : { physicalReceipt: input.receipt }),
+      ...(input.check === undefined ? {} : { check: input.check }),
+      ...(input.callReceipt === undefined ? {} : { callReceipt: input.callReceipt }),
+      ...(input.namedCommit === undefined ? {} : { namedCommit: input.namedCommit }),
+      ...(input.operation === undefined ? {} : { logicalOperationId: uuid(input.operation) }),
+      correctionBudget: { limit: 1, spent: false },
+    })),
+    logicalOperations: operations.map((operation, index): PlaybookEffectLogicalOperation => ({
+      sequence: index + 1,
+      operationId: uuid(operation.id),
+      playbookId: 'code',
+      runtimeSessionId: uuid(901),
+      boundaryIds: operation.boundaries.map(uuid),
+      originalBaseline: observation(BASE),
+      checkpointRestorationEligible: false,
+      ...(operation.logicalReceipt === undefined ? {} : { logicalReceipt: operation.logicalReceipt }),
+    })),
+  };
+}
+
+const view = (value: PlaybookEffectLedger) =>
+  readLedgerFacts(value).map(({ evidence, kind, line, statement }) => ({
+    evidence: `${evidence.kind}:${evidence.id}`,
+    kind,
+    line,
+    statement,
+  }));
+
+describe('commit facts (CAPTAIN-83)', () => {
+  it('states a checked boundary\'s one commit with its branch, and without one where none is named', () => {
+    expect(view(ledger([{ id: 1, receipt: commitReceipt(BASE, [C1], { branch: BRANCH }), check: 'passed' }]))).toEqual([
+      {
+        evidence: `boundaries:${uuid(1)}`,
+        kind: 'commit',
+        line: `✓ ${C1} ⎇ ${BRANCH}`,
+        statement: `The step made one new commit, ${C1}, on branch ${BRANCH}.`,
+      },
+    ]);
+    expect(view(ledger([{ id: 1, receipt: commitReceipt(BASE, [C1]), check: 'failed' }]))).toEqual([
+      expect.objectContaining({ line: `✓ ${C1}`, statement: `The step made one new commit, ${C1}.` }),
+    ]);
+  });
+
+  it('states several commits oldest first, at most 24 in a line or a statement', () => {
+    expect(view(ledger([{ id: 1, receipt: commitReceipt(BASE, [C1, C2], { branch: BRANCH }), check: 'passed' }]))).toEqual([
+      expect.objectContaining({
+        line: `✓ ${C1} · ${C2} ⎇ ${BRANCH}`,
+        statement: `The step made 2 new commits on branch ${BRANCH}, oldest first: ${C1}, ${C2}.`,
+      }),
+    ]);
+    const many = Array.from({ length: 26 }, (_, index) => index.toString(16).padStart(2, '0').repeat(20));
+    const [fact] = readLedgerFacts(ledger([{ id: 1, receipt: commitReceipt(BASE, many), check: 'passed' }]));
+    expect(fact!.line).toBe(`✓ ${many.slice(0, 24).join(' · ')} · +2`);
+    expect(fact!.statement).toBe(`The step made 26 new commits, oldest first: ${many.slice(0, 24).join(', ')}, … and 2 more.`);
+  });
+
+  it('states commits a boundary recorded no check for as gained, their maker not shown', () => {
+    expect(view(ledger([{ id: 1, receipt: commitReceipt(BASE, [C1], { branch: BRANCH }) }]))).toEqual([
+      expect.objectContaining({
+        line: `~ ${C1} ⎇ ${BRANCH}`,
+        statement: `The repository gained one new commit, ${C1} on branch ${BRANCH}, after the step started; its record does not show who made it.`,
+      }),
+    ]);
+    expect(view(ledger([{ id: 1, receipt: commitReceipt(BASE, [C1, C2]) }]))).toEqual([
+      expect.objectContaining({
+        line: `~ ${C1} · ${C2}`,
+        statement: `The repository gained 2 new commits after the step started, oldest first: ${C1}, ${C2}; its record does not show who made them.`,
+      }),
+    ]);
+  });
+
+  it('states only the movement of a checked boundary that committed beside uncommitted work, and nothing for a refused or unjudged one', () => {
+    const moved = otherReceipt('observation-ambiguous', BASE, C1, BRANCH);
+    expect(view(ledger([{ id: 1, receipt: moved, check: 'passed' }]))).toEqual([
+      {
+        evidence: `boundaries:${uuid(1)}`,
+        kind: 'commit',
+        line: `✓ ${BASE} ⟶ ${C1} ⎇ ${BRANCH}`,
+        statement: `The step moved HEAD from ${BASE} to ${C1} on branch ${BRANCH} and left changes uncommitted.`,
+      },
+    ]);
+    expect(view(ledger([{ id: 1, receipt: moved, check: 'failed' }]))).toEqual([]);
+    expect(view(ledger([{ id: 1, receipt: moved }]))).toEqual([]);
+    expect(view(ledger([{ id: 1, receipt: otherReceipt('rewritten-or-non-descendant', BASE, C3), check: 'failed' }]))).toEqual([]);
+    expect(view(ledger([{ id: 1, receipt: otherReceipt('unchanged', BASE, BASE), check: 'passed' }]))).toEqual([]);
+    expect(view(ledger([{ id: 1, receipt: otherReceipt('worktree-only-change', BASE, BASE), check: 'passed' }]))).toEqual([]);
+  });
+
+  it('names a call\'s commits once, by the earliest exchange whose receipts prove them, its later commits by the first callReceipt that proves them', () => {
+    // First exchange: a commit beside uncommitted work, a movement only.
+    // Second: commits the rest; its callReceipt proves both commits.
+    const facts = view(
+      ledger(
+        [
+          { id: 1, receipt: otherReceipt('observation-ambiguous', BASE, C1, BRANCH), check: 'passed', operation: 10 },
+          {
+            id: 2,
+            receipt: commitReceipt(C1, [C2], { branch: BRANCH }),
+            check: 'passed',
+            callReceipt: commitReceipt(BASE, [C1, C2], { branch: BRANCH }),
+            operation: 10,
+          },
+        ],
+        [{ id: 10, boundaries: [1, 2], logicalReceipt: commitReceipt(BASE, [C1, C2], { branch: BRANCH }) }],
+      ),
+    );
+    expect(facts.map(({ line }) => line)).toEqual([
+      `✓ ${BASE} ⟶ ${C1} ⎇ ${BRANCH}`,
+      `✓ ${C1} · ${C2} ⎇ ${BRANCH}`,
+    ]);
+    // A call whose first exchange commits names only the later commit next.
+    expect(
+      view(
+        ledger(
+          [
+            { id: 1, receipt: commitReceipt(BASE, [C1]), check: 'passed', operation: 10 },
+            { id: 2, receipt: commitReceipt(C1, [C2]), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2]), operation: 10 },
+            { id: 3, receipt: otherReceipt('unchanged', C2, C2), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2]), operation: 10 },
+          ],
+          [{ id: 10, boundaries: [1, 2, 3], logicalReceipt: commitReceipt(BASE, [C1, C2]) }],
+        ),
+      ).map(({ line }) => line),
+    ).toEqual([`✓ ${C1}`, `✓ ${C2}`]);
+  });
+
+  it('reads no callReceipt where its boundary failed the check and its own receipt proves no commit', () => {
+    expect(
+      view(
+        ledger(
+          [
+            { id: 1, receipt: otherReceipt('worktree-only-change', BASE, BASE), check: 'passed', operation: 10 },
+            { id: 2, receipt: otherReceipt('rewritten-or-non-descendant', BASE, C3), check: 'failed', callReceipt: commitReceipt(BASE, [C3]), operation: 10 },
+          ],
+          [{ id: 10, boundaries: [1, 2] }],
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('marks a call\'s commits gained where an earlier boundary of it records no check', () => {
+    expect(
+      view(
+        ledger(
+          [
+            { id: 1, receipt: otherReceipt('worktree-only-change', BASE, BASE), check: 'passed', operation: 10 },
+            { id: 2, receipt: otherReceipt('observation-ambiguous', BASE, C1), callReceipt: otherReceipt('observation-ambiguous', BASE, C1), operation: 10 },
+            { id: 3, receipt: commitReceipt(C1, [C2]), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2]), operation: 10 },
+          ],
+          [{ id: 10, boundaries: [1, 2, 3] }],
+        ),
+      ).map(({ line }) => line),
+    ).toEqual([`~ ${C1} · ${C2}`]);
+  });
+
+  it('states what a finished call of an earlier release proved beyond its boundaries, after its last boundary', () => {
+    const facts = view(
+      ledger(
+        [
+          { id: 1, receipt: otherReceipt('observation-ambiguous', BASE, C1, BRANCH), operation: 10 },
+          { id: 2, receipt: commitReceipt(C1, [C2], { branch: BRANCH }), operation: 10 },
+          { id: 3, receipt: commitReceipt(BASE, [C3]), check: 'passed' },
+        ],
+        [{ id: 10, boundaries: [1, 2], logicalReceipt: commitReceipt(BASE, [C1, C2], { branch: BRANCH }) }],
+      ),
+    );
+    expect(facts.map(({ evidence, line }) => [evidence, line])).toEqual([
+      [`boundaries:${uuid(2)}`, `~ ${C2} ⎇ ${BRANCH}`],
+      [`operations:${uuid(10)}`, `~ ${C1} ⎇ ${BRANCH}`],
+      [`boundaries:${uuid(3)}`, `✓ ${C3}`],
+    ]);
+  });
+
+  it('states the commit a boundary named at HEAD under its own evidence, and reads no final text', () => {
+    const atHead = otherReceipt('unchanged', C1, C1, BRANCH);
+    expect(view(ledger([{ id: 1, receipt: atHead, check: 'passed', namedCommit: C1 }]))).toEqual([
+      {
+        evidence: `named:${uuid(1)}`,
+        kind: 'commit',
+        line: `✓ = ${C1} ⎇ ${BRANCH}`,
+        statement: `The step made no new commit; it named ${C1}, already at HEAD on branch ${BRANCH}, as its work.`,
+      },
+    ]);
+    expect(view(ledger([{ id: 1, receipt: atHead, check: 'passed' }]))).toEqual([]);
+  });
+
+  it('reads nothing from an incomplete boundary', () => {
+    expect(view(ledger([{ id: 1 }]))).toEqual([]);
+  });
+});
+
+describe('carried-change facts (CAPTAIN-65)', () => {
+  it('names the commit, the absorbed and the altered paths, its statement being its line', () => {
+    const [commit, carried] = readLedgerFacts(
+      ledger([{ id: 1, receipt: commitReceipt(BASE, [C1], { absorbed: ['a.txt'], altered: ['b.md'] }), check: 'passed' }]),
+    );
+    expect(commit!.kind).toBe('commit');
+    expect(carried).toEqual({
+      evidence: { kind: 'boundaries', id: uuid(1) },
+      kind: 'carried',
+      line: `The commit ${C1} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found a.txt; altered before committing b.md.`,
+      statement: `The commit ${C1} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found a.txt; altered before committing b.md.`,
+    });
+  });
+
+  it('names the range of a receipt listing several commits, and at most 24 paths per list', () => {
+    const paths = Array.from({ length: 27 }, (_, index) => `f${String(index).padStart(2, '0')}.txt`);
+    const [, carried] = readLedgerFacts(
+      ledger([{ id: 1, receipt: commitReceipt(BASE, [C1, C2], { absorbed: paths }), check: 'passed' }]),
+    );
+    expect(carried!.statement).toBe(
+      `The commits from ${C1} to ${C2} carried changes the player did not make, which were uncommitted in the worktree before them: absorbed as found ${paths.slice(0, 24).join(', ')}, … and 3 more.`,
+    );
+  });
+
+  it('names a path once for a call, by the earliest evidence, although a later exchange took it out of the tree again', () => {
+    // First exchange commits one.txt; second commits its removal and two.txt;
+    // third commits one.txt again.
+    const facts = readLedgerFacts(
+      ledger(
+        [
+          { id: 1, receipt: commitReceipt(BASE, [C1], { absorbed: ['one.txt'] }), check: 'passed', operation: 10 },
+          { id: 2, receipt: commitReceipt(C1, [C2]), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2], { absorbed: ['two.txt'] }), operation: 10 },
+          { id: 3, receipt: commitReceipt(C2, [C3]), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2, C3], { absorbed: ['one.txt', 'two.txt'] }), operation: 10 },
+        ],
+        [{ id: 10, boundaries: [1, 2, 3], logicalReceipt: commitReceipt(BASE, [C1, C2, C3], { absorbed: ['one.txt', 'two.txt'] }) }],
+      ),
+    ).filter(({ kind }) => kind === 'carried');
+    expect(facts.map(({ evidence, statement }) => [evidence.id, statement])).toEqual([
+      [uuid(1), `The commit ${C1} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found one.txt.`],
+      [uuid(2), `The commits from ${C1} to ${C2} carried changes the player did not make, which were uncommitted in the worktree before them: absorbed as found two.txt.`],
+    ]);
+  });
+
+  it('reads no carried path where a later exchange failed its check without proving a commit itself', () => {
+    expect(
+      readLedgerFacts(
+        ledger(
+          [
+            { id: 1, receipt: commitReceipt(BASE, [C1]), check: 'passed', operation: 10 },
+            { id: 2, receipt: otherReceipt('rewritten-or-non-descendant', C1, C3), check: 'failed', callReceipt: commitReceipt(BASE, [C3], { absorbed: ['boss.txt'] }), operation: 10 },
+          ],
+          [{ id: 10, boundaries: [1, 2] }],
+        ),
+      ).filter(({ kind }) => kind === 'carried'),
+    ).toEqual([]);
+  });
+
+  it('names at an earlier release\'s call completion what its exchanges did not', () => {
+    const facts = readLedgerFacts(
+      ledger(
+        [
+          { id: 1, receipt: commitReceipt(BASE, [C1], { absorbed: ['one.txt'] }), operation: 10 },
+          { id: 2, receipt: commitReceipt(C1, [C2]), operation: 10 },
+        ],
+        [{ id: 10, boundaries: [1, 2], logicalReceipt: commitReceipt(BASE, [C1, C2], { absorbed: ['one.txt'], altered: ['two.md'] }) }],
+      ),
+    ).filter(({ kind }) => kind === 'carried');
+    expect(facts.map(({ evidence, statement }) => [evidence.kind, statement])).toEqual([
+      ['boundaries', `The commit ${C1} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found one.txt.`],
+      ['operations', `The commits from ${C1} to ${C2} carried changes the player did not make, which were uncommitted in the worktree before them: altered before committing two.md.`],
+    ]);
+  });
+
+  it('orders each boundary\'s commit fact, then its carried-change fact, in boundary order', () => {
+    const facts = readLedgerFacts(
+      ledger([
+        { id: 1, receipt: commitReceipt(BASE, [C1], { absorbed: ['boss.txt'] }), check: 'passed' },
+        { id: 2, receipt: commitReceipt(C1, [C2]), check: 'passed' },
+      ]),
+    );
+    expect(facts.map(({ evidence, kind }) => [evidence.id, kind])).toEqual([
+      [uuid(1), 'commit'],
+      [uuid(1), 'carried'],
+      [uuid(2), 'commit'],
+    ]);
+  });
+});
+
+describe('reported evidence (CAPTAIN-41)', () => {
+  const shared = ledger(
+    [
+      { id: 1, receipt: commitReceipt(BASE, [C1]), check: 'passed', operation: 1 },
+      { id: 2, receipt: commitReceipt(C1, [C2]), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2]), operation: 1 },
+      { id: 3, receipt: otherReceipt('unchanged', C2, C2), check: 'passed', namedCommit: C2 },
+      { id: 4 },
+    ],
+    [{ id: 1, boundaries: [1, 2], logicalReceipt: commitReceipt(BASE, [C1, C2], { absorbed: ['x.txt'] }) }],
+  );
+
+  it('keeps kinds apart, so a boundary and an operation sharing one UUID are reported separately', () => {
+    const reported = addReportedEvidence(emptyReportedEvidence(), [{ kind: 'boundaries', id: uuid(1) }]);
+    expect(isReportedEvidence(reported, { kind: 'boundaries', id: uuid(1) })).toBe(true);
+    expect(isReportedEvidence(reported, { kind: 'operations', id: uuid(1) })).toBe(false);
+    expect(readLedgerFacts(shared).filter(({ evidence }) => !isReportedEvidence(reported, evidence)).map(({ evidence }) => evidence)).toEqual([
+      { kind: 'boundaries', id: uuid(2) },
+      { kind: 'operations', id: uuid(1) },
+      { kind: 'named', id: uuid(3) },
+    ]);
+  });
+
+  it('accepts only unique identities of complete evidence of its own kind', () => {
+    expect(assertReportedEvidence({ boundaries: [uuid(1), uuid(3)], operations: [uuid(1)], named: [uuid(3)] }, shared)).toEqual({
+      boundaries: [uuid(1), uuid(3)],
+      operations: [uuid(1)],
+      named: [uuid(3)],
+    });
+    for (const value of [
+      { boundaries: [uuid(4)], operations: [], named: [] },
+      { boundaries: [uuid(1), uuid(1)], operations: [], named: [] },
+      { boundaries: [], operations: [uuid(2)], named: [] },
+      { boundaries: [], operations: [], named: [uuid(1)] },
+      { boundaries: [], operations: [] },
+      { boundaries: [], operations: [], named: [], other: [] },
+      [],
+    ]) {
+      expect(() => assertReportedEvidence(value, shared)).toThrow(TypeError);
+    }
+  });
+
+  it('reads a legacy prefix as its complete operations and the boundaries of no operation or of one so read, naming no commit', () => {
+    expect(legacyReportedEvidence(shared, 1)).toEqual({ boundaries: [], operations: [], named: [] });
+    expect(legacyReportedEvidence(shared, 2)).toEqual({ boundaries: [uuid(1), uuid(2)], operations: [uuid(1)], named: [] });
+    expect(legacyReportedEvidence(shared)).toEqual({ boundaries: [uuid(1), uuid(2), uuid(3)], operations: [uuid(1)], named: [] });
+  });
+
+  it('reads the same facts from the same ledger, before and after a copy', () => {
+    expect(readLedgerFacts(structuredClone(shared))).toEqual(readLedgerFacts(shared));
+  });
+});
