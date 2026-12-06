@@ -21,6 +21,7 @@ import {
   RUNTIME_ABI,
 } from './xstate-runtime.js';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
+import { readLedgerFacts } from '../reference/sdlc/code.playbook/ledger-facts.js';
 import type {
   PlaybookPorts,
   PlaybookRuntimeSnapshot,
@@ -229,6 +230,10 @@ async function withHarness(
   run: (harness: Harness) => Promise<void>,
   factory: typeof createRuntime = createRuntime,
   prepare?: (cwd: string) => Promise<void>,
+  /** What the runtime is given in place of the host's own capabilities. */
+  wrap?: (
+    capabilities: Harness['hostCapabilities'],
+  ) => Harness['hostCapabilities'],
 ): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), 'playbook-call-continuation-'));
   const git = (...args: string[]) =>
@@ -302,7 +307,8 @@ async function withHarness(
       depth: 0,
       ports,
     };
-    runtime = factory({ configuredOptions: {}, hostCapabilities });
+    const runtimeCapabilities = wrap?.(hostCapabilities) ?? hostCapabilities;
+    runtime = factory({ configuredOptions: {}, hostCapabilities: runtimeCapabilities });
     await runtime.init(session);
     let disposed = false;
     harness = {
@@ -322,7 +328,10 @@ async function withHarness(
         const saved =
           snapshot ?? JSON.parse(JSON.stringify(harness!.runtime.exportSnapshot!()));
         if (!disposed) await harness!.runtime.dispose();
-        const next = factory({ configuredOptions: {}, hostCapabilities });
+        const next = factory({
+          configuredOptions: {},
+          hostCapabilities: runtimeCapabilities,
+        });
         runtime = next;
         harness!.runtime = next;
         disposed = false;
@@ -2301,5 +2310,188 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         },
       );
     });
+  });
+});
+
+// playbook-runtime-77 / -69 (DR-115): a commit outcome resolved by the commit
+// already at HEAD records that commit as the boundary's `namedCommit` in the
+// update that precedes its delivery, once; a rejected candidate records none.
+describe('the commit already at HEAD named on its boundary (playbook-runtime-77)', () => {
+  const recordingWrites =
+    (writes: unknown[]) =>
+    (capabilities: Harness['hostCapabilities']): Harness['hostCapabilities'] => ({
+      ...capabilities,
+      effectLedger: {
+        snapshot: () => capabilities.effectLedger.snapshot(),
+        writeAhead: async (commands) => {
+          writes.push(JSON.parse(JSON.stringify(commands)));
+          return await capabilities.effectLedger.writeAhead(commands);
+        },
+      },
+    });
+  const namingHead = (git: () => Harness['git']): PlayerScript => () => ({
+    status: 'ok',
+    finalText: `The work was already committed as ${git()('rev-parse', 'HEAD').slice(0, 7)}.`,
+    resumeToken: 'session-1',
+  });
+
+  it('records the named commit before the outcome is delivered, and the Boss-facing fact reads it from the ledger', async () => {
+    let harness: Harness | undefined;
+    const writes: unknown[] = [];
+    await withHarness(
+      [namingHead(() => harness!.git)],
+      [guard('committed')],
+      async (h) => {
+        harness = h;
+        const head = h.git('rev-parse', 'HEAD');
+        const ledger = h.hostCapabilities.effectLedger;
+        // The step's result is recorded once its output returns, before
+        // the transition that delivers it.
+        const atResult: Array<string | undefined> = [];
+        h.onStep = (step) => {
+          if (step.result !== undefined) {
+            atResult.push(ledger.snapshot().boundaries[0]?.namedCommit);
+          }
+        };
+        await expect(h.turn('keep the commit')).resolves.toMatchObject({
+          outcome: 'terminal',
+        });
+        expect(atResult).toEqual([head]);
+        const [boundary] = ledger.snapshot().boundaries;
+        expect(boundary).toMatchObject({
+          check: 'passed',
+          namedCommit: head,
+          physicalReceipt: { classification: 'unchanged' },
+        });
+        const named = writes.filter((batch) =>
+          JSON.stringify(batch).includes('"namedCommit"'),
+        );
+        expect(named).toEqual([
+          [
+            {
+              kind: 'replace-boundaries',
+              replacements: [
+                {
+                  expected: expect.not.objectContaining({ namedCommit: expect.anything() }),
+                  next: expect.objectContaining({ namedCommit: head }),
+                },
+              ],
+            },
+          ],
+        ]);
+        expect(readLedgerFacts(ledger.snapshot())).toContainEqual(
+          expect.objectContaining({
+            kind: 'commit',
+            evidence: { kind: 'named', id: boundary!.boundaryId },
+          }),
+        );
+      },
+      createDeferredRuntime,
+      undefined,
+      recordingWrites(writes),
+    );
+  });
+
+  it('records none where the reconciler rejects a candidate whose final text names HEAD', async () => {
+    let harness: Harness | undefined;
+    await withHarness(
+      [namingHead(() => harness!.git), namingHead(() => harness!.git)],
+      [guard('committed'), guard('committed')],
+      async (h) => {
+        harness = h;
+        // The call declares an unchanged outcome, so naming HEAD proves no
+        // commit outcome.
+        await expect(h.turn('keep the commit')).resolves.toMatchObject({
+          outcome: 'failed',
+          error: { cause: { code: 'commit-missing' } },
+        });
+        const boundaries = h.hostCapabilities.effectLedger.snapshot().boundaries;
+        expect(boundaries).toHaveLength(2);
+        for (const boundary of boundaries) {
+          expect(boundary).not.toHaveProperty('namedCommit');
+        }
+        expect(
+          readLedgerFacts(h.hostCapabilities.effectLedger.snapshot()).some(
+            ({ evidence }) => evidence.kind === 'named',
+          ),
+        ).toBe(false);
+      },
+    );
+  });
+
+  it('writes the named commit once on the replay of an undelivered outcome, and not again on a later replay', async () => {
+    let harness: Harness | undefined;
+    const writes: unknown[] = [];
+    let refuseNamed = true;
+    await withHarness(
+      [namingHead(() => harness!.git)],
+      [guard('committed')],
+      async (h) => {
+        harness = h;
+        const head = h.git('rev-parse', 'HEAD');
+        const ledger = h.hostCapabilities.effectLedger;
+        // The live write is lost, so the resolved outcome is never delivered.
+        await h.turn('keep the commit').catch((error: unknown) => error);
+        expect(writes).toHaveLength(1);
+        expect(ledger.snapshot().boundaries[0]).not.toHaveProperty('namedCommit');
+        // The position saved at the step, before its outcome was delivered.
+        const exported = JSON.parse(
+          JSON.stringify(h.runtime.exportSnapshot!()),
+        ) as PlaybookRuntimeSnapshot;
+        const atStep = {
+          ...exported,
+          machine: exported.recoveryCheckpoint!.machine,
+          state: {
+            value: 'work',
+            activeStateIds: ['work'],
+            tags: ['playbook.busy'],
+            status: 'active',
+            quiescent: false,
+            stateId: 'work',
+          },
+        } as unknown as PlaybookRuntimeSnapshot;
+        delete (atStep as { recoveryCheckpoint?: unknown }).recoveryCheckpoint;
+        delete (atStep as { failedEffectAttempt?: unknown }).failedEffectAttempt;
+        const settle = async () => {
+          for (let i = 0; i < 250 && h.runtime.describe!().state.stateId === 'work'; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+        };
+        refuseNamed = false;
+        // The replay delivers the retained outcome, writing the named commit
+        // first and calling no player.
+        await h.restart(atStep);
+        await settle();
+        expect(h.runtime.describe!().state.stateId).toBe('done');
+        expect(h.playerCalls).toHaveLength(1);
+        expect(writes).toHaveLength(2);
+        expect(ledger.snapshot().boundaries[0]).toMatchObject({ namedCommit: head });
+        // A later replay of that position, saved once the named commit was
+        // recorded, finds it on the boundary and writes nothing.
+        await h.restart({
+          ...atStep,
+          effectLedger: JSON.parse(JSON.stringify(ledger.snapshot())),
+        } as PlaybookRuntimeSnapshot);
+        await settle();
+        expect(h.runtime.describe!().state.stateId).toBe('done');
+        expect(h.playerCalls).toHaveLength(1);
+        expect(writes).toHaveLength(2);
+        expect(ledger.snapshot().boundaries[0]).toMatchObject({ namedCommit: head });
+      },
+      createDeferredRuntime,
+      undefined,
+      (capabilities) => ({
+        ...capabilities,
+        effectLedger: {
+          snapshot: () => capabilities.effectLedger.snapshot(),
+          writeAhead: async (commands) => {
+            const named = JSON.stringify(commands).includes('"namedCommit"');
+            if (named) writes.push(JSON.parse(JSON.stringify(commands)));
+            if (named && refuseNamed) throw new Error('the named commit write was lost');
+            return await capabilities.effectLedger.writeAhead(commands);
+          },
+        },
+      }),
+    );
   });
 });

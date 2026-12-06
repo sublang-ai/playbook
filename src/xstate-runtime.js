@@ -1397,6 +1397,9 @@ export function reconcilePlaybookSemanticEvidence(input) {
         status: disposition === 'deferred' ? 'deferred' : 'resolved',
         output: detachedOutput,
         evidence,
+        ...(alreadyAtHead && receipt.after !== undefined
+            ? { namedCommit: receipt.after.head }
+            : {}),
     });
 }
 function effectPendingQuestion(value, path) {

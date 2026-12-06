@@ -1381,7 +1381,7 @@ function validateBossReplyOutput(input, output, resumableStateIds) {
 }
 export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onControlPlaneError) {
     const execute = async ({ input, signal }) => {
-        const activeSignal = combineAbortSignals(signal, getActiveSignal?.());
+        let activeSignal = combineAbortSignals(signal, getActiveSignal?.());
         let roleId;
         let prompt;
         try {
@@ -1462,109 +1462,138 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
         };
         let emptyAsked = false;
         let findingStated = false;
-        for (;;) {
-            await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
-            let result;
-            try {
-                result = await callPlayer();
-            }
-            catch (error) {
-                await settleBeforeStop(isAbortFailure(error, activeSignal) ? 'aborted' : 'failed');
-                throw error;
-            }
-            previous = result;
-            // call-continuation-6, first row: an exchange that failed the
-            // repository check is settled before anything else — held, its
-            // reply unread, whatever it returned.
-            const governed = boundary?.takeGovernedPlayerOutput?.(result);
-            if (governed?.status === 'unresolved' && governed.held === true) {
-                await settleBeforeStop('failed');
-                throw governed.error;
-            }
-            if (result.status !== 'ok') {
-                await settleBeforeStop(result.status === 'aborted' ? 'aborted' : 'failed');
-                const failure = new Error(result.error ?? `captainBridge: callPlayer status "${result.status}"`);
-                throw boundary?.markPlayerResultFailure?.(failure, result) ?? failure;
-            }
-            const mayContinue = spec.allowsFurtherExchange?.(result, call) ?? true;
-            // call-continuation-12: the Captain's side starts at most the
-            // allowance's exchanges by itself, spending it before each one. An
-            // abort that lands between an exchange's end and the next ends the
-            // turn as ordinary abort settlement with no further host call —
-            // aborts are never retried (DR-028 via DR-025's transport exclusion).
-            const furtherExchange = (text) => {
-                if (!mayContinue || call.allowance <= 0)
-                    return false;
-                activeSignal.throwIfAborted();
-                call.allowance -= 1;
-                followUp = text;
-                bossWords = undefined;
-                allowanceSpent = true;
-                return true;
-            };
-            const finalText = result.finalText ?? '';
-            if (isEmptyFinalText(finalText)) {
-                // call-continuation-6: one fixed request after an empty reply; a
-                // second empty reply stops the call.
-                if (!emptyAsked && furtherExchange(PLAYER_GO_ON_REQUEST)) {
-                    emptyAsked = true;
-                    await settle('empty');
-                    continue;
+        let cohortCancellation;
+        const runCall = async () => {
+            for (;;) {
+                await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
+                let result;
+                try {
+                    result = await callPlayer();
                 }
-                await settleBeforeStop('empty');
-                throw noOutcome('captainBridge: callPlayer returned status=ok with no finalText', { reply: 'empty' });
-            }
-            let settled = false;
-            try {
-                if (governed?.status === 'reading') {
-                    const { reading } = governed;
-                    if (reading.kind === 'none-can-fit') {
-                        settled = true;
-                        await settleBeforeStop('none-can-fit', reading.account);
-                        throw noOutcome(`captainBridge: no declared outcome can fit the player's reply: ${reading.account}`, { reply: 'none-can-fit', account: reading.account });
-                    }
-                    if (reading.followUp !== undefined &&
-                        furtherExchange(reading.followUp)) {
-                        settled = true;
-                        await settle('not-yet', reading.account);
-                        continue;
-                    }
-                    settled = true;
-                    await settleBeforeStop('not-yet', reading.account);
-                    throw noOutcome(`captainBridge: the player's reply is not yet an outcome: ${reading.account}`, { reply: 'not-yet', account: reading.account });
+                catch (error) {
+                    await settleBeforeStop(isAbortFailure(error, activeSignal) ? 'aborted' : 'failed');
+                    throw error;
                 }
-                if (governed?.status === 'unresolved') {
-                    const { contradiction } = governed;
-                    if (contradiction !== undefined &&
-                        !findingStated &&
-                        furtherExchange(`${playerContradictionFinding(contradiction.required, contradiction.observed, contradiction.afterHead)}\n${PLAYER_GO_ON_REQUEST}`)) {
-                        findingStated = true;
-                        settled = true;
-                        await settle('contradicted');
-                        continue;
+                // call-continuation-17: a cohort member's later exchanges carry its
+                // cohort's cancellation until the cohort settles.
+                if (cohortCancellation === undefined) {
+                    cohortCancellation = boundary?.cohortCancellation?.(call);
+                    if (cohortCancellation !== undefined) {
+                        activeSignal = combineAbortSignals(activeSignal, cohortCancellation);
                     }
-                    settled = true;
-                    await settleBeforeStop(contradiction === undefined ? 'failed' : 'contradicted');
+                }
+                previous = result;
+                // call-continuation-6, first row: an exchange that failed the
+                // repository check is settled before anything else — held, its
+                // reply unread, whatever it returned.
+                const governed = boundary?.takeGovernedPlayerOutput?.(result);
+                if (governed?.status === 'unresolved' && governed.held === true) {
+                    await settleBeforeStop('failed');
                     throw governed.error;
                 }
-                const output = governed?.status === 'resolved'
-                    ? governed.output
-                    : await adjudicatePlayerOutput(spec.adjudication, input, finalText, ports, activeSignal, boundary);
-                boundary?.recordGovernedPlayerOutput?.(result, output);
-                validateBossReplyOutput(input, output, spec.resumableStateIds);
-                return output;
-            }
-            catch (error) {
-                if (!settled) {
-                    await settleBeforeStop(isAbortFailure(error, activeSignal) ? 'aborted' : 'failed');
+                if (result.status !== 'ok') {
+                    await settleBeforeStop(result.status === 'aborted' ? 'aborted' : 'failed');
+                    const failure = new Error(result.error ?? `captainBridge: callPlayer status "${result.status}"`);
+                    throw boundary?.markPlayerResultFailure?.(failure, result) ?? failure;
                 }
-                if (!isAbortFailure(error, activeSignal) &&
-                    !isFsmResultFailure(error)) {
-                    onControlPlaneError?.(error);
+                const mayContinue = spec.allowsFurtherExchange?.(result, call) ?? true;
+                // call-continuation-12: the Captain's side starts at most the
+                // allowance's exchanges by itself, spending it before each one. An
+                // abort that lands between an exchange's end and the next ends the
+                // turn as ordinary abort settlement with no further host call —
+                // aborts are never retried (DR-028 via DR-025's transport exclusion).
+                const furtherExchange = (text) => {
+                    if (!mayContinue || call.allowance <= 0)
+                        return false;
+                    activeSignal.throwIfAborted();
+                    call.allowance -= 1;
+                    followUp = text;
+                    bossWords = undefined;
+                    allowanceSpent = true;
+                    return true;
+                };
+                const finalText = result.finalText ?? '';
+                if (isEmptyFinalText(finalText)) {
+                    // call-continuation-6: one fixed request after an empty reply; a
+                    // second empty reply stops the call.
+                    if (!emptyAsked && furtherExchange(PLAYER_GO_ON_REQUEST)) {
+                        emptyAsked = true;
+                        await settle('empty');
+                        continue;
+                    }
+                    await settleBeforeStop('empty');
+                    throw noOutcome('captainBridge: callPlayer returned status=ok with no finalText', { reply: 'empty' });
                 }
-                throw error;
+                let settled = false;
+                try {
+                    if (governed?.status === 'reading') {
+                        const { reading } = governed;
+                        if (reading.kind === 'none-can-fit') {
+                            settled = true;
+                            await settleBeforeStop('none-can-fit', reading.account);
+                            throw noOutcome(`captainBridge: no declared outcome can fit the player's reply: ${reading.account}`, { reply: 'none-can-fit', account: reading.account });
+                        }
+                        if (reading.followUp !== undefined &&
+                            furtherExchange(reading.followUp)) {
+                            settled = true;
+                            await settle('not-yet', reading.account);
+                            continue;
+                        }
+                        settled = true;
+                        await settleBeforeStop('not-yet', reading.account);
+                        throw noOutcome(`captainBridge: the player's reply is not yet an outcome: ${reading.account}`, { reply: 'not-yet', account: reading.account });
+                    }
+                    if (governed?.status === 'unresolved') {
+                        const { contradiction } = governed;
+                        if (contradiction !== undefined &&
+                            !findingStated &&
+                            furtherExchange(`${playerContradictionFinding(contradiction.required, contradiction.observed, contradiction.afterHead)}\n${PLAYER_GO_ON_REQUEST}`)) {
+                            findingStated = true;
+                            settled = true;
+                            await settle('contradicted');
+                            continue;
+                        }
+                        settled = true;
+                        await settleBeforeStop(contradiction === undefined ? 'failed' : 'contradicted');
+                        throw governed.error;
+                    }
+                    const output = governed?.status === 'resolved'
+                        ? governed.output
+                        : await adjudicatePlayerOutput(spec.adjudication, input, finalText, ports, activeSignal, boundary);
+                    boundary?.recordGovernedPlayerOutput?.(result, output);
+                    validateBossReplyOutput(input, output, spec.resumableStateIds);
+                    if (governed?.status === 'resolved') {
+                        await boundary?.recordNamedCommit?.(result, governed);
+                    }
+                    return output;
+                }
+                catch (error) {
+                    if (!settled) {
+                        await settleBeforeStop(isAbortFailure(error, activeSignal) ? 'aborted' : 'failed');
+                    }
+                    if (!isAbortFailure(error, activeSignal) &&
+                        !isFsmResultFailure(error)) {
+                        onControlPlaneError?.(error);
+                    }
+                    throw error;
+                }
             }
+        };
+        // call-continuation-17: a cohort member's outcome is delivered only
+        // once every member has one, and a member's call that ends without one
+        // fails the cohort as a whole, its accepted members included.
+        let output;
+        try {
+            output = await runCall();
         }
+        catch (error) {
+            const cohortFailure = boundary?.failCohortMember?.(call, error);
+            if (cohortFailure === undefined)
+                throw error;
+            throw await cohortFailure;
+        }
+        await boundary?.deliverCohortMember?.(call);
+        return output;
     };
     return fromPromise((args) => spec.run
         ? spec.run(args.input, args.signal, () => execute(args)) : execute(args));
@@ -3486,6 +3515,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
         let publicBoundarySequence = 0;
         const consumedCohortBoundaries = new Map();
         const pendingCohorts = new Map();
+        // call-continuation-17: each member's call of a cohort whose first
+        // exchanges were acknowledged, until every member has an outcome or one
+        // member's call ends without one.
+        const cohortMemberships = new Map();
         const cohortCompletionQueue = new PQueue({ concurrency: 1 });
         // DR-067 §1: every player, judge, and nested call a parallel machine
         // starts, so a boundary's drain waits for a cancelled sibling whose port
@@ -3812,6 +3845,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 settlement: {
                     status: 'resolved',
                     output: persisted.reconciliation.output,
+                    ...(persisted.reconciliation.namedCommit === undefined
+                        ? {}
+                        : { namedCommit: persisted.reconciliation.namedCommit }),
                 },
             };
         }
@@ -4863,6 +4899,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
             governedSettlementsByBoundaryId.set(completion.boundary.boundaryId, {
                 status: 'resolved',
                 output,
+                ...(reconciliation.status === 'resolved' &&
+                    reconciliation.namedCommit !== undefined
+                    ? { namedCommit: reconciliation.namedCommit }
+                    : {}),
             });
             governedCompletionEvidenceByBoundaryId.set(completion.boundary.boundaryId, {
                 boundaryEvidence: {},
@@ -4984,6 +5024,39 @@ export function createXStatePlaybookRuntime(machine, spec) {
             catch {
                 // Preserve the repository failure. A mirror that cannot be read or
                 // validated supplies no evidence authorizing replay.
+            }
+        }
+        /**
+         * playbook-runtime-69 / -77 (DR-115): the update that precedes a commit
+         * outcome's delivery records the commit already at HEAD by which it
+         * resolved as `namedCommit` on the complete boundary whose final text
+         * named it — once: a boundary that already carries it, as a restored one
+         * may, is not rewritten.
+         */
+        async function recordBoundaryNamedCommit(boundaryId, namedCommit) {
+            const current = currentEffectLedger();
+            const expected = current.boundaries.find((candidate) => candidate.boundaryId === boundaryId);
+            if (expected === undefined || expected.physicalReceipt === undefined) {
+                throw new TypeError(`${label} named commit has no complete boundary to record it on`);
+            }
+            if (expected.namedCommit !== undefined) {
+                if (expected.namedCommit !== namedCommit) {
+                    throw new TypeError(`${label} boundary already names a different commit`);
+                }
+                return;
+            }
+            const next = { ...expected, namedCommit };
+            const acknowledged = assertPlaybookEffectLedger(await effectLedgerCapability.writeAhead([
+                { kind: 'replace-boundaries', replacements: [{ expected, next }] },
+            ]), `${label} named commit effect ledger`);
+            if (!isDeepStrictEqual(acknowledged.boundaries.find((candidate) => candidate.boundaryId === boundaryId), next)) {
+                throw new TypeError(`${label} effect ledger did not acknowledge the named commit`);
+            }
+            effectLedgerMirror = acknowledged;
+            // A replayed delivery is accepted against the boundary as it now
+            // stands, its named commit included.
+            if (reconstructedAcceptancePending?.boundaryId === boundaryId) {
+                reconstructedAcceptancePending = next;
             }
         }
         function acknowledgeGovernedPlayerResult(value, boundaryId, source = 'runExclusive') {
@@ -6061,24 +6134,89 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     governedCompletionEvidenceByBoundaryId.delete(member.effectBoundary.boundaryId);
                 }
             }
+            // The cohort's failure: the failure of the member decided first,
+            // whenever it was decided — at the members' first exchanges or at a
+            // member's later one (call-continuation-17).
+            const cohortFailure = (fallback) => {
+                const first = [...decided.values()].sort((left, right) => left.sequence - right.sequence)[0];
+                const failure = first?.error ??
+                    fallback ??
+                    markFsmResultFailure(new Error(`${label} parallel state ${parallelState.stateId} cohort failed`));
+                const cause = first?.cause ?? failureCauses.causeOf(failure);
+                if (cause !== undefined) {
+                    failureCauses.retain(failure, cause);
+                    attachPlaybookFailureCause(failure, cause);
+                }
+                return failure;
+            };
             if (failures.size === 0) {
+                if (members.some(({ call }) => call === undefined)) {
+                    for (const member of releaseOrder) {
+                        member.settled.resolve(acknowledged.get(member));
+                    }
+                    return;
+                }
+                // call-continuation-17: each member stays a call of its own until
+                // the cohort settles — a member read not yet, empty, or contradicted
+                // goes on exclusively within its own allowance — and the members'
+                // outcomes are delivered together, in the order they were reached,
+                // once every member has one. A member's call that ends without one
+                // fails the cohort as a whole, the accepted members included.
+                const ended = new Set();
+                const reached = [];
+                let memberFailed = false;
+                let fallbackFailure;
+                const everyMemberEnded = deferredValue();
+                const cohortFailed = deferredValue();
+                const end = (member) => {
+                    if (ended.has(member))
+                        return;
+                    ended.add(member);
+                    if (ended.size === members.length)
+                        everyMemberEnded.resolve();
+                };
+                for (const member of members) {
+                    cohortMemberships.set(member.call, {
+                        cancellation: cancellation.signal,
+                        deliver: () => {
+                            const gate = deferredValue();
+                            reached.push({ member, gate });
+                            end(member);
+                            return gate.promise;
+                        },
+                        fail: async (error) => {
+                            memberFailed = true;
+                            fallbackFailure ??= error;
+                            if (!isCancellation(error))
+                                decide(member, error);
+                            if (!cancellation.signal.aborted)
+                                cancellation.abort(error);
+                            end(member);
+                            return await cohortFailed.promise;
+                        },
+                    });
+                }
                 for (const member of releaseOrder) {
                     member.settled.resolve(acknowledged.get(member));
                 }
+                await everyMemberEnded.promise;
+                for (const member of members)
+                    cohortMemberships.delete(member.call);
+                if (!memberFailed) {
+                    for (const { gate } of reached)
+                        gate.resolve();
+                    return;
+                }
+                const failure = cohortFailure(fallbackFailure);
+                cohortFailed.resolve(failure);
+                for (const { gate } of reached)
+                    gate.reject(failure);
                 return;
             }
             for (const result of acknowledged.values()) {
                 governedPlayerSettlements.delete(result);
             }
-            const first = [...decided.values()].sort((left, right) => left.sequence - right.sequence)[0];
-            const failure = first?.error ??
-                failures.get(releaseOrder.find((member) => failures.has(member))) ??
-                markFsmResultFailure(new Error(`${label} parallel state ${parallelState.stateId} cohort failed`));
-            const cause = first?.cause ?? failureCauses.causeOf(failure);
-            if (cause !== undefined) {
-                failureCauses.retain(failure, cause);
-                attachPlaybookFailureCause(failure, cause);
-            }
+            const failure = cohortFailure(failures.get(releaseOrder.find((member) => failures.has(member))));
             for (const member of members)
                 member.settled.reject(failure);
         }
@@ -6546,7 +6684,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                     requiredRecoveryBaseline = undefined;
                                     captureRecoveryCheckpoint(input.stateId, freshPrompt, currentEffectLedger().boundaries.findIndex(({ boundaryId }) => boundaryId === effectBoundary.boundaryId), true);
                                 }
-                                return runTracedPlayerCall(selectedResume, effectAuthorizedPreExistingBlock(effectBoundary, context?.baseline), signal, undefined, restoredCall
+                                return runTracedPlayerCall(selectedResume, effectAuthorizedPreExistingBlock(effectBoundary, context?.baseline), signal, 
+                                // call-continuation-17: a cohort member's later exchange
+                                // is cancelled with its cohort, deciding no cause.
+                                exchange === undefined
+                                    ? undefined
+                                    : cohortMemberships.get(exchange.call)?.cancellation, restoredCall
                                     ? undefined
                                     : keeplessMovedNotice(input.stateId, effectBoundary.boundaryId, exchange, followUpBlock !== undefined, followUpBlock === undefined && input.bossReply !== undefined, context?.baseline));
                             },
@@ -6688,6 +6831,24 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         ...(account === undefined ? {} : { account }),
                     },
                 });
+            },
+            cohortCancellation(call) {
+                return cohortMemberships.get(call)?.cancellation;
+            },
+            async recordNamedCommit(result, settlement) {
+                if (settlement.status !== 'resolved')
+                    return;
+                const namedCommit = settlement.namedCommit;
+                const boundaryId = playerBoundaryReceipts.get(result)?.boundaryId;
+                if (namedCommit === undefined || boundaryId === undefined)
+                    return;
+                await recordBoundaryNamedCommit(boundaryId, namedCommit);
+            },
+            deliverCohortMember(call) {
+                return cohortMemberships.get(call)?.deliver();
+            },
+            failCohortMember(call, error) {
+                return cohortMemberships.get(call)?.fail(error);
             },
             markPlayerResultFailure(error, result) {
                 const cause = (result === undefined ? undefined : resultFailureCauses.get(result)) ??
