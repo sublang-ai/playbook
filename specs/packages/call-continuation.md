@@ -82,6 +82,9 @@ When an exchange ends, the runtime shall settle it by the first row that applies
 
 Where a row would have the runtime or the Captain start an exchange and the call's allowance is spent [[call-continuation-12](#call-continuation-12)], the call shall park open under that row's cause instead.
 
+- The fixed request after an empty reply reads `Go on with the step and reply with its result.`
+- The stated finding reads `The repository does not bear out your reply: the step should have left <required> and the repository shows <observed>.` followed by that request, with `<required>` and `<observed>` read as [[playbook-captain-71](playbook-captain.md#playbook-captain-71)] reads them.
+
 ### call-continuation-7
 
 Where a call stops or parks open under `no-outcome`, the failure cause [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)] shall carry as evidence `reply`, one of `empty`, `not-yet`, and `none-can-fit` for a last reply that was empty, read as not yet an outcome, or read as one no outcome can fit, and `account`, the reading's account, where there was a reading:
@@ -94,7 +97,7 @@ When a reply that holds text passes the check, the runtime shall have it read by
 
 - the adjudication is given the step's instruction as the player received it, the declared outcomes, this call's exchanges in order, the run's exchanges with Boss, the runtime's finding from the cumulative receipt as facts, the work the player's runtime reported that the turn left running where it reported any, and what is left of the call's allowance in this turn;
 - the finding states the commits the call made, whether it left work uncommitted, and whether the step may change the repository;
-- where the call's exchanges exceed the evidence's bound, or some belong to an earlier turn of Boss [[call-continuation-16](#call-continuation-16)], the evidence keeps the step's instruction and outcomes, the reply being read, Boss's latest words to the call in this turn, the finding, the account the call kept [[call-continuation-14](#call-continuation-14)], and the latest exchanges of this turn that fit, and states how many earlier exchanges it leaves out;
+- where the call's earlier exchanges exceed the evidence's bound of 24,000 characters, or some belong to an earlier turn of Boss [[call-continuation-16](#call-continuation-16)], the evidence keeps the step's instruction and outcomes, the reply being read, Boss's latest words to the call in this turn, the finding, the account the call kept [[call-continuation-14](#call-continuation-14)], and the latest exchanges of this turn that fit, and states how many earlier exchanges it leaves out;
 - the reading decides no repository fact, and an outcome's effect is proved by the receipt alone;
 - a structurally invalid adjudication is corrected once.
 
@@ -111,11 +114,11 @@ When the adjudication writes a follow-up, it shall write it under this instructi
 
 ### call-continuation-10
 
-When an exchange after the first is composed, other than Boss's answer to a pending question, which continues as [[playbook-runtime-7](playbook-runtime.md#playbook-runtime-7)] states, the runtime shall build its message by the session it runs on, carrying a follow-up under the Captain's own mark and recording it with the exchange:
+When an exchange after the first is composed, other than Boss's answer to a pending question, which continues as [[playbook-runtime-7](playbook-runtime.md#playbook-runtime-7)] states, the runtime shall build its message by the session it runs on, carrying a follow-up, the runtime's fixed words included, under the Captain's own mark, a `Captain ⟶` line followed by its text, and recording it with the exchange:
 
 | The exchange runs on | Its message is |
 | --- | --- |
-| The player's own session | The run's exchanges with Boss, then the follow-up, without the step's prompt again |
+| The player's own session | The role block [[playbook-runtime-105](playbook-runtime.md#playbook-runtime-105)], the run's exchanges with Boss, then the follow-up, without the step's prompt again |
 | A new session | The step's composed prompt, then what the cumulative receipt shows this call has already done, then the follow-up |
 
 - The runtime's fixed words for a repository that is not as the call last observed it [[call-continuation-2](#call-continuation-2)] shall come first in the message.
@@ -191,7 +194,12 @@ Where a player step outside a cohort [[call-continuation-17](#call-continuation-
 
 ### call-continuation-18
 
-When composing any player prompt, the runtime shall place in the block that names the player's role [[playbook-runtime-105](playbook-runtime.md#playbook-runtime-105)] an instruction, claiming nothing of any agent runtime, to finish the step and report its result in this reply, and to wait for and verify any work it starts, a subagent or a background command, before replying.
+When composing any player prompt, the runtime shall place in the block that names the player's role [[playbook-runtime-105](playbook-runtime.md#playbook-runtime-105)] an instruction, claiming nothing of any agent runtime, to finish the step and report its result in this reply, and to wait for and verify any work it starts, a subagent or a background command, before replying:
+
+> Finish this step and report its result in this reply.
+> Before you reply, wait for any work you start, such as a subagent or a background command, and verify it.
+
+- the two sentences follow the role line on one line of their own, joined by one space.
 
 ### call-continuation-19
 
