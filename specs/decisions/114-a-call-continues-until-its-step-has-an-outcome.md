@@ -109,6 +109,7 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
   - it adds no work, changes no requirement, names no outcome to claim, answers nothing that is Boss's to answer, and undoes nothing;
   - it does not repeat a follow-up that the evidence shows left the reply unchanged, and where no message would move the step it writes none and says what would.
 - A follow-up is carried under the Captain's own mark: on the player's own session without the step's prompt again, and on a new session after the prompt and what the receipt shows the call has already done [[call-continuation-10](../packages/call-continuation.md#call-continuation-10)].
+  After an exchange that ended in error or aborted and returned no reply, nothing shows that the player's session received the step's prompt, so the next exchange is composed as for a new session even where it resumes that session.
 - Boss's own words are the wider scope: those the Captain routes to an open call reach its player unchanged as a Boss exchange, whatever they ask, wherever §3 allows [[call-continuation-11](../packages/call-continuation.md#call-continuation-11)].
 - Every player prompt carries an instruction that claims nothing of any runtime: finish the step and report its result in this reply, and wait for and verify any work it starts before replying [[call-continuation-18](../packages/call-continuation.md#call-continuation-18)].
 

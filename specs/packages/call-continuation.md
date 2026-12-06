@@ -120,11 +120,12 @@ When an exchange after the first is composed, other than Boss's answer to a pend
 
 | The exchange runs on | Its message is |
 | --- | --- |
-| The player's own session | The role block [[playbook-runtime-105](playbook-runtime.md#playbook-runtime-105)], the run's exchanges with Boss, then the follow-up, without the step's prompt again |
-| A new session | The step's composed prompt, then what the cumulative receipt shows this call has already done, then the follow-up |
+| The player's own session, where the call's exchange before it returned a reply | The role block [[playbook-runtime-105](playbook-runtime.md#playbook-runtime-105)], the run's exchanges with Boss, then the follow-up, without the step's prompt again |
+| A new session, or the player's own session where the call's exchange before it ended in error or aborted and returned no reply | The step's composed prompt, then what the cumulative receipt shows this call has already done, then the follow-up |
 
 - The runtime's fixed words for a repository that is not as the call last observed it [[call-continuation-2](#call-continuation-2)] shall come first in the message.
-- No follow-up shall ask a player to repeat what the step did outside the repository, and a new session shall be told that it may already have been done.
+- No follow-up shall ask a player to repeat what the step did outside the repository, and a session given the step's prompt for a later exchange shall be told that it may already have been done.
+- An exchange that returned no reply does not show that its session received the step's prompt, so the next exchange gives it again, whichever session it runs on.
 
 ### call-continuation-11
 
@@ -223,7 +224,7 @@ When integration tests change the repository between and during exchanges, they 
 
 ### call-continuation-23
 
-When integration tests drive a player that never reaches an outcome, they shall observe at most two exchanges started by the Captain's side in one turn of Boss, each recorded with its spent allowance before it starts, and a call parked across a settled turn and a restarted host continued under the same identity at its next exchange's place, its reading there told how many earlier exchanges are left out [[call-continuation-12](#call-continuation-12)] [[call-continuation-16](#call-continuation-16)] [[call-continuation-8](#call-continuation-8)]; automatic recovery taking on a stopped call only with allowance left and never one that no outcome can fit [[call-continuation-13](#call-continuation-13)]; the call parked open in the machine's failure state with its account, its continuation, no reconciliation, and no unresolved-effect entry [[call-continuation-14](#call-continuation-14)]; a selected retry and a routed Boss message each running as the call's next exchange on the resumed session, or on a new one with the receipt's account of the call's work [[call-continuation-15](#call-continuation-15)] [[call-continuation-11](#call-continuation-11)]; a step whose invocation has no checkpoint to return to, and one whose state publishes no description, each failing where its call would park, with no further exchange advertised [[call-continuation-26](#call-continuation-26)]; and Boss's talk starting none.
+When integration tests drive a player that never reaches an outcome, they shall observe at most two exchanges started by the Captain's side in one turn of Boss, each recorded with its spent allowance before it starts, and a call parked across a settled turn and a restarted host continued under the same identity at its next exchange's place, its reading there told how many earlier exchanges are left out [[call-continuation-12](#call-continuation-12)] [[call-continuation-16](#call-continuation-16)] [[call-continuation-8](#call-continuation-8)]; automatic recovery taking on a stopped call only with allowance left and never one that no outcome can fit [[call-continuation-13](#call-continuation-13)]; the call parked open in the machine's failure state with its account, its continuation, no reconciliation, and no unresolved-effect entry [[call-continuation-14](#call-continuation-14)]; a selected retry and a routed Boss message each running as the call's next exchange on the resumed session, or on a new one with the receipt's account of the call's work [[call-continuation-15](#call-continuation-15)] [[call-continuation-11](#call-continuation-11)]; a retry after an exchange that ended in error and returned no reply giving the step's prompt again on the resumed session [[call-continuation-10](#call-continuation-10)]; a step whose invocation has no checkpoint to return to, and one whose state publishes no description, each failing where its call would park, with no further exchange advertised [[call-continuation-26](#call-continuation-26)]; and Boss's talk starting none.
 
 ### call-continuation-24
 
