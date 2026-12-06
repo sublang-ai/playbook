@@ -140,7 +140,7 @@ The host shall store no continuation selection or copied report.
 
 When a turn throws or its signal is aborted while progress exists, including cancellation after reply emission followed by a normal shell return, after admitted calls drain the shared host shall settle its current exportable stack and acknowledged evidence before disposal, preserving completed results and preparation edits and allowing a new Boss instruction [[playbook-cli-23](playbook-cli.md#playbook-cli-23)].
 A reply that the turn returned and this settlement withholds shall leave its facts unreported where the abort preceded the turn's settlement export [[playbook-captain-97](playbook-captain.md#playbook-captain-97)].
-Settlement failure shall preserve the original failure, attempt safe disposal, and retain uncertainty; process loss shall retain acknowledged progress [[recovery-18](#recovery-18)].
+Settlement failure shall preserve the original failure and attempt safe disposal, the record staying uncertain unless the store kept the complete settled one [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]; process loss shall retain acknowledged progress [[recovery-18](#recovery-18)].
 
 ### recovery-21
 
@@ -180,7 +180,7 @@ When integration tests interrupt preparation, they shall reopen the store and re
 
 ### recovery-23
 
-When integration tests cancel or fail a turn with saved progress, they shall verify drained settlement through CLI, interactive and SDK, including immediate disposal, completed results and retained-root changes surviving closing cancellation, cancellation after reply emission even when the shell returns normally, whose settlement leaves the withheld reply's facts unreported, settlement failure preserving both errors, and no report of an earlier attempt [[recovery-20](#recovery-20)] [[recovery-21](#recovery-21)].
+When integration tests cancel or fail a turn with saved progress, they shall verify drained settlement through CLI, interactive and SDK, including immediate disposal, completed results and retained-root changes surviving closing cancellation, cancellation after reply emission even when the shell returns normally, whose settlement leaves the withheld reply's facts unreported where the abort preceded the turn's settlement export, settlement failure preserving both errors, and no report of an earlier attempt [[recovery-20](#recovery-20)] [[recovery-21](#recovery-21)].
 
 ### recovery-24
 
