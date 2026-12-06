@@ -246,7 +246,10 @@ it.each([
           questionChecks.push(prompt);
           result = ['auto-child', 'start-prepares-question'].includes(kind) ? '{"instructionIndex":0}' : '{"instructionIndex":null}';
         } else if (prompt.includes('Classify the following Boss message')) {
-          result = '{"type":"BOSS_REPLY","questionId":"choice"}';
+          // PBRT-2: past a call parked open, Boss's text is a fresh directive.
+          result = prompt.includes('\nCall parked open: ')
+            ? '{"type":"START"}'
+            : '{"type":"BOSS_REPLY","questionId":"choice"}';
         } else if (
           prompt.includes('You are Captain preparing an interrupted playbook')
         ) {

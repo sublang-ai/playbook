@@ -550,7 +550,7 @@ interface PlaybookRuntimeSnapshot {
 }
 
 interface PlaybookBossExchange {
-  readonly question: string;
+  readonly question?: string;
   readonly reply: string;
 }
 
@@ -1131,7 +1131,7 @@ The shared runtime hands a composer the call's input without `pendingBossQuestio
 Before the composer's result it places, in order:
 
 - `Role: <roleId> · Model: <promptIdentity>`, naming the call's local role and its current binding's prompt identity, or `Role: <roleId>` alone without bindings;
-- once the run has heard a Boss reply, the run's Boss exchanges so far, each a `? ⟶` line and the verbatim question, then a `Boss ⟶` line and the verbatim reply, whatever the role and whether or not the Source retains them, leaving out the one exchange the call's own continuation carries;
+- once the run has heard a Boss reply, the run's Boss exchanges so far, each a `? ⟶` line and the verbatim question, then a `Boss ⟶` line and the verbatim reply, an exchange for Boss's words routed to a call that asked nothing reading as its reply block alone, whatever the role and whether or not the Source retains them, leaving out the one exchange the call's own continuation carries;
 - for a call after a Boss reply, the marked verbatim question, only for a fresh conversation, and the marked verbatim reply.
 
 A run begins at a deterministic entry or an event declared on the initial parked state itself, including a classified entry from recoverable failure, or at a finished machine's restart; a reply, global interrupt alone, or refused event starts no run. Its exchanges travel in the runtime snapshot as `bossExchanges`.
@@ -1197,7 +1197,8 @@ The runtime receives Boss input as a free-form string
 (`handleBossInput.text`).
 Where the current ready, recoverable-failure (`failed`), or reconstructed
 terminal machine accepts exactly one
-ordinary textual entry event and no Boss question is pending, the runtime
+ordinary textual entry event, no Boss question is pending, and no call is
+parked open there, the runtime
 shall send that event deterministically and attach the exact original text to
 its declared textual payload field without invoking `callJudge`: each of the
 three is an entry awaiting a fresh intent, so delivered text has exactly one
@@ -1294,6 +1295,16 @@ shall not be serialized into the judge prompt.
 The allowed fresh directives while parked include every applicable root entry
 event and `BOSS_INTERRUPT`; accepting one shall abandon and clear the pending
 question and reply context before new work begins.
+At a failure state where a player step's call is parked open — exactly where
+the failure state advertises the retry that continues that call — nonempty
+text enters through no deterministic event: the classifier prompt names the
+parked call by its step's published description and offers the
+runtime-owned `{ type: 'CONTINUE_CALL' }`, the fresh directives only where
+the automatic-replay fence admits an entry, and `NO_ACTION`.
+`CONTINUE_CALL` is no FSM event: the runtime continues the call by the
+applied retry's path, Boss's exact text its next exchange under a `Boss ⟶`
+mark in place of the follow-up, recorded as a run exchange with no question;
+a fresh directive past the call ends it.
 
 A playbook runtime shall not define slash-prefix commands for states or features inside that playbook.
 The `/command` namespace is reserved for host-level or playbook-selection UX before a turn reaches `handleBossInput`.
@@ -2102,7 +2113,7 @@ At a safe capture point it shall return a JSON-safe
   parked state awaits no reply. This list exists so hosts can surface the
   question without parsing status lines or telemetry.
 - `bossExchanges`: omitted when the run has heard no Boss reply; otherwise
-  every `{ question, reply }` exchange of the run so far, in order, which
+  every `{ question?, reply }` exchange of the run so far, in order, which
   `restore` and adoption take back.
 - `suspendedCall`: omitted when no nested call is pending; otherwise the
   shared nested bridge's complete `callId`, source `stateId`, target
@@ -2730,12 +2741,15 @@ The thin emitted module:
   weaken, runtime-derived entry text ownership or closed interrupt targets.
   A conflicting duplicate field contract is a linker/runtime construction
   error.
-  `NO_ACTION` and `BOSS_REPLY` are runtime-owned event types the factory
-  supplies itself — `NO_ACTION` as exactly `{ type: 'NO_ACTION' }`, and
-  `BOSS_REPLY` as a judge-selected `questionId` — optional while one question
-  is pending and required, from the pending ids, while several are — plus the
-  exact-text `answer` the runtime attaches. `bossEvents` shall carry no entry for either
-  type; supplying one is a construction error, so a linker that judges a
+  `NO_ACTION`, `BOSS_REPLY` and `CONTINUE_CALL` are runtime-owned event
+  types the factory supplies itself — `NO_ACTION` as exactly
+  `{ type: 'NO_ACTION' }`, `BOSS_REPLY` as a judge-selected `questionId` —
+  optional while one question is pending and required, from the pending ids,
+  while several are — plus the exact-text `answer` the runtime attaches, and
+  `CONTINUE_CALL` as exactly `{ type: 'CONTINUE_CALL' }`, offered only past a
+  call parked open and never an FSM event, so a machine that declares it is a
+  construction error. `bossEvents` shall carry no entry for any of these
+  types; supplying one is a construction error, so a linker that judges a
   runtime-owned arm to have lost payload detail under erasure shall report
   that gap rather than emit the entry.
 - Supplies `spec.compat` with the compatibility values current at link time:

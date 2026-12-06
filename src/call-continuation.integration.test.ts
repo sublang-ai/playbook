@@ -211,6 +211,11 @@ interface Harness {
   >;
   readonly playerCalls: Array<{ prompt: string; options: PlayerCallOptions }>;
   readonly judgePrompts: string[];
+  /** Every Boss-input classification prompt, in order. */
+  readonly classifierPrompts: string[];
+  /** The classifier's reply; a Boss reply to the pending question by default. */
+  classify?: (prompt: string) => string;
+  readonly statuses: string[];
   readonly traces: PlaybookTraceEvent[];
   git(...args: string[]): string;
   turn(text: string): ReturnType<ReturnType<typeof createRuntime>['handleBossInput']>;
@@ -245,6 +250,8 @@ async function withHarness(
     });
     const playerCalls: Harness['playerCalls'] = [];
     const judgePrompts: string[] = [];
+    const classifierPrompts: string[] = [];
+    const statuses: string[] = [];
     const traces: PlaybookTraceEvent[] = [];
     const steps: Harness['steps'] = [];
     let harness: Harness | undefined;
@@ -264,7 +271,8 @@ async function withHarness(
       },
       callJudge: async (prompt) => {
         if (prompt.includes(CLASSIFIER)) {
-          return '{"type":"BOSS_REPLY","questionId":"work"}';
+          classifierPrompts.push(prompt);
+          return harness?.classify?.(prompt) ?? '{"type":"BOSS_REPLY","questionId":"work"}';
         }
         judgePrompts.push(prompt);
         const next = judges.shift();
@@ -277,7 +285,9 @@ async function withHarness(
       callPlaybook: async () => {
         throw new Error('unexpected child');
       },
-      emitStatus: async () => {},
+      emitStatus: async (message) => {
+        statuses.push(message);
+      },
       emitTelemetry: async (event) => {
         if (event.topic === 'playbook.trace') {
           traces.push(event.payload as PlaybookTraceEvent);
@@ -302,6 +312,8 @@ async function withHarness(
       hostCapabilities,
       playerCalls,
       judgePrompts,
+      classifierPrompts,
+      statuses,
       traces,
       git,
       turn: (text) =>
@@ -1406,6 +1418,340 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const [closed] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
           expect(closed!.operationId).toBe(operation!.operationId);
           expect(closed!.logicalReceipt).toBeDefined();
+        },
+      );
+    });
+  });
+
+  describe("Boss's own words routed to a call parked open (call-continuation-11)", () => {
+    const WORDS = 'Commit the partial edits as they are.';
+    const CONTINUE = '{"type":"CONTINUE_CALL"}';
+    const partialEdits = (cwd: () => string, resumeToken?: string): PlayerScript => {
+      let edits = 0;
+      return async () => {
+        edits += 1;
+        await writeFile(join(cwd(), 'partial.txt'), `partial ${edits}\n`);
+        return {
+          status: 'ok',
+          finalText: 'Still working; partial edits are in place.',
+          ...(resumeToken === undefined ? {} : { resumeToken }),
+        };
+      };
+    };
+    const nothing = (text: string): PlayerScript => () => ({
+      status: 'ok',
+      finalText: text,
+      resumeToken: 'session-1',
+    });
+    const SPENT = 'Still not committed after two follow-ups.';
+    const parkedJudges = (): JudgeScript[] => [
+      notYet('Not done.', 'Finish and report.'),
+      notYet('Not done.', 'Finish and report.'),
+      notYet(SPENT, 'Finish and report.'),
+    ];
+    const exchangeStarts = (h: Harness) =>
+      h.steps
+        .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
+        .map(({ step }) => step.exchange!);
+    const turnTraces = (h: Harness, from: number) => h.traces.slice(from).map(({ type }) => type);
+
+    for (const restart of [false, true]) {
+      it(`delivers Boss's words unchanged as the next exchange of the call kept on its baseline, on its session, and accepts the outcome on the cumulative receipt (${restart ? 'restored' : 'live'})`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [
+            partialEdits(() => harness!.cwd, 'session-1'),
+            partialEdits(() => harness!.cwd, 'session-1'),
+            partialEdits(() => harness!.cwd, 'session-1'),
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.'),
+          ],
+          [...parkedJudges(), guard('committed')],
+          async (h) => {
+            harness = h;
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            const [parked] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+            if (restart) await h.restart();
+            expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+            h.classify = () => CONTINUE;
+            const from = h.traces.length;
+            const result = await h.turn(WORDS);
+            expect(result.outcome).toBe('terminal');
+            // The classifier named the call and offered its continuation and
+            // no fresh directive: the call's operation is open.
+            const classifier = h.classifierPrompts.at(-1)!;
+            expect(classifier).toContain('Current state: failed');
+            expect(classifier).toContain('Call parked open: Make the step commit');
+            expect(classifier).toContain('- { "type": "CONTINUE_CALL" }');
+            expect(classifier).not.toContain('"type": "START"');
+            expect(classifier).not.toContain('BOSS_REPLY');
+            expect(classifier).not.toContain('Pending');
+            // One further exchange of the same call: Boss's, spending nothing.
+            expect(h.playerCalls).toHaveLength(4);
+            const continued = h.playerCalls[3]!;
+            expect(continued.options.resume).toBe('session-1');
+            expect(continued.prompt).toBe(`${ROLE_BLOCK}\n\nBoss ⟶\n${WORDS}`);
+            expect(exchangeStarts(h).at(-1)).toEqual({
+              operationId: parked!.operationId,
+              ordinal: 4,
+              allowance: false,
+            });
+            // No re-entry of the step: one player call in the turn, before the
+            // outcome, an ordinary Boss turn with the classifier between.
+            const types = turnTraces(h, from);
+            expect(types[0]).toBe('boss.input.received');
+            expect(types.at(-1)).toBe('boss.input.settled');
+            expect(types.filter((type) => type === 'player.call.started')).toHaveLength(1);
+            expect(types.indexOf('player.call.started')).toBeLessThan(types.indexOf('outcome.accepted'));
+            expect(types.some((type) => type.startsWith('apply.'))).toBe(false);
+            const ledger = h.hostCapabilities.effectLedger.snapshot();
+            expect(ledger.logicalOperations).toHaveLength(1);
+            const [operation] = ledger.logicalOperations;
+            expect(operation!.operationId).toBe(parked!.operationId);
+            expect(operation!.boundaryIds).toHaveLength(4);
+            expect(operation!.logicalReceipt).toMatchObject({ classification: 'one-descendant-commit' });
+            expect(h.runtime.unresolvedEffectEnvelopes?.() ?? []).toEqual([]);
+            // The reading heard Boss's words to the call.
+            expect(h.judgePrompts.at(-1)).toContain(`Boss ⟶\n${WORDS}`);
+          },
+        );
+      });
+    }
+
+    it("delivers Boss's words on a new session after the step's prompt and the receipt's account (call-continuation-15)", async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd),
+          partialEdits(() => harness!.cwd),
+          partialEdits(() => harness!.cwd),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.'),
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          h.classify = () => CONTINUE;
+          expect((await h.turn(WORDS)).outcome).toBe('terminal');
+          const [first] = h.playerCalls;
+          const continued = h.playerCalls[3]!;
+          expect(continued.options.resume).toBe(false);
+          expect(continued.prompt).toBe(
+            [first!.prompt, playerReceiptAccount(3, [], true), `Boss ⟶\n${WORDS}`].join('\n\n'),
+          );
+          expect(continued.prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
+        },
+      );
+    });
+
+    it('continues a call that changed nothing under its own identity, offering a fresh directive beside the continuation', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual([]);
+          const callId = exchangeStarts(h)[0]!.operationId;
+          h.classify = () => CONTINUE;
+          expect((await h.turn(WORDS)).outcome).toBe('terminal');
+          // playbook-runtime-71's second form admits a fresh directive here.
+          const classifier = h.classifierPrompts.at(-1)!;
+          expect(classifier).toContain('Call parked open: Make the step commit');
+          expect(classifier).toContain('- { "type": "CONTINUE_CALL" }');
+          expect(classifier).toContain('"type": "START"');
+          expect(h.playerCalls).toHaveLength(4);
+          expect(h.playerCalls[3]!.prompt).toBe(`${ROLE_BLOCK}\n\nBoss ⟶\n${WORDS}`);
+          expect(exchangeStarts(h).at(-1)).toEqual({ operationId: callId, ordinal: 4, allowance: false });
+          // Accepted on the exchange's own receipt.
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          expect(ledger.logicalOperations).toEqual([]);
+          expect(ledger.boundaries.at(-1)!.physicalReceipt).toMatchObject({ classification: 'one-descendant-commit' });
+        },
+      );
+    });
+
+    it('starts the step afresh where the judge selects a fresh directive past a call that changed nothing, ending that call', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          const callId = exchangeStarts(h)[0]!.operationId;
+          h.classify = () => '{"type":"START"}';
+          expect((await h.turn('Do something else instead.')).outcome).toBe('terminal');
+          // The fixture's failure-state entry re-enters the step: a fresh
+          // call, prompted by the step, not Boss's words to the parked one.
+          expect(h.playerCalls[3]!.prompt).toBe(`${ROLE_BLOCK}\n\nMake the commit: change the file`);
+          const fresh = exchangeStarts(h).at(-1)!;
+          expect(fresh.operationId).not.toBe(callId);
+          expect(fresh).toMatchObject({ ordinal: 1, allowance: false });
+        },
+      );
+    });
+
+    it('records the words as an exchange with no question, read by a later call as its reply block alone, across export and restore', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          nothing('Should the file keep its name?'),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [...parkedJudges(), guard('needsBossReply'), guard('committed')],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          h.classify = () => CONTINUE;
+          expect((await h.turn(WORDS)).state.stateId).toBe('awaitBossReply');
+          const exported = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
+          expect(exported.bossExchanges).toEqual([{ reply: WORDS }]);
+          await h.restart(exported);
+          expect(h.runtime.exportSnapshot!()!.bossExchanges).toEqual([{ reply: WORDS }]);
+          h.classify = undefined;
+          expect((await h.turn('Keep it.')).outcome).toBe('terminal');
+          const answered = h.playerCalls[4]!.prompt;
+          expect(answered.startsWith(`${ROLE_BLOCK}\n\nBoss ⟶\n${WORDS}\n\nBoss ⟶\nKeep it.`)).toBe(true);
+          expect(answered).not.toContain(`? ⟶\n${WORDS}`);
+          // A snapshot member of an exchange whose question is blank is refused.
+          const invalid = JSON.parse(JSON.stringify(exported));
+          invalid.bossExchanges = [{ question: ' ', reply: WORDS }];
+          await expect(h.restart(invalid)).rejects.toThrow(/bossExchanges\[0\]\.question/);
+        },
+      );
+    });
+
+    it("leaves the call's own follow-ups their full allowance after Boss's exchange", async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          ...Array.from({ length: 6 }, () => partialEdits(() => harness!.cwd, 'session-1')),
+        ],
+        [...parkedJudges(), ...parkedJudges()],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          h.classify = () => CONTINUE;
+          expect((await h.turn(WORDS)).outcome).toBe('failed');
+          expect(h.playerCalls).toHaveLength(6);
+          expect(exchangeStarts(h).slice(3).map(({ ordinal, allowance }) => [ordinal, allowance])).toEqual([
+            [4, false],
+            [5, true],
+            [6, true],
+          ]);
+          // Parked open again, its continuation advertised.
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call?.exchanges).toBe(6);
+        },
+      );
+    });
+
+    it('starts no player where the judge selects no action or replies malformed, the call still parked with its retry', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd, 'session-1'),
+          partialEdits(() => harness!.cwd, 'session-1'),
+          partialEdits(() => harness!.cwd, 'session-1'),
+        ],
+        parkedJudges(),
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          const before = h.runtime.exportSnapshot!();
+          h.classify = () => '{"type":"NO_ACTION"}';
+          const quiet = await h.turn('Thanks, that is useful to know.');
+          expect(quiet.outcome).toBe('no-action');
+          h.classify = () => 'not json at all';
+          const statuses = h.statuses.length;
+          const malformed = await h.turn(WORDS);
+          expect(malformed.outcome).toBe('no-action');
+          expect(h.statuses.slice(statuses)).toEqual(['Classifier reply was not recoverable JSON']);
+          h.classify = () => '{"type":"CONTINUE_CALL","note":"x"}';
+          expect((await h.turn(WORDS)).outcome).toBe('no-action');
+          expect(h.playerCalls).toHaveLength(3);
+          expect(h.classifierPrompts).toHaveLength(3);
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint).toEqual(before!.recoveryCheckpoint);
+          expect(h.runtime.exportSnapshot!()!.bossExchanges).toBeUndefined();
+        },
+      );
+    });
+
+    it('classifies text at the failure state a resumed player reached after an answered question with the call named and no reply contract (playbook-runtime-1, -2, -7)', async () => {
+      await withHarness(
+        [
+          nothing('Should the file keep its name?'),
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+        ],
+        [guard('needsBossReply'), ...parkedJudges()],
+        async (h) => {
+          expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+          expect((await h.turn('Keep it.')).outcome).toBe('failed');
+          expect(h.playerCalls).toHaveLength(4);
+          h.classify = () => '{"type":"NO_ACTION"}';
+          const result = await h.turn('How is it going?');
+          expect(result.outcome).toBe('no-action');
+          const classifier = h.classifierPrompts.at(-1)!;
+          expect(classifier).toContain('Current state: failed');
+          expect(classifier).toContain('Call parked open: Make the step commit');
+          expect(classifier).toContain('- { "type": "CONTINUE_CALL" }');
+          expect(classifier).not.toContain('Should the file keep its name?');
+          expect(classifier).not.toContain('BOSS_REPLY');
+          expect(h.playerCalls).toHaveLength(4);
+          expect(result.state.stateId).toBe('failed');
+        },
+      );
+    });
+
+    it('starts no player where the check before the exchange fails, leaving the machine in its failure state, nor for a held call', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd, 'session-1'),
+          partialEdits(() => harness!.cwd, 'session-1'),
+          partialEdits(() => harness!.cwd, 'session-1'),
+        ],
+        parkedJudges(),
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          // Another party's edit since the call's last observation.
+          await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+          h.classify = () => CONTINUE;
+          const refused = await h.turn(WORDS);
+          expect(refused.state.stateId).toBe('failed');
+          expect(h.playerCalls).toHaveLength(3);
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).not.toEqual([]);
+          // What the run advertises for the held call, for the Captain to
+          // tell Boss: reconciliation and abandonment, no continuation.
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
+            'reconcile:unresolved-effect',
+            'abandon:unresolved-effect',
+          ]);
+          // Held: Boss's text is classified by nothing and starts no player.
+          const classified = h.classifierPrompts.length;
+          const held = await h.turn(WORDS);
+          expect(held.outcome).toBe('no-action');
+          expect(held.state.stateId).toBe('failed');
+          expect(h.classifierPrompts).toHaveLength(classified);
+          expect(h.playerCalls).toHaveLength(3);
         },
       );
     });

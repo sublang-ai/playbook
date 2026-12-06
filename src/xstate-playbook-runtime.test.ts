@@ -2822,10 +2822,11 @@ describe('player + script workflow over the shared factory', () => {
     expect(playerPrompts).toHaveLength(4);
   });
 
-  it('restarts from failed deterministically and reports an unrecoverable wait reply as one status', async () => {
+  it('restarts from failed past the stopped call by a classified fresh directive and reports an unrecoverable wait reply as one status', async () => {
     let playerCalls = 0;
     let classifierCalls = 0;
     const classifierReplies: string[] = [
+      '{"type":"START"}',
       'not json at all',
       '{"type":"BOSS_REPLY","questionId":"q-1"}',
     ];
@@ -2854,23 +2855,24 @@ describe('player + script workflow over the shared factory', () => {
     const failedRun = await runtime.handleBossInput(turn('try the work'));
     expect(failedRun.outcome).toBe('failed');
 
-    // PBRT-1: the recoverable failure state is a deterministic entry — the
-    // restart spends no judge call the classifier could settle as no action.
+    // PBRT-2: the stopped call is parked open, so the failure state takes no
+    // deterministic entry: the judge selects the fresh directive past it
+    // (call-continuation-14), which the replay fence admits here.
     const restarted = await runtime.handleBossInput(turn('try again'));
-    expect(classifierCalls).toBe(0);
+    expect(classifierCalls).toBe(1);
     expect(restarted.state.stateId).toBe('awaitBossReply');
 
     // The reply wait is where classification lives, and an unrecoverable
     // reply there surfaces as one status with the machine unmoved.
     const noAction = await runtime.handleBossInput(turn('hmm'));
     expect(noAction.outcome).toBe('no-action');
-    expect(classifierCalls).toBe(1);
+    expect(classifierCalls).toBe(2);
     expect(statuses.map(({ message }) => message)).toContain(
       'Classifier reply was not recoverable JSON',
     );
 
     const resumed = await runtime.handleBossInput(turn('use sqlite'));
-    expect(classifierCalls).toBe(2);
+    expect(classifierCalls).toBe(3);
     expect(resumed.outcome).toBe('terminal');
     await runtime.dispose();
   });
@@ -8408,8 +8410,13 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     await restored.dispose();
   });
 
-  it('restarts deterministically at a failure after an answered question', async () => {
+  it('classifies text at a failure after an answered question, its call parked open, with no reply contract (PBRT-1, -2, -7)', async () => {
     const classifierPrompts: string[] = [];
+    const classifierReplies = [
+      '{"type":"BOSS_REPLY","questionId":"q-1"}',
+      '{"type":"NO_ACTION"}',
+      '{"type":"START"}',
+    ];
     const playerPrompts: string[] = [];
     const { ports } = makeRecordingPorts({
       callPlayer: async (_playerId, prompt) => {
@@ -8423,7 +8430,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       callJudge: async (prompt) => {
         if (prompt.includes('Classify the following Boss message')) {
           classifierPrompts.push(prompt);
-          return '{"type":"BOSS_REPLY","questionId":"q-1"}';
+          return classifierReplies.shift()!;
         }
         return playerPrompts.length === 1
           ? '{"guard":"needsBossReply"}'
@@ -8440,14 +8447,75 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(classifierPrompts).toHaveLength(1);
     expect(classifierPrompts[0]).toContain('Pending Boss question:');
 
-    // At the failure the retained question is answered history and PBRT-1
-    // names the state a deterministic entry: delivered text restarts with
-    // no judge call for the retained question to steer.
+    // At the failure the resumed player's call is parked open, so the text
+    // enters through no deterministic event: it is classified with that call
+    // named and its continuation offered, while the retained question is
+    // answered history that offers no reply contract.
+    const talk = await runtime.handleBossInput(turn('how is it going?'));
+    expect(talk.outcome).toBe('no-action');
+    expect(playerPrompts).toHaveLength(2);
+    expect(classifierPrompts).toHaveLength(2);
+    const atFailure = classifierPrompts[1]!;
+    expect(atFailure).toContain('Current state: failed');
+    expect(atFailure).toMatch(/\nCall parked open: .+\n/);
+    expect(atFailure).toContain('- { "type": "CONTINUE_CALL" }');
+    expect(atFailure).not.toContain('Pending');
+    expect(atFailure).not.toContain('BOSS_REPLY');
+    expect(atFailure).not.toContain('Which database should I use?');
+
+    // A fresh directive past the call, which the fence admits here.
     const restarted = await runtime.handleBossInput(turn('start over on pg'));
-    expect(classifierPrompts).toHaveLength(1);
+    expect(classifierPrompts).toHaveLength(3);
     expect(restarted.outcome).toBe('terminal');
     expect(playerPrompts).toHaveLength(3);
     expect(playerPrompts[2]).toContain('start over on pg');
+    await runtime.dispose();
+  });
+
+  it('reserves the continuation of a call parked open: no artifact may declare it (call-continuation-11)', () => {
+    const construct = (machine: typeof workflowMachine, spec: typeof workflowSpec) => () =>
+      createXStatePlaybookRuntime(machine, spec)(governedRuntimeConstruction({}, 'factory-test'));
+    expect(construct(workflowMachine, {
+      ...workflowSpec,
+      bossEvents: [{ type: 'CONTINUE_CALL', fields: {} }],
+    })).toThrow('Boss event contract CONTINUE_CALL is runtime-owned');
+    const declaring = createMachine({
+      ...workflowMachine.config,
+      on: { ...(workflowMachine.config.on as object), CONTINUE_CALL: {} },
+    } as any, workflowMachine.implementations);
+    expect(construct(declaring as typeof workflowMachine, workflowSpec)).toThrow(
+      'machine declares the runtime-owned event CONTINUE_CALL',
+    );
+  });
+
+  it('keeps the deterministic entry at a failure that leaves no call parked open (PBRT-1)', async () => {
+    let classifierCalls = 0;
+    const playerPrompts: string[] = [];
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (_playerId, prompt) => {
+        playerPrompts.push(prompt);
+        return playerPrompts.length === 1
+          ? { status: 'error', error: 'agent crashed' }
+          : { status: 'ok', finalText: 'Done.' };
+      },
+      callJudge: async (prompt) => {
+        if (prompt.includes('Classify the following Boss message')) {
+          classifierCalls += 1;
+          return '{"type":"NO_ACTION"}';
+        }
+        return '{"guard":"implemented","summary":"done"}';
+      },
+    });
+    // No invocation checkpoint: the stopped call ends where it would park
+    // (call-continuation-26), so no call is parked open.
+    const runtime = eventOnlyRuntime({});
+    await runtime.init(makeSession(ports));
+    expect((await runtime.handleBossInput(turn('build it'))).outcome).toBe('failed');
+    expect(runtime.describe!().actions.map(({ id }) => id)).not.toContain('retry:START');
+    const restarted = await runtime.handleBossInput(turn('build it again'));
+    expect(classifierCalls).toBe(0);
+    expect(restarted.outcome).toBe('terminal');
+    expect(playerPrompts[1]).toContain('build it again');
     await runtime.dispose();
   });
 

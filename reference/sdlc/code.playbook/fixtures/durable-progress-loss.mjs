@@ -74,7 +74,8 @@ class Adapter {
       if (answerFromTask) await writeFile(join(dir, 'answer-sent'), 'yes');
       result = answerFromTask ? '{"instructionIndex":0}' : '{"instructionIndex":null}';
     }
-    else if (prompt.includes('Classify the following Boss message')) result = '{"type":"BOSS_REPLY","questionId":"q-1"}';
+    // PBRT-2: past a call parked open, Boss's different task is a fresh directive.
+    else if (prompt.includes('Classify the following Boss message')) result = prompt.includes('\nCall parked open: ') ? '{"type":"START"}' : '{"type":"BOSS_REPLY","questionId":"q-1"}';
     else if (prompt.includes('Select exactly one action')) {
       if (prompt.includes('[Boss message]\nPlease report')) {
         if (scenario.includes('decision-error')) throw new Error('Decision call unavailable');

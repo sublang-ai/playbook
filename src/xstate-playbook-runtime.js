@@ -651,9 +651,16 @@ function bossExchangeBlocks(exchanges, input) {
             }
         }
     }
-    return exchanges.flatMap((exchange, index) => index === carried
-        ? []
-        : [bossQuestionBlock(exchange.question), bossReplyBlock(exchange.reply)]);
+    return exchanges.flatMap((exchange, index) => index === carried ? [] : bossExchangeLines(exchange));
+}
+/**
+ * DR-090 §1 / call-continuation-11: one exchange's marked blocks — Boss's
+ * words routed to a call that asked nothing read as the reply block alone.
+ */
+function bossExchangeLines(exchange) {
+    return exchange.question === undefined
+        ? [bossReplyBlock(exchange.reply)]
+        : [bossQuestionBlock(exchange.question), bossReplyBlock(exchange.reply)];
 }
 /** Add clarification context without repeating the question in a live conversation. */
 export function composePlayerContinuation(input, body, resuming = false) {
@@ -1145,10 +1152,7 @@ function readingEvidenceLines(evidence) {
         "The run's exchanges with Boss:",
         ...(evidence.bossExchanges.length === 0
             ? ['None.']
-            : evidence.bossExchanges.flatMap((exchange) => [
-                bossQuestionBlock(exchange.question),
-                bossReplyBlock(exchange.reply),
-            ])),
+            : evidence.bossExchanges.flatMap(bossExchangeLines)),
     ]);
     const { commits, uncommitted, mayChange } = evidence.finding;
     sections.push([
@@ -1383,13 +1387,28 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
             started: 0,
         };
         let followUp = opened?.followUp;
+        // call-continuation-11: Boss's own words, delivered unchanged as the
+        // continued call's next exchange in place of its follow-up.
+        let bossWords = opened?.bossWords;
         // call-continuation-12: whether the next exchange is one the Captain's
         // side starts by itself, spending the allowance.
         let allowanceSpent = opened?.automatic === true;
         let previous;
         const callPlayer = () => {
             if (boundary) {
-                return boundary.callPlayer(input, roleId, prompt, activeSignal, followUp === undefined ? { call } : { call, followUp });
+                return boundary.callPlayer(input, roleId, prompt, activeSignal, bossWords !== undefined
+                    ? { call, bossWords }
+                    : followUp === undefined
+                        ? { call }
+                        : { call, followUp });
+            }
+            if (followUp === undefined && bossWords !== undefined) {
+                const token = previous?.resumeToken;
+                return typeof token === 'string' && token.trim().length > 0
+                    ? ports.callPlayer(roleId, bossReplyBlock(bossWords), activeSignal, {
+                        resume: token,
+                    })
+                    : ports.callPlayer(roleId, `${prompt}\n\n${bossReplyBlock(bossWords)}`, activeSignal, { resume: false });
             }
             if (followUp === undefined) {
                 return ports.callPlayer(roleId, prompt, activeSignal, { resume: false });
@@ -1453,6 +1472,7 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
                 activeSignal.throwIfAborted();
                 call.allowance -= 1;
                 followUp = text;
+                bossWords = undefined;
                 allowanceSpent = true;
                 return true;
             };
@@ -2734,7 +2754,9 @@ function defaultBossEventSpecs(machine, entryEvent, supplied) {
             contract.type.trim().length === 0) {
             throw new TypeError('Boss event contract type must be a non-empty string');
         }
-        if (contract.type === 'NO_ACTION' || contract.type === 'BOSS_REPLY') {
+        if (contract.type === 'NO_ACTION' ||
+            contract.type === 'BOSS_REPLY' ||
+            contract.type === CALL_CONTINUATION_TYPE) {
             throw new TypeError(`Boss event contract ${contract.type} is runtime-owned`);
         }
         const existing = contracts.get(contract.type);
@@ -2794,6 +2816,12 @@ function defaultBossEventSpecs(machine, entryEvent, supplied) {
     });
     return contracts;
 }
+/**
+ * call-continuation-11 / playbook-runtime-2: the judge's selection of the
+ * continuation of a call parked open. The runtime carries it out itself — it
+ * is no FSM event — so the name is reserved: no artifact may declare it.
+ */
+const CALL_CONTINUATION_TYPE = 'CONTINUE_CALL';
 function eventContractPrompt(contract) {
     const fields = Object.entries(contract.fields ?? {}).filter(([, field]) => field.source === 'judge');
     const members = [
@@ -2855,7 +2883,7 @@ function activeStateIdsOf(snapshotOrState) {
 }
 function makeDefaultClassifyBossText(machine, entryEvent, bossEvents, parallelProfile) {
     const contracts = defaultBossEventSpecs(machine, entryEvent, bossEvents);
-    return async (text, ports, signal, snapshotOrState, boundary, allowedEventTypes) => {
+    return async (text, ports, signal, snapshotOrState, boundary, allowedEventTypes, parkedCall) => {
         const trimmed = text.trim();
         if (trimmed === '')
             return undefined;
@@ -2889,7 +2917,12 @@ function makeDefaultClassifyBossText(machine, entryEvent, bossEvents, parallelPr
         const applicable = [...contracts.values()]
             .filter((contract) => configuredTypes.has(contract.type) &&
             (allowedEventTypes === undefined || allowedEventTypes.has(contract.type)) &&
-            (contract.type !== 'BOSS_REPLY' || pendingQuestions.length > 0))
+            (contract.type !== 'BOSS_REPLY' || pendingQuestions.length > 0) &&
+            // playbook-runtime-2 / -71: past a call parked open, a fresh
+            // directive only where the replay fence's second form admits one.
+            (parkedCall === undefined ||
+                parkedCall.interrupts ||
+                contract.type === 'BOSS_REPLY'))
             .map((contract) => contract.type === 'BOSS_REPLY' && severalPending
             ? {
                 type: 'BOSS_REPLY',
@@ -2916,7 +2949,15 @@ function makeDefaultClassifyBossText(machine, entryEvent, bossEvents, parallelPr
         if (severalPending) {
             lines.push('Several Boss questions are pending: a BOSS_REPLY must name the questionId of the one question it answers.');
         }
-        lines.push('', 'Allowed JSON objects:', '- { "type": "NO_ACTION" }');
+        if (parkedCall !== undefined) {
+            lines.push(`Call parked open: ${parkedCall.description}`);
+        }
+        lines.push('', 'Allowed JSON objects:', parkedCall === undefined
+            ? '- { "type": "NO_ACTION" }'
+            : '- { "type": "NO_ACTION" } (talk that asks nothing of the call)');
+        if (parkedCall !== undefined) {
+            lines.push(`- { "type": ${JSON.stringify(CALL_CONTINUATION_TYPE)} } (Boss's words are for the player of that step: deliver them to it)`);
+        }
         for (const contract of applicable) {
             lines.push(`- ${eventContractPrompt(contract)}`);
         }
@@ -2951,6 +2992,15 @@ function makeDefaultClassifyBossText(machine, entryEvent, bossEvents, parallelPr
                 return undefined;
             }
             return undefined;
+        }
+        if (parkedCall !== undefined && eventType === CALL_CONTINUATION_TYPE) {
+            if (Object.keys(obj).length !== 1) {
+                await ports.emitStatus(`Classifier supplied extra fields for ${CALL_CONTINUATION_TYPE}`);
+                return undefined;
+            }
+            // The runtime carries the continuation out itself; the machine never
+            // receives it.
+            return { type: CALL_CONTINUATION_TYPE };
         }
         const contract = applicable.find((candidate) => candidate.type === eventType);
         if (contract === undefined) {
@@ -3172,6 +3222,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
     // supplied `bossEvents`, and DR-019 §2 requires a conflicting duplicate to
     // fail factory construction whether or not this spec overrides the
     // classifier that would have consumed the contracts.
+    // call-continuation-11: the continuation of a call parked open is the
+    // runtime's own selection, never a machine event.
+    const declaresEvent = (node, type) => (isPlainObject(node.config.on) && Object.hasOwn(node.config.on, type)) ||
+        Object.values(node.states).some((child) => declaresEvent(child, type));
+    if (declaresEvent(machine.root, CALL_CONTINUATION_TYPE)) {
+        throw new TypeError(`${label} machine declares the runtime-owned event ${CALL_CONTINUATION_TYPE}`);
+    }
     const derivedClassifyBossText = makeDefaultClassifyBossText(machine, spec.entryEvent, spec.bossEvents ?? [], parallelProfile);
     // Initial-state-owned events describe new runs independently of whether
     // their payload is deterministic. Root interrupts are deliberately absent.
@@ -5419,10 +5476,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 ...(bossExchanges.length === 0
                     ? {}
                     : {
-                        bossExchanges: bossExchanges.map(({ question, reply }) => ({
-                            question,
-                            reply,
-                        })),
+                        bossExchanges: bossExchanges.map(({ question, reply }) => question === undefined ? { reply } : { question, reply }),
                     }),
             };
         }
@@ -5912,7 +5966,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // call-continuation-1: a follow-up of a call that keeps its baseline
                 // continues that call's logical operation.
                 const keptOperationId = deferredContinuation === undefined &&
-                    exchange?.followUp !== undefined
+                    (exchange?.followUp !== undefined || exchange?.bossWords !== undefined)
                     ? exchange.call.operationId
                     : undefined;
                 if (deferredContinuation === undefined &&
@@ -5939,9 +5993,25 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // the Captain's mark — on the player's own session after the role
                 // block and the run's Boss exchanges alone, on a new session after
                 // the step's prompt and its pre-existing changes.
-                const followUpBlock = exchange?.followUp === undefined
-                    ? undefined
-                    : captainFollowUpBlock(exchange.followUp);
+                // call-continuation-11: Boss's own words routed to the call take the
+                // follow-up's place unchanged, under his mark: the call's own
+                // continuation carries them, so the run's exchanges listed before
+                // them — composed before they are recorded — leave them out.
+                const followUpBlock = exchange?.bossWords !== undefined
+                    ? bossReplyBlock(exchange.bossWords)
+                    : exchange?.followUp === undefined
+                        ? undefined
+                        : captainFollowUpBlock(exchange.followUp);
+                let bossWordsRecorded = false;
+                const recordBossWords = () => {
+                    if (exchange?.bossWords === undefined || bossWordsRecorded)
+                        return;
+                    bossWordsRecorded = true;
+                    bossExchanges = Object.freeze([
+                        ...bossExchanges,
+                        Object.freeze({ reply: exchange.bossWords }),
+                    ]);
+                };
                 const keptOperation = keptOperationId === undefined
                     ? undefined
                     : effectLedgerMirror.logicalOperations.find(({ operationId }) => operationId === keptOperationId);
@@ -6015,6 +6085,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         : followUpBlock === undefined
                             ? withPreExisting(prompt)
                             : prompt;
+                    // playbook-runtime-104: the exchange joins the run's Boss
+                    // exchanges once its message is composed, before the player starts.
+                    recordBossWords();
                     await emitCallStarted('player.call.started', 'player.call.finished', { ...identity, prompt: callPrompt }, position, callSignal, undefined, traceAborts);
                     let rawResult;
                     try {
@@ -6384,11 +6457,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     heldCall = call;
                     invocationCalls.set(input, call);
-                    return {
-                        call,
-                        followUp: pending.followUp,
-                        automatic: pending.automatic,
-                    };
+                    return pending.bossWords !== undefined
+                        ? { call, bossWords: pending.bossWords, automatic: false }
+                        : {
+                            call,
+                            followUp: pending.followUp,
+                            automatic: pending.automatic,
+                        };
                 }
                 // call-continuation-1: the call Boss's answer continues keeps the
                 // operation's identity and its place; any other call is new.
@@ -7717,7 +7792,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
          * follow-up `apply` names, else the account the parked call kept, else
          * the fixed request to go on with the step.
          */
-        function callContinuationFor(checkpoint, followUp, automatic) {
+        function callContinuationFor(checkpoint, followUp, automatic, bossWords) {
             const cause = failedStateError((actor?.getSnapshot()?.context ??
                 {}))?.cause;
             const kept = cause?.evidence?.account;
@@ -7727,6 +7802,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 operationId: checkpoint.call.operationId,
                 exchanges: checkpoint.call.exchanges,
                 followUp: followUp ?? account ?? PLAYER_GO_ON_REQUEST,
+                ...(bossWords === undefined ? {} : { bossWords }),
                 automatic,
                 instruction: checkpoint.prompt,
                 ...(account === undefined ? {} : { account }),
@@ -7757,6 +7833,34 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     boundary.sourceStateId === checkpoint.stateId &&
                     boundary.physicalReceipt !== undefined &&
                     (boundary.check !== 'failed' || boundary.restored !== undefined)));
+        }
+        /**
+         * recovery-3 / call-continuation-15: return the machine to the step from
+         * its invocation checkpoint, a player step's open call continuing there
+         * at its next exchange. The applied retry and Boss's words routed to a
+         * call parked open (call-continuation-11) both take this one path.
+         */
+        async function retryFromCheckpoint(checkpoint, continuation) {
+            pendingCallContinuation = continuation;
+            requiredRecoveryBaseline = currentEffectLedger().boundaries
+                .slice(checkpoint.boundaryPrefix).find(({ restored }) => restored !== undefined)?.restored;
+            try {
+                await resumeCheckpoint(checkpoint);
+            }
+            finally {
+                requiredRecoveryBaseline = undefined;
+                pendingCallContinuation = undefined;
+            }
+        }
+        /**
+         * call-continuation-11 / -14: the call parked open that Boss's words may
+         * be routed to — exactly where the failure state advertises the retry
+         * that continues it.
+         */
+        function parkedOpenCall() {
+            return retryActionFor('failed')?.continuesCall === true
+                ? recoveryCheckpoint
+                : undefined;
         }
         function retryActionFor(stateId) {
             if (stateId !== 'failed' || !recoveryCheckpoint)
@@ -8098,7 +8202,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
                 // DR-090 §1: a restored or adopted run keeps the Boss exchanges it
                 // heard; a snapshot without them heard none.
-                bossExchanges = Object.freeze((boundSnapshot.bossExchanges ?? []).map(({ question, reply }) => Object.freeze({ question, reply })));
+                bossExchanges = Object.freeze((boundSnapshot.bossExchanges ?? []).map(({ question, reply }) => Object.freeze(question === undefined ? { reply } : { question, reply })));
                 nestedBridge.prepareRestore(suspendedCall);
                 if (suspendedCall !== undefined) {
                     playbookCallTurnIds.set(suspendedCall.callId, suspendedCall.turnId);
@@ -8865,18 +8969,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                         await confirmReadOnlyRestoration(candidate.restoreReadOnly, signal);
                                     }
                                     const checkpoint = recoveryCheckpoint;
-                                    if (candidate.continuesCall) {
-                                        pendingCallContinuation = callContinuationFor(checkpoint, followUp, automatic === true);
-                                    }
-                                    requiredRecoveryBaseline = currentEffectLedger().boundaries
-                                        .slice(checkpoint.boundaryPrefix).find(({ restored }) => restored !== undefined)?.restored;
-                                    try {
-                                        await resumeCheckpoint(checkpoint);
-                                    }
-                                    finally {
-                                        requiredRecoveryBaseline = undefined;
-                                        pendingCallContinuation = undefined;
-                                    }
+                                    await retryFromCheckpoint(checkpoint, candidate.continuesCall
+                                        ? callContinuationFor(checkpoint, followUp, automatic === true)
+                                        : undefined);
                                     run = runResultFor(settledOutcome(signal));
                                 }
                                 else {
@@ -9055,6 +9150,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         let deferredPending;
                         let deferredOperation;
                         let pendingRequiresDeferredBinding = false;
+                        // call-continuation-11: the call parked open the text was
+                        // classified against, if any.
+                        let parkedCall;
                         const trimmed = text.trim();
                         if (trimmed !== '') {
                             const snapshot = actor.getSnapshot();
@@ -9081,6 +9179,18 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             // checkpoint — classifies under its own Boss-event contracts.
                             if (hasUnresolvedReconciliation()) {
                                 event = undefined;
+                            }
+                            else if (stateId === 'failed' &&
+                                !terminal &&
+                                (parkedCall = parkedOpenCall()) !== undefined) {
+                                // playbook-runtime-2 / -7: a call parked open takes no
+                                // deterministic entry. The judge chooses among its
+                                // continuation, a fresh directive only where the replay
+                                // fence's second form admits one, and no action.
+                                event = await derivedClassifyBossText(text, runtimePorts, signal, snapshot, boundary, undefined, {
+                                    description: stateDescriptions.get(parkedCall.stateId),
+                                    interrupts: failedAttemptAllowsReplay(),
+                                });
                             }
                             else if (stateId === 'failed' &&
                                 !failedAttemptAllowsReplay()) {
@@ -9123,6 +9233,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             signal.throwIfAborted();
                         }
                         if (event !== undefined &&
+                            event.type !== CALL_CONTINUATION_TYPE &&
                             deferredPending !== undefined &&
                             pendingRequiresDeferredBinding &&
                             deferredOperation === undefined &&
@@ -9131,7 +9242,27 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             throw new Error(`${label} pending governed Boss question has no durable logical operation`);
                         }
                         let handledDeferred = false;
-                        if (event !== undefined &&
+                        if (event?.type === CALL_CONTINUATION_TYPE) {
+                            // call-continuation-11: Boss's words go to the player of the
+                            // call parked open, unchanged, as its next exchange — by the
+                            // continuation the call advertises, the applied retry's path.
+                            const checkpoint = parkedCall;
+                            onAccepted?.();
+                            await retryFromCheckpoint(checkpoint, callContinuationFor(checkpoint, undefined, false, text));
+                            if (controlPlaneError !== undefined)
+                                throw controlPlaneError;
+                            result = runResultFor(settledOutcome(signal));
+                            handledDeferred = true;
+                        }
+                        else if (event !== undefined && parkedCall !== undefined) {
+                            // playbook-runtime-71 / call-continuation-14: a fresh directive
+                            // past a call parked open ends the call.
+                            const { call: _call, ...ended } = parkedCall;
+                            recoveryCheckpoint = ended;
+                            heldCall = undefined;
+                        }
+                        if (!handledDeferred &&
+                            event !== undefined &&
                             classifiedSnapshot !== undefined &&
                             deferredPending !== undefined &&
                             deferredOperation !== undefined) {
