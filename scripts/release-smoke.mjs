@@ -1151,7 +1151,13 @@ class EffectAdapter {
       }
       writeFileSync(path, \`\${processName}\\n\`);
       runGit(['add', '--', filename]);
-      runGit(['commit', '-m', \`Record \${processName} effect\`]);
+      // RELEASE-28 step 6: the resolved row adds one descendant commit, while
+      // the parked row replaces the baseline commit instead.
+      runGit(
+        processName === 'effect-parked'
+          ? ['commit', '--amend', '-m', \`Replace with \${processName} effect\`]
+          : ['commit', '-m', \`Record \${processName} effect\`],
+      );
       const transportId =
         \`release-smoke-effect-transport-\${processName}-\${sequence}\`;
       yield createEvent(
@@ -1210,7 +1216,7 @@ class EffectAdapter {
       if (processName === 'effect-resolved') {
         result = JSON.stringify({ guard: 'complete' });
       } else if (processName === 'effect-parked') {
-        result = 'not JSON';
+        throw new Error('a call that rewrote history started a judge');
       } else {
         throw new Error('an unresolved-effect control started a judge');
       }
@@ -2237,17 +2243,57 @@ function stepEffectReconciliation(root, state) {
       fail(`${label} left repository residue`, status.stdout);
     }
   };
+  // The parked row's player replaces the baseline commit: HEAD is a sibling
+  // of the baseline, not its descendant, and nothing is left uncommitted.
+  const assertReplacedBaseline = (baseline, after, label) => {
+    const ancestry = spawnSync(
+      'git',
+      ['merge-base', '--is-ancestor', baseline, after],
+      { cwd: repo, encoding: 'utf8' },
+    );
+    const parentOf = (oid) =>
+      run('git', ['rev-parse', `${oid}^`], { cwd: repo }).stdout.trim();
+    if (
+      ancestry.status !== 1 ||
+      after === baseline ||
+      parentOf(after) !== parentOf(baseline)
+    ) {
+      fail(
+        `${label} did not replace the baseline commit`,
+        JSON.stringify({ baseline, after, ancestry: ancestry.status }),
+      );
+    }
+    const status = run('git', ['status', '--porcelain'], { cwd: repo });
+    if (status.stdout.trim() !== '') {
+      fail(`${label} left repository residue`, status.stdout);
+    }
+  };
   const expectedFinalText =
     'Effect smoke commentary remained a complete message.\n' +
     'Commit: not-the-observed-oid';
+  // RELEASE-28 step 6: the resolved call is proved by its own receipt; the
+  // parked call's first exchange left a change, so the call keeps that
+  // exchange's baseline as one logical operation (call-continuation-1), and
+  // its rewritten history fails the repository check before any reading
+  // (call-continuation-2, call-continuation-3).
   const assertBoundary = (
     record,
     { baselineHead, afterHead, resolved, label },
   ) => {
     const ledger = record.effectLedger;
+    const boundary = ledger?.boundaries?.[0];
+    const operations = ledger?.logicalOperations;
+    const operationsMatch = resolved
+      ? operations?.length === 0
+      : operations?.length === 1 &&
+        JSON.stringify(operations[0].boundaryIds) ===
+          JSON.stringify([boundary?.boundaryId]) &&
+        JSON.stringify(operations[0].checkpoint) ===
+          JSON.stringify(boundary?.baseline) &&
+        !Object.hasOwn(operations[0], 'logicalReceipt');
     if (
       ledger?.boundaries?.length !== 1 ||
-      ledger.logicalOperations?.length !== 0 ||
+      !operationsMatch ||
       JSON.stringify(record.snapshot?.effectLedger) !== JSON.stringify(ledger)
     ) {
       fail(
@@ -2255,22 +2301,26 @@ function stepEffectReconciliation(root, state) {
         JSON.stringify({ ledger, snapshotLedger: record.snapshot?.effectLedger }),
       );
     }
-    const boundary = ledger.boundaries[0];
     const receipt = boundary.physicalReceipt;
     const candidateMatches = resolved
       ? JSON.stringify(boundary.semanticCandidate) ===
         JSON.stringify({ guard: 'complete' })
       : !Object.hasOwn(boundary, 'semanticCandidate');
+    const receiptMatches = resolved
+      ? receipt?.classification === 'one-descendant-commit' &&
+        receipt.commitOid === afterHead
+      : receipt?.classification === 'rewritten-or-non-descendant' &&
+        !Object.hasOwn(receipt, 'commitOid');
     if (
       boundary.finalText !== expectedFinalText ||
       boundary.baseline?.head !== baselineHead ||
       boundary.after?.head !== afterHead ||
-      receipt?.classification !== 'one-descendant-commit' ||
+      !receiptMatches ||
       receipt.baseline?.head !== baselineHead ||
       receipt.after?.head !== afterHead ||
-      receipt.commitOid !== afterHead ||
+      boundary.check !== (resolved ? 'passed' : 'failed') ||
       boundary.correctionBudget?.limit !== 1 ||
-      boundary.correctionBudget?.spent !== !resolved ||
+      boundary.correctionBudget?.spent !== false ||
       !candidateMatches
     ) {
       fail(
@@ -2280,22 +2330,18 @@ function stepEffectReconciliation(root, state) {
     }
     return boundary;
   };
+  // playbook-captain-58: an entry carries `commitOid` only for
+  // `one-descendant-commit`, so a rewritten history carries its two HEADs.
   const assertUnresolved = (record, baselineHead, afterHead, label) => {
-    const expectedKeys = [
-      'afterHead',
-      'baselineHead',
-      'classification',
-      'commitOid',
-    ];
+    const expectedKeys = ['afterHead', 'baselineHead', 'classification'];
     const effect = record.unresolvedEffects?.[0];
     if (
       record.unresolvedEffects?.length !== 1 ||
       JSON.stringify(Object.keys(effect ?? {}).sort()) !==
         JSON.stringify(expectedKeys) ||
-      effect?.classification !== 'one-descendant-commit' ||
+      effect?.classification !== 'rewritten-or-non-descendant' ||
       effect.baselineHead !== baselineHead ||
-      effect.afterHead !== afterHead ||
-      effect.commitOid !== afterHead
+      effect.afterHead !== afterHead
     ) {
       fail(
         `${label} lost bounded unresolved-effect evidence`,
@@ -2313,11 +2359,13 @@ function stepEffectReconciliation(root, state) {
     input: '/effect resolve from durable repository evidence\n',
   });
   expectOneOrderedLifecycle(resolvedRun.stderr, 'effect');
+  const resolvedHead = head();
+  // playbook-captain-83/-97: the reply carries the commit fact the ledger
+  // proves, its marked line after the closing reply.
   const resolvedEnvelope = parseExactHeadlessReply(
     resolvedRun.stdout,
-    smokeToken,
+    [smokeToken, '', `✓ ${resolvedHead} ⎇ main`].join('\n'),
   );
-  const resolvedHead = head();
   assertOneDescendant(resolvedBaseline, resolvedHead, 'resolved effect row');
   if (
     !existsSync(acceptedOidPath) ||
@@ -2359,7 +2407,7 @@ function stepEffectReconciliation(root, state) {
   const parkedRun = run(process.execPath, [driverPath, 'run', '--json'], {
     cwd: repo,
     env: processEnv('effect-parked'),
-    input: '/effect park after bounded semantic failure\n',
+    input: '/effect park after the baseline commit is replaced\n',
   });
   if (
     !parkedRun.stderr.includes('◇ /effect started') ||
@@ -2371,16 +2419,18 @@ function stepEffectReconciliation(root, state) {
     );
   }
   const parkedHead = head();
-  assertOneDescendant(parkedBaseline, parkedHead, 'parked effect row');
+  assertReplacedBaseline(parkedBaseline, parkedHead, 'parked effect row');
   if (existsSync(acceptedOidPath)) {
     fail(
-      'semantically unresolved effect row published an accepted commit OID',
+      'unresolved effect row published an accepted commit OID',
       readFileSync(acceptedOidPath, 'utf8'),
     );
   }
+  // playbook-captain-58: a rewritten history is an observed repository
+  // change, named by its clause and both HEADs, never by its code.
   const evidenceLine =
-    'Observed repository change: the step made one new commit; ' +
-    `HEAD moved from ${parkedBaseline} to the proven commit ${parkedHead}.`;
+    'Observed repository change: the repository history was rewritten; ' +
+    `HEAD moved from ${parkedBaseline} to ${parkedHead}.`;
   const unresolvedReply = [
     smokeToken,
     '',
@@ -2392,11 +2442,14 @@ function stepEffectReconciliation(root, state) {
   const parkedReply = [
     unresolvedReply,
     '',
-    // DR-090 §5: the failure report is marked, not worded.
-    '✕ judge-failed',
-    '▹ Retry unresolved effect reconciliation · no-op · receipt-complete',
+    // playbook-captain-67/-69: the entry carries the `history-rewritten`
+    // reason whole, so no failure line stays; every control line does,
+    // the shell's give-up and investigation after the leaf's own
+    // (playbook-runtime-79, playbook-captain-62).
+    '▸ Retry unresolved effect reconciliation',
     '▸ Abandon unresolved workflow attempt',
     '▸ Stop /effect',
+    '▸ Investigate /effect',
   ].join('\n');
   const parkedEnvelope = parseExactHeadlessReply(
     parkedRun.stdout,
@@ -2529,7 +2582,7 @@ function stepEffectReconciliation(root, state) {
     .map((line) => JSON.parse(line));
   const expectedKinds = {
     'effect-resolved': ['player', 'judge', 'closing'],
-    'effect-parked': ['player', 'judge', 'judge', 'closing'],
+    'effect-parked': ['player', 'closing'],
     'effect-reconcile': ['selection', 'closing'],
     'effect-abandon': ['selection', 'closing'],
   };
