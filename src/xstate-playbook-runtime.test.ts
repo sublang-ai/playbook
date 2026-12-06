@@ -11527,6 +11527,16 @@ const createPairRuntimeFactory = createXStatePlaybookRuntime(pairMachine, pairSp
 interface CohortHostOptions {
   readonly concurrentRoleSets?: readonly (readonly string[])[];
   readonly withoutRunCohort?: boolean;
+  /**
+   * What the host's repository check found at the end of the n-th exclusive
+   * exchange, with its receipt; omitted, the exchange left the repository
+   * unchanged and no check is reported.
+   */
+  readonly exclusiveCheck?: (
+    exchange: number,
+  ) =>
+    | { readonly check: 'passed' | 'failed'; readonly receipt: PlaybookRepositoryReceipt }
+    | undefined;
 }
 
 /**
@@ -11591,6 +11601,11 @@ function cohortHost(options: CohortHostOptions = {}) {
       readonly finalText?: string;
       readonly semanticCandidate?: unknown;
     }[],
+    found: { readonly check: 'passed' | 'failed'; readonly receipt: PlaybookRepositoryReceipt } = {
+      check: 'passed',
+      receipt,
+    },
+    reportCheck = false,
   ): void => {
     ledger = assertPlaybookEffectLedger({
       ...ledger,
@@ -11603,8 +11618,9 @@ function cohortHost(options: CohortHostOptions = {}) {
         const completion = evidence[index]!;
         return {
           ...boundary,
-          after: baseline,
-          physicalReceipt: receipt,
+          after: found.receipt.after ?? baseline,
+          physicalReceipt: found.receipt,
+          ...(reportCheck ? { check: found.check } : {}),
           ...(completion.finalText === undefined
             ? {}
             : { finalText: completion.finalText }),
@@ -11633,6 +11649,8 @@ function cohortHost(options: CohortHostOptions = {}) {
   const repository: Record<string, unknown> = {
     runExclusive: async (exclusive: any) => {
       exclusiveCalls.push(exclusive.effectBoundary.sourceStateId);
+      const found = options.exclusiveCheck?.(exclusiveCalls.length);
+      const exchangeReceipt = found?.receipt ?? receipt;
       const [started] = start([exclusive.effectBoundary]);
       const operation = await settle(() =>
         exclusive.operation({ baseline, identity }),
@@ -11640,11 +11658,12 @@ function cohortHost(options: CohortHostOptions = {}) {
       const evidence = await exclusive.completeEffectBoundary({
         boundary: started,
         operation,
-        receipt,
-        outcomeReceipt: receipt,
+        receipt: exchangeReceipt,
+        outcomeReceipt: exchangeReceipt,
+        ...(found === undefined ? {} : { check: found.check }),
       });
-      complete([started!], [evidence]);
-      return { operation, receipt, effectLedger: ledger };
+      complete([started!], [evidence], found, found !== undefined);
+      return { operation, receipt: exchangeReceipt, effectLedger: ledger };
     },
     runDeferred: async () => {
       throw new Error('deferred continuation is outside this test');
@@ -12036,6 +12055,239 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         ),
     );
     expect(failedStatus?.payload).toMatchObject({ stateId: 'failed' });
+    await runtime.dispose();
+  });
+
+  // call-continuation-17: each member is a call of its own until the cohort
+  // settles; a member's later exchange runs exclusively within its own
+  // allowance, may change nothing, and its outcome is delivered only once
+  // every member has one.
+  it('follows up a member read not yet exclusively within its own allowance and delivers every outcome once the cohort settles', async () => {
+    const host = cohortHost();
+    let alphaCalls = 0;
+    const betaCompleteBefore: boolean[] = [];
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'beta') return { status: 'ok', finalText: 'Beta proposal' };
+        alphaCalls += 1;
+        betaCompleteBefore.push(
+          fsmStates(telemetry).some(({ state }) =>
+            (state.activeStateIds as string[]).includes('betaComplete'),
+          ),
+        );
+        return {
+          status: 'ok',
+          finalText: alphaCalls < 3 ? 'Still working on it.' : 'Alpha proposal',
+        };
+      },
+      callJudge: async (prompt) =>
+        pairRoleOf(prompt) === 'alpha' &&
+        judgedOutput(prompt) === 'Still working on it.'
+          ? JSON.stringify({
+              reading: 'not-yet',
+              account: 'The proposal is promised, not given.',
+              followUp: 'Give the proposal now.',
+            })
+          : JSON.stringify({ guard: 'proposed' }),
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      output: {
+        proposals: { alpha: 'Alpha proposal', beta: 'Beta proposal' },
+      },
+    });
+    // Two follow-ups, the whole of alpha's own allowance, each exclusive.
+    expect(alphaCalls).toBe(3);
+    expect(host.cohortCalls).toHaveLength(1);
+    expect(host.exclusiveCalls).toEqual(['askAlpha', 'askAlpha']);
+    // Beta's accepted outcome waited for the cohort to settle.
+    expect(betaCompleteBefore).toEqual([false, false, false]);
+    // A member may change nothing: its later exchanges are checked as
+    // `unchanged` too.
+    const later = host.ledger().boundaries.slice(2);
+    expect(later).toHaveLength(2);
+    for (const boundary of later) {
+      expect(boundary.cohortId).toBeUndefined();
+      expect(boundary.dispositions).toEqual(['unchanged']);
+      expect(boundary.physicalReceipt?.classification).toBe('unchanged');
+    }
+    await runtime.dispose();
+  });
+
+  const STILL_WORKING = 'Still working on it.';
+  const notYetReading = JSON.stringify({
+    reading: 'not-yet',
+    account: 'The proposal is promised, not given.',
+    followUp: 'Give the proposal now.',
+  });
+  const changedAfter = { ...CODE_EFFECT_OBSERVATION, head: '2'.repeat(40) };
+  it.each([
+    {
+      name: 'its allowance runs out',
+      replies: [STILL_WORKING, STILL_WORKING, STILL_WORKING],
+      readings: [notYetReading, notYetReading, notYetReading],
+      cause: {
+        code: 'no-outcome',
+        evidence: {
+          reply: 'not-yet',
+          account: 'The proposal is promised, not given.',
+        },
+      },
+    },
+    {
+      name: 'it is read as one no outcome can fit',
+      replies: [STILL_WORKING, 'I will not propose anything.'],
+      readings: [
+        notYetReading,
+        JSON.stringify({ reading: 'none-can-fit', account: 'It refuses the step.' }),
+      ],
+      cause: {
+        code: 'no-outcome',
+        evidence: { reply: 'none-can-fit', account: 'It refuses the step.' },
+      },
+    },
+    {
+      name: 'it returns empty twice',
+      replies: ['', ''],
+      readings: [],
+      cause: { code: 'no-outcome', evidence: { reply: 'empty' } },
+    },
+    {
+      name: "its later exchange fails the repository check",
+      replies: [STILL_WORKING, 'Alpha proposal'],
+      readings: [notYetReading, JSON.stringify({ guard: 'proposed' })],
+      exclusiveCheck: () => ({
+        check: 'failed' as const,
+        receipt: {
+          classification: 'concurrent-or-foreign-change' as const,
+          baseline: CODE_EFFECT_OBSERVATION,
+          after: changedAfter,
+        },
+      }),
+      cause: {
+        code: 'foreign-change',
+        evidence: {
+          required: 'unchanged',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: '1'.repeat(40),
+          afterHead: '2'.repeat(40),
+        },
+      },
+    },
+  ])('fails the cohort as a whole where a member stops after its first exchange because $name, delivering no accepted sibling and advertising no continuation', async ({ replies, readings, exclusiveCheck, cause }) => {
+    const host = cohortHost({ exclusiveCheck });
+    let alphaCalls = 0;
+    let alphaJudges = 0;
+    let restarted = false;
+    const prompts: string[] = [];
+    const classifierPrompts: string[] = [];
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, prompt) => {
+        prompts.push(prompt);
+        if (roleId === 'beta' || restarted) {
+          return { status: 'ok', finalText: `${roleId} proposal` };
+        }
+        return { status: 'ok', finalText: replies[alphaCalls++]! };
+      },
+      callJudge: async (prompt) => {
+        if (prompt.startsWith(PAIR_CLASSIFIER)) {
+          classifierPrompts.push(prompt);
+          return JSON.stringify({ type: 'START' });
+        }
+        if (pairRoleOf(prompt) === 'alpha' && !restarted) {
+          return readings[alphaJudges++]!;
+        }
+        return JSON.stringify({ guard: 'proposed' });
+      },
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    const run = await runtime.handleBossInput(turn('Pick a cache design.'));
+    expect(run).toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause },
+    });
+    expect(runtime.describe!().lastError?.cause).toMatchObject(cause);
+    expect(alphaCalls).toBe(replies.length);
+    expect(host.cohortCalls).toHaveLength(1);
+    // The accepted sibling's output was never delivered to the machine.
+    expect(
+      fsmStates(telemetry).some(({ state }) =>
+        (state.activeStateIds as string[]).includes('betaComplete'),
+      ),
+    ).toBe(false);
+    // No continuation: no checkpoint names a member's call, and no retry
+    // continues it.
+    expect(runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toBeUndefined();
+    expect(
+      runtime.describe!().actions.filter(({ id }) => id.startsWith('retry:')),
+    ).toEqual([]);
+    if (exclusiveCheck !== undefined) {
+      await runtime.dispose();
+      return;
+    }
+    // Boss's words find no call parked open there; the ordinary entry the
+    // failure state offers starts every member afresh as a new cohort.
+    const before = prompts.length;
+    restarted = true;
+    await expect(
+      runtime.handleBossInput(turn('Pick a queue design.')),
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      output: { proposals: { alpha: 'alpha proposal', beta: 'beta proposal' } },
+    });
+    // With no call parked open, the text is the failure state's own entry,
+    // never classified as the continuation of a member's call.
+    expect(classifierPrompts).toEqual([]);
+    expect(host.cohortCalls).toHaveLength(2);
+    expect([...prompts.slice(before)].sort()).toEqual([
+      'Role: alpha\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design..',
+      'Role: beta\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design..',
+    ]);
+    await runtime.dispose();
+  });
+
+  it('cancels a member still following up when its sibling fails a later exchange, failing the cohort under the cause decided first', async () => {
+    const host = cohortHost();
+    const calls = { alpha: 0, beta: 0 };
+    let betaSignal: AbortSignal | undefined;
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        const count = ++calls[roleId as PairRole];
+        if (count === 1) return { status: 'ok', finalText: STILL_WORKING };
+        if (roleId === 'alpha') return { status: 'error', error: 'alpha refused' };
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      callJudge: async () => notYetReading,
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    const run = runtime.handleBossInput(turn('Pick a cache design.'));
+    const cause = {
+      code: 'player-failed',
+      evidence: {
+        roleId: 'alpha',
+        error: { name: 'Error', message: 'alpha refused' },
+      },
+    };
+    await expect(run).resolves.toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause },
+    });
+    expect(calls).toEqual({ alpha: 2, beta: 2 });
+    expect(betaSignal?.aborted).toBe(true);
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
     await runtime.dispose();
   });
 
