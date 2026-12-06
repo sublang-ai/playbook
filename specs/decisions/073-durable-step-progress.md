@@ -51,7 +51,7 @@ This protocol was accepted after bounded model exploration, real process-loss te
   An unsuccessful continuation ends automatic recovery.
 - The runtime reports acceptance immediately before sending the event; the shell uses that callback for delivery facts and child cancellation ownership.
 - Record what Boss was told of the repository's changes as the evidence whose facts a reply carried, in the settlement of the turn that reply closes ([DR-115](115-boss-is-told-what-the-ledger-proves.md)).
-  Cancellation, crashes and progress writes leave the record unchanged, so the next reply that is shown tells what is still owed, the carried changes of [DR-062](062-pre-existing-changes-are-context.md) included [[playbook-captain-97](../packages/playbook-captain.md#playbook-captain-97)].
+  Cancellation before a turn's settlement is exported, a crash before it is durable, and progress writes leave the record unchanged, so the next reply carries what is still owed, the carried changes of [DR-062](062-pre-existing-changes-are-context.md) included [[playbook-captain-97](../packages/playbook-captain.md#playbook-captain-97)].
 
 ### Lost positions settle in the shared host
 

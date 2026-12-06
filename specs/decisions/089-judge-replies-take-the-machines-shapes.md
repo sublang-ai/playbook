@@ -35,7 +35,7 @@ A reply that fails structural validation — no recoverable object, a missing or
 A second such reply parks the step in its failure state with a `judge-failed` cause for the Boss, never a control-plane error.
 A judge transport failure keeps its existing behavior.
 
-### 3. A failed turn states the commits it made
+### 3. A failed turn states the commits its ledger proves
 
 When a turn settles with its leaf parked in failure, the shell states every commit fact that Boss is still owed ([DR-115](115-boss-is-told-what-the-ledger-proves.md)), whether or not an unresolved-effect entry names it, as a settlement fact the closing-reply prompt reads and as a deterministic Boss-visible marked line before the failure line, naming the branch the commit landed on ([DR-090](090-every-role-hears-the-boss.md) §4 and §5).
 
