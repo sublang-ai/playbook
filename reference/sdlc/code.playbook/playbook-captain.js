@@ -10,7 +10,7 @@ import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 export { isUltracodeSupported } from './ultracode.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
-import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
+import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
@@ -3818,6 +3818,10 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 const turn = activeTurn;
                 if (step.kind === 'player' && step.result === undefined) {
                     turn?.workerStepStarts.set(step.id, new Set(turn.workerCalls.keys()));
+                    if (turn && step.exchange?.allowance === true) {
+                        const { operationId } = step.exchange;
+                        turn.spentAllowance.set(operationId, (turn.spentAllowance.get(operationId) ?? 0) + 1);
+                    }
                 }
                 let workerEvidence;
                 const guard = payloadRecord(step.result)?.guard;
@@ -6752,12 +6756,17 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     if (!leaf || !turn.stoppedFrames.delete(leaf.sessionId) || !view?.recovery)
                         break;
                     // call-continuation-13: automatic recovery never continues a call
-                    // that no declared outcome can fit; Boss sees the failure and its
-                    // controls. A call whose allowance is spent is refused by the
-                    // runtime, an unsuccessful continuation (recovery-14).
+                    // that no declared outcome can fit, nor one whose allowance this
+                    // turn's journal shows spent; Boss sees the failure and its
+                    // controls. Where nothing was journalled, the runtime's refusal of
+                    // a spent allowance is an unsuccessful continuation (recovery-14).
                     const cause = view.lastError?.cause;
                     if (cause?.code === 'no-outcome' &&
                         cause.evidence.reply === 'none-can-fit')
+                        break;
+                    const openCall = openCallOf(leaf, view.recovery);
+                    if (openCall !== undefined &&
+                        (turn.spentAllowance.get(openCall.operationId) ?? 0) >= PLAYER_CALL_ALLOWANCE)
                         break;
                     settlement = { ...settlement, ...await settleSelection({ action: 'recover' }, signal, true) };
                     if (settlement.status !== 'ok')
@@ -6866,18 +6875,20 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     // runtime's published offer and the invocation checkpoint it exports: a
     // call on record whose result is neither saved nor delivered, and no
     // assessment of a saved result in its place (recovery-10).
-    const continuesOpenCall = (leaf, offer) => {
+    // Answers that call's identity, or undefined where the continuation is
+    // anything else.
+    const openCallOf = (leaf, offer) => {
         if (offer.continuation.kind !== 'runtime' ||
             offer.continuation.actionId === SAVED_RESULT_ASSESSMENT_ACTION_ID)
-            return false;
+            return undefined;
         let checkpoint;
         try {
             checkpoint = leaf.runtime.exportSnapshot?.()?.recoveryCheckpoint;
         }
         catch {
-            return false;
+            return undefined;
         }
-        return checkpoint?.call !== undefined && checkpoint.result === undefined && checkpoint.delivered !== true;
+        return checkpoint?.result === undefined && checkpoint?.delivered !== true ? checkpoint?.call : undefined;
     };
     const executeSelection = async (selection, signal, automaticRecovery = false) => {
         const context = activeContext;
@@ -7119,7 +7130,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             if (before === undefined || offer === undefined || capability === undefined || !abortPreparation) {
                 return rejectSelection(selection, `${frameLabel(leaf)} offers no recovery preparation`);
             }
-            const openCall = continuesOpenCall(leaf, offer);
+            const openCall = openCallOf(leaf, offer) !== undefined;
             let questionAnswered = false;
             if (automaticRecovery && offer.continuation.kind === 'reply') {
                 const root = rootFrame();
@@ -8553,6 +8564,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 attachments,
                 workerReports: new Map(),
                 workerStepStarts: new Map(),
+                spentAllowance: new Map(),
                 workerCalls: new Map(),
                 appliedActionCount: 0,
                 stoppedFrames: new Set(),
