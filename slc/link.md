@@ -387,6 +387,9 @@ interface PlaybookEffectBoundary {
   readonly correctionBudget: { readonly limit: 1; readonly spent: boolean };
   readonly cohortId?: string;
   readonly logicalOperationId?: string;
+  readonly check?: 'passed' | 'failed';
+  readonly callReceipt?: PlaybookRepositoryReceipt;
+  readonly namedCommit?: string;
 }
 
 interface PlaybookEffectLogicalOperation {
@@ -421,6 +424,9 @@ type PlaybookEffectBoundaryStart = Omit<
   | 'semanticCandidate'
   | 'initialSemanticCandidate'
   | 'restored'
+  | 'check'
+  | 'callReceipt'
+  | 'namedCommit'
 >;
 
 type PlaybookEffectLogicalOperationStart = Omit<
@@ -625,8 +631,9 @@ That executable module shall also export the centralized schema-3 semantic surfa
 The pure reconciler shall accept the declared state-local outcomes, an unknown semantic candidate, and optional unknown `finalText`, repository receipt, and runtime-field evidence; shall return a detached frozen `resolved` or `deferred` decision with exact output and retained evidence, a `reading` decision with the retained candidate and its reading, or an `unresolved` decision with retained evidence and one closed reason from `missing-presentation-evidence`, `missing-repository-receipt`, `invalid-repository-receipt`, `repository-disposition-mismatch`, `missing-effect-evidence`, `missing-runtime-evidence`, and `inconsistent-runtime-evidence`; and shall reserve `PlaybookSemanticCandidateStructureError` for candidate defects eligible for the bounded correction path rather than effect-evidence disagreement.
 The empty ledger shall be exactly `{ schemaVersion: 1, revision: 0, boundaries: [], logicalOperations: [] }`, and revision shall be zero if and only if both ordered ledgers are empty.
 The validator shall capture the complete supplied ledger once as detached frozen JSON and enforce every closed member, identity, ordering, receipt, cross-reference, correction-budget, and logical-operation invariant represented above.
-One optional host-owned UUID `cohortId` shall identify every member of exactly one contiguous, distinct-role, all-`unchanged` physical cohort in declared role order; every member shall share attempt, playbook, runtime-session, turn, canonical-worktree, and baseline identity and shall be uniformly started or uniformly complete, complete members shall carry the identical after observation and receipt, and the id shall never be reused by another group.
-Within a logical operation, `checkpoint`, `pendingQuestion`, and `playerContinuation` shall be all present or all absent; the pending question shall preserve its exact nonempty authored identity and nonblank content, and `checkpointRestorationEligible: true` shall require that complete bound group.
+One optional host-owned UUID `cohortId` shall identify every member of exactly one contiguous, distinct-role, all-`unchanged` physical cohort in declared role order; every member shall share attempt, playbook, runtime-session, turn, canonical-worktree, and baseline identity and shall be uniformly started or uniformly complete, complete members shall carry the identical after observation, receipt, and `check`, and the id shall never be reused by another group.
+A boundary's optional `check` (`passed` or `failed`) and optional `callReceipt` shall occur only with its `physicalReceipt`, be written in the same replacement, and never change after it; a `callReceipt` shall occur only on a non-first boundary of a logical operation, reconciling that operation's original baseline with the boundary's own after observation; an optional `namedCommit` shall equal the after HEAD of a complete boundary whose dispositions include `one-descendant-commit` and not `unchanged`, may be added once, and shall never change after it.
+Within a logical operation, `checkpoint` and `playerContinuation` shall be both present or both absent and `pendingQuestion` shall occur only with them; the pending question shall preserve its exact nonempty authored identity and nonblank content, `checkpointRestorationEligible: true` shall require the checkpoint and player continuation, and the checkpoint shall equal the latest boundary's after observation, or that boundary's baseline where its `check` is `failed`.
 Each logical operation shall reciprocally name every and only boundary carrying its operation id, share those boundaries' playbook and runtime-session identity, and use its first boundary's exact baseline as `originalBaseline`; every linked boundary shall use that baseline's canonical worktree and, after the first, start from the preceding boundary's complete after checkpoint, while a logical receipt shall require every linked physical receipt.
 `isPlaybookEffectLedgerMonotonicExtension(checkpoint, current)` shall accept exact equality and only a ledger reachable through the typed append-or-replace transitions without boundary or operation deletion, identity or original-baseline reassignment, correction-budget replenishment, completed-receipt or evidence loss, or removal or reordering of an earlier boundary-id prefix. A spent correction may replace `semanticCandidate` exactly once only while adding `initialSemanticCandidate` equal to the prior candidate; that initial candidate then remains immutable. A replacement may append boundary ids and replace or clear the complete current checkpoint, pending-question, and player-continuation group together with its eligibility, while an existing logical receipt remains immutable ([DR-040](../specs/decisions/040-outcome-authority-effect-reconciliation.md)).
 Every accepted non-idempotent command batch shall increment revision once; an exact start or append replay under the same boundary or operation identities and payload shall return the same acknowledged ledger, while conflicting identity reuse shall reject without mutation.

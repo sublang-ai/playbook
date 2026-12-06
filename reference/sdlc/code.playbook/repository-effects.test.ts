@@ -2224,12 +2224,18 @@ describe('schema-3 repository host capabilities', () => {
           correctionBudget: { limit: 1, spent: false },
         },
         operation: async () => 'Finished.',
-        completeEffectBoundary: async ({ boundary, operation, receipt }: any) => {
+        completeEffectBoundary: async ({
+          boundary,
+          operation,
+          receipt,
+          check,
+        }: any) => {
           const physicalCompletion = {
             ...boundary,
             ...(receipt.after === undefined ? {} : { after: receipt.after }),
             physicalReceipt: receipt,
             finalText: operation.value,
+            check,
           };
           const owner = JSON.parse(
             await readFile(join(claimRoot, 'active', 'owner.json'), 'utf8'),
@@ -3783,7 +3789,9 @@ describe('schema-3 repository host capabilities', () => {
         correctionBudget: { limit: 1, spent: false },
       },
       operation: async () => {
-        await commitFile(repo, 'committed.txt', 'committed\n', 'effect');
+        // A rewritten history fails the repository check at the exchange's
+        // end, so the question cannot keep the call's baseline.
+        await git(repo, 'commit', '--quiet', '--amend', '-m', 'rewritten');
         return 'May I continue?';
       },
       completeEffectBoundary: ({ operation }: any) => ({
@@ -3805,12 +3813,14 @@ describe('schema-3 repository host capabilities', () => {
     });
     expect(result).toMatchObject({
       deferredStatus: 'unresolved',
-      receipt: { classification: 'one-descendant-commit' },
+      check: 'failed',
+      receipt: { classification: 'rewritten-or-non-descendant' },
       effectLedger: {
         boundaries: [
           {
             logicalOperationId: operationId,
             semanticCandidate: { guard: 'needsBossReply' },
+            check: 'failed',
           },
         ],
         logicalOperations: [
@@ -3961,5 +3971,623 @@ describe('schema-3 repository host capabilities', () => {
     ).rejects.toThrow(/lease authority does not match its logical session/);
     expect(assertOwner).not.toHaveBeenCalled();
     expect(writeAhead).not.toHaveBeenCalled();
+  });
+});
+
+// call-continuation-2 / playbook-runtime-69 / playbook-runtime-73: the host
+// records the repository check on each boundary it completes under a live
+// claim, and keeps a call's baseline with or without a pending question.
+describe('repository check and call baselines', () => {
+  const sessionId = '10000000-0000-4000-8000-000000000001';
+  const runtimeSessionId = '40000000-0000-4000-8000-000000000004';
+  const operationId = '50000000-0000-4000-8000-000000000005';
+  const writable = ['deferred', 'one-descendant-commit'];
+  const question = (text: string) => ({
+    questionId: 'code.coder',
+    asker: { kind: 'role', roleId: 'coder' },
+    question: text,
+  });
+
+  async function codeCapability(
+    repo: string,
+    service: ReturnType<typeof fakeEffectLedgerService>['service'],
+  ) {
+    const catalog = {
+      code: {
+        id: 'code',
+        artifactSchema: 3,
+        requiredRoleIds: ['coder'],
+        concurrentRoleSets: [],
+      },
+    };
+    const capabilities = await createRepositoryEffectCapabilities({
+      cwd: repo,
+      catalog,
+      sessionId,
+      sessionLease: {
+        sessionId,
+        ownerToken: '20000000-0000-4000-8000-000000000002',
+        assertOwner: async () => undefined,
+      },
+      createWriteAhead: () => service,
+    });
+    return { capability: capabilities.code, capabilities, catalog };
+  }
+
+  const effectBoundary = (
+    boundaryId: string,
+    turnId: number,
+    dispositions: string[] = writable,
+  ) => ({
+    boundaryId,
+    runtimeSessionId,
+    turnId,
+    callId: `player-${turnId}`,
+    roleId: 'coder',
+    sourceStateId: 'code.coder',
+    sourceOutcomeSchema: { needsBossReply: {}, committed: {} },
+    dispositions,
+    correctionBudget: { limit: 1, spent: false },
+  });
+
+  const checkCases: Array<{
+    name: string;
+    dispositions?: string[];
+    setup?: (repo: string) => Promise<void>;
+    operation: (repo: string) => Promise<void>;
+    afterObservation?: (repo: string) => unknown;
+    classification: string;
+    check: 'passed' | 'failed';
+  }> = [
+    {
+      name: 'an unchanged repository',
+      operation: async () => undefined,
+      classification: 'unchanged',
+      check: 'passed',
+    },
+    {
+      name: 'a worktree-only change',
+      operation: async (repo) => {
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+      },
+      classification: 'worktree-only-change',
+      check: 'passed',
+    },
+    {
+      name: 'one commit',
+      operation: async (repo) => {
+        await commitFile(repo, 'done.txt', 'done\n', 'done');
+      },
+      classification: 'one-descendant-commit',
+      check: 'passed',
+    },
+    {
+      name: 'a commit with an untracked file left beside it',
+      operation: async (repo) => {
+        await commitFile(repo, 'done.txt', 'done\n', 'done');
+        await writeFile(join(repo, 'beside.txt'), 'beside\n', 'utf8');
+      },
+      classification: 'observation-ambiguous',
+      check: 'passed',
+    },
+    {
+      name: 'a commit with a pre-existing edit altered and left uncommitted',
+      setup: async (repo) => {
+        await writeFile(join(repo, 'base.txt'), 'boss\n', 'utf8');
+      },
+      operation: async (repo) => {
+        await commitFile(repo, 'done.txt', 'done\n', 'done');
+        await writeFile(join(repo, 'base.txt'), 'boss and player\n', 'utf8');
+      },
+      classification: 'observation-ambiguous',
+      check: 'passed',
+    },
+    {
+      name: 'an amended commit',
+      operation: async (repo) => {
+        await git(repo, 'commit', '--quiet', '--amend', '-m', 'rewritten');
+      },
+      classification: 'rewritten-or-non-descendant',
+      check: 'failed',
+    },
+    {
+      name: 'a reset to an earlier commit',
+      setup: async (repo) => {
+        await commitFile(repo, 'second.txt', 'second\n', 'second');
+      },
+      operation: async (repo) => {
+        await git(repo, 'reset', '--quiet', '--hard', 'HEAD~1');
+      },
+      classification: 'rewritten-or-non-descendant',
+      check: 'failed',
+    },
+    {
+      name: 'a discarded pre-existing uncommitted change',
+      setup: async (repo) => {
+        await writeFile(join(repo, 'base.txt'), 'boss\n', 'utf8');
+      },
+      operation: async (repo) => {
+        await git(repo, 'checkout', '--', 'base.txt');
+      },
+      classification: 'observation-ambiguous',
+      check: 'failed',
+    },
+    {
+      name: 'an after observation that changes while it is sampled',
+      operation: async () => undefined,
+      afterObservation: (repo) => ({
+        afterFirstSample: () =>
+          writeFile(join(repo, 'racing.txt'), 'racing\n', 'utf8'),
+      }),
+      classification: 'observation-ambiguous',
+      check: 'failed',
+    },
+    {
+      name: "a read-only step's stray file",
+      dispositions: ['unchanged'],
+      operation: async (repo) => {
+        await writeFile(join(repo, 'stray.txt'), 'stray\n', 'utf8');
+      },
+      classification: 'concurrent-or-foreign-change',
+      check: 'failed',
+    },
+    {
+      name: "a read-only step that changes nothing",
+      dispositions: ['unchanged'],
+      operation: async () => undefined,
+      classification: 'unchanged',
+      check: 'passed',
+    },
+  ];
+
+  it.each(checkCases)(
+    'records the check for $name',
+    async ({
+      dispositions,
+      setup,
+      operation,
+      afterObservation,
+      classification,
+      check,
+    }) => {
+      const repo = await initRepository('playbook-check-');
+      await setup?.(repo);
+      const backing = fakeEffectLedgerService();
+      const { capability } = await codeCapability(repo, backing.service);
+      const seenChecks: unknown[] = [];
+      const result = await capability.repository.runExclusive({
+        effectBoundary: effectBoundary(
+          '30000000-0000-4000-8000-000000000003',
+          1,
+          dispositions,
+        ),
+        operation: () => operation(repo),
+        ...(afterObservation === undefined
+          ? {}
+          : { afterObservation: afterObservation(repo) }),
+        completeEffectBoundary: ({ check: seen }: any) => {
+          seenChecks.push(seen);
+          return {};
+        },
+      });
+      expect(result.receipt.classification).toBe(classification);
+      expect(result.check).toBe(check);
+      expect(seenChecks).toEqual([check]);
+      expect(result.effectLedger.boundaries[0]).toMatchObject({ check });
+      expect(result.effectLedger.boundaries[0]).not.toHaveProperty(
+        'callReceipt',
+      );
+    },
+  );
+
+  it('fails the check of every cohort member when something changed', async () => {
+    const repo = await initRepository('playbook-check-cohort-');
+    const backing = fakeEffectLedgerService();
+    const capabilities = await createRepositoryEffectCapabilities({
+      cwd: repo,
+      catalog: {
+        decide: {
+          id: 'decide',
+          artifactSchema: 3,
+          requiredRoleIds: ['coder', 'reviewer'],
+          concurrentRoleSets: [['coder', 'reviewer']],
+        },
+      },
+      sessionId,
+      sessionLease: {
+        sessionId,
+        ownerToken: '20000000-0000-4000-8000-000000000002',
+        assertOwner: async () => undefined,
+      },
+      createWriteAhead: () => backing.service,
+    });
+    const boundary = (roleId: string, boundaryId: string, turnId: number) => ({
+      boundaryId,
+      runtimeSessionId,
+      turnId,
+      callId: `${roleId}:${turnId}`,
+      roleId,
+      sourceStateId: `decide.${roleId}`,
+      sourceOutcomeSchema: { type: 'object' },
+      dispositions: ['unchanged'],
+      correctionBudget: { limit: 1, spent: false },
+    });
+    const run = (turnId: number, ids: [string, string], change: boolean) =>
+      capabilities.decide.repository.runCohort({
+        invocationId: `proposal-${turnId}`,
+        roleIds: ['coder', 'reviewer'],
+        dispositionsByRole: {
+          coder: ['unchanged'],
+          reviewer: ['unchanged'],
+        },
+        effectBoundaries: {
+          coder: boundary('coder', ids[0], turnId),
+          reviewer: boundary('reviewer', ids[1], turnId),
+        },
+        operations: {
+          coder: async () => {
+            if (change) {
+              await writeFile(join(repo, 'stray.txt'), 'stray\n', 'utf8');
+            }
+            return 'coder output';
+          },
+          reviewer: async () => 'reviewer output',
+        },
+        completeEffectBoundary: () => ({}),
+      });
+    const quiet = await run(
+      1,
+      [
+        '30000000-0000-4000-8000-000000000003',
+        '60000000-0000-4000-8000-000000000006',
+      ],
+      false,
+    );
+    expect(quiet.check).toBe('passed');
+    const changed = await run(
+      2,
+      [
+        '70000000-0000-4000-8000-000000000007',
+        '80000000-0000-4000-8000-000000000008',
+      ],
+      true,
+    );
+    expect(changed.check).toBe('failed');
+    expect(changed.effectLedger.boundaries.map((item: any) => item.check))
+      .toEqual(['passed', 'passed', 'failed', 'failed']);
+  });
+
+  it('keeps a call baseline without a question, continues it, and closes it with one cumulative receipt', async () => {
+    const repo = await initRepository('playbook-check-no-question-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    const first = await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+        return 'thread-1';
+      },
+      completeEffectBoundary: ({ operation }: any) => ({
+        deferred: { operationId, playerContinuation: operation.value },
+      }),
+    });
+    expect(first).toMatchObject({ check: 'passed', deferredStatus: 'bound' });
+    const bound = first.effectLedger.logicalOperations[0];
+    expect(bound).toMatchObject({
+      operationId,
+      checkpoint: first.receipt.after,
+      playerContinuation: 'thread-1',
+      checkpointRestorationEligible: false,
+    });
+    expect(bound).not.toHaveProperty('pendingQuestion');
+    expect(first.effectLedger.boundaries[0]).not.toHaveProperty('callReceipt');
+
+    const second = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('60000000-0000-4000-8000-000000000006', 2),
+      operation: async ({ playerContinuation }: any) => {
+        expect(playerContinuation).toBe('thread-1');
+        await writeFile(join(repo, 'more.txt'), 'more\n', 'utf8');
+        return 'thread-2';
+      },
+      completeEffectBoundary: ({ operation, check }: any) => {
+        expect(check).toBe('passed');
+        return { deferred: { playerContinuation: operation.value } };
+      },
+    });
+    expect(second).toMatchObject({
+      status: 'continued',
+      check: 'passed',
+      deferredStatus: 'bound',
+    });
+    expect(second).not.toHaveProperty('logicalReceipt');
+    const middle = second.effectLedger.boundaries[1];
+    expect(middle).toMatchObject({
+      logicalOperationId: operationId,
+      check: 'passed',
+      callReceipt: {
+        classification: 'worktree-only-change',
+        baseline: bound.originalBaseline,
+        after: middle.after,
+      },
+    });
+    const rebound = second.effectLedger.logicalOperations[0];
+    expect(rebound).toMatchObject({
+      checkpoint: middle.after,
+      playerContinuation: 'thread-2',
+      checkpointRestorationEligible: false,
+    });
+    expect(rebound).not.toHaveProperty('pendingQuestion');
+
+    const third = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('70000000-0000-4000-8000-000000000007', 3),
+      operation: async ({ playerContinuation }: any) => {
+        expect(playerContinuation).toBe('thread-2');
+        await git(repo, 'add', '--all');
+        await git(repo, 'commit', '--quiet', '-m', 'finish');
+        return 'Committed.';
+      },
+      completeEffectBoundary: ({ operation }: any) => ({
+        finalText: operation.value,
+      }),
+    });
+    expect(third).toMatchObject({
+      status: 'continued',
+      check: 'passed',
+      logicalReceipt: { classification: 'one-descendant-commit' },
+    });
+    const closed = third.effectLedger.logicalOperations[0];
+    expect(closed.logicalReceipt).toStrictEqual(third.logicalReceipt);
+    expect(closed).not.toHaveProperty('checkpoint');
+    expect(third.effectLedger.boundaries[2]).toMatchObject({
+      check: 'passed',
+      callReceipt: third.logicalReceipt,
+    });
+  });
+
+  it('refuses a no-question binding for a boundary that may change nothing', async () => {
+    const repo = await initRepository('playbook-check-no-question-readonly-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    await expect(
+      capability.repository.runExclusive({
+        effectBoundary: effectBoundary(
+          '30000000-0000-4000-8000-000000000003',
+          1,
+          ['deferred', 'unchanged'],
+        ),
+        operation: async () => 'thread-1',
+        completeEffectBoundary: () => ({
+          deferred: { operationId, playerContinuation: 'thread-1' },
+        }),
+      }),
+    ).rejects.toThrow(
+      'repository completion cannot keep a baseline for a boundary that may change nothing',
+    );
+  });
+
+  it('binds a question asked after a commit with work left beside it', async () => {
+    const repo = await initRepository('playbook-check-question-commit-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    const result = await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await commitFile(repo, 'committed.txt', 'committed\n', 'effect');
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+        return 'May I continue?';
+      },
+      completeEffectBoundary: ({ operation }: any) => ({
+        deferred: {
+          operationId,
+          pendingQuestion: question(operation.value),
+          playerContinuation: 'thread-1',
+        },
+      }),
+    });
+    expect(result).toMatchObject({
+      check: 'passed',
+      deferredStatus: 'bound',
+      receipt: { classification: 'observation-ambiguous' },
+    });
+    expect(result.effectLedger.logicalOperations[0]).toMatchObject({
+      checkpoint: result.receipt.after,
+      pendingQuestion: { question: 'May I continue?' },
+      playerContinuation: 'thread-1',
+    });
+  });
+
+  it("fails a continued exchange whose HEAD leaves the commit it started at", async () => {
+    const repo = await initRepository('playbook-check-moved-head-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    const original = await git(repo, 'rev-parse', 'HEAD');
+    const first = await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await commitFile(repo, 'first.txt', 'first\n', 'first');
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+      },
+      completeEffectBoundary: () => ({
+        deferred: { operationId, playerContinuation: 'thread-1' },
+      }),
+    });
+    expect(first.deferredStatus).toBe('bound');
+    const second = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('60000000-0000-4000-8000-000000000006', 2),
+      operation: async () => {
+        // A sibling of the call's own commit: it descends from the original
+        // baseline but not from the commit this exchange started at.
+        await git(repo, 'checkout', '--quiet', '-B', 'sibling', original);
+        await commitFile(repo, 'sibling.txt', 'sibling\n', 'sibling');
+      },
+      completeEffectBoundary: ({ check, outcomeReceipt }: any) => {
+        expect(check).toBe('failed');
+        expect(outcomeReceipt.classification).not.toBe(
+          'rewritten-or-non-descendant',
+        );
+        return { deferred: { playerContinuation: 'thread-2' } };
+      },
+    });
+    expect(second).toMatchObject({
+      status: 'continued',
+      check: 'failed',
+      deferredStatus: 'unresolved',
+      receipt: { classification: 'rewritten-or-non-descendant' },
+    });
+    expect(second.effectLedger.boundaries[1]).toMatchObject({
+      check: 'failed',
+      callReceipt: { baseline: first.receipt.baseline },
+    });
+    const open = second.effectLedger.logicalOperations[0];
+    expect(open).not.toHaveProperty('checkpoint');
+    expect(open).not.toHaveProperty('logicalReceipt');
+  });
+
+  it('refuses a branch switched at the same commit and restores once it is switched back', async () => {
+    const repo = await initRepository('playbook-check-branch-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    const branch = await git(repo, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const first = await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+      },
+      completeEffectBoundary: () => ({
+        deferred: { operationId, playerContinuation: 'thread-1' },
+      }),
+    });
+    expect(first.effectLedger.logicalOperations[0].checkpoint.branch).toBe(
+      branch,
+    );
+    await git(repo, 'switch', '--quiet', '-c', 'elsewhere');
+    const player = vi.fn(async () => 'must not run');
+    const mismatched = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('60000000-0000-4000-8000-000000000006', 2),
+      operation: player,
+      completeEffectBoundary: () => ({ unresolved: true }),
+    });
+    expect(mismatched.status).toBe('checkpoint-mismatch');
+    expect(player).not.toHaveBeenCalled();
+    expect(mismatched.effectLedger.logicalOperations[0]).toMatchObject({
+      checkpointRestorationEligible: true,
+      playerContinuation: 'thread-1',
+    });
+    expect(
+      await capability.repository.runDeferred({ mode: 'restore', operationId }),
+    ).toMatchObject({ status: 'checkpoint-mismatch' });
+    await git(repo, 'switch', '--quiet', branch);
+    expect(
+      await capability.repository.runDeferred({ mode: 'restore', operationId }),
+    ).toMatchObject({
+      status: 'restored',
+      effectLedger: {
+        logicalOperations: [{ checkpointRestorationEligible: false }],
+      },
+    });
+    const parked = await capability.repository.runDeferred({
+      mode: 'park',
+      operationId,
+    });
+    expect(parked.effectLedger.logicalOperations[0]).not.toHaveProperty(
+      'playerContinuation',
+    );
+  });
+
+  it('records the call receipt and no check on a later boundary completed in recovery', async () => {
+    const repo = await initRepository('playbook-check-recovery-');
+    const baseline = await observeGitRepository(repo);
+    await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+    const middle = await observeGitRepository(repo);
+    const common = {
+      attemptId: '60000000-0000-4000-8000-000000000006',
+      attemptNumber: 1,
+      playbookId: 'code',
+      runtimeSessionId,
+      roleId: 'coder',
+      sourceStateId: 'code.coder',
+      sourceOutcomeSchema: { needsBossReply: {}, committed: {} },
+      dispositions: writable,
+      canonicalWorktree: {
+        worktree: baseline.worktree,
+        gitDir: baseline.gitDir,
+      },
+      correctionBudget: { limit: 1 as const, spent: false },
+      logicalOperationId: operationId,
+    };
+    const initial = assertPlaybookEffectLedger({
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        {
+          ...common,
+          sequence: 1,
+          boundaryId: '30000000-0000-4000-8000-000000000003',
+          turnId: 1,
+          callId: 'player-1',
+          baseline,
+          after: middle,
+          physicalReceipt: {
+            classification: 'worktree-only-change',
+            baseline,
+            after: middle,
+          },
+          check: 'passed',
+        },
+        {
+          ...common,
+          sequence: 2,
+          boundaryId: '70000000-0000-4000-8000-000000000007',
+          turnId: 2,
+          callId: 'player-2',
+          baseline: middle,
+        },
+      ],
+      logicalOperations: [
+        {
+          sequence: 1,
+          operationId,
+          playbookId: 'code',
+          runtimeSessionId,
+          boundaryIds: [
+            '30000000-0000-4000-8000-000000000003',
+            '70000000-0000-4000-8000-000000000007',
+          ],
+          originalBaseline: baseline,
+          checkpointRestorationEligible: false,
+        },
+      ],
+    });
+    const backing = fakeEffectLedgerService(initial);
+    const { capabilities, catalog } = await codeCapability(
+      repo,
+      backing.service,
+    );
+    await git(repo, 'add', '--all');
+    await git(repo, 'commit', '--quiet', '-m', 'finish');
+
+    const recovered = await recoverIncompleteRepositoryEffects({
+      catalog,
+      capabilities,
+    });
+    const completed = recovered.boundaries[1]!;
+    expect(completed.physicalReceipt).toMatchObject({
+      classification: 'one-descendant-commit',
+    });
+    expect(completed).not.toHaveProperty('check');
+    expect(completed.callReceipt).toMatchObject({
+      classification: 'one-descendant-commit',
+      baseline,
+      after: completed.after,
+    });
+    expect(recovered.boundaries[0]).not.toHaveProperty('callReceipt');
   });
 });

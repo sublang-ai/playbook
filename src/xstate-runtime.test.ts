@@ -1064,7 +1064,7 @@ describe('effect-ledger schema validation', () => {
           },
         ],
       }),
-    ).toThrow('must be all present or all absent');
+    ).toThrow('must be both present or both absent');
 
     expect(() =>
       assertPlaybookEffectLedger({
@@ -1521,6 +1521,415 @@ describe('effect-ledger schema validation', () => {
         ],
       }),
     ).toThrow('initialSemanticCandidate requires a spent budget');
+  });
+
+  // DR-115 / playbook-runtime-69: the members a completed boundary records
+  // and the bound group of a call that keeps a baseline without a question.
+  describe('check, call receipt, named commit, and call bindings', () => {
+    const operationId = '10000000-0000-4000-8000-000000000004';
+    const writable = ['deferred', 'one-descendant-commit'];
+    const draft = effectObservation({ 'draft.txt': { kind: 'untracked' } });
+    const more = effectObservation({
+      'draft.txt': { kind: 'untracked' },
+      'more.txt': { kind: 'untracked' },
+    });
+    const first = {
+      ...EFFECT_BOUNDARY,
+      dispositions: writable,
+      after: draft,
+      physicalReceipt: {
+        classification: 'worktree-only-change',
+        baseline: EFFECT_BASELINE,
+        after: draft,
+      },
+      check: 'passed',
+      logicalOperationId: operationId,
+    };
+    const second = {
+      ...EFFECT_BOUNDARY,
+      sequence: 2,
+      boundaryId: '10000000-0000-4000-8000-000000000005',
+      turnId: 2,
+      callId: 'player-2',
+      dispositions: writable,
+      baseline: draft,
+      after: more,
+      physicalReceipt: {
+        classification: 'worktree-only-change',
+        baseline: draft,
+        after: more,
+      },
+      check: 'passed',
+      callReceipt: {
+        classification: 'worktree-only-change',
+        baseline: EFFECT_BASELINE,
+        after: more,
+      },
+      logicalOperationId: operationId,
+    };
+    const operation = (extra: Record<string, JsonValue> = {}) => ({
+      sequence: 1,
+      operationId,
+      playbookId: 'code',
+      runtimeSessionId: EFFECT_BOUNDARY.runtimeSessionId,
+      boundaryIds: [first.boundaryId, second.boundaryId],
+      originalBaseline: EFFECT_BASELINE,
+      checkpointRestorationEligible: false,
+      ...extra,
+    });
+    const ledger = (
+      boundaries: readonly JsonValue[],
+      logicalOperations: readonly JsonValue[] = [],
+      revision = 1,
+    ) => ({ schemaVersion: 1, revision, boundaries, logicalOperations });
+    const question = {
+      questionId: 'code.coder',
+      asker: { kind: 'role', roleId: 'coder' },
+      question: 'May I continue?',
+    };
+    const committed = effectObservation({}, '2'.repeat(40));
+    const commitBoundary = (extra: Record<string, JsonValue> = {}) => ({
+      ...EFFECT_BOUNDARY,
+      dispositions: ['one-descendant-commit'],
+      after: committed,
+      physicalReceipt: {
+        classification: 'one-descendant-commit',
+        baseline: EFFECT_BASELINE,
+        after: committed,
+        commitOid: committed.head,
+      },
+      ...extra,
+    });
+
+    it('admits the check and the call receipt only with their physical receipt', () => {
+      expect(
+        assertPlaybookEffectLedger(ledger([first, second], [operation()]))
+          .boundaries[1]!.callReceipt,
+      ).toEqual(second.callReceipt);
+      expect(
+        assertPlaybookEffectLedger(
+          ledger([{ ...first, check: 'failed' }, second], [operation()]),
+        ).boundaries[0]!.check,
+      ).toBe('failed');
+      // Recovery and older releases complete a boundary without either.
+      const { check: _check, callReceipt: _callReceipt, ...bare } = second;
+      expect(() =>
+        assertPlaybookEffectLedger(ledger([first, bare], [operation()])),
+      ).not.toThrow();
+
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([{ ...first, check: 'maybe' }, second], [operation()]),
+        ),
+      ).toThrow('check must be passed or failed');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([{ ...EFFECT_BOUNDARY, check: 'passed' }]),
+        ),
+      ).toThrow('check requires an atomic physicalReceipt');
+      const {
+        after: _after,
+        physicalReceipt: _receipt,
+        check: _started,
+        ...startedSecond
+      } = second;
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([first, startedSecond], [operation()]),
+        ),
+      ).toThrow('callReceipt requires an atomic physicalReceipt');
+      const { logicalOperationId: _id, ...standalone } = second;
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([{ ...standalone, sequence: 1 }]),
+        ),
+      ).toThrow('callReceipt requires a logical operation');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [
+              {
+                ...first,
+                callReceipt: first.physicalReceipt,
+              },
+              second,
+            ],
+            [operation()],
+          ),
+        ),
+      ).toThrow("operation's first boundary and cannot carry a callReceipt");
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [
+              first,
+              { ...second, callReceipt: second.physicalReceipt },
+            ],
+            [operation()],
+          ),
+        ),
+      ).toThrow('callReceipt.baseline must equal the original baseline');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [
+              first,
+              {
+                ...second,
+                callReceipt: { ...second.callReceipt, after: draft },
+              },
+            ],
+            [operation()],
+          ),
+        ),
+      ).toThrow('callReceipt.after does not match');
+      // Without an after observation the call receipt is ambiguous and has
+      // none either.
+      const { after: _noAfter, ...ambiguousSecond } = second;
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [
+              first,
+              {
+                ...ambiguousSecond,
+                physicalReceipt: {
+                  classification: 'observation-ambiguous',
+                  baseline: draft,
+                },
+                check: 'failed',
+                callReceipt: {
+                  classification: 'observation-ambiguous',
+                  baseline: EFFECT_BASELINE,
+                },
+              },
+            ],
+            [operation()],
+          ),
+        ),
+      ).not.toThrow();
+    });
+
+    it('admits a named commit only at the after HEAD of a boundary that may only commit', () => {
+      expect(
+        assertPlaybookEffectLedger(
+          ledger([commitBoundary({ namedCommit: committed.head })]),
+        ).boundaries[0]!.namedCommit,
+      ).toBe(committed.head);
+      for (const malformed of [
+        commitBoundary({ namedCommit: '3'.repeat(40) }),
+        commitBoundary({ namedCommit: 'HEAD' }),
+        commitBoundary({
+          namedCommit: committed.head,
+          dispositions: ['one-descendant-commit', 'unchanged'],
+        }),
+        {
+          ...EFFECT_BOUNDARY,
+          dispositions: ['one-descendant-commit'],
+          namedCommit: committed.head,
+        },
+        {
+          ...EFFECT_BOUNDARY,
+          after: EFFECT_BASELINE,
+          physicalReceipt: {
+            classification: 'unchanged',
+            baseline: EFFECT_BASELINE,
+            after: EFFECT_BASELINE,
+          },
+          namedCommit: EFFECT_BASELINE.head,
+        },
+      ]) {
+        expect(() => assertPlaybookEffectLedger(ledger([malformed]))).toThrow(
+          'namedCommit must equal the after HEAD',
+        );
+      }
+    });
+
+    it('admits a bound call without a question and the relaxed group rules', () => {
+      expect(
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [operation({ checkpoint: more, playerContinuation: 'thread-2' })],
+          ),
+        ).logicalOperations[0],
+      ).not.toHaveProperty('pendingQuestion');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [
+              operation({
+                checkpoint: more,
+                playerContinuation: 'thread-2',
+                checkpointRestorationEligible: true,
+              }),
+            ],
+          ),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [
+              operation({
+                checkpoint: more,
+                pendingQuestion: question,
+                playerContinuation: 'thread-2',
+              }),
+            ],
+          ),
+        ),
+      ).not.toThrow();
+      // A held call keeps the baseline of an exchange whose end failed.
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, { ...second, check: 'failed' }],
+            [operation({ checkpoint: draft, playerContinuation: 'thread-2' })],
+          ),
+        ),
+      ).not.toThrow();
+
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [operation({ checkpoint: draft, playerContinuation: 'thread-2' })],
+          ),
+        ),
+      ).toThrow('checkpoint must equal its latest boundary after');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [operation({ pendingQuestion: question })],
+          ),
+        ),
+      ).toThrow('pendingQuestion requires checkpoint and playerContinuation');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [
+              operation({
+                checkpoint: more,
+                pendingQuestion: question,
+              }),
+            ],
+          ),
+        ),
+      ).toThrow('must be both present or both absent');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger(
+            [first, second],
+            [operation({ checkpointRestorationEligible: true })],
+          ),
+        ),
+      ).toThrow(
+        'checkpointRestorationEligible requires checkpoint and playerContinuation',
+      );
+    });
+
+    it('requires every cohort member to carry the identical check', () => {
+      const member = (
+        sequence: number,
+        roleId: string,
+        check?: string,
+      ) => ({
+        ...EFFECT_BOUNDARY,
+        sequence,
+        boundaryId: `10000000-0000-4000-8000-00000000001${sequence}`,
+        callId: `${roleId}-1`,
+        roleId,
+        cohortId: '10000000-0000-4000-8000-000000000020',
+        after: EFFECT_BASELINE,
+        physicalReceipt: {
+          classification: 'unchanged',
+          baseline: EFFECT_BASELINE,
+          after: EFFECT_BASELINE,
+        },
+        ...(check === undefined ? {} : { check }),
+      });
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([member(1, 'coder', 'passed'), member(2, 'reviewer', 'passed')]),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([member(1, 'coder'), member(2, 'reviewer')]),
+        ),
+      ).not.toThrow();
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([member(1, 'coder', 'passed'), member(2, 'reviewer')]),
+        ),
+      ).toThrow('is not one contiguous all-unchanged boundary group');
+      expect(() =>
+        assertPlaybookEffectLedger(
+          ledger([
+            member(1, 'coder', 'passed'),
+            member(2, 'reviewer', 'failed'),
+          ]),
+        ),
+      ).toThrow('is not one contiguous all-unchanged boundary group');
+    });
+
+    it('writes the check and call receipt with the receipt and the named commit once', () => {
+      const { after: _a, physicalReceipt: _p, check: _c, callReceipt: _r, ...started } =
+        second;
+      const startedLedger = ledger([first, started], [operation()], 1);
+      const completed = ledger([first, second], [operation()], 2);
+      expect(
+        isPlaybookEffectLedgerMonotonicExtension(startedLedger, completed),
+      ).toBe(true);
+      const { check: _c2, callReceipt: _r2, ...bare } = second;
+      const bareLedger = ledger([first, bare], [operation()], 2);
+      expect(
+        isPlaybookEffectLedgerMonotonicExtension(
+          bareLedger,
+          ledger([first, { ...bare, check: 'passed' }], [operation()], 3),
+        ),
+      ).toBe(false);
+      expect(
+        isPlaybookEffectLedgerMonotonicExtension(
+          bareLedger,
+          ledger(
+            [first, { ...bare, callReceipt: second.callReceipt }],
+            [operation()],
+            3,
+          ),
+        ),
+      ).toBe(false);
+      expect(
+        isPlaybookEffectLedgerMonotonicExtension(
+          completed,
+          ledger([first, { ...second, check: 'failed' }], [operation()], 3),
+        ),
+      ).toBe(false);
+      expect(
+        isPlaybookEffectLedgerMonotonicExtension(
+          completed,
+          ledger([first, bare], [operation()], 3),
+        ),
+      ).toBe(false);
+
+      const complete = ledger([commitBoundary()], [], 1);
+      const named = ledger(
+        [commitBoundary({ namedCommit: committed.head })],
+        [],
+        2,
+      );
+      expect(isPlaybookEffectLedgerMonotonicExtension(complete, named)).toBe(
+        true,
+      );
+      expect(isPlaybookEffectLedgerMonotonicExtension(named, complete)).toBe(
+        false,
+      );
+    });
   });
 });
 

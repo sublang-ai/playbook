@@ -542,11 +542,13 @@ interface XStateRepositoryExclusiveCompletion<T> {
   readonly receipt: PlaybookRepositoryReceipt;
   /** Physical receipt for an ordinary call; cumulative receipt for a chain. */
   readonly outcomeReceipt: PlaybookRepositoryReceipt;
+  /** What the host's repository check found at this exchange's end (DR-115). */
+  readonly check?: 'passed' | 'failed';
 }
 
 interface XStateDeferredBinding {
   readonly operationId: string;
-  readonly pendingQuestion: PlaybookPendingBossQuestion;
+  readonly pendingQuestion?: PlaybookPendingBossQuestion;
   readonly playerContinuation: JsonValue;
 }
 
@@ -562,6 +564,7 @@ interface XStateRepositoryExclusiveResult<T> {
     | XStateRepositoryOperationSettlement<T>
     | XStateRepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
   readonly deferredStatus?: 'bound' | 'unresolved';
 }
@@ -573,6 +576,7 @@ interface XStateRepositoryDeferredContinuationResult<T> {
     | XStateRepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
   readonly logicalReceipt?: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
   readonly deferredStatus?: 'bound' | 'unresolved';
 }
@@ -611,6 +615,7 @@ interface XStateRepositoryCohortResult<T> {
     >
   >;
   readonly receipts: Readonly<Record<string, PlaybookRepositoryReceipt>>;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
 }
 

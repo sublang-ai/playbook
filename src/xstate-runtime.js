@@ -1458,6 +1458,9 @@ function effectBoundary(value, index) {
         'correctionBudget',
         'cohortId',
         'logicalOperationId',
+        'check',
+        'callReceipt',
+        'namedCommit',
     ], path);
     const sequence = effectInteger(value.sequence, `${path}.sequence`, 1);
     if (sequence !== index + 1) {
@@ -1542,6 +1545,39 @@ function effectBoundary(value, index) {
     if (own(value, 'logicalOperationId')) {
         effectUuid(value.logicalOperationId, `${path}.logicalOperationId`);
     }
+    // DR-115: the repository check is written with the physical receipt.
+    if (own(value, 'check')) {
+        if (value.check !== 'passed' && value.check !== 'failed') {
+            throw new TypeError(`${path}.check must be passed or failed`);
+        }
+        if (!own(value, 'physicalReceipt')) {
+            throw new TypeError(`${path}.check requires an atomic physicalReceipt`);
+        }
+    }
+    // DR-115: a later boundary of a logical operation records the receipt from
+    // the operation's original baseline to its own after observation; the
+    // operation validates that baseline and that the boundary is not its first.
+    if (own(value, 'callReceipt')) {
+        if (!own(value, 'physicalReceipt')) {
+            throw new TypeError(`${path}.callReceipt requires an atomic physicalReceipt`);
+        }
+        if (!own(value, 'logicalOperationId')) {
+            throw new TypeError(`${path}.callReceipt requires a logical operation`);
+        }
+        effectReceipt(value.callReceipt, `${path}.callReceipt`, undefined, after, true, value.dispositions);
+    }
+    if (own(value, 'namedCommit')) {
+        const dispositions = value.dispositions;
+        if (typeof value.namedCommit !== 'string' ||
+            !EFFECT_OID_PATTERN.test(value.namedCommit) ||
+            !own(value, 'physicalReceipt') ||
+            after === undefined ||
+            after.head !== value.namedCommit ||
+            !dispositions.includes('one-descendant-commit') ||
+            dispositions.includes('unchanged')) {
+            throw new TypeError(`${path}.namedCommit must equal the after HEAD of a complete boundary that may commit and may not stay unchanged`);
+        }
+    }
     return value;
 }
 function effectLogicalOperation(value, index, boundaryById) {
@@ -1597,6 +1633,14 @@ function effectLogicalOperation(value, index, boundaryById) {
     }
     for (const [boundaryIndex, boundary] of boundaries.entries()) {
         assertObservationIdentity(boundary.baseline, originalBaseline, `${path}.boundaryIds[${boundaryIndex}] baseline`);
+        if (boundary.callReceipt !== undefined) {
+            if (boundaryIndex === 0) {
+                throw new TypeError(`${path}.boundaryIds[0] is the operation's first boundary and cannot carry a callReceipt`);
+            }
+            if (!jsonValuesEqual(boundary.callReceipt.baseline, originalBaseline)) {
+                throw new TypeError(`${path}.boundaryIds[${boundaryIndex}] callReceipt.baseline must equal the original baseline`);
+            }
+        }
         if (boundaryIndex === 0)
             continue;
         const previous = boundaries[boundaryIndex - 1];
@@ -1609,33 +1653,34 @@ function effectLogicalOperation(value, index, boundaryById) {
     const checkpoint = own(value, 'checkpoint')
         ? effectObservation(value.checkpoint, `${path}.checkpoint`)
         : undefined;
-    const latestAfter = boundaries.at(-1).after;
+    const latestBoundary = boundaries.at(-1);
+    const latestAfter = latestBoundary.after;
     if (checkpoint !== undefined) {
         assertObservationIdentity(checkpoint, originalBaseline, `${path}.checkpoint`);
-        if (latestAfter === undefined ||
-            !observedStatesEqual(checkpoint, latestAfter)) {
-            throw new TypeError(`${path}.checkpoint must equal its latest boundary after`);
+        // DR-115: a call held after an exchange whose end failed the repository
+        // check keeps that exchange's baseline as its last passing observation.
+        if (!(latestAfter !== undefined &&
+            observedStatesEqual(checkpoint, latestAfter)) &&
+            !(latestBoundary.check === 'failed' &&
+                observedStatesEqual(checkpoint, latestBoundary.baseline))) {
+            throw new TypeError(`${path}.checkpoint must equal its latest boundary after, or its baseline where its check failed`);
         }
     }
-    const pendingQuestion = own(value, 'pendingQuestion')
-        ? effectPendingQuestion(value.pendingQuestion, `${path}.pendingQuestion`)
-        : undefined;
-    const bindingCount = [
-        own(value, 'checkpoint'),
-        own(value, 'pendingQuestion'),
-        own(value, 'playerContinuation'),
-    ].filter(Boolean).length;
-    if (bindingCount !== 0 && bindingCount !== 3) {
-        throw new TypeError(`${path} checkpoint, pendingQuestion, and playerContinuation must be all present or all absent`);
+    if (own(value, 'pendingQuestion')) {
+        effectPendingQuestion(value.pendingQuestion, `${path}.pendingQuestion`);
+    }
+    if (own(value, 'checkpoint') !== own(value, 'playerContinuation')) {
+        throw new TypeError(`${path} checkpoint and playerContinuation must be both present or both absent`);
+    }
+    if (own(value, 'pendingQuestion') && !own(value, 'checkpoint')) {
+        throw new TypeError(`${path}.pendingQuestion requires checkpoint and playerContinuation`);
     }
     if (typeof value.checkpointRestorationEligible !== 'boolean') {
         throw new TypeError(`${path}.checkpointRestorationEligible must be boolean`);
     }
     if (value.checkpointRestorationEligible &&
-        (checkpoint === undefined ||
-            pendingQuestion === undefined ||
-            !own(value, 'playerContinuation'))) {
-        throw new TypeError(`${path}.checkpointRestorationEligible requires checkpoint, pendingQuestion, and playerContinuation`);
+        (checkpoint === undefined || !own(value, 'playerContinuation'))) {
+        throw new TypeError(`${path}.checkpointRestorationEligible requires checkpoint and playerContinuation`);
     }
     if (own(value, 'logicalReceipt')) {
         if (boundaries.some((boundary) => boundary.physicalReceipt === undefined)) {
@@ -1707,7 +1752,8 @@ export function assertPlaybookEffectLedger(value, path = 'effect ledger') {
             new Set(members.map((boundary) => boundary.physicalReceipt === undefined ? 'started' : 'complete')).size !== 1 ||
             (first.physicalReceipt !== undefined &&
                 members.some((boundary) => !jsonValuesEqual(boundary.physicalReceipt, first.physicalReceipt) ||
-                    !jsonValuesEqual(boundary.after, first.after)))) {
+                    !jsonValuesEqual(boundary.after, first.after) ||
+                    boundary.check !== first.check))) {
             throw new TypeError(`effect ledger cohort ${JSON.stringify(cohortId)} is not one contiguous all-unchanged boundary group`);
         }
     }
@@ -1786,12 +1832,20 @@ export function isPlaybookEffectLedgerMonotonicExtension(baselineValue, currentV
         'restored',
         'finalText',
         'initialSemanticCandidate',
+        'check',
+        'callReceipt',
+        'namedCommit',
     ];
+    // DR-115: the check and call receipt are written with the physical receipt
+    // and cannot be added to a boundary that was already complete.
+    const receiptBoundKeys = ['check', 'callReceipt'];
     for (const [index, prior] of baseline.boundaries.entries()) {
         const next = current.boundaries[index];
         if (!boundaryStableKeys.every((key) => jsonValuesEqual(prior[key], next[key])) ||
             !optionalEvidenceExtends(prior, next, boundaryEvidenceKeys) ||
             !semanticCandidateExtends(prior, next) ||
+            (prior.physicalReceipt !== undefined &&
+                receiptBoundKeys.some((key) => own(prior, key) !== own(next, key))) ||
             (prior.logicalOperationId !== undefined &&
                 prior.logicalOperationId !== next.logicalOperationId) ||
             (prior.correctionBudget.spent && !next.correctionBudget.spent)) {
