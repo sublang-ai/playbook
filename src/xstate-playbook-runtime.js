@@ -837,10 +837,20 @@ function snapshotAdoptionContext(value, targetSession, sourceSnapshot) {
         'sourceSessionId',
         ...(hasSuspendedCall ? ['targetChildSessionId'] : []),
     ].sort();
-    const actualKeys = Object.keys(fields).sort();
+    // troubleshooting-2: the optional capture point beside the closed set.
+    const actualKeys = Object.keys(fields)
+        .filter((key) => key !== 'sourceSequence')
+        .sort();
     if (actualKeys.length !== expectedKeys.length ||
         actualKeys.some((key, index) => key !== expectedKeys[index])) {
         throw new TypeError(`playbook adoption context must contain exactly ${expectedKeys.join(', ')}`);
+    }
+    const sourceSequence = fields.sourceSequence;
+    if (Object.hasOwn(fields, 'sourceSequence') &&
+        (typeof sourceSequence !== 'number' ||
+            !Number.isSafeInteger(sourceSequence) ||
+            sourceSequence < 1)) {
+        throw new TypeError('playbook adoption context sourceSequence must be a positive safe integer');
     }
     const sourceSessionId = requireAdoptionIdentity(fields.sourceSessionId, 'playbook adoption context sourceSessionId');
     const sourceGenerationId = requireAdoptionIdentity(fields.sourceGenerationId, 'playbook adoption context sourceGenerationId');
@@ -879,6 +889,7 @@ function snapshotAdoptionContext(value, targetSession, sourceSnapshot) {
         sourceSessionId,
         sourceGenerationId,
         ...(targetChildSessionId === undefined ? {} : { targetChildSessionId }),
+        ...(sourceSequence === undefined ? {} : { sourceSequence: sourceSequence }),
     });
 }
 /**
@@ -4249,6 +4260,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
             return normalizePlaybookSnapshot(actor.getSnapshot(), {
                 pendingCall: nestedBridge.getPendingCall(),
             });
+        }
+        // playbook-runtime-37: the machine's declared state descriptions by
+        // state id on `session.started`, omitted where none is declared.
+        function publishedStateDescriptions() {
+            return stateDescriptions.size === 0
+                ? {}
+                : { stateDescriptions: Object.fromEntries(stateDescriptions) };
         }
         function stateTracePayload(state = currentState()) {
             return {
@@ -8113,7 +8131,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                     targetCallId: suspendedCall.callId,
                                     targetChildSessionId: suspendedCall.childSessionId,
                                 }),
+                            ...(adoptionContext.sourceSequence === undefined
+                                ? {}
+                                : { sourceSequence: adoptionContext.sourceSequence }),
                         },
+                        ...publishedStateDescriptions(),
                     }, suspendedCall === undefined
                         ? {}
                         : { callId: suspendedCall.callId });
@@ -8525,7 +8547,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     runtimePorts = createRuntimePorts(boundSession.ports);
                     suppressInspectionEmissions = false;
                     actor = buildActor(runtimePorts);
-                    await emitTrace('session.started', stateTracePayload());
+                    await emitTrace('session.started', {
+                        ...stateTracePayload(),
+                        ...publishedStateDescriptions(),
+                    });
                     actor.start();
                     await drainEmissions();
                 })();

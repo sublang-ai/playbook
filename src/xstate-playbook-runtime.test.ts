@@ -53,6 +53,7 @@ import {
   playerReceiptAccount,
   reconcilePlaybookSemanticEvidence,
   resumableStateIdsFromMachine,
+  stateDescriptionsFromMachine,
   RUNTIME_ABI,
   SUPPORTED_ARTIFACT_SCHEMAS,
   type XStatePlaybookRuntimeConstruction,
@@ -6610,6 +6611,11 @@ describe('parked-session snapshot over the shared factory', () => {
     'accessor',
     'frame-depth',
     'source-equal',
+    'zero-sequence',
+    'negative-sequence',
+    'fractional-sequence',
+    'unsafe-sequence',
+    'string-sequence',
   ] as const)(
     'rejects an %s adoption context before effects and permits exact retry',
     async (shape) => {
@@ -6656,6 +6662,17 @@ describe('parked-session snapshot over the shared factory', () => {
           sourceSessionId: `${sourceSession.sessionId}-child`,
           sourceGenerationId: sourceSession.rootSessionId,
         };
+      } else if (shape.endsWith('-sequence')) {
+        context = {
+          ...adoptionFrom(sourceSession),
+          sourceSequence: {
+            'zero-sequence': 0,
+            'negative-sequence': -3,
+            'fractional-sequence': 1.5,
+            'unsafe-sequence': Number.MAX_SAFE_INTEGER + 1,
+            'string-sequence': '4',
+          }[shape],
+        };
       } else {
         targetSession = {
           ...targetSession,
@@ -6680,7 +6697,9 @@ describe('parked-session snapshot over the shared factory', () => {
               ? /target identities must be fresh/
               : shape === 'empty'
                 ? /sourceSessionId must be a non-empty string/
-                : /must contain exactly|must be a JSON value/,
+                : shape.endsWith('-sequence')
+                  ? /sourceSequence must be a positive safe integer/
+                  : /must contain exactly|must be a JSON value/,
       );
       expect(targetRecording.statuses).toEqual([]);
       expect(targetRecording.telemetry).toEqual([]);
@@ -6698,6 +6717,99 @@ describe('parked-session snapshot over the shared factory', () => {
       await target.dispose();
     },
   );
+
+  it('records the declared state descriptions and the capture point at session start (playbook-runtime-37, playbook-runtime-65)', async () => {
+    const declared = Object.fromEntries(stateDescriptionsFromMachine(codeMachine));
+    expect(Object.keys(declared).length).toBeGreaterThan(0);
+    const { ports, telemetry } = makeRecordingPorts();
+    const traces = () =>
+      telemetry.map(({ payload }) => payload as PlaybookTraceEvent);
+    const sourceSession = makeCodeSession(ports);
+    const source = createCodePlaybookRuntime(codeRuntimeConstruction());
+    await source.init(sourceSession);
+    expect(
+      traces().find(
+        ({ sessionId, type }) =>
+          sessionId === sourceSession.sessionId && type === 'session.started',
+      )?.payload,
+    ).toMatchObject({ stateDescriptions: declared });
+    const snapshot = source.exportSnapshot?.();
+    if (snapshot === undefined) throw new Error('expected idle snapshot');
+    await source.dispose();
+
+    const targetSession = makeCodeSession(ports);
+    const target = createCodePlaybookRuntime(codeRuntimeConstruction());
+    await target.adopt?.(targetSession, snapshot, {
+      ...adoptionFrom(sourceSession),
+      sourceSequence: snapshot.sequences.trace,
+    });
+    const started = traces().find(
+      ({ sessionId, type }) =>
+        sessionId === targetSession.sessionId && type === 'session.started',
+    );
+    expect(started?.sequence).toBe(1);
+    expect(started?.payload).toMatchObject({
+      stateDescriptions: declared,
+      adoption: {
+        sourceSessionId: sourceSession.sessionId,
+        sourceGenerationId: sourceSession.rootSessionId,
+        sourceSequence: snapshot.sequences.trace,
+      },
+    });
+    expect(
+      Object.keys((started?.payload as { adoption: object }).adoption).sort(),
+    ).toEqual(['sourceGenerationId', 'sourceSequence', 'sourceSessionId']);
+    await target.dispose();
+
+    // A machine that declares no description publishes none, fresh or adopted.
+    const bareMachine = createMachine({
+      id: 'bare',
+      initial: 'ready',
+      states: {
+        ready: {
+          meta: { playbook: { stateId: 'ready' } },
+          tags: ['playbook.parked'],
+          on: { GO: 'done' },
+        },
+        done: { meta: { playbook: { stateId: 'done' } }, type: 'final' },
+      },
+    });
+    expect(stateDescriptionsFromMachine(bareMachine).size).toBe(0);
+    const createBare = createXStatePlaybookRuntime(bareMachine, {
+      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      snapshotOptions: () => ({}),
+      roleStates: {},
+      machineInput: () => ({}),
+      entryEvent: { type: 'GO', textField: 'request' },
+      outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
+    });
+    const workflowRecording = makeRecordingPorts();
+    const workflowSource = makeSession(workflowRecording.ports);
+    const plain = createBare(governedRuntimeConstruction({}, 'factory-test'));
+    await plain.init(workflowSource);
+    const plainSnapshot = plain.exportSnapshot?.();
+    if (plainSnapshot === undefined) throw new Error('expected idle snapshot');
+    await plain.dispose();
+    const adoptedPlain = createBare(
+      governedRuntimeConstruction({}, 'factory-test', [], plainSnapshot.effectLedger),
+    );
+    await adoptedPlain.adopt?.(
+      makeSession(workflowRecording.ports),
+      plainSnapshot,
+      adoptionFrom(workflowSource),
+    );
+    const plainStarts = workflowRecording.telemetry
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'session.started');
+    expect(plainStarts).toHaveLength(2);
+    for (const start of plainStarts) {
+      expect(start.payload).not.toHaveProperty('stateDescriptions');
+    }
+    expect(
+      (plainStarts[1]!.payload as { adoption: object }).adoption,
+    ).not.toHaveProperty('sourceSequence');
+    await adoptedPlain.dispose();
+  });
 
   it('adopts a parked snapshot under a fresh engagement identity', async () => {
     let playerCalls = 0;
