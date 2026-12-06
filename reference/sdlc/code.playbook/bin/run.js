@@ -1013,6 +1013,12 @@ export function restoreInterruptedProgress(record, ledger) {
     const name = `/${record.structuralProjection.catalog[step.playbookId].command}`;
     if (step.kind === 'completion') return `${name} ${step.result.terminalOutcome?.kind === 'failure' ? 'stopped with a failure' : 'finished'}. ${step.result.description ?? 'No result description was supplied.'}`;
     if (step.kind === 'answer') return `Captain selected the original task as the answer for ${name}. Questions: ${step.result.questions.map(({ question }) => JSON.stringify(question)).join('; ')}. Answer: ${JSON.stringify(step.result.instruction)}.`;
+    // recovery-18 / troubleshooting-9: an investigation is reported, never repeated.
+    if (step.kind === 'investigation') return step.result === undefined
+      ? `Captain started an investigation of the ${name} run; no diagnosis was saved, and it was not repeated. Nothing of the run changed.`
+      : step.result.diagnosis !== undefined
+        ? `Captain's investigation of the ${name} run found: ${step.result.diagnosis}`
+        : `Captain's investigation of the ${name} run failed: ${step.result.failure}. Nothing of the run changed.`;
     if (step.kind === 'preparation') return step.result === undefined
       ? `Captain started preparation for ${name}; it may have used tools. No result was saved.`
       : `Captain preparation for ${name}: ${step.result.summary}`;
@@ -1069,7 +1075,8 @@ export function restoreInterruptedProgress(record, ledger) {
     });
     return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...(frames ? { frames } : {}) }), report };
   }
-  const owners = new Set([...changedBoundaries, ...changedOperations, ...(progress?.steps ?? [])].map((entry) => entry.runtimeSessionId));
+  // An investigation changes nothing of the run it reached, so it owns no retained generation.
+  const owners = new Set([...changedBoundaries, ...changedOperations, ...(progress?.steps ?? []).filter(({ kind }) => kind !== 'investigation')].map((entry) => entry.runtimeSessionId));
   const clears = Object.entries(record.retainedGenerations ?? {})
     .filter(([, generation]) => generation.frames.some((frame) => owners.has(frame.sessionId) || owners.has(frame.runtime.retainedEffectSourceSessionId)))
     .map(([rootPlaybookId]) => ({ kind: 'clear', rootPlaybookId }));

@@ -56,11 +56,23 @@ export type RunRecordEvent = {
     readonly source: string;
     readonly acceptedOutcome: string;
 } | {
+    readonly kind: 'judge';
+    readonly seq: number;
+    readonly sequence: number;
+    readonly phase: CallPhase;
+    readonly callId: string;
+    readonly stateId?: string;
+    readonly purpose?: string;
+} | {
     readonly kind: 'transition';
     readonly seq: number;
     readonly sequence: number;
     readonly failed: boolean;
     readonly causeCode?: string;
+    /** The failure cause as the transition recorded it, for its one renderer. */
+    readonly cause?: unknown;
+    /** The state the transition left, where it names one. */
+    readonly from?: string;
     readonly waiting: boolean;
 } | {
     readonly kind: 'script';
@@ -85,6 +97,15 @@ export interface RunRecordSession {
         readonly sourceSequence?: number;
     };
     readonly events: RunRecordEvent[];
+    /** The envelope sequence of this session's latest trace entry. */
+    lastSeq: number;
+    /** The state this session was last recorded in. */
+    lastStateId?: string;
+    /** This session's last settlement: a Boss input's, or an executed action's. */
+    lastSettlement?: {
+        readonly outcome: string;
+        readonly terminalKind?: string;
+    };
 }
 export interface RunRecordIndex {
     /** Fold `read`'s entries; an entry at or below `lastSeq` is skipped. */
@@ -96,6 +117,8 @@ export interface RunRecordIndex {
     /** Entries carrying no run identity that no run's event places. */
     readonly unattributed: number;
     readonly sessions: ReadonlyMap<string, RunRecordSession>;
+    /** Root session ids in order of first appearance in the record. */
+    readonly roots: readonly string[];
 }
 export declare function createRunRecordIndex(): RunRecordIndex;
 /** One run's sessions, each with the last trace sequence that is the run's. */
@@ -116,6 +139,42 @@ export interface ScopedRun {
  * within that bound; a source named without a capture point is not the run's.
  */
 export declare function scopeRun(index: RunRecordIndex, rootSessionId: string): ScopedRun;
+/** One root of the record, as an investigation's reach reads it (troubleshooting-6). */
+export interface RecordRoot {
+    readonly sessionId: string;
+    readonly playbookId: string;
+    /** One-based, among the record's roots in order of first appearance. */
+    readonly ordinal: number;
+    /** The envelope sequence of the run's latest trace entry, its sessions' latest. */
+    readonly lastSeq: number;
+    readonly lastStateId?: string;
+    readonly lastSettlement?: {
+        readonly outcome: string;
+        readonly terminalKind?: string;
+    };
+    /** A later session's adoption names this root as its source. */
+    readonly adopted: boolean;
+}
+/**
+ * The record's roots in order of first appearance, each with its ordinal and
+ * the facts an investigation's reach reads; a root `exclude` names — the
+ * session Captain's own, by its reserved playbook id — is neither listed nor
+ * counted.
+ */
+export declare function recordRoots(index: RunRecordIndex, exclude?: (root: RunRecordSession) => boolean): readonly RecordRoot[];
+/**
+ * troubleshooting-6: while no run is engaged, the run that last ended in this
+ * record short of success — among the roots, not one whose run went on under
+ * an adopter, and not one whose last settlement reached a success terminal,
+ * the one whose last trace entry is latest.
+ */
+export declare function endedRunWithinReach(roots: readonly RecordRoot[]): RecordRoot | undefined;
+/** The roots one run's adoption lineage names: the root and each source it was adopted from. */
+export declare function adoptionLineage(index: RunRecordIndex, rootSessionId: string): ReadonlySet<string>;
+/** The scoped run's latest failed transition: its cause as recorded. */
+export declare function lastRecordedFailure(scoped: ScopedRun): {
+    readonly cause?: unknown;
+} | undefined;
 /** The ledger facts' commits, or their absence, are the effect ledger's alone. */
 export interface RunOutlineOptions {
     readonly ledger: PlaybookEffectLedger;
@@ -140,4 +199,48 @@ export declare const NO_PUBLISHED_DESCRIPTION = "a step with no published descri
  * missing.
  */
 export declare function renderRunOutline(scoped: ScopedRun, options: RunOutlineOptions): string | undefined;
+/** Each text of the record keeps its end within this bound (troubleshooting-8). */
+export declare const RUN_RECORD_TEXT_LIMIT = 4000;
+/** The `[Run record]` block's bound in characters. */
+export declare const RUN_RECORD_LIMIT = 60000;
+export interface RunRecordOptions extends RunOutlineOptions {
+    /**
+     * The reached run stopped on a judge's failure (troubleshooting-11): the
+     * judge replies the trace records for that step's failed adjudication may
+     * be quoted.
+     */
+    readonly judgeFailure?: boolean;
+}
+/** An investigation's evidence drawn from one whole read of the record. */
+export interface RunRecordEvidence {
+    /** The `[Run record]` block's body. */
+    readonly text: string;
+    /**
+     * Every full text a diagnosis may quote (troubleshooting-11): a player
+     * call's prompt and final text, a visible Captain step's, a script's command
+     * and output, and the stopped step's judge replies under a judge's failure.
+     */
+    readonly quotable: readonly string[];
+    /** Each session, state, and call identifier the scoped record names. */
+    readonly identifiers: {
+        readonly sessions: readonly string[];
+        readonly states: readonly string[];
+        readonly calls: readonly string[];
+    };
+    /** What Boss told the run, oldest first, as `boss.input.received` holds it. */
+    readonly boss: readonly string[];
+}
+/** The end of a text within the bound, headed by what it leaves out, as one quoted line. */
+export declare function boundedRecordText(value: string, limit?: number): string;
+/**
+ * troubleshooting-1, -2, -8: the bounded rendering of one run's record for an
+ * investigation, from a whole read of the host's record. The steps stand
+ * latest first, each headed by its outline line, then each of its calls in
+ * order — its prompt and its final text or error, labeled by whose it is —
+ * and a script step's command, exit status, and recorded output. An entry is
+ * admitted by the scope's session and trace-sequence bound; a script record by
+ * the index's attribution. No session, call, or state identifier is rendered
+ * outside an entry's own text.
+ */
+export declare function renderRunRecord(read: RunRecordRead, scoped: ScopedRun, options: RunRecordOptions): RunRecordEvidence;
 export {};

@@ -24,6 +24,7 @@ function descriptionsOf(value) {
 }
 export function createRunRecordIndex() {
     const sessions = new Map();
+    const roots = [];
     let lastSeq = 0;
     let incomplete = false;
     let unattributed = 0;
@@ -47,8 +48,11 @@ export function createRunRecordIndex() {
                 depth: typeof event.depth === 'number' ? event.depth : 0,
                 playbookId: text(event.playbookId) ?? '',
                 events: [],
+                lastSeq: 0,
             };
             sessions.set(sessionId, session);
+            if (sessionId === rootSessionId)
+                roots.push(sessionId);
         }
         return session;
     };
@@ -62,11 +66,28 @@ export function createRunRecordIndex() {
         const stateId = text(payload.stateId);
         const type = event.type;
         lastTrace = { sessionId: session.sessionId, sequence };
+        session.lastSeq = seq;
+        const settled = (result) => {
+            const outcome = text(result?.outcome);
+            if (outcome === undefined)
+                return;
+            const terminalKind = text(recordOf(result?.terminal)?.kind);
+            session.lastSettlement = {
+                outcome,
+                ...(terminalKind === undefined ? {} : { terminalKind }),
+            };
+            const settledState = text(recordOf(result?.state)?.stateId);
+            if (settledState !== undefined)
+                session.lastStateId = settledState;
+        };
         const push = (value) => {
             session.events.push(value);
         };
         switch (type) {
             case 'session.started': {
+                const startState = text(recordOf(payload.state)?.stateId);
+                if (startState !== undefined)
+                    session.lastStateId = startState;
                 const descriptions = descriptionsOf(payload.stateDescriptions);
                 if (descriptions !== undefined)
                     session.stateDescriptions = descriptions;
@@ -113,6 +134,26 @@ export function createRunRecordIndex() {
                     visible: payload.visibility === 'visible',
                 });
                 return;
+            case 'judge.call.started':
+            case 'judge.call.finished': {
+                const purpose = text(payload.purpose);
+                push({
+                    kind: 'judge',
+                    seq,
+                    sequence,
+                    phase: type === 'judge.call.started' ? 'started' : 'finished',
+                    callId,
+                    ...(stateId === undefined ? {} : { stateId }),
+                    ...(purpose === undefined ? {} : { purpose }),
+                });
+                return;
+            }
+            case 'boss.input.settled':
+                settled(payload);
+                return;
+            case 'apply.finished':
+                settled(recordOf(payload.run));
+                return;
             case 'playbook.call.started':
             case 'playbook.call.finished': {
                 const result = recordOf(payload.result);
@@ -142,7 +183,12 @@ export function createRunRecordIndex() {
             case 'fsm.transition': {
                 const state = recordOf(payload.state);
                 const failed = state?.stateId === 'failed';
-                const causeCode = text(recordOf(recordOf(payload.lastError)?.cause)?.code);
+                const cause = recordOf(payload.lastError)?.cause;
+                const causeCode = text(recordOf(cause)?.code);
+                const from = text(recordOf(payload.previousState)?.stateId) ?? text(payload.from);
+                const to = text(state?.stateId);
+                if (to !== undefined)
+                    session.lastStateId = to;
                 const plural = payload.pendingBossQuestions;
                 const waiting = recordOf(payload.pendingBossQuestion) !== undefined ||
                     (Array.isArray(plural) && plural.length > 0);
@@ -151,7 +197,8 @@ export function createRunRecordIndex() {
                     seq,
                     sequence,
                     failed,
-                    ...(failed && causeCode !== undefined ? { causeCode } : {}),
+                    ...(failed && causeCode !== undefined ? { causeCode, cause } : {}),
+                    ...(from === undefined ? {} : { from }),
                     waiting,
                 });
                 return;
@@ -223,6 +270,7 @@ export function createRunRecordIndex() {
             return unattributed;
         },
         sessions,
+        roots,
     };
 }
 /**
@@ -276,20 +324,117 @@ export function scopeRun(index, rootSessionId) {
     }
     return { rootSessionId, index, bounds, unattributableSource, missingSource };
 }
+/**
+ * The record's roots in order of first appearance, each with its ordinal and
+ * the facts an investigation's reach reads; a root `exclude` names — the
+ * session Captain's own, by its reserved playbook id — is neither listed nor
+ * counted.
+ */
+export function recordRoots(index, exclude = () => false) {
+    const adoptedSources = new Set();
+    const lastSeqByRoot = new Map();
+    for (const session of index.sessions.values()) {
+        if (session.adoption !== undefined)
+            adoptedSources.add(session.adoption.sourceSessionId);
+        lastSeqByRoot.set(session.rootSessionId, Math.max(lastSeqByRoot.get(session.rootSessionId) ?? 0, session.lastSeq));
+    }
+    const roots = [];
+    for (const sessionId of index.roots) {
+        const session = index.sessions.get(sessionId);
+        if (session === undefined || exclude(session))
+            continue;
+        roots.push({
+            sessionId,
+            playbookId: session.playbookId,
+            ordinal: roots.length + 1,
+            lastSeq: lastSeqByRoot.get(sessionId) ?? session.lastSeq,
+            ...(session.lastStateId === undefined ? {} : { lastStateId: session.lastStateId }),
+            ...(session.lastSettlement === undefined ? {} : { lastSettlement: session.lastSettlement }),
+            adopted: adoptedSources.has(sessionId),
+        });
+    }
+    return roots;
+}
+/**
+ * troubleshooting-6: while no run is engaged, the run that last ended in this
+ * record short of success — among the roots, not one whose run went on under
+ * an adopter, and not one whose last settlement reached a success terminal,
+ * the one whose last trace entry is latest.
+ */
+export function endedRunWithinReach(roots) {
+    let reached;
+    for (const root of roots) {
+        if (root.adopted)
+            continue;
+        const settlement = root.lastSettlement;
+        if (settlement?.outcome === 'terminal' && settlement.terminalKind !== 'failure')
+            continue;
+        if (reached === undefined || root.lastSeq > reached.lastSeq)
+            reached = root;
+    }
+    return reached;
+}
+/** The roots one run's adoption lineage names: the root and each source it was adopted from. */
+export function adoptionLineage(index, rootSessionId) {
+    const lineage = new Set();
+    for (let id = rootSessionId; id !== undefined && !lineage.has(id); id = index.sessions.get(id)?.adoption?.sourceSessionId) {
+        lineage.add(id);
+    }
+    return lineage;
+}
+/** The scoped run's latest failed transition: its cause as recorded. */
+export function lastRecordedFailure(scoped) {
+    let latest;
+    for (const [sessionId, bound] of scoped.bounds) {
+        for (const event of scoped.index.sessions.get(sessionId)?.events ?? []) {
+            if (event.sequence > bound)
+                break;
+            if (event.kind === 'transition' && event.failed && (latest === undefined || event.seq > latest.seq)) {
+                latest = { seq: event.seq, ...(event.cause === undefined ? {} : { cause: event.cause }) };
+            }
+        }
+    }
+    return latest === undefined ? undefined : (latest.cause === undefined ? {} : { cause: latest.cause });
+}
 /** The outline's bound in rendered characters (troubleshooting-5). */
 export const RUN_OUTLINE_LIMIT = 8192;
 export const NO_PUBLISHED_DESCRIPTION = 'a step with no published description';
+/**
+ * A session's steps within `bound`; hidden controller and judge calls before
+ * its first step are gathered on an `outside` step, returned only where any.
+ */
 function stepsOf(session, bound) {
     const steps = [];
     let current;
+    let outside;
     const begin = (step) => {
         steps.push(step);
         current = step;
+    };
+    const hidden = (seq, call) => {
+        if (current !== undefined) {
+            current.traffic.push(call);
+            return;
+        }
+        if (outside === undefined) {
+            outside = { kind: 'outside', seq, session, calls: [], traffic: [] };
+            steps.push(outside);
+        }
+        outside.traffic.push(call);
     };
     for (const event of session.events) {
         if (event.sequence > bound)
             break;
         switch (event.kind) {
+            case 'judge':
+                if (event.phase === 'started') {
+                    hidden(event.seq, {
+                        kind: 'judge',
+                        callId: event.callId,
+                        ...(event.purpose === undefined ? {} : { purpose: event.purpose }),
+                    });
+                }
+                continue;
             case 'player':
                 if (event.phase === 'finished')
                     continue;
@@ -298,6 +443,7 @@ function stepsOf(session, bound) {
                     current.stateId === event.stateId &&
                     current.roleId === event.roleId) {
                     current.calls.push(event.callId);
+                    current.traffic.push({ kind: 'player', callId: event.callId });
                     current.result = undefined;
                     current.settled = undefined;
                     continue;
@@ -310,17 +456,24 @@ function stepsOf(session, bound) {
                     ...(event.roleId === undefined ? {} : { roleId: event.roleId }),
                     ...(event.playerId === undefined ? {} : { playerId: event.playerId }),
                     calls: [event.callId],
+                    traffic: [{ kind: 'player', callId: event.callId }],
                 });
                 continue;
             case 'captain':
-                if (event.phase === 'started' && event.visible) {
+                if (event.phase !== 'started')
+                    continue;
+                if (event.visible) {
                     begin({
                         kind: 'captain',
                         seq: event.seq,
                         session,
                         ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
                         calls: [event.callId],
+                        traffic: [{ kind: 'captain', callId: event.callId, visible: true }],
                     });
+                }
+                else {
+                    hidden(event.seq, { kind: 'captain', callId: event.callId, visible: false });
                 }
                 continue;
             case 'nested':
@@ -331,6 +484,7 @@ function stepsOf(session, bound) {
                         session,
                         ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
                         calls: [event.callId],
+                        traffic: [{ kind: 'nested', callId: event.callId }],
                         playbookId: event.playbookId,
                     });
                 }
@@ -350,6 +504,7 @@ function stepsOf(session, bound) {
                     session,
                     stateId: event.stateId,
                     calls: [],
+                    traffic: [],
                     ...(event.command === undefined ? {} : { command: event.command }),
                     exitStatus: event.exitStatus,
                 });
@@ -442,22 +597,16 @@ function commitsByCall(index, ledger) {
     }
     return lines;
 }
-/**
- * troubleshooting-5: the run's steps in record order, one line each — name,
- * who acted, result or failure cause code, and the commits the effect ledger
- * proves — with what the record lacks stated in fixed words
- * (troubleshooting-4). `undefined` while the run has no step and nothing is
- * missing.
- */
-export function renderRunOutline(scoped, options) {
+function outlineOf(scoped, options) {
     const { index, bounds } = scoped;
-    const steps = [];
+    const all = [];
     for (const [sessionId, bound] of bounds) {
         const session = index.sessions.get(sessionId);
         if (session !== undefined)
-            steps.push(...stepsOf(session, bound));
+            all.push(...stepsOf(session, bound));
     }
-    steps.sort((a, b) => a.seq - b.seq);
+    all.sort((a, b) => a.seq - b.seq);
+    const steps = all.filter((step) => step.kind !== 'outside');
     // troubleshooting-3: the leaf's own failure cause prevails for its last step.
     const live = options.liveFailure;
     if (live !== undefined && steps.length > 0) {
@@ -473,7 +622,9 @@ export function renderRunOutline(scoped, options) {
     const quote = options.quote;
     const describe = options.describePlaybook ?? ((playbookId) => playbookId);
     const rootDepth = index.sessions.get(scoped.rootSessionId)?.depth ?? 0;
-    const lines = steps.map((step) => {
+    const lineOf = (step) => {
+        if (step.kind === 'outside')
+            return undefined;
         const indent = '  '.repeat(Math.max(0, step.session.depth - rootDepth));
         const description = step.stateId === undefined
             ? undefined
@@ -504,7 +655,7 @@ export function renderRunOutline(scoped, options) {
         const result = step.result ??
             (step.kind === 'script' || step.kind === 'nested' ? undefined : 'no result recorded');
         return `${indent}- ${name} — ${actor}${result === undefined ? '' : `; ${result}`}${proven.length === 0 ? '' : `; commits ${proven.join('; ')}`}`;
-    });
+    };
     const closing = [];
     if (index.incomplete) {
         closing.push('The record is incomplete: what followed its last complete entry is missing.');
@@ -520,6 +671,24 @@ export function renderRunOutline(scoped, options) {
             ? '1 record entry could not be attributed to a run.'
             : `${index.unattributed} record entries could not be attributed to a run.`);
     }
+    return {
+        steps: all.map((step) => {
+            const line = lineOf(step);
+            return line === undefined ? { step } : { step, line };
+        }),
+        closing,
+    };
+}
+/**
+ * troubleshooting-5: the run's steps in record order, one line each — name,
+ * who acted, result or failure cause code, and the commits the effect ledger
+ * proves — with what the record lacks stated in fixed words
+ * (troubleshooting-4). `undefined` while the run has no step and nothing is
+ * missing.
+ */
+export function renderRunOutline(scoped, options) {
+    const { steps, closing } = outlineOf(scoped, options);
+    const lines = steps.flatMap(({ line }) => (line === undefined ? [] : [line]));
     if (lines.length === 0 && closing.length === 0)
         return undefined;
     const render = (kept, omitted) => [
@@ -542,4 +711,247 @@ export function renderRunOutline(scoped, options) {
     return outline.length > RUN_OUTLINE_LIMIT
         ? outline.slice(0, RUN_OUTLINE_LIMIT)
         : outline;
+}
+/** Each text of the record keeps its end within this bound (troubleshooting-8). */
+export const RUN_RECORD_TEXT_LIMIT = 4000;
+/** The `[Run record]` block's bound in characters. */
+export const RUN_RECORD_LIMIT = 60000;
+const JUDGE_PURPOSES = {
+    'boss-input-classification': "classifying Boss's words",
+    'player-output-adjudication': "judging the player's reply",
+    'captain-output-adjudication': "judging the Captain step's reply",
+};
+/** The end of a text within the bound, headed by what it leaves out, as one quoted line. */
+export function boundedRecordText(value, limit = RUN_RECORD_TEXT_LIMIT) {
+    if (value.length <= limit)
+        return JSON.stringify(value);
+    const kept = value.slice(value.length - limit);
+    return `(${value.length - limit} earlier characters left out) ${JSON.stringify(kept)}`;
+}
+/**
+ * troubleshooting-1, -2, -8: the bounded rendering of one run's record for an
+ * investigation, from a whole read of the host's record. The steps stand
+ * latest first, each headed by its outline line, then each of its calls in
+ * order — its prompt and its final text or error, labeled by whose it is —
+ * and a script step's command, exit status, and recorded output. An entry is
+ * admitted by the scope's session and trace-sequence bound; a script record by
+ * the index's attribution. No session, call, or state identifier is rendered
+ * outside an entry's own text.
+ */
+export function renderRunRecord(read, scoped, options) {
+    const { index, bounds } = scoped;
+    const quote = options.quote;
+    const payloads = new Map();
+    const scripts = new Map();
+    const boss = [];
+    const scriptSeqs = new Set();
+    for (const [sessionId, bound] of bounds) {
+        for (const event of index.sessions.get(sessionId)?.events ?? []) {
+            if (event.kind === 'script' && event.sequence <= bound)
+                scriptSeqs.add(event.seq);
+        }
+    }
+    const keyOf = (sessionId, type, callId) => `${sessionId}\u0000${type}\u0000${callId}`;
+    for (const entry of read.entries) {
+        const record = recordOf(entry.record);
+        if (record?.type !== 'captain_telemetry')
+            continue;
+        const payload = recordOf(record.payload);
+        if (payload === undefined)
+            continue;
+        if (record.topic === 'playbook.script') {
+            if (scriptSeqs.has(entry.seq))
+                scripts.set(entry.seq, payload);
+            continue;
+        }
+        if (record.topic !== 'playbook.trace')
+            continue;
+        const sessionId = text(payload.sessionId);
+        const bound = sessionId === undefined ? undefined : bounds.get(sessionId);
+        const sequence = typeof payload.sequence === 'number' ? payload.sequence : 0;
+        if (sessionId === undefined || bound === undefined || sequence > bound)
+            continue;
+        const type = text(payload.type) ?? '';
+        const inner = recordOf(payload.payload) ?? {};
+        if (type === 'boss.input.received') {
+            if (typeof inner.text === 'string')
+                boss.push(inner.text);
+            continue;
+        }
+        const callId = text(payload.callId);
+        if (callId !== undefined)
+            payloads.set(keyOf(sessionId, type, callId), inner);
+    }
+    const outline = outlineOf(scoped, options);
+    const quotable = [];
+    const sessions = [...bounds.keys()];
+    const states = new Set();
+    const calls = new Set();
+    for (const sessionId of sessions) {
+        const session = index.sessions.get(sessionId);
+        for (const stateId of Object.keys(session?.stateDescriptions ?? {}))
+            states.add(stateId);
+        if (session?.lastStateId !== undefined)
+            states.add(session.lastStateId);
+        if (session?.parentCallId !== undefined)
+            calls.add(session.parentCallId);
+        for (const event of session?.events ?? []) {
+            if ('callId' in event && event.callId.length > 0)
+                calls.add(event.callId);
+            if ('stateId' in event && event.stateId !== undefined)
+                states.add(event.stateId);
+            if (event.kind === 'transition' && event.from !== undefined)
+                states.add(event.from);
+            if (event.kind === 'outcome')
+                states.add(event.source);
+        }
+    }
+    // troubleshooting-11: the stopped step of a judge's failure, whose judge
+    // replies after its last own call are the ones a diagnosis may quote.
+    let judgeStep;
+    if (options.judgeFailure === true) {
+        judgeStep = [...outline.steps]
+            .reverse()
+            .find(({ step }) => step.result === 'failed: judge-failed')?.step;
+    }
+    const textLine = (label, value) => typeof value === 'string'
+        ? `  ${label}: ${boundedRecordText(value)}`
+        : `  ${label}: not recorded`;
+    const errorText = (value) => {
+        const error = recordOf(value);
+        if (error === undefined)
+            return typeof value === 'string' ? value : undefined;
+        const name = text(error.name);
+        const message = typeof error.message === 'string' ? error.message : undefined;
+        return message === undefined ? name : name === undefined ? message : `${name}: ${message}`;
+    };
+    const blocks = [];
+    for (const { step, line } of [...outline.steps].reverse()) {
+        const sessionId = step.session.sessionId;
+        const lines = [line ?? '- Calls outside any step'];
+        const lastOwnCall = step.traffic.reduce((last, call, at) => call.kind === 'judge' || (call.kind === 'captain' && call.visible !== true) ? last : at, -1);
+        let exchange = 0;
+        step.traffic.forEach((call, at) => {
+            switch (call.kind) {
+                case 'player': {
+                    exchange += 1;
+                    const started = payloads.get(keyOf(sessionId, 'player.call.started', call.callId));
+                    const finished = payloads.get(keyOf(sessionId, 'player.call.finished', call.callId));
+                    const who = `Player ${quote(step.roleId ?? 'role not recorded')} (${quote(step.playerId ?? 'player not recorded')})${step.traffic.filter(({ kind }) => kind === 'player').length > 1 ? `, exchange ${exchange}` : ''}`;
+                    lines.push(textLine(`${who} prompt`, started?.prompt));
+                    if (typeof started?.prompt === 'string')
+                        quotable.push(started.prompt);
+                    if (typeof finished?.finalText === 'string') {
+                        lines.push(textLine(`${who} final text`, finished.finalText));
+                        quotable.push(finished.finalText);
+                    }
+                    else {
+                        const error = errorText(finished?.error);
+                        lines.push(error === undefined
+                            ? `  ${who}: ${finished === undefined ? 'no finish recorded' : `ended ${quote(String(finished.status ?? 'without a status'))} with no final text`}`
+                            : textLine(`${who} error`, error));
+                    }
+                    return;
+                }
+                case 'captain': {
+                    const started = payloads.get(keyOf(sessionId, 'captain.call.started', call.callId));
+                    const finished = payloads.get(keyOf(sessionId, 'captain.call.finished', call.callId));
+                    const who = call.visible === true
+                        ? "The playbook's visible Captain step"
+                        : 'Hidden controller call (not quotable)';
+                    lines.push(textLine(`${who} prompt`, started?.prompt));
+                    if (call.visible === true && typeof started?.prompt === 'string')
+                        quotable.push(started.prompt);
+                    if (typeof finished?.finalText === 'string') {
+                        lines.push(textLine(`${who} final text`, finished.finalText));
+                        if (call.visible === true)
+                            quotable.push(finished.finalText);
+                    }
+                    else {
+                        const error = errorText(finished?.error);
+                        lines.push(error === undefined
+                            ? `  ${who}: ${finished === undefined ? 'no finish recorded' : 'no final text recorded'}`
+                            : textLine(`${who} error`, error));
+                    }
+                    return;
+                }
+                case 'judge': {
+                    const started = payloads.get(keyOf(sessionId, 'judge.call.started', call.callId));
+                    const finished = payloads.get(keyOf(sessionId, 'judge.call.finished', call.callId));
+                    const failed = judgeStep === step && at > lastOwnCall &&
+                        call.purpose !== 'boss-input-classification';
+                    const who = `Judge ${JUDGE_PURPOSES[call.purpose ?? ''] ?? 'call'} (${failed ? "behind the step's judge failure, quotable" : 'hidden, not quotable'})`;
+                    lines.push(textLine(`${who} prompt`, started?.prompt));
+                    if (typeof finished?.reply === 'string') {
+                        lines.push(textLine(`${who} reply`, finished.reply));
+                        if (failed)
+                            quotable.push(finished.reply);
+                    }
+                    else {
+                        const error = errorText(finished?.error);
+                        lines.push(error === undefined
+                            ? `  ${who}: ${finished === undefined ? 'no finish recorded' : 'returned no reply'}`
+                            : textLine(`${who} error`, error));
+                    }
+                    return;
+                }
+                case 'nested': {
+                    const started = payloads.get(keyOf(sessionId, 'playbook.call.started', call.callId));
+                    lines.push(textLine('Request to the nested run', started?.text));
+                    return;
+                }
+            }
+        });
+        if (step.kind === 'script') {
+            const script = scripts.get(step.seq);
+            lines.push(step.command === undefined
+                ? '  Script command: not recorded'
+                : textLine('Script command', step.command));
+            if (step.command !== undefined)
+                quotable.push(step.command);
+            lines.push(`  Script exit status: ${step.exitStatus}`);
+            const output = script?.output;
+            if (typeof output === 'string') {
+                lines.push(textLine('Script output', output));
+                quotable.push(output);
+                if (script?.outputTruncated === true) {
+                    lines.push('  The engine recorded only the end of this output: its earlier part is missing.');
+                }
+            }
+            else {
+                lines.push('  Script output: not recorded');
+            }
+        }
+        blocks.push(lines.join('\n'));
+    }
+    const room = RUN_RECORD_LIMIT;
+    const kept = [];
+    let used = outline.closing.join('\n').length;
+    let omitted = 0;
+    for (const [at, block] of blocks.entries()) {
+        const tail = blocks.length - at - 1;
+        const leftOut = tail === 0 ? '' : `${tail} earlier steps are left out.`;
+        if (used + block.length + 1 + leftOut.length + 1 > room) {
+            omitted = blocks.length - at;
+            break;
+        }
+        kept.push(block);
+        used += block.length + 1;
+    }
+    const textLines = [
+        ...(kept.length === 0 && omitted === 0 ? ['No step is recorded.'] : kept),
+        ...(omitted === 0
+            ? []
+            : [omitted === 1 ? '1 earlier step is left out.' : `${omitted} earlier steps are left out.`]),
+        ...outline.closing,
+    ];
+    let body = textLines.join('\n');
+    if (body.length > room)
+        body = body.slice(0, room);
+    return {
+        text: body,
+        quotable,
+        identifiers: { sessions, states: [...states], calls: [...calls] },
+        boss,
+    };
 }
