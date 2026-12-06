@@ -264,6 +264,11 @@ export interface XStateRepositoryCapability {
         readonly completeEffectBoundary: (completion: XStateRepositoryCohortCompletion<T>) => XStateRepositoryCompletionEvidence | Promise<XStateRepositoryCompletionEvidence>;
     }): Promise<XStateRepositoryCohortResult<T>>;
 }
+/**
+ * call-continuation-18: the fixed instruction every player prompt carries on
+ * the line after its role line.
+ */
+export declare const PLAYER_FINISH_INSTRUCTION: string;
 /** The runtime ABI this engine implements (DR-022). */
 export declare const RUNTIME_ABI = 1;
 /** The linked-artifact schema versions this engine accepts (DR-022). */

@@ -3343,7 +3343,7 @@ export function validatePlayerResult(
   }
   rejectUnknownKeys(
     result,
-    ['status', 'resumeToken', 'finalText', 'error'],
+    ['status', 'resumeToken', 'finalText', 'error', 'backgroundTasks'],
     path,
   );
   validateRunStatus(result.status, `${path}.status`);
@@ -3353,7 +3353,32 @@ export function validatePlayerResult(
   }
   validateOptionalString(result, 'finalText', path);
   validateOptionalString(result, 'error', path);
+  if (own(result, 'backgroundTasks')) {
+    validatePlayerBackgroundTasks(result.backgroundTasks, `${path}.backgroundTasks`);
+  }
   return result as unknown as PlayerResult;
+}
+
+// call-continuation-19: the optional observation of work a player's turn
+// left running, admitted as reported and used for nothing else here.
+function validatePlayerBackgroundTasks(value: unknown, path: string): void {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TypeError(`${path} must be a non-empty array`);
+  }
+  value.forEach((task: unknown, index) => {
+    const taskPath = `${path}[${index}]`;
+    if (!isRecord(task)) {
+      throw new TypeError(`${taskPath} must be an object`);
+    }
+    rejectUnknownKeys(task, ['kind', 'description', 'subagentType'], taskPath);
+    requireNonEmptyString(task.kind, `${taskPath}.kind`);
+    if (typeof task.description !== 'string') {
+      throw new TypeError(`${taskPath}.description must be a string`);
+    }
+    if (own(task, 'subagentType')) {
+      requireNonEmptyString(task.subagentType, `${taskPath}.subagentType`);
+    }
+  });
 }
 
 function validateNormalizedError(error: unknown, path: string): void {

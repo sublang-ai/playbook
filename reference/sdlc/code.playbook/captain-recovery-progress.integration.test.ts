@@ -266,8 +266,8 @@ it.each([
             throw new Error('assessment network interruption');
           }
         } else {
-          // DR-090 §3: the player's body follows its role line.
-          const body = prompt.replace(/^Role: [^\n]*\n\n/, '');
+          // DR-090 §3, call-continuation-18: the player's body follows its role line and the instruction line.
+          const body = prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '');
           players.push(body);
           if (body.startsWith('flow work:')) {
             if (committed) {

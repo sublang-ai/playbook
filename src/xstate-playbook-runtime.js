@@ -303,6 +303,12 @@ function isEmptyOkRetryFailure(error) {
 // instead of misbehaving deep in a session. Raising RUNTIME_ABI or removing
 // a member of SUPPORTED_ARTIFACT_SCHEMAS is a breaking change (RELEASE-15).
 // ---------------------------------------------------------------------------
+/**
+ * call-continuation-18: the fixed instruction every player prompt carries on
+ * the line after its role line.
+ */
+export const PLAYER_FINISH_INSTRUCTION = 'Finish this step and report its result in this reply. '
+    + 'Before you reply, wait for any work you start, such as a subagent or a background command, and verify it.';
 /** The runtime ABI this engine implements (DR-022). */
 export const RUNTIME_ABI = 1;
 /** The linked-artifact schema versions this engine accepts (DR-022). */
@@ -3613,9 +3619,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
         // both where its project asks (a commit trailer, say).
         function playerIdentityBlock(roleId) {
             const binding = session?.roleBindings?.[roleId];
-            return binding === undefined
+            const roleLine = binding === undefined
                 ? `Role: ${roleId}`
                 : `Role: ${roleId} · Model: ${binding.promptIdentity}`;
+            // call-continuation-18: the instruction to finish, wait, and verify
+            // follows the role line on a line of its own.
+            return `${roleLine}\n${PLAYER_FINISH_INSTRUCTION}`;
         }
         function composeBoundPlayerPrompt(input, resuming = false) {
             const roleId = requireRoleId(input);

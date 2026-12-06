@@ -728,11 +728,18 @@ interface CaptainCallOptions {
   allowedTools?: readonly string[];
 }
 
+interface PlayerBackgroundTask {
+  readonly kind: string;
+  readonly description: string;
+  readonly subagentType?: string;
+}
+
 interface PlayerResult {
   status: 'ok' | 'aborted' | 'error';
   resumeToken?: string;
   finalText?: string;
   error?: string;
+  backgroundTasks?: readonly PlayerBackgroundTask[];
 }
 
 interface CaptainResult {

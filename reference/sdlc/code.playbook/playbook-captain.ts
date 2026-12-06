@@ -34,6 +34,7 @@ import type {
   PlaybookControlView,
   PlaybookFailureCause,
   PlaybookFailureCode,
+  PlaybookFailureEvidence,
   PlaybookPorts,
   PlaybookRepositoryDisposition,
   PlaybookRepositoryReceipt,
@@ -41,6 +42,7 @@ import type {
   PlaybookRuntime,
   PlaybookRuntimeSnapshot,
   PlaybookStepRecord,
+  PlayerBackgroundTask,
   PlayerResult,
   PlayerSessionStore,
   PlaybookState,
@@ -1367,22 +1369,32 @@ type ControllerSettlementDraft = Omit<
 >;
 
 /**
- * Each unresolved-effect classification as what the step did (CAPTAIN-58), in
- * the words the matching failure cause uses, so the report assembly reads a
- * cause an entry already states as said (CAPTAIN-69).
+ * Each unresolved-effect classification as what was observed of the
+ * repository (CAPTAIN-58), naming no maker of a commit or change.
  */
 const UNRESOLVED_EFFECT_CLAUSES: Readonly<
   Record<PlaybookCaptainUnresolvedEffect['classification'], string>
 > = {
-  'one-descendant-commit': 'the step made one new commit',
-  'multiple-commits': 'the step made more than one commit',
+  'one-descendant-commit': 'the repository gained one new commit',
+  'multiple-commits': 'the repository gained more than one commit',
   'rewritten-or-non-descendant': 'the repository history was rewritten',
-  'worktree-only-change': 'the step left changes uncommitted',
-  'concurrent-or-foreign-change': 'the repository changed outside this step',
+  'worktree-only-change': 'changes were left uncommitted',
+  'concurrent-or-foreign-change':
+    'the repository changed during a step that required no changes',
   'observation-ambiguous':
-    'the repository could not be observed after the step',
+    'what changed in the repository could not be attributed',
   incomplete: "the step's effect on the repository was not fully recorded",
 };
+
+/** An entry's clause: `observation-ambiguous` without an after HEAD reads as unobserved. */
+function unresolvedEffectClause(
+  effect: PlaybookCaptainUnresolvedEffect,
+): string {
+  return effect.classification === 'observation-ambiguous' &&
+    effect.afterHead === undefined
+    ? 'the repository could not be observed after the step'
+    : UNRESOLVED_EFFECT_CLAUSES[effect.classification];
+}
 
 function unresolvedEffectReportLines(
   unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[],
@@ -1397,7 +1409,7 @@ function unresolvedEffectReportLines(
         : effect.afterHead === effect.baselineHead
           ? `HEAD stayed at ${effect.baselineHead}`
           : `HEAD moved from ${effect.baselineHead} to ${effect.commitOid === undefined ? '' : 'the proven commit '}${effect.afterHead}`;
-    return `${index + 1}. ${merelyPossible ? 'Possible repository effect, which could not be excluded' : 'Observed repository change'}: ${UNRESOLVED_EFFECT_CLAUSES[effect.classification]}; ${heads}.`;
+    return `${index + 1}. ${merelyPossible ? 'Possible repository effect, which could not be excluded' : 'Observed repository change'}: ${unresolvedEffectClause(effect)}; ${heads}.`;
   });
 }
 
@@ -1870,6 +1882,15 @@ const REQUIRED_DISPOSITION_PHRASES: Readonly<
   deferred: 'a change deferred to a later step',
 };
 
+/** A `no-outcome` cause's reply kind, as what the player's reply was (CAPTAIN-71). */
+const NO_OUTCOME_SENTENCES: Readonly<
+  Record<NonNullable<PlaybookFailureEvidence['reply']>, string>
+> = {
+  empty: 'the player returned nothing.',
+  'not-yet': "the player's reply is not yet a result of the step.",
+  'none-can-fit': 'no result the step allows fits the player\'s reply.',
+};
+
 /** A receipt classification, as what the step left. */
 const OBSERVED_CLASSIFICATION_PHRASES: Readonly<
   Record<PlaybookRepositoryReceipt['classification'], string>
@@ -1879,8 +1900,8 @@ const OBSERVED_CLASSIFICATION_PHRASES: Readonly<
   'multiple-commits': 'more than one new commit',
   'rewritten-or-non-descendant': 'rewritten history',
   'worktree-only-change': 'uncommitted changes only',
-  'concurrent-or-foreign-change': 'a change made outside the step',
-  'observation-ambiguous': 'a state that could not be read',
+  'concurrent-or-foreign-change': 'a change where the step required none',
+  'observation-ambiguous': 'a change that could not be attributed',
 };
 
 /**
@@ -2109,7 +2130,7 @@ function causeReason(
       );
     case 'foreign-change':
       return phrase(
-        `the repository changed outside this step: ${causePathList(paths?.changed, paths?.truncated)}.`,
+        `the repository changed during a step that required no changes: ${causePathList(paths?.changed, paths?.truncated)}.`,
       );
     case 'observation-unstable':
       return phrase(
@@ -2123,7 +2144,10 @@ function causeReason(
       const observed =
         evidence.observed === undefined
           ? undefined
-          : OBSERVED_CLASSIFICATION_PHRASES[evidence.observed];
+          : evidence.observed === 'observation-ambiguous' &&
+              evidence.afterHead === undefined
+            ? 'a state that could not be read'
+            : OBSERVED_CLASSIFICATION_PHRASES[evidence.observed];
       return phrase(
         required === undefined || observed === undefined
           ? 'the repository change could not be attributed to this step.'
@@ -2137,6 +2161,18 @@ function causeReason(
     case 'judge-failed':
       // The runtime's own closed reasons stay in the cause's data.
       return phrase(UNDECIDED_OUTCOME_SENTENCE);
+    case 'no-outcome': {
+      // The reply's kind says why; the reading's account, where there is one,
+      // follows as any recorded reason does (CAPTAIN-71 rules 3 and 4).
+      const sentence = NO_OUTCOME_SENTENCES[evidence.reply ?? 'none-can-fit'];
+      const account = compactEvidence(evidence.account ?? '');
+      if (account.length === 0) return phrase(sentence);
+      return phrase(
+        readsAsProse(account) && speakable(account)
+          ? `${sentence} ${sentenceCase(oneTerminalMark(account))}`
+          : `${sentence} ${codeSpan(account)}.`,
+      );
+    }
     case 'player-failed':
       // The player's message says why, as any recorded message does: by the
       // runtime's phrase where it minted the message, else as prose or code.
@@ -2320,7 +2356,8 @@ type PresentationReport =
   /** The unresolved-effect report, whose lines are statements of their own. */
   | { readonly kind: 'effects'; readonly lines: readonly string[] };
 
-interface FailureReport {
+/** The `✕` failure line of a failure report and what it states. */
+interface FailureLine {
   /** The failure line's marked record (DR-090 §5). */
   readonly mark: string;
   /** The cause's code, the whole record where the mark's words fail CAPTAIN-9. */
@@ -2329,6 +2366,15 @@ interface FailureReport {
   readonly sentence: string;
   /** The reason the line states, which weighs it (CAPTAIN-69). */
   readonly reason: string;
+}
+
+interface FailureReport {
+  /**
+   * The failure line, absent behind the retained-effect fence where the leaf
+   * publishes no cause and no entry is incomplete (CAPTAIN-67): the
+   * unresolved-effect report states what was observed, and no cause is made up.
+   */
+  readonly line?: FailureLine;
   readonly controls: readonly string[];
 }
 
@@ -3255,6 +3301,7 @@ function normalizeHostPlayerResult(
     'finalText',
     'error',
     'errorCode',
+    'backgroundTasks',
   ]);
   const normalized: Record<string, unknown> = {};
   for (const key of Reflect.ownKeys(descriptors)) {
@@ -3277,7 +3324,7 @@ function normalizeHostPlayerResult(
   const record = snapshotRecord(snapshotJsonValue(normalized, path), path);
   rejectSnapshotKeys(
     record,
-    ['status', 'playerId', 'turnId', 'resumeToken', 'finalText', 'error', 'errorCode'],
+    ['status', 'playerId', 'turnId', 'resumeToken', 'finalText', 'error', 'errorCode', 'backgroundTasks'],
     path,
   );
   if (record.playerId !== expectedPlayerId) {
@@ -3289,7 +3336,11 @@ function normalizeHostPlayerResult(
        record.status !== 'error' || record.resumeToken !== undefined)) {
     throw new TypeError(`${path}.errorCode is not a definite resume rejection`);
   }
-  return validatePlayerResult(
+  const backgroundTasks =
+    record.backgroundTasks === undefined
+      ? undefined
+      : snapshotBackgroundTasks(record.backgroundTasks, `${path}.backgroundTasks`);
+  const result = validatePlayerResult(
     {
       status: record.status,
       ...(record.resumeToken === undefined
@@ -3302,6 +3353,36 @@ function normalizeHostPlayerResult(
     },
     path,
   );
+  // The runtime's observation of work the turn left running, carried
+  // unchanged; its absence changes nothing.
+  return backgroundTasks === undefined ? result : { ...result, backgroundTasks };
+}
+
+/**
+ * A delegated player's optional `backgroundTasks`: a non-empty list of plain
+ * objects holding exactly `kind`, `description`, and optional `subagentType`.
+ */
+function snapshotBackgroundTasks(
+  value: JsonValue,
+  path: string,
+): readonly PlayerBackgroundTask[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TypeError(`${path} must be a non-empty array`);
+  }
+  return value.map((entry, index) => {
+    const at = `${path}[${index}]`;
+    const task = snapshotRecord(entry, at);
+    rejectSnapshotKeys(task, ['kind', 'description', 'subagentType'], at);
+    const kind = snapshotString(task.kind, `${at}.kind`);
+    const description = snapshotString(task.description, `${at}.description`, true);
+    return task.subagentType === undefined
+      ? { kind, description }
+      : {
+          kind,
+          description,
+          subagentType: snapshotString(task.subagentType, `${at}.subagentType`),
+        };
+  });
 }
 
 /** Validate, detach, and freeze one untrusted shell snapshot. */
@@ -8257,7 +8338,7 @@ export function createPlaybookCaptainShell(
     const effects = turn.presentationReports.flatMap((report) =>
       report.kind === 'effects' ? report.lines : [],
     );
-    const failure = turn.failureReport;
+    const failure = turn.failureReport?.line;
     const said = assembleStatements(
       [
         ...facts.map((text) => ({ text, kind: 'fact' as const })),
@@ -9380,7 +9461,14 @@ export function createPlaybookCaptainShell(
     }
     if (!fenced && view?.state.stateId !== 'failed') return;
     const cause = leafFailureCause(view, fenced, unresolvedEffects);
-    if (cause === undefined) return;
+    if (cause === undefined) {
+      // CAPTAIN-67: behind the fence with no cause to state, the report holds
+      // no failure line and still names every door out.
+      if (!fenced) return;
+      turn.failureReported = true;
+      turn.failureReport = { controls: failureControlLines(view, fenced) };
+      return;
+    }
     turn.failureReported = true;
     const failure: RecordedFailure = { cause };
     // One failure, one fact: where a fact this turn already stated the leaf's
@@ -9402,13 +9490,15 @@ export function createPlaybookCaptainShell(
         : statement.restate(failure);
     const speak = statement?.speak ?? ((text: string) => text);
     turn.failureReport = {
-      mark: markedFailure(cause, describeNestedPlaybook),
-      code: cause.code,
-      ...failureLine(
-        noteReason(
-          failureReason(failure, describeNestedPlaybook, speakableWords),
+      line: {
+        mark: markedFailure(cause, describeNestedPlaybook),
+        code: cause.code,
+        ...failureLine(
+          noteReason(
+            failureReason(failure, describeNestedPlaybook, speakableWords),
+          ),
         ),
-      ),
+      },
       controls: failureControlLines(view, fenced),
     };
     joinSettlementFact(turn, fact, statement?.fact, speak);
