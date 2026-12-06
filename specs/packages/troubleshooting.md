@@ -49,7 +49,7 @@ When the record lacks something, the outline and every diagnosis shall say that 
 
 While a run is engaged and the host supplies its record, every decision call's digest [[playbook-captain-9](playbook-captain.md#playbook-captain-9)] shall carry an outline of that run, of at most 8192 rendered characters: the steps taken in order, each with its role, its player, and its declared result or failure cause code, the commits it made, and each script step's command and exit status:
 
-- it names a step by its published description, and says so where none was published;
+- it names a step by its published description, the one its session's start records for that step's state [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)], and says so where none was published;
 - it holds no player prose, no command output, and no internal identifier;
 - where the steps exceed its bound, it keeps the latest and states how many earlier ones it leaves out.
 
