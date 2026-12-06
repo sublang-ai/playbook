@@ -868,6 +868,11 @@ export interface PlaybookRecoveryCheckpoint {
   /** Completed actor output supplied by the execution journal on restore. */
   readonly result?: JsonValue;
   readonly delivered?: true;
+  /**
+   * call-continuation-16 / recovery-1: a player invocation's call — its
+   * stable UUID and the count of its exchanges started.
+   */
+  readonly call?: { readonly operationId: string; readonly exchanges: number };
 }
 
 export interface PlaybookStepRecord {
@@ -875,6 +880,15 @@ export interface PlaybookStepRecord {
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
+  /**
+   * call-continuation-16: the exchange of a player step's call this record
+   * starts, and whether the Captain's side spent its allowance on it.
+   */
+  readonly exchange?: {
+    readonly operationId: string;
+    readonly ordinal: number;
+    readonly allowance: boolean;
+  };
 }
 
 // DR-063 §3: what running an advertised action would do. `ready` is the only
@@ -987,6 +1001,10 @@ export interface PlaybookRuntime {
     actionId: string;
     key: string;
     signal: AbortSignal;
+    /** call-continuation-15: the follow-up a continued call's next exchange carries. */
+    followUp?: string;
+    /** call-continuation-12: a continuation that automatic recovery starts. */
+    automatic?: true;
   }): Promise<PlaybookControlReceipt>;
   handleBossInput(turn: {
     text: string;

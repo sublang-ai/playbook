@@ -94,7 +94,11 @@ class Adapter {
       result = 'The task is complete.';
     }
     else if (prompt.includes('hidden-control judge')) result = JSON.stringify({ guard: asking ? 'needsBossReply' : 'done' });
-    else if (prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '') === 'Later step') { await appendFile(join(dir, 'calls'), 'later\n'); if (oldStop) { if (scenario === 'cancelled-stop') host.host.abortActiveTurn('cancel step B'); throw new Error('step B stopped'); } result = 'Done.'; }
+    else if (prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '').startsWith('Later step')) {
+      // call-continuation-15: a retry continues the stopped call, so on a new
+      // session its message is the step's prompt followed by the call's
+      // account and the Captain's follow-up.
+      if (phase !== 'start' && later) assert(prompt.includes('Captain ⟶\n'), 'a retry continues the call'); await appendFile(join(dir, 'calls'), 'later\n'); if (oldStop) { if (scenario === 'cancelled-stop') host.host.abortActiveTurn('cancel step B'); throw new Error('step B stopped'); } result = 'Done.'; }
     else if (prompt.includes('work:')) {
       await appendFile(join(dir, 'calls'), 'player\n');
       if (scenario === 'player-before-change' && phase === 'start') kill();

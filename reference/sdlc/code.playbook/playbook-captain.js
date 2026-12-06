@@ -3805,7 +3805,10 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     };
     let callNestedPlaybook;
     const createPorts = (frame) => ({
-        ...(recordProgress === undefined ? {} : { recordStep: async (step, position) => {
+        ...(recordProgress === undefined ? {} : { recordStep: async (recorded, position) => {
+                // The store does not yet keep a player exchange's identity
+                // (call-continuation-16); the exchange's own step is saved without it.
+                const { exchange: _exchange, ...step } = recorded;
                 journalledFrames.add(frame);
                 const turn = activeTurn;
                 if (step.kind === 'player' && step.result === undefined) {
