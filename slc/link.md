@@ -628,7 +628,7 @@ interface XStatePlaybookRuntimeConstruction<
 
 The shared type-only contract module shall export `PlaybookRepositoryDisposition`, `PlaybookRepositoryObservation`, `PlaybookRepositoryReceipt`, `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, and `PlaybookEffectLedgerCapability`; the executable `@sublang/playbook/xstate-runtime` module shall export `assertPlaybookEffectLedger`, `emptyPlaybookEffectLedger`, and `isPlaybookEffectLedgerMonotonicExtension` over those types.
 That executable module shall also export the centralized schema-3 semantic surface: `PlaybookSemanticFieldAuthority`, `PlaybookSemanticOutcomeSpec`, `PlaybookSemanticEvidenceInput`, `PlaybookReconciledSemanticOutput`, `PlaybookRetainedSemanticEvidence`, `PlaybookSemanticReconciliationReason`, `PlaybookSemanticReconciliation`, `PlaybookSemanticCandidateStructureError`, and `reconcilePlaybookSemanticEvidence`.
-The pure reconciler shall accept the declared state-local outcomes, an unknown semantic candidate, and optional unknown `finalText`, repository receipt, and runtime-field evidence; shall return a detached frozen `resolved` or `deferred` decision with exact output and retained evidence, a `reading` decision with the retained candidate and its reading, or an `unresolved` decision with retained evidence and one closed reason from `missing-presentation-evidence`, `missing-repository-receipt`, `invalid-repository-receipt`, `repository-disposition-mismatch`, `missing-effect-evidence`, `missing-runtime-evidence`, and `inconsistent-runtime-evidence`; and shall reserve `PlaybookSemanticCandidateStructureError` for candidate defects eligible for the bounded correction path rather than effect-evidence disagreement.
+The pure reconciler shall accept the declared state-local outcomes, an unknown semantic candidate, and optional unknown `finalText`, repository receipt, runtime-field evidence, and the exchange's recorded `check`; shall return a detached frozen `resolved` or `deferred` decision with exact output and retained evidence, a `reading` decision with the retained candidate and its reading, or an `unresolved` decision with retained evidence and one closed reason from `missing-presentation-evidence`, `missing-repository-receipt`, `invalid-repository-receipt`, `repository-disposition-mismatch`, `missing-effect-evidence`, `missing-runtime-evidence`, and `inconsistent-runtime-evidence`; and shall reserve `PlaybookSemanticCandidateStructureError` for candidate defects eligible for the bounded correction path rather than effect-evidence disagreement.
 The empty ledger shall be exactly `{ schemaVersion: 1, revision: 0, boundaries: [], logicalOperations: [] }`, and revision shall be zero if and only if both ordered ledgers are empty.
 The validator shall capture the complete supplied ledger once as detached frozen JSON and enforce every closed member, identity, ordering, receipt, cross-reference, correction-budget, and logical-operation invariant represented above.
 One optional host-owned UUID `cohortId` shall identify every member of exactly one contiguous, distinct-role, all-`unchanged` physical cohort in declared role order; every member shall share attempt, playbook, runtime-session, turn, canonical-worktree, and baseline identity and shall be uniformly started or uniformly complete, complete members shall carry the identical after observation, receipt, and `check`, and the id shall never be reused by another group.
@@ -1398,13 +1398,17 @@ full OID or an abbreviation of at least seven leading hex digits; its
 effect-owned fields then take that HEAD OID.
 A `deferred` candidate shall be admissible only for its already-validated
 effect-authorized `needsBossReply` outcome and only from a complete after
-observation whose HEAD equals the logical operation's original baseline HEAD
-and whose classification is exactly `unchanged` or `worktree-only-change`.
+observation that passed the exchange's repository check, supplied to the
+reconciler as `check: 'passed'` — a commit the call made, with work left
+beside it, included; a boundary recorded before the check, with no `check`,
+shall instead require a HEAD equal to the logical operation's original
+baseline HEAD and a classification of exactly `unchanged` or
+`worktree-only-change`.
 It shall become deliverable only after the current host durably acknowledges
 the exact checkpoint, question, continuation, and logical-operation binding
-defined above; a missing checkpoint, changed HEAD, multiple or rewritten
-history, detected concurrent or foreign change, or ambiguous observation
-shall leave it unresolved.
+defined above; a missing checkpoint, a failed check, or, without a check, a
+changed HEAD, multiple or rewritten history, detected concurrent or foreign
+change, or ambiguous observation shall leave it unresolved.
 
 The first structurally invalid schema-3 semantic reply shall make at most one
 corrective hidden adjudication eligible over the identical retained

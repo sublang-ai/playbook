@@ -5968,6 +5968,10 @@ class ResidualCommitAdapter implements AgentAdapter {
       result = 'The coding phase is done.';
     } else if (prompt.includes('compose conversational reply')) {
       result = 'Captain acknowledged the message.';
+    } else if (prompt.includes('The repository does not bear out your reply')) {
+      // call-continuation-6: the follow-up exchange of the same call changes
+      // nothing, so its second contradiction stops the call.
+      result = 'Committed the change.';
     } else {
       const cwd = ResidualCommitAdapter.repositoryCwd;
       await writeFile(join(cwd, 'feature.txt'), 'new work\n', 'utf8');
@@ -6048,6 +6052,13 @@ describe('a parked failure explains itself (DR-063)', () => {
     expect(receipts[0]).toMatchObject({
       classification: 'observation-ambiguous',
     });
+    expect(
+      ResidualCommitAdapter.calls.filter(
+        (prompt) =>
+          !prompt.includes('This is hidden control work.') &&
+          prompt.includes('The repository does not bear out your reply'),
+      ),
+    ).toHaveLength(1);
     expect(out.result.record.unresolvedEffects).not.toEqual([]);
 
     // The cause names the path the commit left behind, and every advertised
