@@ -4317,7 +4317,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
   const unusableClosing = {
     status: 'ok' as const,
     turnId: 1,
-    finalText: 'Pick the actionId you want.',
+    finalText: 'Pick one: {"action": "dismiss"}',
   };
 
   it('omits a carried-changes report its listed facts state (CAPTAIN-69)', async () => {
@@ -6039,7 +6039,7 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
       'claim no work the report does not contain',
     );
     expect(summary?.prompt).toContain(
-      'Write concise human chat prose with no guard names',
+      'Outside a quote of evidence supplied with this call, name no guard or result property',
     );
     expect(summary?.prompt).toContain(
       'Do not mention counts for states the report does not name',
@@ -12149,7 +12149,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
         ? [1, 2].map(() => ({
             status: 'ok' as const,
             turnId: 1,
-            finalText: 'Pick the actionId you want.',
+            finalText: 'Pick one: {"action": "dismiss"}',
           }))
         : [
             {
@@ -15488,7 +15488,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   const unusableClosing = (turnId: number) => ({
     status: 'ok' as const,
     turnId,
-    finalText: 'Pick the actionId you want.',
+    finalText: 'Pick one: {"action": "dismiss"}',
   });
   /** Drives `path` to its settlement; the reply and the prompt's facts. */
   async function settleFailure(
