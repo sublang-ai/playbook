@@ -56,12 +56,12 @@ Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pr
 
 - The shell keeps `reportedEvidence`, the identities, by kind, of the evidence whose facts a settled reply carried, in place of the boundary counter and the per-call records beside it.
 - The facts owed are those of all evidence it does not name, wherever that evidence lies in the ledger.
-- A fact counts as reported when its line, or the statement a reply the shell composed lists in its place, is included in the final Boss reply and that reply's turn settles durably: the settlement of that turn names its evidence.
+- A fact counts as reported when its line, or the statement a reply the shell composed lists in its place, is included in the final Boss reply and that reply's turn settles durably: the settlement of that turn names its evidence, decided once and read alike every time.
 - Saving progress, or settling an interrupted turn without that reply, leaves the fact pending, and the next reply carries it.
 - A crash after settlement can prevent display and does not trigger automatic redelivery.
   No host acknowledges a display, and this decision promises nothing about what a screen showed.
 - A ledger moved to a new session takes its source's reported evidence with it, into the target's record and into the running shell before its first reply.
-- A snapshot from an earlier release is read by its counter, against the ledger as its writer left it and before any recovery changes that ledger, so a boundary the upgrading host itself completes is still owed.
+- A record from an earlier release is read by the counter of its last settled snapshot, against that snapshot's own ledger and before any recovery changes it, so a boundary that an interrupted turn or the upgrading host itself completed is still owed.
 
 ### 4. Every reply reports the same way
 
@@ -74,6 +74,7 @@ Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pr
 ### 5. State is stated again, and a fact is reported once
 
 - Unresolved effects, the failure line, and the available controls are state: each reply that carries them states them as they then stand, so a hold that still stands is shown again.
+- An unresolved-effect entry names no maker of a commit or change, as its evidence proves no ownership.
 - A fact is an event: it is reported once, whatever state names the same commit, and no report leaves a commit out because another names it.
 
 ## Consequences
@@ -86,7 +87,7 @@ Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pr
   - a boundary completed in recovery after a reply passed it is evidence not yet reported, so its commits and paths are owed.
 - A commit can appear twice in one reply, as a fact's line and in an unresolved-effect entry or a model's sentence, and a movement reported at one exchange can be followed by the line of the commits it made.
 - A call's commits are reported as its exchanges prove them and are not stated again when its step completes.
-- No host carries a delivery duty: a reply whose turn settled and whose process ended, or was signalled while that settlement was written, before displaying it is not repeated, while a turn whose settlement failed stays uncertain and is retried or discarded from the snapshot it started with, so its facts are carried again.
+- No host carries a delivery duty: a reply whose turn settled and whose process ended, or was signalled once that settlement was exported, before displaying it is not repeated, while a settlement write that reports failure leaves whichever complete record survived: the earlier one, from which the turn's facts are carried again, or the settled one, which counts them as reported although its reply was withheld.
 - A descendant commit that someone else made while a live exchange ran is still stated as the step's, as cooperative observation cannot tell it apart.
 - Declined: an acknowledgment after display, which needs a second durable write in every host, an identity for each reply, and a rule for each way that write can fail, to guard a window in which the reply itself was always lost.
 - A snapshot from an earlier release counts what lay before its counter as reported, except a boundary still incomplete when it was written and the boundaries of a call whose cumulative receipt the counter had not passed, whose facts are reported once more at most.
