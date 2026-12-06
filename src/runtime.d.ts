@@ -412,9 +412,9 @@ export interface PlaybookEffectLedgerCapability {
     snapshot(): PlaybookEffectLedger;
     writeAhead(commands: PlaybookEffectLedgerCommandBatch): Promise<PlaybookEffectLedger>;
 }
-/** One Boss exchange of a run: the question as asked and the reply verbatim (DR-090 §1). */
+/** One Boss exchange of a run: the question as asked, none for words routed to a call that asked nothing, and the reply verbatim (DR-090 §1). */
 export interface PlaybookBossExchange {
-    readonly question: string;
+    readonly question?: string;
     readonly reply: string;
 }
 export interface PlaybookRuntimeSnapshot {

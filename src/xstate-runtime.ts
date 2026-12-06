@@ -3311,9 +3311,13 @@ export function assertPlaybookRuntimeSnapshot(
       const path = `runtime snapshot bossExchanges[${index}]`;
       if (!isRecord(exchange)) throw new TypeError(`${path} must be an object`);
       rejectUnknownKeys(exchange, ['question', 'reply'], path);
-      const question = requireNonEmptyString(exchange.question, `${path}.question`);
+      // call-continuation-11: Boss's words routed to a call that asked
+      // nothing hold no question.
+      const question = own(exchange, 'question')
+        ? requireNonEmptyString(exchange.question, `${path}.question`)
+        : undefined;
       const reply = requireNonEmptyString(exchange.reply, `${path}.reply`);
-      return Object.freeze({ question, reply });
+      return Object.freeze(question === undefined ? { reply } : { question, reply });
     }));
   }
   const fields = {
