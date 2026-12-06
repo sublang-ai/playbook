@@ -4917,6 +4917,184 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
         await target.dispose?.();
       },
     );
+
+    // playbook-captain-98: the legacy reading names no boundary of a logical
+    // operation it does not read as reported, nor one the snapshot's writer
+    // left incomplete that recovery completed after the restore.
+    it.each(
+      (['presentedEffectPrefix alone', 'neither member'] as const).flatMap((label) =>
+        (['an open logical operation', 'a boundary recovery completed'] as const).map(
+          (owed) => [label, owed] as const,
+        ),
+      ),
+    )(
+      'restores a snapshot holding %s and carries the lines of %s on its next reply',
+      async (label, owed) => {
+        const rootSessionId = '21000000-0000-4000-8000-000000000111';
+        const { settled, state, shell } = harness(rootSessionId);
+        const boundary = settled.boundaries[0]!;
+        const operationId = 'c3000000-0000-4000-8000-000000000003';
+        const {
+          after: _after,
+          physicalReceipt: _receipt,
+          check: _check,
+          ...incomplete
+        } = boundary as typeof boundary & Record<string, unknown>;
+        const written =
+          owed === 'an open logical operation'
+            ? assertPlaybookEffectLedger({
+                ...settled,
+                boundaries: [{ ...boundary, logicalOperationId: operationId }],
+                logicalOperations: [
+                  {
+                    sequence: 1,
+                    operationId,
+                    playbookId: 'code',
+                    runtimeSessionId: rootSessionId,
+                    boundaryIds: [boundary.boundaryId],
+                    originalBaseline: boundary.baseline,
+                    checkpointRestorationEligible: false,
+                  },
+                ],
+              })
+            : assertPlaybookEffectLedger({ ...settled, boundaries: [incomplete] });
+        const live = shell();
+        await live.init!(stubSession().session);
+        await live.handleBossTurn(
+          turn('hello'),
+          stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+        );
+        state.current = written;
+        const exported = JSON.parse(
+          JSON.stringify(live.exportSnapshot()),
+        ) as Record<string, unknown>;
+        delete exported.reportedEvidence;
+        if (label === 'presentedEffectPrefix alone') exported.presentedEffectPrefix = 1;
+        const target = shell(true);
+        await target.restore(
+          stubSession().session,
+          exported as unknown as PlaybookCaptainShellSnapshot,
+        );
+        // Recovery completes the boundary in place after the restore.
+        if (owed === 'a boundary recovery completed') state.current = settled;
+        const restored = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
+        await target.handleBossTurn(turn('where are we?', 2), restored.context);
+        carriesBoth(restored.replies.at(-1));
+        const later = stubContext([captainJson({ action: 'respond', text: 'Nothing more.' })]);
+        target.exportSettlement();
+        await target.handleBossTurn(turn('anything else?', 3), later.context);
+        carriesNeither(later.replies.at(-1));
+        await live.dispose?.();
+        await target.dispose?.();
+      },
+    );
+
+    // playbook-captain-98: a boundary and a logical operation that share one
+    // UUID are reported under their own kinds.
+    it('leaves a logical operation owed after reporting a boundary that shares its UUID', async () => {
+      const rootSessionId = '21000000-0000-4000-8000-000000000112';
+      const { settled, state, shell } = harness(rootSessionId);
+      const template = settled.boundaries[0]!;
+      const shared = 'c4000000-0000-4000-8000-000000000004';
+      const laterId = 'c5000000-0000-4000-8000-000000000005';
+      const first = 'f1'.repeat(20);
+      const second = 'f2'.repeat(20);
+      const base = { ...template.baseline, projection: {}, projectionDigest: template.after!.projectionDigest };
+      const beside = {
+        ...base,
+        head: first,
+        projection: { 'left.txt': 'left' },
+        projectionDigest: `sha256:${createHash('sha256')
+          .update(JSON.stringify({ 'left.txt': 'left' }))
+          .digest('hex')}`,
+      };
+      const done = { ...base, head: second };
+      // The operation's first boundary commits beside work it leaves; its
+      // second, run by an earlier release, holds no call receipt, so the
+      // operation's own receipt alone names the first commit.
+      const opening = {
+        ...template,
+        boundaryId: shared,
+        baseline: base,
+        after: beside,
+        physicalReceipt: { classification: 'observation-ambiguous' as const, baseline: base, after: beside },
+        check: 'passed' as const,
+        logicalOperationId: shared,
+      };
+      const closing = {
+        ...template,
+        sequence: 2,
+        boundaryId: laterId,
+        attemptId: 'c6000000-0000-4000-8000-000000000006',
+        attemptNumber: 2,
+        baseline: beside,
+        after: done,
+        physicalReceipt: {
+          classification: 'one-descendant-commit' as const,
+          baseline: beside,
+          after: done,
+          commitOid: second,
+          // That release took the call's own work as found at this exchange.
+          preExisting: { absorbed: ['left.txt'], altered: [], lost: [] },
+        },
+        check: 'passed' as const,
+        logicalOperationId: shared,
+      };
+      const operation = {
+        sequence: 1,
+        operationId: shared,
+        playbookId: 'code',
+        runtimeSessionId: rootSessionId,
+        boundaryIds: [shared],
+        originalBaseline: base,
+        checkpointRestorationEligible: false,
+      };
+      const live = shell();
+      await live.init!(stubSession().session);
+      state.current = assertPlaybookEffectLedger({
+        ...settled,
+        boundaries: [opening],
+        logicalOperations: [operation],
+      });
+      const movement = `✓ ${base.head} ⟶ ${first}`;
+      const one = stubContext([captainJson({ action: 'respond', text: 'Working.' })]);
+      await live.handleBossTurn(turn('hello'), one.context);
+      expect(count(one.replies.at(-1), movement)).toBe(1);
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual({
+        ...EMPTY,
+        boundaries: [shared],
+      });
+      state.current = assertPlaybookEffectLedger({
+        ...settled,
+        revision: 2,
+        boundaries: [opening, closing],
+        logicalOperations: [
+          {
+            ...operation,
+            boundaryIds: [shared, laterId],
+            logicalReceipt: {
+              classification: 'one-descendant-commit' as const,
+              baseline: base,
+              after: done,
+              commitOid: second,
+              commits: [first, second],
+            },
+          },
+        ],
+      });
+      const two = stubContext([captainJson({ action: 'respond', text: 'Finished.' })]);
+      await live.handleBossTurn(turn('where are we?', 2), two.context);
+      const reply = two.replies.at(-1)!;
+      const lines = reply.split('\n').filter((line) => /^[✓~] /.test(line));
+      // The boundary's evidence is reported; the operation's is still owed.
+      expect(lines).toEqual([`✓ ${second}`, `✓ ${first}`]);
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual({
+        boundaries: [shared, laterId],
+        operations: [shared],
+        named: [],
+      });
+      await live.dispose?.();
+    });
   });
 
   it.each(
