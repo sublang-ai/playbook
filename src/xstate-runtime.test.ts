@@ -4468,6 +4468,42 @@ describe('JSON boundary validation', () => {
     ).toThrow('finalText must be a string');
   });
 
+  it('admits a player result\'s optional observation of work left running (call-continuation-19)', () => {
+    const one = [{ kind: 'local_agent', description: 'Explore the tests', subagentType: 'Explore' }];
+    const two = [
+      { kind: 'local_bash', description: 'npm test --watch' },
+      { kind: 'local_agent', description: '', subagentType: 'general-purpose' },
+    ];
+    for (const tasks of [one, two]) {
+      const input = { status: 'ok' as const, finalText: 'Done.', backgroundTasks: tasks };
+      const result = validatePlayerResult(input);
+      expect(result).toEqual(input);
+      expect(result.backgroundTasks).not.toBe(tasks);
+      expect(Object.isFrozen(result.backgroundTasks)).toBe(true);
+      tasks[0]!.description = 'mutated';
+      expect(result.backgroundTasks![0]!.description).not.toBe('mutated');
+    }
+    expect(validatePlayerResult({ status: 'ok', finalText: 'Done.' })).toEqual({
+      status: 'ok',
+      finalText: 'Done.',
+    });
+    expect(() =>
+      validatePlayerResult({ status: 'ok', backgroundTasks: [] }),
+    ).toThrow(new TypeError('player result.backgroundTasks must be a non-empty array'));
+    expect(() =>
+      validatePlayerResult({ status: 'ok', backgroundTasks: { kind: 'local_bash', description: 'x' } }),
+    ).toThrow(new TypeError('player result.backgroundTasks must be a non-empty array'));
+    expect(() =>
+      validatePlayerResult({
+        status: 'ok',
+        backgroundTasks: [{ kind: 'local_bash', description: 'x', id: 't1' }],
+      }),
+    ).toThrow(new TypeError('player result.backgroundTasks[0].id is not a declared property'));
+    expect(() =>
+      validatePlayerResult({ status: 'ok', backgroundTasks: [{ kind: '', description: 'x' }] }),
+    ).toThrow(new TypeError('player result.backgroundTasks[0].kind must be a non-empty string'));
+  });
+
   it('normalizes Error and JSON error-like values consistently', () => {
     expect(
       normalizeError({ name: 'ChildFailure', message: 'review failed' }),
