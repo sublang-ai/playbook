@@ -45,6 +45,7 @@ While a call fails the check of [[call-continuation-2](#call-continuation-2)], t
 - The check before an exchange that would take the machine out of its wait or its failure state shall be made before it leaves that state, and a failure there shall leave it in that state; a failure while the machine stands at the step, at a running exchange's end or before a further exchange of the same turn, shall settle it in its failure state through its error path, as a failed step leaves it, the call still open.
 - The last observation that passed shall be the one from which the exchange whose end failed the check started, and the call's last observation in every other hold, a preparation's [[call-continuation-4](#call-continuation-4)] included.
 - The reply of the exchange that failed the check shall stay unread and unaccepted.
+- A held call that belongs to no logical operation shall return by either row only where its failed boundary admits restoration evidence [[recovery-12](recovery.md#recovery-12)]: one whose exchange moved a commit or left no complete receipt stays held, and its attempt is Boss's to abandon.
 - A message from Boss to a held call shall start no player, and the Captain shall tell him why and what the run advertises.
 
 ### call-continuation-4
