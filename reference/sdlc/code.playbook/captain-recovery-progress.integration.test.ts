@@ -657,7 +657,7 @@ it.each([
 // `followUp`, and journals each exchange.
 describe('a stopped player call continued by recovery', () => {
   const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
-  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'none-can-fit' | 'lost-exchange';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange';
   async function scenario(kind: Kind) {
     const dir = await mkdtemp(join(tmpdir(), 'captain-open-call-'));
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -704,7 +704,7 @@ describe('a stopped player call continued by recovery', () => {
           if (players.length === 1 && (kind === 'follow-up' || kind === 'blocked-follow-up')) {
             throw new Error('missing local prerequisite');
           }
-          result = kind === 'follow-up' ? 'Work complete.' : 'Still working on it.';
+          result = kind === 'follow-up' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
         }
         yield createEvent('done', this.agent, {
           status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
@@ -818,39 +818,63 @@ describe('a stopped player call continued by recovery', () => {
     } finally { await h.dispose(); }
   }, 30_000);
 
-  it('bounds automatic recovery by the call\'s allowance, and a selected retry renews it', async () => {
+  it('prepares nothing for a call whose allowance the turn spent, and Boss\'s recover or a host\'s retry continues it', async () => {
     const h = await scenario('spent');
     try {
       const first = await h.controller.handleBossTurn('/flow original flow request');
       expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
-      // troubleshooting-15: the call's own follow-ups, then the prepared
-      // continuation the runtime refuses for the spent allowance, once,
-      // then the report.
-      expect(h.order).toEqual([
-        'player', 'judge', 'player', 'judge', 'player', 'judge',
-        'prepare', 'apply:automatic', 'closing',
-      ]);
-      expect(h.preparations[0]).toContain('"followUp"');
-      expect(h.applies).toEqual([{ actionId: 'retry:START', automatic: true, disposition: 'rejected' }]);
-      expect(first.snapshot.lastSettlementStatus).toBe('failed');
-      expect(h.closings.at(-1)).toContain("the call's allowance in this turn is spent");
+      // troubleshooting-15 / call-continuation-13: the call's own two
+      // follow-ups spend its allowance on record, so automatic recovery
+      // neither prepares nor continues it; the report ends the turn.
+      expect(h.order).toEqual(['player', 'judge', 'player', 'judge', 'player', 'judge', 'closing']);
+      expect(h.preparations).toHaveLength(0);
+      expect(h.applies).toEqual([]);
+      expect(h.closings.at(-1)).not.toContain("allowance in this turn is spent");
+      const retry = h.controller.listRuntimeActions().find(({ id }) => id.startsWith('retry:'))!;
+      expect(retry).toBeDefined();
       const starts = exchangeSteps(h.steps);
       expect(starts.map(({ exchange }) => [exchange.ordinal, exchange.allowance])).toEqual([[1, false], [2, true], [3, true]]);
       expect(h.steps.filter(({ result }) => result?.exchange === 'not-yet')).toHaveLength(3);
 
-      // call-continuation-12: a host's selection opens a turn and its allowance.
+      // recovery-8 / call-continuation-12: Boss's explicit recover is his own
+      // turn: prepared and applied without the mark, it continues the same
+      // call with a fresh allowance.
       h.order.length = 0;
-      const retry = h.controller.listRuntimeActions().find(({ id }) => id.startsWith('retry:'))!;
+      const recovered = await h.controller.recover('Prepare and continue the work.');
+      expect(recovered.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      expect(h.order).toEqual([
+        'decision', 'prepare', 'apply:selected',
+        'player', 'judge', 'player', 'judge', 'player', 'judge', 'closing',
+      ]);
+      expect(h.applies).toEqual([{ actionId: retry.id, disposition: 'failed' }]);
+      expect(exchangeSteps(h.steps).slice(3).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
+        .toEqual([[4, false], [5, true], [6, true]]);
+
+      // A host's selection likewise opens a turn and its allowance, and its
+      // stop with the allowance spent prepares nothing either.
+      h.order.length = 0;
       const retried = await h.controller.submitRuntimeAction(retry.id);
       expect(retried.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
-      expect(h.applies[1]).toEqual({ actionId: retry.id, disposition: 'failed' });
-      expect(h.order.slice(0, 7)).toEqual(['apply:selected', 'player', 'judge', 'player', 'judge', 'player', 'judge']);
-      expect(h.players).toHaveLength(6);
+      expect(h.order).toEqual(['apply:selected', 'player', 'judge', 'player', 'judge', 'player', 'judge', 'closing']);
+      expect(h.applies.slice(1)).toEqual([{ actionId: retry.id, disposition: 'failed' }]);
+      expect(h.preparations).toHaveLength(1);
+      expect(h.players).toHaveLength(9);
       // The continued call keeps its identity and its places.
-      const continued = exchangeSteps(h.steps).slice(3);
-      expect(continued.map(({ exchange }) => [exchange.ordinal, exchange.allowance])).toEqual([[4, false], [5, true], [6, true]]);
+      expect(exchangeSteps(h.steps).slice(6).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
+        .toEqual([[7, false], [8, true], [9, true]]);
       expect(new Set(exchangeSteps(h.steps).map(({ exchange }) => exchange.operationId)).size).toBe(1);
-      expect(h.applies.slice(2)).toEqual([{ actionId: retry.id, automatic: true, disposition: 'rejected' }]);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('recovers automatically once a call that stopped with allowance left, and not again once it is spent', async () => {
+    const h = await scenario('empty');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      expect(h.order).toEqual(['player', 'player', 'prepare', 'apply:automatic', 'player', 'closing']);
+      expect(h.applies).toEqual([{ actionId: 'retry:START', automatic: true, disposition: 'failed' }]);
+      expect(exchangeSteps(h.steps).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
+        .toEqual([[1, false], [2, true], [3, true]]);
     } finally { await h.dispose(); }
   }, 30_000);
 
