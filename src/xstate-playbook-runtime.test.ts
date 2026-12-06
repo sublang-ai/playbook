@@ -7604,6 +7604,11 @@ const createRecoverableWorkflowRuntime = (
     governedRuntimeConstruction(options, 'factory-test', [], initialLedger),
   );
 
+/** A stopped call's retry on a new session (call-continuation-10, -15). */
+const CONTINUED_ON_NEW_SESSION =
+  "\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it." +
+  '\n\nCaptain ⟶\nGo on with the step and reply with its result.';
+
 describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)', () => {
   it('exposes describe and apply together on every factory runtime and detects a pair-less runtime distinctly', () => {
     const factoryRuntimes: PlaybookRuntime[] = [
@@ -8048,11 +8053,14 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       receipt.disposition === 'executed' ? receipt.run.outcome : undefined,
     ).toBe('terminal');
     // The retry replayed the recorded classified event with its recorded
-    // payload: the second player prompt is byte-equal to the first, and no
-    // judge call was a Boss-text classification.
+    // payload, and no judge call was a Boss-text classification; it continues
+    // the stopped call as its next exchange (call-continuation-15), on a new
+    // session since the player held no token: the step's prompt, the
+    // receipt's account of the call's work, then the fixed request.
     expect(playerPrompts).toEqual([
       'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
-      'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
+      'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget' +
+        CONTINUED_ON_NEW_SESSION,
     ]);
     for (const prompt of judgePrompts.slice(judgeCallsBefore)) {
       expect(prompt).not.toContain('Classify the following Boss message');
@@ -8201,7 +8209,8 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       signal: sigOf(),
     });
     expect(receipt.disposition).toBe('executed');
-    expect(playerPrompts[1]).toBe(playerPrompts[0]);
+    // call-continuation-15 / -16: the restored retry continues the same call.
+    expect(playerPrompts[1]).toBe(playerPrompts[0] + CONTINUED_ON_NEW_SESSION);
     await restored.dispose();
   });
 

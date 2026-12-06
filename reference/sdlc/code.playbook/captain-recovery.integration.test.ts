@@ -173,11 +173,18 @@ class RecoveryAdapter implements AgentAdapter {
         return;
       }
       if (first && !RecoveryAdapter.startWithQuestion) {
-        if (RecoveryAdapter.preparation === 'unresolved')
+        if (RecoveryAdapter.preparation === 'unresolved') {
+          // call-continuation-2 / -14: work that passes its check parks the
+          // call open with no unresolved effect; amending the commit the
+          // exchange started at rewrites history, so the check fails and the
+          // call is held behind an unresolved effect.
           await writeFile(
             join(RecoveryAdapter.cwd, 'partial.txt'),
             'partial work',
           );
+          await execFileAsync('git', ['add', 'partial.txt'], { cwd: RecoveryAdapter.cwd });
+          await execFileAsync('git', ['commit', '-q', '--amend', '--no-edit'], { cwd: RecoveryAdapter.cwd });
+        }
         yield createEvent(
           'done',
           this.agent,

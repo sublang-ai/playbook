@@ -81,6 +81,23 @@ export interface RuntimeBoundaryCalls {
         readonly reply: PlaybookNoOutcomeReply;
         readonly account?: string;
     }): Error;
+    /**
+     * call-continuation-15 / -16: the call this player invocation runs — the
+     * open call a retry continues, with the follow-up its next exchange
+     * carries, or the call a Boss answer continues, or a fresh one.
+     */
+    openCall?(input: PlaybookPlayerInput): {
+        readonly call: OpenPlayerCall;
+        readonly followUp?: string;
+        readonly automatic?: boolean;
+    };
+    /**
+     * call-continuation-16: before each exchange starts, keep the call on the
+     * invocation checkpoint and record the exchange with the allowance it spends.
+     */
+    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
+    /** call-continuation-16: record an exchange that delivered no output. */
+    settleExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
     callJudge(purpose: JudgePurpose, stateId: string | undefined, prompt: string, signal: AbortSignal): Promise<string>;
     callCaptain?(input: PlaybookCaptainInput, prompt: string, signal: AbortSignal, callOptions?: XStateCaptainCallOptions): Promise<CaptainResult>;
 }
@@ -115,9 +132,30 @@ export interface OpenPlayerCall {
      * (call-continuation-1); a later exchange then continues that operation.
      */
     operationId?: string;
+    /** This turn of Boss's exchanges of the call, in order (call-continuation-16). */
     readonly exchanges: PlayerCallExchange[];
+    /** What is left of the allowance in this turn of Boss (call-continuation-12). */
     allowance: number;
+    /**
+     * The count of the call's exchanges started, across turns of Boss and
+     * restarts (call-continuation-16); those not in `exchanges` belong to an
+     * earlier turn and a reading counts them among those it leaves out.
+     */
+    started: number;
+    /**
+     * Where earlier exchanges are not kept: the step's instruction as the
+     * player received it and the account the call kept (call-continuation-8).
+     */
+    earlier?: {
+        readonly instruction: string;
+        readonly account?: string;
+    };
 }
+/**
+ * call-continuation-16: how an exchange that delivered no output to the
+ * machine settled, as its journal result records it.
+ */
+type PlayerExchangeSettlement = 'not-yet' | 'none-can-fit' | 'empty' | 'contradicted' | 'failed' | 'aborted' | 'held';
 /** call-continuation-12: exchanges the Captain's side may start in a turn. */
 export declare const PLAYER_CALL_ALLOWANCE = 2;
 /** call-continuation-6: the fixed request after an empty reply. */
@@ -577,6 +615,16 @@ export interface GovernedReadingEvidence {
     };
     readonly backgroundTasks?: readonly PlayerBackgroundTask[];
     readonly followUpsLeft: number;
+    /**
+     * The call's exchanges of an earlier turn of Boss that `exchanges` does not
+     * keep, with the step's instruction and the account the call kept
+     * (call-continuation-8, -16).
+     */
+    readonly earlier?: {
+        readonly count: number;
+        readonly instruction: string;
+        readonly account?: string;
+    };
 }
 /** call-continuation-9: the instruction every follow-up is written under. */
 export declare const PLAYER_FOLLOW_UP_INSTRUCTION: readonly string[];

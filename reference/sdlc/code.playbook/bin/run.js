@@ -1047,7 +1047,7 @@ export function restoreInterruptedProgress(record, ledger) {
         : { boundaryPrefix: priorAttempt.boundaryPrefix, attemptId: attempts.values().next().value ?? null };
       return { ...frame, runtime: { ...runtime, effectLedger: current,
         ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }),
-        ...(step?.result === undefined || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
+        ...(typeof step?.result?.guard !== 'string' || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
       } };
     });
     return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...(frames ? { frames } : {}) }), report };

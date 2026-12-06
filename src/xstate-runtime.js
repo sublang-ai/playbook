@@ -2132,7 +2132,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
             throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
         }
-        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered'], 'runtime recoveryCheckpoint');
+        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
         const stateId = requireNonEmptyString(checkpoint.stateId, 'recoveryCheckpoint.stateId');
         const prompt = requireNonEmptyString(checkpoint.prompt, 'recoveryCheckpoint.prompt');
         const boundaryPrefix = checkpoint.boundaryPrefix;
@@ -2145,7 +2145,25 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         if (own(checkpoint, 'delivered') && checkpoint.delivered !== true) {
             throw new TypeError('recoveryCheckpoint.delivered must be true');
         }
-        recoveryCheckpoint = Object.freeze({ stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true } : {}) });
+        // recovery-2: a player invocation's call — its stable UUID and the
+        // positive count of its exchanges started.
+        let call;
+        if (own(checkpoint, 'call')) {
+            const value = checkpoint.call;
+            if (!isRecord(value))
+                throw new TypeError('recoveryCheckpoint.call must be an object');
+            rejectUnknownKeys(value, ['operationId', 'exchanges'], 'recoveryCheckpoint.call');
+            const exchanges = value.exchanges;
+            if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 1) {
+                throw new TypeError('recoveryCheckpoint.call.exchanges must be a positive integer');
+            }
+            const children = checkpoint.machine.children;
+            if (!isRecord(children) || !Object.values(children).some((child) => isRecord(child) && child.src === 'player')) {
+                throw new TypeError('recoveryCheckpoint.call requires a player invocation');
+            }
+            call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges });
+        }
+        recoveryCheckpoint = Object.freeze({ stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true } : {}), ...(call === undefined ? {} : { call }) });
     }
     // DR-090 §1: the run's Boss exchanges, present only when there is one.
     let bossExchanges;

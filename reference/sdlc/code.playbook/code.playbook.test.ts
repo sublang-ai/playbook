@@ -608,7 +608,7 @@ describe('linked CODE runtime', () => {
 
   it.each([
     ['contradictory completion no outcome can fit', { reading: 'none-can-fit', account: 'A commit is reported, but current-phase completion remains contradictory.' }, 'no declared outcome can fit'],
-  ])('keeps %s unresolved despite current-call guidance', async (_label, candidate, reason) => {
+  ])('parks %s open despite current-call guidance', async (_label, candidate, reason) => {
     const finalText = 'I committed the candidate, but still need Boss to decide the required behavior before this current coding phase can be complete.';
     const host = await harness({ players: [{ status: 'ok', finalText }], judges: [candidate] });
     const runtime = linkedRuntime(host);
@@ -619,7 +619,11 @@ describe('linked CODE runtime', () => {
       expect(host.judgePrompts[0]).toContain('A commit statement alone does not establish semantic completion');
       expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
       expect(runtime.describe?.().lastError?.message).toContain(reason);
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(['reconcile:unresolved-effect', 'abandon:unresolved-effect']);
+      // call-continuation-14: the call parks open over its commit, which
+      // passed its check: its continuation, no reconciliation.
+      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(['retry:START_CODE']);
+      expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+      expect(host.effectLedger.snapshot().logicalOperations[0]?.logicalReceipt).toBeUndefined();
       expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({ finalText, semanticCandidate: candidate, correctionBudget: { spent: false }, physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[0] } });
       expect(host.playerCalls).toHaveLength(1);
       expect(host.judgePrompts).toHaveLength(1);
@@ -708,10 +712,12 @@ describe('linked CODE runtime', () => {
       outcome: 'failed',
       state: { stateId: 'failed' },
     });
+    // call-continuation-6 / -14: an unreadable reply stops the call, which
+    // passed its check, so it parks open with its continuation.
     expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
+      'retry:START_CODE',
     ]);
+    expect(runtime.describe?.().lastError?.cause?.code).toBe('judge-failed');
     expect(host.judgePrompts).toHaveLength(2);
     expect(host.childRequests).toEqual([]);
     expect(host.statuses).not.toContain('→ directCommit');
@@ -872,10 +878,13 @@ describe('linked CODE runtime', () => {
         outcome: 'failed',
         state: { stateId: 'failed' },
       });
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
-      ]);
+      // call-continuation-14: a call stopped after its check passed parks
+      // open and advertises its continuation; a held call is reconciled.
+      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(
+        followedUp
+          ? ['retry:START_CODE']
+          : ['reconcile:unresolved-effect', 'abandon:unresolved-effect'],
+      );
       expect(host.childRequests).toEqual([]);
       expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt)
         .toMatchObject({ classification });

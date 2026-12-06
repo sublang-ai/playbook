@@ -6016,7 +6016,7 @@ class ResidualCommitAdapter implements AgentAdapter {
 }
 
 describe('a parked failure explains itself (DR-063)', () => {
-  it('names the residual commit and marks reconciliation a no-op', async () => {
+  it('names the residual commit and advertises the parked call\'s continuation', async () => {
     const repositoryCwd = await initHeadlessTestRepository(
       'playbook-residual-commit-',
     );
@@ -6063,16 +6063,17 @@ describe('a parked failure explains itself (DR-063)', () => {
           prompt.includes('The repository does not bear out your reply'),
       ),
     ).toHaveLength(1);
-    expect(out.result.record.unresolvedEffects).not.toEqual([]);
+    // call-continuation-14: the call stopped after its check passed, so it
+    // parks open: no unresolved effect and no reconciliation.
+    expect(out.result.record.unresolvedEffects).toEqual([]);
 
     // The cause names the path the commit left behind, and every advertised
     // control says what running it would do.
     // DR-090 §5: marked by the cause's code and identities.
     expect(out.stdout).toMatch(/\n✕ commit-residual · [0-9a-f]{40} ⟶ [0-9a-f]{40} · stray\.txt\n/);
-    expect(out.stdout).toContain(
-      '▹ Retry unresolved effect reconciliation · no-op · receipt-complete',
-    );
-    expect(out.stdout).toContain('▸ Abandon unresolved workflow attempt');
+    expect(out.stdout).toContain('▸ Retry: Coder runs the first phase');
+    expect(out.stdout).not.toContain('Retry unresolved effect reconciliation');
+    expect(out.stdout).not.toContain('Abandon unresolved workflow attempt');
     expect(out.stdout).toContain('▸ Stop /code');
   });
 });
