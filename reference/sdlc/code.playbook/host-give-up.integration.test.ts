@@ -297,11 +297,14 @@ describe('host-selected give-up over a real session host', () => {
         // The parked root is retained, which is what the give-up must undo.
         expect(parked.retainedGenerations?.code).toBeDefined();
 
-        // Exactly one control, naming the run the Boss started rather than the
-        // frame parked inside it, and never its own id.
+        // Exactly one give-up, naming the run the Boss started rather than the
+        // frame parked inside it, and never its own id; beside it, the
+        // shell's investigation of that run (playbook-captain-62,
+        // troubleshooting-6), as the real host supplies the run's record.
         const offered = controller.listShellActions();
-        expect(offered).toHaveLength(1);
+        expect(offered).toHaveLength(2);
         expect(offered[0]!.label).toBe('Stop /code');
+        expect(offered[1]).toEqual({ id: 'investigate:1', label: 'Investigate /code', standing: 'ready' });
         expect(offered[0]!.label).not.toBe(offered[0]!.id);
         expect(Object.isFrozen(offered)).toBe(true);
 
@@ -353,7 +356,8 @@ describe('host-selected give-up over a real session host', () => {
       try {
         await controller.handleBossTurn('/code rename the widget module');
         const offered = controller.listShellActions();
-        expect(offered).toHaveLength(1);
+        // The give-up, then the investigation of the same run.
+        expect(offered.map(({ id }) => id)).toEqual(['give-up', 'investigate:1']);
 
         // Arm the selection on the shell without submitting its turn.
         const armed = controller.shell.submitShellAction!(offered[0]!.id);

@@ -7122,3 +7122,40 @@ describe('player exchanges in the progress journal (recovery-18, call-continuati
     await next.release();
   });
 });
+
+describe('an investigation in the progress journal (recovery-18, troubleshooting-9)', () => {
+  const start = {
+    id: '60000000-0000-4000-8000-0000000000f1', kind: 'investigation', stateId: 'failed',
+    runtimeSessionId: frameRuntimeId, playbookId: 'code',
+  };
+
+  it('keeps its start and its diagnosis or failure, and refuses any other result', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const execution = executionProjection();
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'why did it stop?', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step: start });
+    expect((await lease.read()).uncertain.progress.steps).toEqual([start]);
+    for (const [result, reason] of [
+      [{ diagnosis: 'one', failure: 'two' }, /diagnosis or its failure/],
+      [{}, /diagnosis or its failure/],
+      [{ diagnosis: '   ' }, /diagnosis/i],
+      [{ failure: '' }, /failure/i],
+      [{ summary: 'not an investigation result' }, /Investigation result/],
+      ['a diagnosis', /Investigation result/],
+    ] as const) {
+      await expect(lease.recordProgress({ step: { ...start, result } as any })).rejects.toThrow(reason);
+    }
+    const second = { ...start, id: '60000000-0000-4000-8000-0000000000f2' };
+    await expect(lease.recordProgress({ snapshot: null, step: { ...second, exchange: { operationId: '70000000-0000-4000-8000-0000000000f1', ordinal: 1, allowance: false } } as any })).rejects.toThrow(/exchange/);
+    const diagnosed = { ...start, result: { diagnosis: 'The lint tool is missing.' } };
+    await lease.recordProgress({ step: diagnosed });
+    await lease.recordProgress({ snapshot: null, step: second });
+    const failed = { ...second, result: { failure: 'the investigation returned no diagnosis' } };
+    await lease.recordProgress({ step: failed });
+    await lease.release();
+    // Another reader sees the same durable journal.
+    expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress.steps).toEqual([diagnosed, failed]);
+  });
+});

@@ -1655,6 +1655,7 @@ function makeShell(
     recordProgress?: PlaybookCaptainDeps['recordProgress'];
     resolveAttachments?: PlaybookCaptainDeps['resolveAttachments'];
     readRunRecord?: PlaybookCaptainDeps['readRunRecord'];
+    abortPreparation?: PlaybookCaptainDeps['abortPreparation'];
   } = {},
 ) {
   const list = Array.isArray(entries) ? entries : [entries];
@@ -1773,6 +1774,7 @@ function makeShell(
       ...(opts.recordProgress ? { recordProgress: opts.recordProgress } : {}),
       ...(opts.resolveAttachments ? { resolveAttachments: opts.resolveAttachments } : {}),
       ...(opts.readRunRecord ? { readRunRecord: opts.readRunRecord } : {}),
+      ...(opts.abortPreparation ? { abortPreparation: opts.abortPreparation } : {}),
       ...(opts.continuity ? { continuity: opts.continuity } : {}),
       ...(opts.unresolvedEffectSettlement
         ? {
@@ -2760,7 +2762,10 @@ describe('createPlaybookCaptainShell internal Captain and lifecycle routing', ()
           expect(prompt.split('[Run outline]')[1]!.split('[Catalog digest]')[0]).not.toContain(planted);
         }
       }
-      expect(reads).toEqual([0, 7]);
+      // troubleshooting-6: folded at installation, before each decision,
+      // before each settlement's report is frozen, and once each turn has
+      // settled, each read from the last entry folded.
+      expect(reads).toEqual([0, 7, 7, 7, 7, 7, 7, 7, 7]);
       // No closing reply, and no prompt while the shell was idle, carries one.
       for (const prompt of prompts.filter((prompt) => !isDecisionPrompt(prompt))) {
         expect(prompt).not.toContain('[Run outline]');
@@ -17626,4 +17631,495 @@ describe('attachment scope across Captain engagement boundaries (playbook-captai
   for (const adapter of ['claude', 'claude-code', 'codex', 'gemini', 'kimi', 'opencode'] as const) {
     expect(facade.isUltracodeSupported(adapter)).toBe(runtime.isUltracodeSupported(adapter));
   }
+});
+
+// troubleshooting-6 to -11 (DR-112): the shell's own read-only investigation
+// of the run within reach, over a fake Captain and a hand-built record.
+describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () => {
+  const RUN = '30000000-0000-4000-8000-000000000001';
+  const EARLIER = '30000000-0000-4000-8000-000000000002';
+  const ADOPTER = '30000000-0000-4000-8000-000000000003';
+  const PROMPT = 'Install the lint tool, then run the check.';
+  const FINAL = 'The tool is missing at stImplement; I stopped.';
+  const OUTPUT = 'npm ERR! planted script output: lint tool not found';
+  const JUDGE_REPLY = 'planted judge reply naming no outcome';
+  const HIDDEN = 'planted hidden controller text';
+  const JUDGE_CAUSE: PlaybookFailureCause = {
+    code: 'judge-failed',
+    evidence: { reason: 'the judge reply named no outcome' },
+  } as PlaybookFailureCause;
+  const RETRY = Object.freeze({ id: 'retry:step', label: 'Retry: run the failing step again', standing: 'ready' as const });
+  const GIVE_UP = Object.freeze({ id: 'give-up', label: 'Stop /code', standing: 'ready' as const });
+  const INVESTIGATE = Object.freeze({ id: 'investigate:1', label: 'Investigate /code', standing: 'ready' as const });
+  const DIAGNOSIS = `The check stopped because the lint tool is missing: the coder said "${FINAL}" and the script printed "${OUTPUT}". Install the tool, then retry.`;
+
+  class Rec {
+    readonly entries: { seq: number; record: unknown }[] = [];
+    private readonly sequences = new Map<string, number>();
+    push(record: unknown): void {
+      this.entries.push({ seq: this.entries.length + 1, record });
+    }
+    trace(sessionId: string, playbookId: string, type: string, payload: object, callId?: string): void {
+      const sequence = (this.sequences.get(sessionId) ?? 0) + 1;
+      this.sequences.set(sessionId, sequence);
+      this.push({
+        type: 'captain_telemetry',
+        topic: 'playbook.trace',
+        payload: {
+          schemaVersion: 4, sessionId, playbookId, rootSessionId: sessionId, depth: 0, sequence, timestamp: 0, type,
+          ...(callId === undefined ? {} : { callId }),
+          payload,
+        },
+      });
+    }
+    // One stopped run: Boss's words, a player step, a failed script step, a
+    // judge's failed adjudication, hidden controller traffic, and its failure.
+    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object): void {
+      const t = (type: string, payload: object, callId?: string) => this.trace(sessionId, 'code', type, payload, callId);
+      t('session.started', {
+        state: { stateId: 'ready' },
+        stateDescriptions: { stImplement: 'Implement the intent', stCheck: 'Check the change' },
+        ...(adoption === undefined ? {} : { adoption }),
+      });
+      t('boss.input.received', { text: 'first task' });
+      t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT }, 'player-1');
+      t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL }, 'player-1');
+      t('fsm.transition', { from: 'stImplement', to: 'stCheck', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'stCheck' } });
+      t('outcome.accepted', { source: 'stImplement', target: 'stCheck', acceptedOutcome: 'committed' });
+      t('status.emitted', { message: 'Executed script for stCheck (exit 1).', state: { stateId: 'stCheck' }, stateId: 'stCheck' });
+      this.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'stCheck', sourceItem: 'code-9', command: 'npm run lint', exitStatus: 1, durationMs: 3, output: OUTPUT, outputTruncated: false } });
+      t('fsm.transition', { from: 'stCheck', to: 'stImplement', event: null, previousState: { stateId: 'stCheck' }, state: { stateId: 'stImplement' } });
+      t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT }, 'player-2');
+      t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL }, 'player-2');
+      t('judge.call.started', { purpose: 'player-output-adjudication', stateId: 'stImplement', prompt: 'judge prompt' }, 'judge-1');
+      t('judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'ok', reply: JUDGE_REPLY }, 'judge-1');
+      t('captain.call.started', { stateId: 'stImplement', sourceItem: 'code-5', visibility: 'hidden', prompt: 'hidden prompt' }, 'captain-1');
+      t('captain.call.finished', { stateId: 'stImplement', sourceItem: 'code-5', visibility: 'hidden', status: 'ok', finalText: HIDDEN }, 'captain-1');
+      t('fsm.transition', {
+        from: 'stImplement', to: 'failed', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'failed' },
+        lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: JUDGE_CAUSE },
+      });
+      if (settled !== undefined) {
+        const stateId = settled.kind === 'success' ? 'done' : 'gateFailed';
+        t('boss.input.settled', { outcome: 'terminal', state: { stateId, status: 'done' }, terminal: { stateId, kind: settled.kind }, stateId });
+      }
+    }
+    captain(): void {
+      this.trace(SESSION_CAPTAIN_ID, 'captain', 'session.started', { state: { stateId: 'deciding' } });
+      this.trace(SESSION_CAPTAIN_ID, 'captain', 'captain.call.started', { stateId: 'deciding', visibility: 'hidden', prompt: 'decide' }, 'captain-9');
+    }
+    read = async (options?: { afterSeq?: number }) => ({
+      entries: this.entries.filter(({ seq }) => seq > (options?.afterSeq ?? 0)),
+    });
+  }
+
+  // One engaged CODE leaf parked on the judge's failure, optionally waiting on
+  // a question; `apply` is recorded and never expected.
+  function stoppedCode(options: { pending?: boolean } = {}) {
+    const applied: string[] = [];
+    const code = fakeCodeEntry();
+    delete code.entry.summaryPolicy;
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (o, h) => {
+      const runtime = createRuntime(o, h) as FakeRuntime;
+      runtime.describe = () => ({
+        state: playbookState('failed'),
+        stateDescription: 'The step failed and is waiting for Boss.',
+        pendingQuestions: options.pending
+          ? [{ questionId: 'q-1', asker: { kind: 'role', roleId: 'coder' }, question: 'Which lint tool should I install?' }]
+          : [],
+        actions: [{ ...RETRY }],
+        lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: JUDGE_CAUSE },
+      });
+      runtime.apply = async ({ actionId }) => {
+        applied.push(actionId);
+        return { disposition: 'executed', run: quiescentResult() };
+      };
+      // The position the shell recorded for the frame, so a turn can save progress.
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return runtime;
+    };
+    return { code, applied };
+  }
+
+  const { INVESTIGATION_INSTRUCTION } = _internal;
+  const isInvestigationPrompt = (prompt: string) => prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!);
+
+  // Every Captain call answered by its kind: a decision by `decide`, the
+  // investigation by `investigate`, any reply in plain prose.
+  function routed(
+    decide: (prompt: string) => unknown,
+    investigate: (prompt: string, options: unknown) => CaptainRunResult | Promise<CaptainRunResult> = () => ({ status: 'ok', turnId: 1, finalText: DIAGNOSIS }),
+    reply: (prompt: string) => CaptainRunResult = () => ({ status: 'ok', turnId: 1, finalText: 'The investigation found the lint tool missing; here is its diagnosis.' }),
+  ) {
+    return stubContext(
+      Array.from({ length: 40 }, () => (prompt: string, options: unknown) =>
+        isDecisionPrompt(prompt)
+          ? captainJson(decide(prompt))
+          : isInvestigationPrompt(prompt)
+            ? (investigate(prompt, options) as CaptainRunResult)
+            : reply(prompt)),
+    );
+  }
+
+  async function engaged(
+    options: { readRunRecord?: boolean; abortPreparation?: PlaybookCaptainDeps['abortPreparation'] | false; pending?: boolean; captainAdapter?: string; recordProgress?: PlaybookCaptainDeps['recordProgress'] } = {},
+  ) {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN);
+    const { code, applied } = stoppedCode({ pending: options.pending });
+    const aborts: (string | undefined)[] = [];
+    const shell = makeShell(code, {
+      sessionIds: [RUN],
+      ...(options.readRunRecord === false ? {} : { readRunRecord: record.read }),
+      ...(options.abortPreparation === false
+        ? {}
+        : { abortPreparation: options.abortPreparation ?? ((reason) => { aborts.push(reason); }) }),
+      ...(options.captainAdapter === undefined ? {} : { captainAdapter: options.captainAdapter }),
+      ...(options.recordProgress === undefined ? {} : { recordProgress: options.recordProgress }),
+    });
+    await shell.init!(stubSession().session);
+    const started = stubContext();
+    await shell.handleBossTurn(turn('/code first task'), started.context);
+    return { shell, code, applied, record, aborts, started };
+  }
+
+  const markedLines = (reply: string) => reply.split('\n').filter((line) => /^[✕▸▹] /.test(line));
+
+  it('is available only where the host supplies both the record and a deadline', async () => {
+    for (const options of [{ readRunRecord: false as const }, { abortPreparation: false as const }, { readRunRecord: false as const, abortPreparation: false as const }]) {
+      const { shell, applied } = await engaged(options);
+      expect(shell.describeShellActions!()).toEqual([GIVE_UP]);
+      const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      expect(asked.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+      expect(asked.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt).not.toContain('investigate:');
+      expect(asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
+      expect(applied).toEqual([]);
+      await shell.dispose?.();
+    }
+  });
+
+  it('advertises the engaged run in every state, a question pending, beside the give-up, and lists it in the digest', async () => {
+    const { shell } = await engaged({ pending: true });
+    expect(shell.describeShellActions!()).toEqual([GIVE_UP, INVESTIGATE]);
+    expect(Object.isFrozen(shell.describeShellActions!())).toBe(true);
+    expect(() => shell.submitRuntimeAction!(INVESTIGATE.id)).toThrow(/does not advertise/);
+    const chat = routed(() => ({ action: 'respond', text: 'It is waiting for you.' }));
+    await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
+    const decision = chat.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt;
+    expect(decision).toContain([
+      'Shell investigation (the shell\'s own action; it needs no engaged leaf):',
+      '- investigate:1: Investigate /code',
+    ].join('\n'));
+    // The give-up is the shell's control, never a digest action.
+    expect(decision).not.toContain('give-up');
+    await shell.dispose?.();
+  });
+
+  it('runs one hidden read-only call through no leaf, keeps the question pending, records it, and relays the diagnosis beside the unchanged failure line', async () => {
+    const steps: unknown[] = [];
+    const { shell, code, applied } = await engaged({
+      pending: true,
+      recordProgress: async (change) => {
+        if (change.step?.kind === 'investigation') steps.push(change.step);
+      },
+    });
+    const chat = routed(() => ({ action: 'respond', text: 'It is waiting for your answer.' }));
+    await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
+    const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 3), asked.context);
+
+    const investigations = asked.captainCalls.filter(({ prompt }) => isInvestigationPrompt(prompt));
+    expect(investigations).toHaveLength(1);
+    const { prompt, options } = investigations[0]!;
+    expect(options).toMatchObject({
+      visibility: 'hidden',
+      resume: false,
+      allowedTools: ['Read', 'Glob', 'Grep'],
+      settings: {
+        browser: false,
+        skills: [],
+        mcpServers: {},
+        permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' },
+      },
+    });
+    expect((options as { settings: object }).settings).not.toHaveProperty('subagentModel');
+    // The nine authored lines first, then each block in order.
+    expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
+    const labels = [...prompt.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label);
+    expect(labels).toEqual(['Run outline', 'Run record', 'Failure', 'Receipts', 'Pending questions', 'Boss', 'Attachments', 'Earlier diagnoses']);
+    expect(prompt).toContain(`Script output: ${JSON.stringify(OUTPUT)}`);
+    expect(prompt).toContain('✕ judge-failed'.slice(2));
+    expect(prompt).toContain('▸ Retry: run the failing step again\n▸ Stop /code');
+    expect(prompt).toContain('Which lint tool should I install?');
+    expect(prompt).toContain('- "first task"');
+    expect(prompt).toContain('None: this run has not been investigated before in this session.');
+    // playbook-captain's script-output rule: no other Captain call reads it,
+    // but within the diagnosis's quote.
+    for (const call of [...chat.captainCalls, ...asked.captainCalls]) {
+      if (!isInvestigationPrompt(call.prompt)) {
+        expect(call.prompt.replaceAll(JSON.stringify(DIAGNOSIS), '')).not.toContain('planted script output');
+      }
+    }
+    // Nothing of the run changed: no apply, no delivery, the question pending.
+    expect(applied).toEqual([]);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task']);
+    expect(code.runtimes[0]!.describe!().pendingQuestions).toHaveLength(1);
+    // Recorded before it starts and again with its result (recovery-18).
+    expect(steps).toEqual([
+      { id: expect.any(String), kind: 'investigation', stateId: 'ready', runtimeSessionId: RUN, playbookId: 'code' },
+      { id: (steps[0] as { id: string }).id, kind: 'investigation', stateId: 'ready', runtimeSessionId: RUN, playbookId: 'code', result: { diagnosis: DIAGNOSIS } },
+    ]);
+    // The closing reply relays the diagnosis; the failure line and controls stand unchanged.
+    const closing = asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+    expect(closing).toContain(`[Investigation diagnosis]\nThis is the investigation's diagnosis of the run. Relay it to Boss as it stands, attributed to the investigation, and say so where it is marked truncated. It carried out nothing.\n${JSON.stringify(DIAGNOSIS)}`);
+    expect(closing).toContain('Settlement status: ok');
+    expect(closing).not.toContain('Runtime action receipt');
+    expect(closing.replaceAll(JSON.stringify(DIAGNOSIS), '')).not.toContain('planted script output');
+    expect(markedLines(asked.replies.at(-1)!)).toEqual(markedLines(chat.replies.at(-1)!));
+    expect(markedLines(asked.replies.at(-1)!)).toEqual(['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+    // The next turn's advertised actions are still selectable.
+    expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
+    expect(shell.describeShellActions!()).toEqual([GIVE_UP, INVESTIGATE]);
+    await shell.dispose?.();
+  });
+
+  it('is selected by a host as the next turn\'s decision, with no decision call', async () => {
+    const { shell } = await engaged();
+    const text = shell.submitShellAction!(INVESTIGATE.id);
+    expect(text).toBe(INVESTIGATE.label);
+    const host = routed(() => {
+      throw new Error('no decision call is expected');
+    });
+    await shell.handleBossTurn(turn(text, 2), host.context);
+    expect(host.captainCalls.filter(({ prompt }) => isDecisionPrompt(prompt))).toHaveLength(0);
+    expect(host.captainCalls.filter(({ prompt }) => isInvestigationPrompt(prompt))).toHaveLength(1);
+    expect(host.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('[Investigation diagnosis]');
+    await shell.dispose?.();
+  });
+
+  it('limits each adapter kind\'s tools by the policy or tool list it enforces', async () => {
+    const expected: Record<string, object> = {
+      codex: { permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+      gemini: { allowedTools: ['read_file', 'read_many_files', 'list_directory', 'glob', 'grep_search', 'search_file_content'], permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+      kimi: {},
+      opencode: { permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+    };
+    for (const [adapter, tools] of Object.entries(expected)) {
+      const { shell } = await engaged({ captainAdapter: adapter });
+      const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      const options = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.options as {
+        allowedTools?: readonly string[];
+        settings: { permissions?: object };
+      };
+      expect({
+        ...(options.allowedTools === undefined ? {} : { allowedTools: options.allowedTools }),
+        ...(options.settings.permissions === undefined ? {} : { permissions: options.settings.permissions }),
+      }).toEqual(tools);
+      await shell.dispose?.();
+    }
+  });
+
+  it('bounds a long diagnosis with its label, and withholds one naming an identifier outside an admitted quote', async () => {
+    const cases: { finalText: string; outcome: { diagnosis?: unknown; failure?: string } }[] = [
+      { finalText: 'x'.repeat(9000), outcome: { diagnosis: `${'x'.repeat(8192 - 22)} (diagnosis truncated)` } },
+      // A player's text quoted whole stands as evidence, its state id included.
+      { finalText: `The coder reported "${FINAL}".`, outcome: { diagnosis: `The coder reported "${FINAL}".` } },
+      // So does the script's output, and the judge's reply behind the judge's failure.
+      { finalText: `It printed \`${OUTPUT}\` and the judge said "${JUDGE_REPLY} at stImplement".`, outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: `The judge said "${JUDGE_REPLY}".`, outcome: { diagnosis: `The judge said "${JUDGE_REPLY}".` } },
+      // A state id in the Captain's own words, or inside quoted hidden traffic, is withheld.
+      { finalText: 'It stopped at stImplement.', outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: `The controller said "${HIDDEN} stImplement".`, outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: `The session ${RUN} stopped.`, outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: '   ', outcome: { failure: 'the investigation returned no diagnosis' } },
+    ];
+    for (const { finalText, outcome } of cases) {
+      const steps: { result?: unknown }[] = [];
+      const { shell } = await engaged({
+        recordProgress: async (change) => {
+          if (change.step?.kind === 'investigation') steps.push(change.step);
+        },
+      });
+      const asked = routed(
+        () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+        () => ({ status: 'ok', turnId: 1, finalText }),
+      );
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      expect(steps.at(-1)?.result).toEqual(outcome);
+      const closing = asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+      if (outcome.diagnosis === undefined) {
+        expect(closing).not.toContain('[Investigation diagnosis]');
+        expect(closing).toContain('Settlement status: failed');
+        expect(closing).toContain(`The investigation of the /code run failed: ${outcome.failure}. Nothing of the run changed.`);
+        expect(markedLines(asked.replies.at(-1)!)).toEqual(['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+      } else {
+        expect((outcome.diagnosis as string).length).toBeLessThanOrEqual(8192);
+        expect(closing).toContain(JSON.stringify(outcome.diagnosis));
+      }
+      await shell.dispose?.();
+    }
+  });
+
+  it('admits a judge reply only behind a judge\'s failure', async () => {
+    const record = new Rec();
+    record.run(RUN);
+    const code = fakeCodeEntry();
+    delete code.entry.summaryPolicy;
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (o, h) => {
+      const runtime = createRuntime(o, h) as FakeRuntime;
+      runtime.describe = () => ({
+        state: playbookState('failed'),
+        pendingQuestions: [],
+        actions: [],
+        lastError: { name: 'Error', message: 'The coder is down.', cause: { code: 'player-failed', evidence: { roleId: 'coder', error: { name: 'Error', message: 'The coder is down.' } } } as PlaybookFailureCause },
+      });
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return runtime;
+    };
+    const steps: { result?: unknown }[] = [];
+    const shell = makeShell(code, {
+      sessionIds: [RUN],
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      recordProgress: async (change) => {
+        if (change.step?.kind === 'investigation') steps.push(change.step);
+      },
+    });
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/code first task'), stubContext().context);
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: `The judge said "${JUDGE_REPLY} at stImplement".` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    expect(steps.at(-1)?.result).toEqual({ failure: "the investigation's diagnosis named internal identifiers and was withheld" });
+    await shell.dispose?.();
+  });
+
+  it('aborts the turn at its deadline and records that it returned nothing', async () => {
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => original(ms === 150_000 ? 20 : ms));
+    try {
+      const steps: { result?: unknown }[] = [];
+      let asked!: ReturnType<typeof routed>;
+      const { shell, applied, aborts } = await engaged({
+        abortPreparation: (reason) => {
+          aborts.push(reason);
+          asked.controller.abort(new Error(reason));
+        },
+        recordProgress: async (change) => {
+          if (change.step?.kind === 'investigation') steps.push(change.step);
+        },
+      });
+      asked = routed(
+        () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+        () => new Promise<CaptainRunResult>((_resolve, reject) => {
+          asked.context.signal.addEventListener('abort', () => reject(asked.context.signal.reason), { once: true });
+        }),
+      );
+      await expect(shell.handleBossTurn(turn('why did it stop?', 2), asked.context)).rejects.toThrow(/150-second/);
+      expect(aborts).toEqual(['Captain investigation exceeded its 150-second limit']);
+      expect(steps.map(({ result }) => result)).toEqual([undefined, { failure: 'the investigation was aborted before it returned a diagnosis' }]);
+      expect(applied).toEqual([]);
+      expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
+      await shell.dispose?.();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('carries the diagnosis in the fallback reply when the closing reply is refused', async () => {
+    const { shell } = await engaged();
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      undefined,
+      () => ({ status: 'ok', turnId: 1, finalText: `See ${SESSION_CAPTAIN_ID}.` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    const reply = asked.replies.at(-1)!;
+    expect(reply).toContain(`The investigation found:\n\n${DIAGNOSIS}`);
+    // The fallback states the parked failure once, as a fact (CAPTAIN-69), and
+    // keeps every control.
+    expect(reply).toContain("- /code failed: the step's outcome could not be decided.");
+    expect(markedLines(reply)).toEqual([`▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+    await shell.dispose?.();
+  });
+
+  it('gives a later investigation of the same run its earlier diagnoses, and recaps none of its identity', async () => {
+    const { shell } = await engaged();
+    const first = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 2), first.context);
+    const again = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: 'Still the missing tool.' }),
+    );
+    await shell.handleBossTurn(turn('look again', 3), again.context);
+    const prompt = again.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(`[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`);
+    const journal = shell.exportSnapshot()!.journal;
+    expect(journal.filter(({ kind }) => kind === 'outcome').map(({ payload }) => (payload as { investigation?: unknown }).investigation).filter(Boolean)).toEqual([
+      { investigatedRoot: RUN, diagnosis: DIAGNOSIS },
+      { investigatedRoot: RUN, diagnosis: 'Still the missing tool.' },
+    ]);
+    await shell.dispose?.();
+  });
+
+  it('reaches, while idle, the run that last ended short of success and refuses an id for another run', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(RUN, { kind: 'success' });
+    const shell = makeShell(fakeCodeEntry(), { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    // The success is not short of success: the earlier failure is the one within reach.
+    const ended = { id: 'investigate:1', label: 'Investigate the ended /code run', standing: 'ready' };
+    expect(shell.describeShellActions!()).toEqual([ended]);
+    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
+    await shell.handleBossTurn(turn('why did the earlier run end?', 1), asked.context);
+    const decision = asked.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt;
+    expect(decision).toContain('- investigate:1: Investigate the ended /code run');
+    expect(decision).toContain('[Run outline]\n- Implement the intent');
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain('No action on this run remains but a fresh run.');
+    expect(prompt).toContain('None: the run has ended.');
+    expect(prompt).toContain('The shell holds no attachment references for this ended run.');
+    expect(prompt).toContain('judge-failed');
+    expect(asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('[Investigation diagnosis]');
+
+    // An id for another run is refused, and nothing is investigated.
+    const other = routed(() => ({ action: 'runtime', actionId: 'investigate:2' }));
+    await shell.handleBossTurn(turn('and the one that succeeded?', 2), other.context);
+    expect(other.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(other.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
+
+    // A host selection made for one run is refused once another is within reach.
+    const text = shell.submitShellAction!('investigate:1');
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 3 });
+    const late = routed(() => ({ action: 'respond', text: 'unused' }));
+    await shell.handleBossTurn(turn(text, 3), late.context);
+    expect(late.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(late.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
+    // The adoption's source went on under its adopter: the adopter is within reach.
+    expect(shell.describeShellActions!()).toEqual([{ id: 'investigate:3', label: 'Investigate the ended /code run', standing: 'ready' }]);
+    await shell.dispose?.();
+  });
+
+  it('is advertised for no run while idle where every run succeeded, and none starts by itself', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'success' });
+    const shell = makeShell(fakeCodeEntry(), { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    expect(shell.describeShellActions!()).toEqual([]);
+    const chat = routed(() => ({ action: 'respond', text: 'Nothing is running.' }));
+    await shell.handleBossTurn(turn('anything to look at?', 1), chat.context);
+    expect(chat.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt).not.toContain('investigate:');
+    expect(chat.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    await shell.dispose?.();
+  });
 });

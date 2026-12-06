@@ -54,7 +54,7 @@ type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
 export interface ProgressChange {
     snapshot?: PlaybookCaptainShellSnapshot | null;
     step?: Omit<PlaybookStepRecord, 'kind'> & {
-        kind: PlaybookStepRecord['kind'] | 'preparation' | 'completion' | 'answer';
+        kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
         runtimeSessionId: string;
         playbookId: string;
         workerEvidence?: {
@@ -361,5 +361,6 @@ export declare const _internal: {
     bossReport: typeof bossReport;
     RUNTIME_REASON_PHRASES: Readonly<Record<string, string>>;
     LABELLED_RUNTIME_REASONS: readonly (readonly [RegExp, string])[];
+    INVESTIGATION_INSTRUCTION: readonly string[];
 };
 export default createPlaybookCaptainShell;

@@ -70,11 +70,24 @@ export type RunRecordEvent =
       readonly acceptedOutcome: string;
     }
   | {
+      readonly kind: 'judge';
+      readonly seq: number;
+      readonly sequence: number;
+      readonly phase: CallPhase;
+      readonly callId: string;
+      readonly stateId?: string;
+      readonly purpose?: string;
+    }
+  | {
       readonly kind: 'transition';
       readonly seq: number;
       readonly sequence: number;
       readonly failed: boolean;
       readonly causeCode?: string;
+      /** The failure cause as the transition recorded it, for its one renderer. */
+      readonly cause?: unknown;
+      /** The state the transition left, where it names one. */
+      readonly from?: string;
       readonly waiting: boolean;
     }
   | {
@@ -98,6 +111,12 @@ export interface RunRecordSession {
   stateDescriptions?: Readonly<Record<string, string>>;
   adoption?: { readonly sourceSessionId: string; readonly sourceSequence?: number };
   readonly events: RunRecordEvent[];
+  /** The envelope sequence of this session's latest trace entry. */
+  lastSeq: number;
+  /** The state this session was last recorded in. */
+  lastStateId?: string;
+  /** This session's last settlement: a Boss input's, or an executed action's. */
+  lastSettlement?: { readonly outcome: string; readonly terminalKind?: string };
 }
 
 export interface RunRecordIndex {
@@ -110,6 +129,8 @@ export interface RunRecordIndex {
   /** Entries carrying no run identity that no run's event places. */
   readonly unattributed: number;
   readonly sessions: ReadonlyMap<string, RunRecordSession>;
+  /** Root session ids in order of first appearance in the record. */
+  readonly roots: readonly string[];
 }
 
 const SCRIPT_STATUS = /^Executed script for (.+) \(exit (-?\d+)\)\.$/;
@@ -138,6 +159,7 @@ function descriptionsOf(value: unknown): Record<string, string> | undefined {
 
 export function createRunRecordIndex(): RunRecordIndex {
   const sessions = new Map<string, RunRecordSession>();
+  const roots: string[] = [];
   let lastSeq = 0;
   let incomplete = false;
   let unattributed = 0;
@@ -163,8 +185,10 @@ export function createRunRecordIndex(): RunRecordIndex {
         depth: typeof event.depth === 'number' ? event.depth : 0,
         playbookId: text(event.playbookId) ?? '',
         events: [],
+        lastSeq: 0,
       };
       sessions.set(sessionId, session);
+      if (sessionId === rootSessionId) roots.push(sessionId);
     }
     return session;
   };
@@ -178,11 +202,25 @@ export function createRunRecordIndex(): RunRecordIndex {
     const stateId = text(payload.stateId);
     const type = event.type;
     lastTrace = { sessionId: session.sessionId, sequence };
+    session.lastSeq = seq;
+    const settled = (result: Record<string, unknown> | undefined): void => {
+      const outcome = text(result?.outcome);
+      if (outcome === undefined) return;
+      const terminalKind = text(recordOf(result?.terminal)?.kind);
+      session.lastSettlement = {
+        outcome,
+        ...(terminalKind === undefined ? {} : { terminalKind }),
+      };
+      const settledState = text(recordOf(result?.state)?.stateId);
+      if (settledState !== undefined) session.lastStateId = settledState;
+    };
     const push = (value: RunRecordEvent): void => {
       session.events.push(value);
     };
     switch (type) {
       case 'session.started': {
+        const startState = text(recordOf(payload.state)?.stateId);
+        if (startState !== undefined) session.lastStateId = startState;
         const descriptions = descriptionsOf(payload.stateDescriptions);
         if (descriptions !== undefined) session.stateDescriptions = descriptions;
         const adoption = recordOf(payload.adoption);
@@ -228,6 +266,26 @@ export function createRunRecordIndex(): RunRecordIndex {
           visible: payload.visibility === 'visible',
         });
         return;
+      case 'judge.call.started':
+      case 'judge.call.finished': {
+        const purpose = text(payload.purpose);
+        push({
+          kind: 'judge',
+          seq,
+          sequence,
+          phase: type === 'judge.call.started' ? 'started' : 'finished',
+          callId,
+          ...(stateId === undefined ? {} : { stateId }),
+          ...(purpose === undefined ? {} : { purpose }),
+        });
+        return;
+      }
+      case 'boss.input.settled':
+        settled(payload);
+        return;
+      case 'apply.finished':
+        settled(recordOf(payload.run));
+        return;
       case 'playbook.call.started':
       case 'playbook.call.finished': {
         const result = recordOf(payload.result);
@@ -257,7 +315,12 @@ export function createRunRecordIndex(): RunRecordIndex {
       case 'fsm.transition': {
         const state = recordOf(payload.state);
         const failed = state?.stateId === 'failed';
-        const causeCode = text(recordOf(recordOf(payload.lastError)?.cause)?.code);
+        const cause = recordOf(payload.lastError)?.cause;
+        const causeCode = text(recordOf(cause)?.code);
+        const from =
+          text(recordOf(payload.previousState)?.stateId) ?? text(payload.from);
+        const to = text(state?.stateId);
+        if (to !== undefined) session.lastStateId = to;
         const plural = payload.pendingBossQuestions;
         const waiting =
           recordOf(payload.pendingBossQuestion) !== undefined ||
@@ -267,7 +330,8 @@ export function createRunRecordIndex(): RunRecordIndex {
           seq,
           sequence,
           failed,
-          ...(failed && causeCode !== undefined ? { causeCode } : {}),
+          ...(failed && causeCode !== undefined ? { causeCode, cause } : {}),
+          ...(from === undefined ? {} : { from }),
           waiting,
         });
         return;
@@ -338,6 +402,7 @@ export function createRunRecordIndex(): RunRecordIndex {
       return unattributed;
     },
     sessions,
+    roots,
   };
 }
 
@@ -407,6 +472,100 @@ export function scopeRun(index: RunRecordIndex, rootSessionId: string): ScopedRu
   return { rootSessionId, index, bounds, unattributableSource, missingSource };
 }
 
+/** One root of the record, as an investigation's reach reads it (troubleshooting-6). */
+export interface RecordRoot {
+  readonly sessionId: string;
+  readonly playbookId: string;
+  /** One-based, among the record's roots in order of first appearance. */
+  readonly ordinal: number;
+  /** The envelope sequence of the run's latest trace entry, its sessions' latest. */
+  readonly lastSeq: number;
+  readonly lastStateId?: string;
+  readonly lastSettlement?: { readonly outcome: string; readonly terminalKind?: string };
+  /** A later session's adoption names this root as its source. */
+  readonly adopted: boolean;
+}
+
+/**
+ * The record's roots in order of first appearance, each with its ordinal and
+ * the facts an investigation's reach reads; a root `exclude` names — the
+ * session Captain's own, by its reserved playbook id — is neither listed nor
+ * counted.
+ */
+export function recordRoots(
+  index: RunRecordIndex,
+  exclude: (root: RunRecordSession) => boolean = () => false,
+): readonly RecordRoot[] {
+  const adoptedSources = new Set<string>();
+  const lastSeqByRoot = new Map<string, number>();
+  for (const session of index.sessions.values()) {
+    if (session.adoption !== undefined) adoptedSources.add(session.adoption.sourceSessionId);
+    lastSeqByRoot.set(
+      session.rootSessionId,
+      Math.max(lastSeqByRoot.get(session.rootSessionId) ?? 0, session.lastSeq),
+    );
+  }
+  const roots: RecordRoot[] = [];
+  for (const sessionId of index.roots) {
+    const session = index.sessions.get(sessionId);
+    if (session === undefined || exclude(session)) continue;
+    roots.push({
+      sessionId,
+      playbookId: session.playbookId,
+      ordinal: roots.length + 1,
+      lastSeq: lastSeqByRoot.get(sessionId) ?? session.lastSeq,
+      ...(session.lastStateId === undefined ? {} : { lastStateId: session.lastStateId }),
+      ...(session.lastSettlement === undefined ? {} : { lastSettlement: session.lastSettlement }),
+      adopted: adoptedSources.has(sessionId),
+    });
+  }
+  return roots;
+}
+
+/**
+ * troubleshooting-6: while no run is engaged, the run that last ended in this
+ * record short of success — among the roots, not one whose run went on under
+ * an adopter, and not one whose last settlement reached a success terminal,
+ * the one whose last trace entry is latest.
+ */
+export function endedRunWithinReach(roots: readonly RecordRoot[]): RecordRoot | undefined {
+  let reached: RecordRoot | undefined;
+  for (const root of roots) {
+    if (root.adopted) continue;
+    const settlement = root.lastSettlement;
+    if (settlement?.outcome === 'terminal' && settlement.terminalKind !== 'failure') continue;
+    if (reached === undefined || root.lastSeq > reached.lastSeq) reached = root;
+  }
+  return reached;
+}
+
+/** The roots one run's adoption lineage names: the root and each source it was adopted from. */
+export function adoptionLineage(index: RunRecordIndex, rootSessionId: string): ReadonlySet<string> {
+  const lineage = new Set<string>();
+  for (
+    let id: string | undefined = rootSessionId;
+    id !== undefined && !lineage.has(id);
+    id = index.sessions.get(id)?.adoption?.sourceSessionId
+  ) {
+    lineage.add(id);
+  }
+  return lineage;
+}
+
+/** The scoped run's latest failed transition: its cause as recorded. */
+export function lastRecordedFailure(scoped: ScopedRun): { readonly cause?: unknown } | undefined {
+  let latest: { seq: number; cause?: unknown } | undefined;
+  for (const [sessionId, bound] of scoped.bounds) {
+    for (const event of scoped.index.sessions.get(sessionId)?.events ?? []) {
+      if (event.sequence > bound) break;
+      if (event.kind === 'transition' && event.failed && (latest === undefined || event.seq > latest.seq)) {
+        latest = { seq: event.seq, ...(event.cause === undefined ? {} : { cause: event.cause }) };
+      }
+    }
+  }
+  return latest === undefined ? undefined : (latest.cause === undefined ? {} : { cause: latest.cause });
+}
+
 /** The ledger facts' commits, or their absence, are the effect ledger's alone. */
 export interface RunOutlineOptions {
   readonly ledger: PlaybookEffectLedger;
@@ -423,8 +582,16 @@ export const RUN_OUTLINE_LIMIT = 8192;
 
 export const NO_PUBLISHED_DESCRIPTION = 'a step with no published description';
 
+/** One call within a step, in the order the record holds them. */
+interface StepCall {
+  readonly kind: 'player' | 'captain' | 'judge' | 'nested';
+  readonly callId: string;
+  readonly visible?: boolean;
+  readonly purpose?: string;
+}
+
 interface OutlineStep {
-  readonly kind: 'player' | 'captain' | 'nested' | 'script';
+  readonly kind: 'player' | 'captain' | 'nested' | 'script' | 'outside';
   readonly seq: number;
   readonly session: RunRecordSession;
   readonly stateId?: string;
@@ -438,18 +605,45 @@ interface OutlineStep {
   readonly exitStatus?: number;
   result?: string;
   settled?: string;
+  /** Every call of the step, the hidden controller and judge calls included. */
+  readonly traffic: StepCall[];
 }
 
+/**
+ * A session's steps within `bound`; hidden controller and judge calls before
+ * its first step are gathered on an `outside` step, returned only where any.
+ */
 function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
   const steps: OutlineStep[] = [];
   let current: OutlineStep | undefined;
+  let outside: OutlineStep | undefined;
   const begin = (step: OutlineStep): void => {
     steps.push(step);
     current = step;
   };
+  const hidden = (seq: number, call: StepCall): void => {
+    if (current !== undefined) {
+      current.traffic.push(call);
+      return;
+    }
+    if (outside === undefined) {
+      outside = { kind: 'outside', seq, session, calls: [], traffic: [] };
+      steps.push(outside);
+    }
+    outside.traffic.push(call);
+  };
   for (const event of session.events) {
     if (event.sequence > bound) break;
     switch (event.kind) {
+      case 'judge':
+        if (event.phase === 'started') {
+          hidden(event.seq, {
+            kind: 'judge',
+            callId: event.callId,
+            ...(event.purpose === undefined ? {} : { purpose: event.purpose }),
+          });
+        }
+        continue;
       case 'player':
         if (event.phase === 'finished') continue;
         // A call's exchanges: consecutive calls of one state and role.
@@ -459,6 +653,7 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
           current.roleId === event.roleId
         ) {
           current.calls.push(event.callId);
+          current.traffic.push({ kind: 'player', callId: event.callId });
           current.result = undefined;
           current.settled = undefined;
           continue;
@@ -471,17 +666,22 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
           ...(event.roleId === undefined ? {} : { roleId: event.roleId }),
           ...(event.playerId === undefined ? {} : { playerId: event.playerId }),
           calls: [event.callId],
+          traffic: [{ kind: 'player', callId: event.callId }],
         });
         continue;
       case 'captain':
-        if (event.phase === 'started' && event.visible) {
+        if (event.phase !== 'started') continue;
+        if (event.visible) {
           begin({
             kind: 'captain',
             seq: event.seq,
             session,
             ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
             calls: [event.callId],
+            traffic: [{ kind: 'captain', callId: event.callId, visible: true }],
           });
+        } else {
+          hidden(event.seq, { kind: 'captain', callId: event.callId, visible: false });
         }
         continue;
       case 'nested':
@@ -492,6 +692,7 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
             session,
             ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
             calls: [event.callId],
+            traffic: [{ kind: 'nested', callId: event.callId }],
             playbookId: event.playbookId,
           });
         } else {
@@ -512,6 +713,7 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
           session,
           stateId: event.stateId,
           calls: [],
+          traffic: [],
           ...(event.command === undefined ? {} : { command: event.command }),
           exitStatus: event.exitStatus,
         });
@@ -610,24 +812,22 @@ function commitsByCall(
   return lines;
 }
 
-/**
- * troubleshooting-5: the run's steps in record order, one line each — name,
- * who acted, result or failure cause code, and the commits the effect ledger
- * proves — with what the record lacks stated in fixed words
- * (troubleshooting-4). `undefined` while the run has no step and nothing is
- * missing.
- */
-export function renderRunOutline(
-  scoped: ScopedRun,
-  options: RunOutlineOptions,
-): string | undefined {
+interface Outline {
+  /** Every step in record order, an `outside` step included, each with its line. */
+  readonly steps: readonly { readonly step: OutlineStep; readonly line?: string }[];
+  /** What the record lacks, in fixed words (troubleshooting-4). */
+  readonly closing: readonly string[];
+}
+
+function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
   const { index, bounds } = scoped;
-  const steps: OutlineStep[] = [];
+  const all: OutlineStep[] = [];
   for (const [sessionId, bound] of bounds) {
     const session = index.sessions.get(sessionId);
-    if (session !== undefined) steps.push(...stepsOf(session, bound));
+    if (session !== undefined) all.push(...stepsOf(session, bound));
   }
-  steps.sort((a, b) => a.seq - b.seq);
+  all.sort((a, b) => a.seq - b.seq);
+  const steps = all.filter((step) => step.kind !== 'outside');
 
   // troubleshooting-3: the leaf's own failure cause prevails for its last step.
   const live = options.liveFailure;
@@ -650,7 +850,8 @@ export function renderRunOutline(
   const quote = options.quote;
   const describe = options.describePlaybook ?? ((playbookId: string) => playbookId);
   const rootDepth = index.sessions.get(scoped.rootSessionId)?.depth ?? 0;
-  const lines = steps.map((step) => {
+  const lineOf = (step: OutlineStep): string | undefined => {
+    if (step.kind === 'outside') return undefined;
     const indent = '  '.repeat(Math.max(0, step.session.depth - rootDepth));
     const description =
       step.stateId === undefined
@@ -695,7 +896,7 @@ export function renderRunOutline(
     return `${indent}- ${name} — ${actor}${result === undefined ? '' : `; ${result}`}${
       proven.length === 0 ? '' : `; commits ${proven.join('; ')}`
     }`;
-  });
+  };
 
   const closing: string[] = [];
   if (index.incomplete) {
@@ -716,6 +917,28 @@ export function renderRunOutline(
         : `${index.unattributed} record entries could not be attributed to a run.`,
     );
   }
+  return {
+    steps: all.map((step) => {
+      const line = lineOf(step);
+      return line === undefined ? { step } : { step, line };
+    }),
+    closing,
+  };
+}
+
+/**
+ * troubleshooting-5: the run's steps in record order, one line each — name,
+ * who acted, result or failure cause code, and the commits the effect ledger
+ * proves — with what the record lacks stated in fixed words
+ * (troubleshooting-4). `undefined` while the run has no step and nothing is
+ * missing.
+ */
+export function renderRunOutline(
+  scoped: ScopedRun,
+  options: RunOutlineOptions,
+): string | undefined {
+  const { steps, closing } = outlineOf(scoped, options);
+  const lines = steps.flatMap(({ line }) => (line === undefined ? [] : [line]));
   if (lines.length === 0 && closing.length === 0) return undefined;
 
   const render = (kept: readonly string[], omitted: number): string =>
@@ -739,4 +962,281 @@ export function renderRunOutline(
   return outline.length > RUN_OUTLINE_LIMIT
     ? outline.slice(0, RUN_OUTLINE_LIMIT)
     : outline;
+}
+
+/** Each text of the record keeps its end within this bound (troubleshooting-8). */
+export const RUN_RECORD_TEXT_LIMIT = 4000;
+
+/** The `[Run record]` block's bound in characters. */
+export const RUN_RECORD_LIMIT = 60000;
+
+export interface RunRecordOptions extends RunOutlineOptions {
+  /**
+   * The reached run stopped on a judge's failure (troubleshooting-11): the
+   * judge replies the trace records for that step's failed adjudication may
+   * be quoted.
+   */
+  readonly judgeFailure?: boolean;
+}
+
+/** An investigation's evidence drawn from one whole read of the record. */
+export interface RunRecordEvidence {
+  /** The `[Run record]` block's body. */
+  readonly text: string;
+  /**
+   * Every full text a diagnosis may quote (troubleshooting-11): a player
+   * call's prompt and final text, a visible Captain step's, a script's command
+   * and output, and the stopped step's judge replies under a judge's failure.
+   */
+  readonly quotable: readonly string[];
+  /** Each session, state, and call identifier the scoped record names. */
+  readonly identifiers: {
+    readonly sessions: readonly string[];
+    readonly states: readonly string[];
+    readonly calls: readonly string[];
+  };
+  /** What Boss told the run, oldest first, as `boss.input.received` holds it. */
+  readonly boss: readonly string[];
+}
+
+const JUDGE_PURPOSES: Readonly<Record<string, string>> = {
+  'boss-input-classification': "classifying Boss's words",
+  'player-output-adjudication': "judging the player's reply",
+  'captain-output-adjudication': "judging the Captain step's reply",
+};
+
+/** The end of a text within the bound, headed by what it leaves out, as one quoted line. */
+export function boundedRecordText(value: string, limit = RUN_RECORD_TEXT_LIMIT): string {
+  if (value.length <= limit) return JSON.stringify(value);
+  const kept = value.slice(value.length - limit);
+  return `(${value.length - limit} earlier characters left out) ${JSON.stringify(kept)}`;
+}
+
+/**
+ * troubleshooting-1, -2, -8: the bounded rendering of one run's record for an
+ * investigation, from a whole read of the host's record. The steps stand
+ * latest first, each headed by its outline line, then each of its calls in
+ * order — its prompt and its final text or error, labeled by whose it is —
+ * and a script step's command, exit status, and recorded output. An entry is
+ * admitted by the scope's session and trace-sequence bound; a script record by
+ * the index's attribution. No session, call, or state identifier is rendered
+ * outside an entry's own text.
+ */
+export function renderRunRecord(
+  read: RunRecordRead,
+  scoped: ScopedRun,
+  options: RunRecordOptions,
+): RunRecordEvidence {
+  const { index, bounds } = scoped;
+  const quote = options.quote;
+  const payloads = new Map<string, Record<string, unknown>>();
+  const scripts = new Map<number, Record<string, unknown>>();
+  const boss: string[] = [];
+  const scriptSeqs = new Set<number>();
+  for (const [sessionId, bound] of bounds) {
+    for (const event of index.sessions.get(sessionId)?.events ?? []) {
+      if (event.kind === 'script' && event.sequence <= bound) scriptSeqs.add(event.seq);
+    }
+  }
+  const keyOf = (sessionId: string, type: string, callId: string): string =>
+    `${sessionId}\u0000${type}\u0000${callId}`;
+  for (const entry of read.entries) {
+    const record = recordOf(entry.record);
+    if (record?.type !== 'captain_telemetry') continue;
+    const payload = recordOf(record.payload);
+    if (payload === undefined) continue;
+    if (record.topic === 'playbook.script') {
+      if (scriptSeqs.has(entry.seq)) scripts.set(entry.seq, payload);
+      continue;
+    }
+    if (record.topic !== 'playbook.trace') continue;
+    const sessionId = text(payload.sessionId);
+    const bound = sessionId === undefined ? undefined : bounds.get(sessionId);
+    const sequence = typeof payload.sequence === 'number' ? payload.sequence : 0;
+    if (sessionId === undefined || bound === undefined || sequence > bound) continue;
+    const type = text(payload.type) ?? '';
+    const inner = recordOf(payload.payload) ?? {};
+    if (type === 'boss.input.received') {
+      if (typeof inner.text === 'string') boss.push(inner.text);
+      continue;
+    }
+    const callId = text(payload.callId);
+    if (callId !== undefined) payloads.set(keyOf(sessionId, type, callId), inner);
+  }
+
+  const outline = outlineOf(scoped, options);
+  const quotable: string[] = [];
+  const sessions = [...bounds.keys()];
+  const states = new Set<string>();
+  const calls = new Set<string>();
+  for (const sessionId of sessions) {
+    const session = index.sessions.get(sessionId);
+    for (const stateId of Object.keys(session?.stateDescriptions ?? {})) states.add(stateId);
+    if (session?.lastStateId !== undefined) states.add(session.lastStateId);
+    if (session?.parentCallId !== undefined) calls.add(session.parentCallId);
+    for (const event of session?.events ?? []) {
+      if ('callId' in event && event.callId.length > 0) calls.add(event.callId);
+      if ('stateId' in event && event.stateId !== undefined) states.add(event.stateId);
+      if (event.kind === 'transition' && event.from !== undefined) states.add(event.from);
+      if (event.kind === 'outcome') states.add(event.source);
+    }
+  }
+
+  // troubleshooting-11: the stopped step of a judge's failure, whose judge
+  // replies after its last own call are the ones a diagnosis may quote.
+  let judgeStep: OutlineStep | undefined;
+  if (options.judgeFailure === true) {
+    judgeStep = [...outline.steps]
+      .reverse()
+      .find(({ step }) => step.result === 'failed: judge-failed')?.step;
+  }
+
+  const textLine = (label: string, value: unknown): string =>
+    typeof value === 'string'
+      ? `  ${label}: ${boundedRecordText(value)}`
+      : `  ${label}: not recorded`;
+  const errorText = (value: unknown): string | undefined => {
+    const error = recordOf(value);
+    if (error === undefined) return typeof value === 'string' ? value : undefined;
+    const name = text(error.name);
+    const message = typeof error.message === 'string' ? error.message : undefined;
+    return message === undefined ? name : name === undefined ? message : `${name}: ${message}`;
+  };
+
+  const blocks: string[] = [];
+  for (const { step, line } of [...outline.steps].reverse()) {
+    const sessionId = step.session.sessionId;
+    const lines = [line ?? '- Calls outside any step'];
+    const lastOwnCall = step.traffic.reduce(
+      (last, call, at) =>
+        call.kind === 'judge' || (call.kind === 'captain' && call.visible !== true) ? last : at,
+      -1,
+    );
+    let exchange = 0;
+    step.traffic.forEach((call, at) => {
+      switch (call.kind) {
+        case 'player': {
+          exchange += 1;
+          const started = payloads.get(keyOf(sessionId, 'player.call.started', call.callId));
+          const finished = payloads.get(keyOf(sessionId, 'player.call.finished', call.callId));
+          const who = `Player ${quote(step.roleId ?? 'role not recorded')} (${quote(
+            step.playerId ?? 'player not recorded',
+          )})${step.traffic.filter(({ kind }) => kind === 'player').length > 1 ? `, exchange ${exchange}` : ''}`;
+          lines.push(textLine(`${who} prompt`, started?.prompt));
+          if (typeof started?.prompt === 'string') quotable.push(started.prompt);
+          if (typeof finished?.finalText === 'string') {
+            lines.push(textLine(`${who} final text`, finished.finalText));
+            quotable.push(finished.finalText);
+          } else {
+            const error = errorText(finished?.error);
+            lines.push(
+              error === undefined
+                ? `  ${who}: ${finished === undefined ? 'no finish recorded' : `ended ${quote(String(finished.status ?? 'without a status'))} with no final text`}`
+                : textLine(`${who} error`, error),
+            );
+          }
+          return;
+        }
+        case 'captain': {
+          const started = payloads.get(keyOf(sessionId, 'captain.call.started', call.callId));
+          const finished = payloads.get(keyOf(sessionId, 'captain.call.finished', call.callId));
+          const who = call.visible === true
+            ? "The playbook's visible Captain step"
+            : 'Hidden controller call (not quotable)';
+          lines.push(textLine(`${who} prompt`, started?.prompt));
+          if (call.visible === true && typeof started?.prompt === 'string') quotable.push(started.prompt);
+          if (typeof finished?.finalText === 'string') {
+            lines.push(textLine(`${who} final text`, finished.finalText));
+            if (call.visible === true) quotable.push(finished.finalText);
+          } else {
+            const error = errorText(finished?.error);
+            lines.push(
+              error === undefined
+                ? `  ${who}: ${finished === undefined ? 'no finish recorded' : 'no final text recorded'}`
+                : textLine(`${who} error`, error),
+            );
+          }
+          return;
+        }
+        case 'judge': {
+          const started = payloads.get(keyOf(sessionId, 'judge.call.started', call.callId));
+          const finished = payloads.get(keyOf(sessionId, 'judge.call.finished', call.callId));
+          const failed = judgeStep === step && at > lastOwnCall &&
+            call.purpose !== 'boss-input-classification';
+          const who = `Judge ${JUDGE_PURPOSES[call.purpose ?? ''] ?? 'call'} (${
+            failed ? "behind the step's judge failure, quotable" : 'hidden, not quotable'
+          })`;
+          lines.push(textLine(`${who} prompt`, started?.prompt));
+          if (typeof finished?.reply === 'string') {
+            lines.push(textLine(`${who} reply`, finished.reply));
+            if (failed) quotable.push(finished.reply);
+          } else {
+            const error = errorText(finished?.error);
+            lines.push(
+              error === undefined
+                ? `  ${who}: ${finished === undefined ? 'no finish recorded' : 'returned no reply'}`
+                : textLine(`${who} error`, error),
+            );
+          }
+          return;
+        }
+        case 'nested': {
+          const started = payloads.get(keyOf(sessionId, 'playbook.call.started', call.callId));
+          lines.push(textLine('Request to the nested run', started?.text));
+          return;
+        }
+      }
+    });
+    if (step.kind === 'script') {
+      const script = scripts.get(step.seq);
+      lines.push(
+        step.command === undefined
+          ? '  Script command: not recorded'
+          : textLine('Script command', step.command),
+      );
+      if (step.command !== undefined) quotable.push(step.command);
+      lines.push(`  Script exit status: ${step.exitStatus}`);
+      const output = script?.output;
+      if (typeof output === 'string') {
+        lines.push(textLine('Script output', output));
+        quotable.push(output);
+        if (script?.outputTruncated === true) {
+          lines.push('  The engine recorded only the end of this output: its earlier part is missing.');
+        }
+      } else {
+        lines.push('  Script output: not recorded');
+      }
+    }
+    blocks.push(lines.join('\n'));
+  }
+
+  const room = RUN_RECORD_LIMIT;
+  const kept: string[] = [];
+  let used = outline.closing.join('\n').length;
+  let omitted = 0;
+  for (const [at, block] of blocks.entries()) {
+    const tail = blocks.length - at - 1;
+    const leftOut = tail === 0 ? '' : `${tail} earlier steps are left out.`;
+    if (used + block.length + 1 + leftOut.length + 1 > room) {
+      omitted = blocks.length - at;
+      break;
+    }
+    kept.push(block);
+    used += block.length + 1;
+  }
+  const textLines = [
+    ...(kept.length === 0 && omitted === 0 ? ['No step is recorded.'] : kept),
+    ...(omitted === 0
+      ? []
+      : [omitted === 1 ? '1 earlier step is left out.' : `${omitted} earlier steps are left out.`]),
+    ...outline.closing,
+  ];
+  let body = textLines.join('\n');
+  if (body.length > room) body = body.slice(0, room);
+  return {
+    text: body,
+    quotable,
+    identifiers: { sessions, states: [...states], calls: [...calls] },
+    boss,
+  };
 }

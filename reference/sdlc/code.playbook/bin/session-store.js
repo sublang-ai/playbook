@@ -3681,7 +3681,15 @@ function validateCanonicalCaptainSessionRecord(
         assertUuid(step.runtimeSessionId, 'Captain step runtime');
         if (ids.has(step.id)) throw new Error('Captain step ids must be unique');
         ids.add(step.id);
-        if (!['player', 'captain', 'script', 'preparation', 'completion', 'answer'].includes(step.kind)) throw new Error('Unknown Captain step kind');
+        if (!['player', 'captain', 'script', 'preparation', 'investigation', 'completion', 'answer'].includes(step.kind)) throw new Error('Unknown Captain step kind');
+        // recovery-18: an investigation's result holds its diagnosis or its failure, never both.
+        if (step.kind === 'investigation' && step.result !== undefined) {
+          exactOptionalKeys(requireRecord(step.result, 'Investigation result'), [], ['diagnosis', 'failure'], 'Investigation result');
+          const held = Object.keys(step.result);
+          if (held.length !== 1) throw new Error('An investigation result holds its diagnosis or its failure');
+          requireNonblank(step.result[held[0]], held[0] === 'diagnosis' ? 'Investigation diagnosis' : 'Investigation failure');
+        }
+        if (step.kind === 'investigation' && (step.workerEvidence !== undefined || step.exchange !== undefined)) throw new Error('An investigation names no worker evidence or exchange');
         if (['completion', 'answer'].includes(step.kind) && (!step.result || typeof step.result !== 'object' || Array.isArray(step.result))) throw new Error('A recorded completion or answer requires its result');
         if (step.kind === 'completion') {
           exactOptionalKeys(step.result, ['state'], ['description', 'terminalOutcome', 'retention'], 'Completed root result');

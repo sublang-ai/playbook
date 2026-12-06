@@ -7,9 +7,16 @@ import type {
   PlaybookEffectLedger,
 } from '../../../src/runtime.js';
 import {
+  adoptionLineage,
   createRunRecordIndex,
+  endedRunWithinReach,
+  lastRecordedFailure,
+  recordRoots,
   renderRunOutline,
+  renderRunRecord,
   RUN_OUTLINE_LIMIT,
+  RUN_RECORD_LIMIT,
+  RUN_RECORD_TEXT_LIMIT,
   scopeRun,
   type RunRecordEntry,
 } from './run-record.js';
@@ -390,5 +397,168 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
       '- a step with no published description — script `check 400` exited 0',
     );
     expect(lines.at(-2)).toContain('result unit400');
+  });
+});
+
+describe('the run record rendering and the roots within reach (troubleshooting-2, -4, -6, -8, -11)', () => {
+  const render = (record: Record, rootSessionId: string, extra: object = {}) => {
+    const index = createRunRecordIndex();
+    index.add({ entries: record.entries });
+    return renderRunRecord({ entries: record.entries }, scopeRun(index, rootSessionId), {
+      ledger: EMPTY,
+      quote,
+      ...extra,
+    });
+  };
+  // Every JSON-quoted entry text removed: what the shell itself rendered.
+  const outsideEntries = (text: string) => text.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+
+  it('renders the steps latest first under their outline lines, each call labeled, with the script output and no identifier outside an entry', () => {
+    const { record } = freshRun();
+    const evidence = render(record, ROOT, { describePlaybook: (id: string) => `/${id}` });
+    const lines = evidence.text.split('\n');
+    const headers = lines.filter((line) => /^\s*- /.test(line));
+    expect(headers).toEqual([
+      '  - Assess the change — role reviewer, player dev.reviewer; result noFindings',
+      '- Review the change — nested run of /review, returned ok; failed: child-failed',
+      '- a step with no published description — script `npm test -- --run` exited 1; result checkFailed',
+      '- Implement the intent — role coder, player dev.coder, 2 exchanges; result committed',
+    ]);
+    expect(evidence.text).toContain(`  Player coder (dev.coder), exchange 1 prompt: ${JSON.stringify(PROMPT)}`);
+    expect(evidence.text).toContain(`  Player coder (dev.coder), exchange 2 final text: ${JSON.stringify(FINAL)}`);
+    expect(evidence.text).toContain('  Script command: "npm test -- --run"');
+    expect(evidence.text).toContain('  Script exit status: 1');
+    expect(evidence.text).toContain(`  Script output: ${JSON.stringify(OUTPUT)}`);
+    expect(evidence.text).toContain(`  Request to the nested run: ${JSON.stringify(PROMPT)}`);
+    expect(evidence.quotable).toEqual(expect.arrayContaining([PROMPT, FINAL, OUTPUT, 'npm test -- --run']));
+    const shellWords = outsideEntries(evidence.text);
+    for (const id of [ROOT, CHILD, 'player-1', 'player-2', 'playbook-1', 'stImplement', 'stCheck', 'stReview', 'stAssess', 'code-4', 'code-9']) {
+      expect(shellWords).not.toContain(id);
+    }
+    expect(evidence.identifiers.sessions).toEqual(expect.arrayContaining([ROOT, CHILD]));
+    expect(evidence.identifiers.states).toEqual(expect.arrayContaining(['stImplement', 'stCheck', 'stReview', 'stAssess']));
+    expect(evidence.identifiers.calls).toEqual(expect.arrayContaining(['player-1', 'player-2', 'playbook-1']));
+  });
+
+  it('labels judge and hidden controller traffic, and admits a judge reply only behind the stopped step\'s judge failure', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    record.trace(r, 'judge.call.started', { purpose: 'boss-input-classification', prompt: 'CLASSIFY' }, 'judge-1');
+    record.trace(r, 'judge.call.finished', { purpose: 'boss-input-classification', status: 'ok', reply: '{"guard":"start"}' }, 'judge-1');
+    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'intent', prompt: 'JUDGE PROMPT' }, 'judge-2');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'intent', status: 'ok', reply: 'UNREADABLE JUDGE REPLY' }, 'judge-2');
+    record.trace(r, 'captain.call.started', { stateId: 'intent', visibility: 'hidden', prompt: 'HIDDEN PROMPT' }, 'captain-1');
+    record.trace(r, 'captain.call.finished', { stateId: 'intent', visibility: 'hidden', status: 'ok', finalText: 'HIDDEN TEXT' }, 'captain-1');
+    record.fail(r, 'intent', 'judge-failed');
+    const plain = render(record, ROOT);
+    expect(plain.text).toContain('- Calls outside any step');
+    expect(plain.text).toContain('  Judge classifying Boss\'s words (hidden, not quotable) reply: "{\\"guard\\":\\"start\\"}"');
+    expect(plain.text).toContain('  Judge judging the player\'s reply (hidden, not quotable) reply: "UNREADABLE JUDGE REPLY"');
+    expect(plain.text).toContain('  Hidden controller call (not quotable) final text: "HIDDEN TEXT"');
+    expect(plain.quotable).not.toContain('UNREADABLE JUDGE REPLY');
+    const judged = render(record, ROOT, { judgeFailure: true });
+    expect(judged.text).toContain('  Judge judging the player\'s reply (behind the step\'s judge failure, quotable) reply: "UNREADABLE JUDGE REPLY"');
+    expect(judged.quotable).toContain('UNREADABLE JUDGE REPLY');
+    for (const hidden of ['HIDDEN PROMPT', 'HIDDEN TEXT', 'JUDGE PROMPT', 'CLASSIFY', '{"guard":"start"}']) {
+      expect(judged.quotable).not.toContain(hidden);
+    }
+    expect(lastRecordedFailure(scopeRun((() => { const i = createRunRecordIndex(); i.add({ entries: record.entries }); return i; })(), ROOT))).toEqual({
+      cause: { code: 'judge-failed', evidence: {} },
+    });
+  });
+
+  it('keeps each text\'s end within its bound, marks an engine-truncated output, and states the left-out steps and what is missing', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, { work: 'Do one unit of work' });
+    const long = `${'x'.repeat(RUN_RECORD_TEXT_LIMIT + 10)}THE END`;
+    record.trace(r, 'player.call.started', { stateId: 'work', roleId: 'coder', playerId: 'dev.coder', prompt: long }, 'player-1');
+    record.trace(r, 'player.call.finished', { stateId: 'work', roleId: 'coder', playerId: 'dev.coder', status: 'error', error: { name: 'Error', message: 'player crashed' } }, 'player-1');
+    record.trace(r, 'status.emitted', { message: 'Executed script for gate (exit 2).', stateId: 'gate' });
+    record.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'gate', command: 'make', exitStatus: 2, durationMs: 1, output: 'tail of output', outputTruncated: true } });
+    record.script(undefined, 'orphan', 2, 'make orphan');
+    const index = createRunRecordIndex();
+    index.add({ entries: record.entries, incomplete: true });
+    const evidence = renderRunRecord({ entries: record.entries }, scopeRun(index, ROOT), { ledger: EMPTY, quote });
+    expect(evidence.text).toContain(`prompt: (17 earlier characters left out) ${JSON.stringify(long.slice(17))}`);
+    expect(evidence.text).toContain('  Player coder (dev.coder) error: "Error: player crashed"');
+    expect(evidence.text).toContain('  The engine recorded only the end of this output: its earlier part is missing.');
+    expect(evidence.text.split('\n').slice(-2)).toEqual([
+      'The record is incomplete: what followed its last complete entry is missing.',
+      '1 record entry could not be attributed to a run.',
+    ]);
+    expect(evidence.quotable).toContain(long);
+
+    const many = new Record();
+    const m = root(ROOT);
+    many.start(m, { work: 'Do one unit of work' });
+    for (let n = 1; n <= 40; n += 1) many.player(m, `player-${n}`, n % 2 === 0 ? 'work' : 'other', 'coder', 'dev.coder');
+    // Long texts so the block overflows its bound.
+    for (const entry of many.entries) {
+      const payload = (entry.record as { payload?: { payload?: { prompt?: string } } }).payload?.payload;
+      if (payload?.prompt !== undefined) payload.prompt = 'p'.repeat(RUN_RECORD_TEXT_LIMIT);
+    }
+    const bounded = render(many, ROOT);
+    expect(bounded.text.length).toBeLessThanOrEqual(RUN_RECORD_LIMIT);
+    const last = bounded.text.split('\n').at(-1)!;
+    const omitted = Number(/^(\d+) earlier steps are left out\.$/.exec(last)![1]);
+    expect(omitted).toBeGreaterThan(0);
+    expect(bounded.text.split('\n').filter((line) => line.startsWith('- ')).length + omitted).toBe(40);
+  });
+
+  it('states missing and not attributable entries in the outline\'s fixed words for adopted runs (troubleshooting-2 rows)', () => {
+    const record = new Record();
+    const s = root(SOURCE);
+    record.start(s, DESCRIPTIONS);
+    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder');
+    const capture = s.sequence;
+    record.player(s, 'player-2', 'review', 'coder', 'dev.coder');
+    const t = root(TARGET);
+    record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
+    record.player(t, 'player-1', 'review', 'coder', 'dev.coder');
+    const t2 = root(TARGET2);
+    record.start(t2, DESCRIPTIONS, { sourceSessionId: OTHER, sourceGenerationId: OTHER });
+    const adopted = render(record, TARGET);
+    // The source's entries up to the capture point are the run's; after it, not.
+    expect(adopted.text.split('\n').filter((line) => line.startsWith('- '))).toEqual([
+      '- Review the change — role coder, player dev.coder; no result recorded',
+      '- Implement the intent — role coder, player dev.coder; no result recorded',
+    ]);
+    expect(adopted.identifiers.sessions).toEqual(expect.arrayContaining([TARGET, SOURCE]));
+    expect(render(record, TARGET2).text).toBe(
+      'No step is recorded.\nThe steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
+    );
+  });
+
+  it('lists the roots with their ordinals and last settlements, excluding the Captain\'s own, and reaches the latest ended short of success', () => {
+    const record = new Record();
+    const captain = root(uuid(50), 'captain');
+    record.start(captain);
+    const first = root(SOURCE);
+    record.start(first, DESCRIPTIONS);
+    record.trace(first, 'boss.input.received', { text: 'start it' });
+    record.trace(first, 'boss.input.settled', { outcome: 'terminal', state: { stateId: 'done', status: 'done' }, terminal: { stateId: 'done', kind: 'success' }, stateId: 'done' });
+    const second = root(TARGET);
+    record.start(second, DESCRIPTIONS);
+    record.fail(second, 'intent', 'no-outcome');
+    record.trace(second, 'boss.input.settled', { outcome: 'quiescent', state: { stateId: 'failed', status: 'active' }, stateId: 'failed' });
+    const adopter = root(TARGET2);
+    record.start(adopter, DESCRIPTIONS, { sourceSessionId: TARGET, sourceGenerationId: TARGET, sourceSequence: 2 });
+    record.trace(adopter, 'apply.finished', { actionId: 'retry', key: 'k', disposition: 'executed', run: { outcome: 'terminal', state: { stateId: 'gateFailed', status: 'done' }, terminal: { stateId: 'gateFailed', kind: 'failure' } } });
+    const index = createRunRecordIndex();
+    index.add({ entries: record.entries });
+    const roots = recordRoots(index, (session) => session.playbookId === 'captain');
+    expect(roots.map(({ sessionId, ordinal, adopted, lastSettlement, lastStateId }) => ({ sessionId, ordinal, adopted, lastSettlement, lastStateId }))).toEqual([
+      { sessionId: SOURCE, ordinal: 1, adopted: false, lastSettlement: { outcome: 'terminal', terminalKind: 'success' }, lastStateId: 'done' },
+      { sessionId: TARGET, ordinal: 2, adopted: true, lastSettlement: { outcome: 'quiescent' }, lastStateId: 'failed' },
+      { sessionId: TARGET2, ordinal: 3, adopted: false, lastSettlement: { outcome: 'terminal', terminalKind: 'failure' }, lastStateId: 'gateFailed' },
+    ]);
+    // The success is not short of success; the adoption's source went on under its adopter.
+    expect(endedRunWithinReach(roots)?.sessionId).toBe(TARGET2);
+    expect(endedRunWithinReach(roots.slice(0, 2))).toBeUndefined();
+    expect([...adoptionLineage(index, TARGET2)]).toEqual([TARGET2, TARGET]);
+    expect(render(record, SOURCE).boss).toEqual(['start it']);
   });
 });

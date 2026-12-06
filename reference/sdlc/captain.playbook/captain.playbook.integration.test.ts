@@ -37,6 +37,7 @@ import type {
 import {
   assertPlaybookCaptainShellSnapshot,
   createPlaybookCaptainShell,
+  _internal as captainShellInternal,
   type PlaybookCaptainRetainedGeneration,
 } from '../code.playbook/playbook-captain.js';
 import createPlaybookRuntime, {
@@ -1589,6 +1590,12 @@ interface ShellHarnessOptions {
   readonly playerAdapters?: Readonly<Record<string, string>>;
   /** Physical repository results consumed by successive real schema-3 calls. */
   readonly repositoryClassifications?: readonly TestRepositoryClassification[];
+  /**
+   * troubleshooting-1: the host supplies the session's replay record — here
+   * every telemetry event the shell emitted, in order — and the deadline's
+   * abort, so the shell can offer its investigation.
+   */
+  readonly runRecord?: boolean;
 }
 
 type TestRepositoryClassification =
@@ -2366,8 +2373,24 @@ function makeShellHarness(
       loadModule: async (specifier: string) => modules[specifier],
       createSessionId: () => sessionIdAt(++sessionSequence),
       hostCapabilities: effectHost.capabilityById,
+      ...(harnessOptions.runRecord
+        ? {
+            readRunRecord: async (options?: { afterSeq?: number }) => ({
+              entries: telemetry
+                .map((event, index) => ({
+                  seq: index + 1,
+                  record: { type: 'captain_telemetry', ...event },
+                }))
+                .filter(({ seq }) => seq > (options?.afterSeq ?? 0)),
+            }),
+            abortPreparation: (reason?: unknown) => {
+              aborts.push(reason);
+            },
+          }
+        : {}),
     },
   );
+  const aborts: unknown[] = [];
   const statuses: string[] = [];
   const telemetry: { topic: string; payload: unknown }[] = [];
   const captainCalls: { prompt: string; options: Record<string, unknown> }[] =
@@ -2544,14 +2567,18 @@ interface RealArtifactScript {
   ) => unknown;
   /** The closing reply's validated prose. */
   readonly closing?: (prompt: string) => string;
+  /** The investigation's diagnosis (troubleshooting-8). */
+  readonly investigate?: (prompt: string) => string;
 }
+
+const { INVESTIGATION_INSTRUCTION } = captainShellInternal;
 
 function realArtifactHarness(
   entries: readonly RegisteredEntry[],
   script: RealArtifactScript,
   options: Pick<
     ShellHarnessOptions,
-    'playerAdapters' | 'sessionNamespace'
+    'playerAdapters' | 'sessionNamespace' | 'runRecord'
   > = {},
 ) {
   return makeShellHarness([...entries], [], {
@@ -2575,6 +2602,9 @@ function realArtifactHarness(
             script.adjudicate?.(prompt) ?? { guard: 'needsBossReply' },
           ),
         );
+      }
+      if (prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!)) {
+        return okReply(script.investigate?.(prompt) ?? 'No diagnosis.');
       }
       if (isShellDecisionPrompt(prompt)) {
         return okReply(
@@ -8011,5 +8041,185 @@ describe('DR-113 the Captain converses freely (captain-playbook-27)', () => {
     expect(harness.surfaced.at(-1)).toBe(reply);
     expect(inspect.runtimes).toHaveLength(0);
     expect(code.runtimes[0]!.disposeCount).toBe(0);
+  });
+});
+
+// troubleshooting-6 to -11, -18 and the reachable parts of -20: the shell's
+// read-only investigation of a run, through the real compiled Captain and the
+// real CODE and DECIDE artifacts, with scripted replies.
+describe('the shell\'s investigation of a run through the real Captain (troubleshooting-18)', () => {
+  const DIAGNOSIS =
+    'The coder stopped with "coder exploded" before it changed anything; fix the coder\'s environment, then retry.';
+  const investigationIdOf = (prompt: string) =>
+    /^- (investigate:\d+): /m.exec(prompt)?.[1];
+  const investigations = (harness: ReturnType<typeof realArtifactHarness>) =>
+    harness.captainCalls.filter(({ prompt }) =>
+      prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!),
+    );
+  const markedLines = (reply: string) =>
+    reply.split('\n').filter((line) => /^[✕▸▹] /.test(line));
+  // Boss asks why → the advertised investigation; asks to retry → the
+  // advertised retry; anything else → a plain answer.
+  const decide = (prompt: string, advertised: readonly string[], boss: string): unknown => {
+    const investigation = investigationIdOf(prompt);
+    if (/why/i.test(boss) && investigation !== undefined) {
+      return { action: 'runtime', actionId: investigation };
+    }
+    const retry = advertised.find((id) => id.startsWith('retry:'));
+    if (/retry/i.test(boss) && retry !== undefined) {
+      return { action: 'runtime', actionId: retry };
+    }
+    return { action: 'respond', text: 'The run is where it stopped.' };
+  };
+
+  function parkedCode(players: ShellHarnessOptions['players'] = () => ({ status: 'error', error: 'coder exploded' }), adjudicate?: (prompt: string) => unknown) {
+    const code = realEntry(codeRegistryEntry);
+    const harness = realArtifactHarness(
+      [code],
+      {
+        players,
+        ...(adjudicate === undefined ? {} : { adjudicate }),
+        decide,
+        investigate: () => DIAGNOSIS,
+        closing: (prompt) =>
+          prompt.includes('[Investigation diagnosis]')
+            ? `The investigation found: ${DIAGNOSIS}`
+            : 'The run stopped.',
+      },
+      { runRecord: true },
+    );
+    return { code, harness };
+  }
+
+  it('investigates a parked run Boss asks about in one hidden call and relays the diagnosis beside the unchanged failure line and controls', async () => {
+    const { code, harness } = parkedCode();
+    await harness.init();
+    await harness.turn('/code continue IR-036 task 4', 1);
+    const runtime = code.runtimes[0]!;
+    const before = JSON.stringify(runtime.describe!());
+    const playerCalls = harness.playerCalls.length;
+    const parkedLines = markedLines(harness.surfaced.at(-1)!);
+    expect(parkedLines[0]).toBe('✕ player-failed · coder');
+    expect(harness.shell.describeShellActions!()).toEqual([
+      { id: 'give-up', label: 'Stop /code', standing: 'ready' },
+      { id: 'investigate:1', label: 'Investigate /code', standing: 'ready' },
+    ]);
+
+    await harness.turn('Why did it stop?', 2);
+    expect(investigationIdOf(harness.decisionPrompts().at(-1)!)).toBe('investigate:1');
+    const calls = investigations(harness);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.options).toMatchObject({
+      visibility: 'hidden',
+      resume: false,
+      allowedTools: ['Read', 'Glob', 'Grep'],
+    });
+    expect(calls[0]!.prompt).toContain('coder exploded');
+    // Nothing of the run changed: no player call, no apply, the same view.
+    expect(harness.playerCalls).toHaveLength(playerCalls);
+    expect(JSON.stringify(runtime.describe!())).toBe(before);
+    const closing = harness.closingPrompts().at(-1)!;
+    expect(closing).toContain(`[Investigation diagnosis]`);
+    expect(closing).toContain(JSON.stringify(DIAGNOSIS));
+    const reply = harness.surfaced.at(-1)!;
+    expect(reply).toContain(`The investigation found: ${DIAGNOSIS}`);
+    expect(markedLines(reply)).toEqual(parkedLines);
+
+    // The next turn's advertised retry is still selectable.
+    await harness.turn('Please retry the step', 3);
+    expect(harness.playerCalls.length).toBeGreaterThan(playerCalls);
+    expect(investigations(harness)).toHaveLength(1);
+    await harness.shell.dispose?.();
+  });
+
+  it('lets a host select the investigation as the turn\'s decision', async () => {
+    const { harness } = parkedCode();
+    await harness.init();
+    await harness.turn('/code continue IR-036 task 4', 1);
+    const decisions = harness.decisionPrompts().length;
+    const text = harness.shell.submitShellAction!('investigate:1');
+    expect(text).toBe('Investigate /code');
+    await harness.turn(text, 2);
+    expect(harness.decisionPrompts()).toHaveLength(decisions);
+    expect(investigations(harness)).toHaveLength(1);
+    expect(harness.surfaced.at(-1)).toContain(`The investigation found: ${DIAGNOSIS}`);
+    await harness.shell.dispose?.();
+  });
+
+  it('leaves a pending question pending', async () => {
+    const { code, harness } = parkedCode(
+      () => ({ status: 'ok', finalText: CODE_PENDING_QUESTION }),
+      () => ({ guard: 'needsBossReply' }),
+    );
+    await harness.init();
+    await harness.turn('/code continue IR-036 task 4', 1);
+    const runtime = code.runtimes[0]!;
+    const before = JSON.stringify(runtime.describe!());
+    expect(before).toContain(CODE_PENDING_QUESTION);
+    const playerCalls = harness.playerCalls.length;
+    await harness.turn('Why did it stop?', 2);
+    expect(investigations(harness)).toHaveLength(1);
+    expect(investigations(harness)[0]!.prompt).toContain(CODE_PENDING_QUESTION);
+    expect(JSON.stringify(runtime.describe!())).toBe(before);
+    expect(harness.playerCalls).toHaveLength(playerCalls);
+    // The closing reply still relays the question.
+    expect(harness.closingPrompts().at(-1)).toContain(CODE_PENDING_QUESTION);
+    await harness.shell.dispose?.();
+  });
+
+  it('investigates, while idle, a run that ended at a failure terminal, and refuses an id for no run within reach', async () => {
+    let coderCalls = 0;
+    const decideEntry = realEntry(decideRegistryEntry);
+    const review = shellEntry('review', 'review', {
+      onInput: (_text, runtime) => ({ outcome: 'aborted', state: runtime.state() }),
+    });
+    const harness = realArtifactHarness(
+      [decideEntry, review],
+      {
+        players: (playerId) => {
+          if (playerId.endsWith('-reviewer')) return { status: 'ok', finalText: 'Reviewer proposal' };
+          coderCalls += 1;
+          return { status: 'ok', finalText: coderCalls === 1 ? 'Coder proposal' : 'The spec-design change is committed.' };
+        },
+        repositoryClassifications: ['unchanged', 'one-descendant-commit'],
+        adjudicate: (prompt) =>
+          decideSourceItemOf(prompt) === 'DECIDE-3' ? { guard: 'committed' } : { guard: 'proposed' },
+        decide: (prompt, _advertised, boss) => {
+          if (/other/i.test(boss)) return { action: 'runtime', actionId: 'investigate:9' };
+          const investigation = investigationIdOf(prompt);
+          return /why/i.test(boss) && investigation !== undefined
+            ? { action: 'runtime', actionId: investigation }
+            : { action: 'respond', text: 'Nothing is engaged.' };
+        },
+        investigate: () => 'Review aborted, so DECIDE reported the failure with its last commit.',
+        closing: (prompt) =>
+          prompt.includes('[Investigation diagnosis]')
+            ? 'The investigation found: Review aborted, so DECIDE reported the failure with its last commit.'
+            : 'DECIDE stopped.',
+      },
+      { runRecord: true },
+    );
+    await harness.init();
+    await harness.turn('/decide choose the durable design', 1);
+    // The run ended at its failure terminal; nothing is engaged.
+    expect(harness.shell.describeShellActions!()).toEqual([
+      { id: 'investigate:1', label: 'Investigate the ended /decide run', standing: 'ready' },
+    ]);
+    const playerCalls = harness.playerCalls.length;
+
+    await harness.turn('Why did the decision fail?', 2);
+    expect(investigations(harness)).toHaveLength(1);
+    const prompt = investigations(harness)[0]!.prompt;
+    expect(prompt).toContain('No action on this run remains but a fresh run.');
+    expect(prompt).toContain('None: the run has ended.');
+    expect(harness.closingPrompts().at(-1)).toContain('[Investigation diagnosis]');
+    expect(harness.surfaced.at(-1)).toContain('The investigation found: Review aborted');
+    expect(harness.playerCalls).toHaveLength(playerCalls);
+
+    // An id for no run within reach is refused, and nothing is investigated.
+    await harness.turn('And the other run?', 3);
+    expect(investigations(harness)).toHaveLength(1);
+    expect(harness.closingPrompts().at(-1)).toContain('Settlement status: rejected');
+    await harness.shell.dispose?.();
   });
 });
