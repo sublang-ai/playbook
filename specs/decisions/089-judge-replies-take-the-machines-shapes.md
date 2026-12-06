@@ -7,7 +7,7 @@
 
 Accepted (2026-10-11).
 Amends [DR-025](025-resilient-captain-control-adjudication.md), [DR-040](040-outcome-authority-effect-reconciliation.md).
-Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
+Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 ## Context
 
@@ -37,7 +37,7 @@ A judge transport failure keeps its existing behavior.
 
 ### 3. A failed turn states the commits it made
 
-When a turn settles with its leaf parked in failure, the shell states every commit a receipt of that turn proved, leaving out only a receipt of one commit that an unresolved-effect entry names as its proven commit or as the last of more than one ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)), as a settlement fact the closing-reply prompt reads and as a deterministic Boss-visible report beside the failure report, each commit a marked line naming the branch it landed on ([DR-090](090-every-role-hears-the-boss.md) §4 and §5).
+When a turn settles with its leaf parked in failure, the shell states every commit fact that Boss is still owed ([DR-115](115-boss-is-told-what-the-ledger-proves.md)), whether or not an unresolved-effect entry names it, as a settlement fact the closing-reply prompt reads and as a deterministic Boss-visible marked line before the failure line, naming the branch the commit landed on ([DR-090](090-every-role-hears-the-boss.md) §4 and §5).
 
 ## Consequences
 
