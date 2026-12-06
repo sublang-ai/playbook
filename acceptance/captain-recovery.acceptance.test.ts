@@ -350,12 +350,23 @@ playbooks:
         expect(recovered.snapshot.mode).toBe('engaged.parked');
         expect(recovered.snapshot.lastSettlementStatus).toBe('failed');
         expect(InterruptedCodex.firstCalls).toBe(1);
-        expect(InterruptedCodex.secondCalls).toBe(1);
-        const second = recovered.effectLedger.boundaries[1];
-        expect(second.semanticCandidate).toHaveProperty('reading');
-        expect(second.correctionBudget.spent).toBe(false);
+        // The call parks open as `failed` under `no-outcome` with the
+        // reading's account: read as one no declared outcome can fit, or as
+        // not yet an outcome once the Captain's follow-ups spent the
+        // allowance. A follow-up on the worker's own session carries no
+        // second copy of the step's prompt, so only a new session counts.
+        expect(InterruptedCodex.secondCalls).toBeGreaterThanOrEqual(1);
+        expect(InterruptedCodex.secondCalls).toBeLessThanOrEqual(3);
+        expect(recovered.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
+        const exchanges = recovered.effectLedger.boundaries.slice(1);
+        expect(exchanges.length).toBeGreaterThanOrEqual(1);
+        for (const exchange of exchanges) {
+          expect(exchange.semanticCandidate ?? {}).not.toHaveProperty('blocked');
+          expect(exchange.correctionBudget?.spent ?? false).toBe(false);
+        }
+        expect(exchanges.at(-1)!.semanticCandidate).toHaveProperty('reading');
         const facts = recovered.snapshot.journal.filter((entry) => entry.kind === 'outcome');
-        expect(JSON.stringify(facts)).toMatch(/preparation reported.*blocked.*(transition|path|playbook|outcome)/i);
+        expect(JSON.stringify(facts)).toMatch(/no result the step allows fits the player's reply|the player's reply is not yet a result of the step/);
         expect(git('rev-list', '--count', 'HEAD')).toBe('2');
         return;
       }

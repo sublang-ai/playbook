@@ -444,6 +444,22 @@ describe('a commit and a question in one turn (playbook-captain-87)', () => {
       },
     );
   }, T);
+
+  // playbook-captain-97: the line is the shell's own, whatever the model wrote.
+  it('appends the commit\'s line once as a line of its own where the model\'s sentence holds its text', async () => {
+    await withLedgerReports({ steps: [{ id: 'work' }] }, async (h) => {
+      h.players.push(commits('a.txt', 'Committed the file.'));
+      h.judges.push(guard('committed'));
+      h.close = () => `The step finished as ${commitLine([h.git('rev-parse', 'HEAD')])} according to the worker.`;
+      expect((await h.turn('/flow make the file')).snapshot.mode).toBe('chat');
+      const commit = h.git('rev-parse', 'HEAD');
+      expect(h.replies).toHaveLength(1);
+      expect(h.replies[0]).toContain(`The step finished as ${commitLine([commit])} according to the worker.`);
+      expect(h.replies[0]!.split('\n').filter((line) => line === commitLine([commit]))).toHaveLength(1);
+      expect(marked(h.replies[0]!)).toEqual([commitLine([commit])]);
+      expect(marked(await laterReply(h))).toEqual([]);
+    });
+  }, T);
 });
 
 // playbook-captain-86: what a failure's closing reply and its prompt state
@@ -607,6 +623,79 @@ describe('commits a boundary completed in recovery proves (playbook-captain-84)'
         expect(marked(await laterReply(h))).toEqual([]);
       },
     );
+  }, T);
+});
+
+// playbook-captain-96: a closing reply may quote a worker report only as the
+// call supplied it; a report the collection's bound left out of the closing
+// prompt is no supplied evidence (playbook-captain-9, playbook-captain-79).
+describe('a quote of a worker report the bound left out (playbook-captain-96)', () => {
+  const QUOTED = 'The old judge printed {"guard": "ok"} for this step.';
+  const filler = (tag: string) => `${tag} ${'The worker checked the file and it holds. '.repeat(185)}`;
+  it.each([
+    ['refuses a quote of the first report, omitted from the prompt', 0],
+    ['surfaces a quote of the latest report, supplied in the prompt', 3],
+  ] as const)('%s', async (_label, holder) => {
+    await withLedgerReports({ steps: ['s1', 's2', 's3', 's4'].map((id) => ({ id })) }, async (h) => {
+      h.players.push(...['a', 'b', 'c', 'd'].map((name, index) =>
+        commits(`${name}.txt`, index === holder ? `${QUOTED} ${filler(name)}` : filler(name))));
+      h.judges.push(guard('committed'), guard('committed'), guard('committed'), guard('committed'));
+      const relay = `The worker reported:\n\n> ${QUOTED}`;
+      let closings = 0;
+      h.close = () => (closings++ === 0 ? relay : 'The flow finished.');
+      await h.turn('/flow make the files');
+      const prompt = h.closingPrompts[0]!;
+      expect(prompt).toContain('[Earlier worker reports omitted to keep the reporting context bounded; full observations remain saved.]');
+      expect(prompt.includes('The old judge printed')).toBe(holder !== 0);
+      if (holder === 0) {
+        expect(h.closingPrompts).toHaveLength(2);
+        expect(h.closingPrompts[1]).toContain('Your previous reply was not surfaced to Boss: the reply carried a control object.');
+        expect(h.replies[0]!.startsWith('The flow finished.')).toBe(true);
+        expect(h.replies[0]).not.toContain('{"guard"');
+      } else {
+        expect(h.closingPrompts).toHaveLength(1);
+        expect(h.replies[0]!.startsWith(relay)).toBe(true);
+      }
+    });
+  }, T);
+});
+
+// playbook-cli-63: the store's recovery of a settled chat record admits the
+// call receipt a later boundary of a call takes when it completes.
+describe('a settled record whose incomplete boundary takes a call receipt (playbook-cli-63)', () => {
+  it('opens the record and completes the boundary with its physical receipt and its call\'s receipt', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'playbook-ledger-settled-'));
+    const sessionId = randomUUID();
+    try {
+      await expect(promisify(execFile)(process.execPath, [LOSS, root, sessionId, 'edit-then-two-commits'])).rejects.toMatchObject({ signal: 'SIGKILL' });
+      const path = join(root, 'sessions', `${sessionId}.json`);
+      const manifest = await readFixtureManifest(path);
+      // The call's second boundary was started and holds no receipt.
+      expect(manifest.effectLedger.boundaries.map(({ physicalReceipt }: any) => physicalReceipt?.classification))
+        .toEqual(['worktree-only-change', undefined]);
+      expect(manifest.effectLedger.boundaries[1]).not.toHaveProperty('callReceipt');
+      // A settled chat record that keeps the run it left retained.
+      manifest.state = 'settled';
+      manifest.snapshot.effectLedger = manifest.effectLedger;
+      const progress = manifest.uncertain.progress.snapshot;
+      manifest.retainedGenerations = {
+        flow: { effectLedger: progress.frames[0].runtime.effectLedger, frames: progress.frames },
+      };
+      delete manifest.uncertain;
+      await writeFixtureFile(path, JSON.stringify(manifest));
+      expect((await createSessionStore({ sessionsDir: join(root, 'sessions') }).validate(sessionId)).integrityValid).toBe(true);
+      await withLedgerReports({ root, sessionId, mode: 'continue', steps: [{ id: 'work' }] }, async (h) => {
+        const first = h.git('rev-parse', 'HEAD~1');
+        const second = h.git('rev-parse', 'HEAD');
+        const recovered: any = await h.controller.read();
+        expect(recovered?.state).toBe('settled');
+        const boundary = recovered?.effectLedger.boundaries[1];
+        expect(boundary.physicalReceipt).toMatchObject({ classification: 'one-descendant-commit' });
+        expect(boundary.callReceipt).toMatchObject({ classification: 'one-descendant-commit', commits: [first, second] });
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }, T);
 });
 

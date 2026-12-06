@@ -82,7 +82,7 @@ export function preparationAdmittedEntries(
   ): void => {
     if (last === undefined) return;
     for (const path of Object.keys(next.projection)) {
-      if (!own(last.projection, path)) admitted[path] = next.projection[path]!;
+      if (!own(last.projection, path)) put(admitted, path, next.projection[path]!);
     }
   };
   // An observation the previous exchange left, or started from, holds
@@ -105,6 +105,20 @@ export function preparationAdmittedEntries(
   const latest = chain.at(-1);
   if (current !== undefined && latest !== undefined) after(latest, current);
   return admitted;
+}
+
+/**
+ * playbook-runtime-67: a path map keeps every reported path as its own entry,
+ * `__proto__` included, which plain assignment would hand to the prototype
+ * setter and lose.
+ */
+function put(map: Record<string, JsonValue>, path: string, value: JsonValue): void {
+  Object.defineProperty(map, path, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 /** Two observations of one repository state, whatever branch they record. */
@@ -138,9 +152,7 @@ export function baselineWithAdmittedEntries(
   for (const path of [
     ...new Set([...Object.keys(baseline.projection), ...paths]),
   ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) {
-    merged[path] = own(admitted, path)
-      ? admitted[path]!
-      : baseline.projection[path]!;
+    put(merged, path, own(admitted, path) ? admitted[path]! : baseline.projection[path]!);
   }
   return {
     ...baseline,

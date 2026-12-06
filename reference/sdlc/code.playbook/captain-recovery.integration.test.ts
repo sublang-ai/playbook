@@ -198,7 +198,7 @@ class RecoveryAdapter implements AgentAdapter {
             'partial work',
           );
           await execFileAsync('git', ['add', 'partial.txt'], { cwd: RecoveryAdapter.cwd });
-          await execFileAsync('git', ['commit', '-q', '--amend', '--no-edit'], { cwd: RecoveryAdapter.cwd });
+          await execFileAsync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '--no-edit'], { cwd: RecoveryAdapter.cwd });
         }
         yield createEvent(
           'done',

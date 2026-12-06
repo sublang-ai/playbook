@@ -73,7 +73,7 @@ import type { PlaybookSummaryPolicy } from './code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import type { SessionAssetRef } from './session-assets.js';
-import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
+import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
 import {
   addReportedEvidence,
   assertReportedEvidence,
@@ -751,10 +751,12 @@ const INVESTIGATION_DEADLINE_MS = 150_000;
 // troubleshooting-10: a diagnosis's bound and the label that ends a cut one.
 const DIAGNOSIS_LIMIT = 8192;
 const DIAGNOSIS_TRUNCATED = ' (diagnosis truncated)';
-// troubleshooting-11: why a diagnosis that names an internal identifier
-// outside an admitted quote reaches no one.
+// troubleshooting-11: why a diagnosis that names an internal identifier, or
+// carries a control object, outside an admitted quote reaches no one.
 const DIAGNOSIS_WITHHELD =
   "the investigation's diagnosis named internal identifiers and was withheld";
+const DIAGNOSIS_CONTROL_WITHHELD =
+  "the investigation's diagnosis carried a control object and was withheld";
 // The journal member naming the run an investigation reached; the recap
 // renderer leaves it out (CAPTAIN-35 names no session identifier).
 const INVESTIGATED_ROOT_KEY = 'investigatedRoot';
@@ -2685,16 +2687,18 @@ function presentationSuffix(
   turn: ActiveTurn,
   assembled: AssembledReport,
   facts: readonly LedgerFact[] = [],
-): string | undefined {
+): { readonly facts?: string; readonly reports?: string } {
   // CAPTAIN-97: each fact owed, in ledger order and before every other
-  // report, as its marked line, unless the reply lists its statement.
+  // report, as its deterministic line, unless a reply the shell composed
+  // lists its statement. The lines stand apart from the reports: nothing a
+  // model wrote in the reply stands in for one.
   const lines = facts
     .filter(
       ({ statement }) =>
         !assembled.facts.some((listed) => alreadyStates(listed, statement)),
     )
     .map(({ line }) => line);
-  const parts = lines.length === 0 ? [] : [lines.join('\n')];
+  const parts: string[] = [];
   parts.push(...turn.presentationReports.flatMap((report) => {
     if (report.kind === 'stated') {
       return report.facts.length > 0 &&
@@ -2716,7 +2720,10 @@ function presentationSuffix(
     ];
     if (lines.length > 0) parts.push(lines.join('\n'));
   }
-  return parts.length === 0 ? undefined : parts.join('\n\n');
+  return {
+    ...(lines.length === 0 ? {} : { facts: lines.join('\n') }),
+    ...(parts.length === 0 ? {} : { reports: parts.join('\n\n') }),
+  };
 }
 
 function appendMandatoryPresentationSuffix(
@@ -8337,16 +8344,25 @@ export function createPlaybookCaptainShell(
     // delivery was confirmed while still understanding a Boss follow-up.
     const suffix =
       turn === undefined
-        ? undefined
+        ? {}
         : presentationSuffix(
             turn,
             assembleTurnReport(turn, settlement.stated ?? []),
             facts,
           );
+    // A fact's line is always appended: only a statement the shell itself
+    // listed stands in its place, never the reply's own wording. The shell's
+    // reports are not said twice where the reply already holds them.
+    const appended = [
+      ...(suffix.facts === undefined ? [] : [suffix.facts]),
+      ...(suffix.reports === undefined || settlement.text.includes(suffix.reports)
+        ? []
+        : [suffix.reports]),
+    ];
     const summary =
-      suffix === undefined || settlement.text.includes(suffix)
+      appended.length === 0
         ? settlement.text
-        : `${settlement.text.trimEnd()}\n\n${suffix}`;
+        : [settlement.text.trimEnd(), ...appended].join('\n\n');
     const terminalText = turn?.terminalText;
     const visibleText = terminalText === undefined || summary.split(/\r?\n/u).includes(terminalText)
       ? summary : `${summary.trimEnd()}\n\n${terminalText}`;
@@ -9035,7 +9051,9 @@ export function createPlaybookCaptainShell(
         // call is supplied, recorded as its prompt is composed below.
         turn?.suppliedEvidence.clear();
         if (kind === 'closingReply' && turn?.workerReports.size) {
-          for (const report of turn.workerReports.values()) {
+          // Only the reports the block below holds: an earlier one it leaves
+          // out was not supplied to this call.
+          for (const report of selectedWorkerReports([...turn.workerReports.values()])) {
             for (const text of workerReportEvidence(report)) {
               recordSuppliedEvidence(text);
             }
@@ -9918,11 +9936,14 @@ export function createPlaybookCaptainShell(
           try { view = leaf?.runtime.describe?.(); } catch { break; }
           if (!leaf || !turn.stoppedFrames.delete(leaf.sessionId) || !view?.recovery) break;
           // call-continuation-13: automatic recovery never continues a call
-          // that no declared outcome can fit, nor one whose allowance this
-          // turn's journal shows spent; Boss sees the failure and its
-          // controls. Where nothing was journalled, the runtime's refusal of
-          // a spent allowance is an unsuccessful continuation (recovery-14).
+          // whose exchange ended aborted, as its provider reported it while
+          // Boss's own signal stands (call-continuation-6), nor one that no
+          // declared outcome can fit, nor one whose allowance this turn's
+          // journal shows spent; Boss sees the failure and its controls.
+          // Where nothing was journalled, the runtime's refusal of a spent
+          // allowance is an unsuccessful continuation (recovery-14).
           const cause = view.lastError?.cause;
+          if (cause?.code === 'aborted') break;
           if (cause?.code === 'no-outcome' &&
               (cause.evidence as { reply?: unknown }).reply === 'none-can-fit') break;
           const openCall = openCallOf(leaf, view.recovery);
@@ -10331,7 +10352,10 @@ export function createPlaybookCaptainShell(
           } catch {
             // The recorded start stands: a restore reports it unfinished.
           }
-          throw error;
+          // The turn's own abort reason, whichever of the call's signals the
+          // host's rejection carried: the deadline aborts the turn in the
+          // same task as it fires.
+          throw context.signal.aborted ? context.signal.reason ?? error : error;
         }
         callFailure = `the investigation call failed: ${failureOf(error).message ?? 'no reason was given'}`;
       } finally {
@@ -10359,7 +10383,16 @@ export function createPlaybookCaptainShell(
             [...new Set([...suppliedIdentifiers(), ...evidence.identifiers.calls.filter(machineShapedIdentifier)])],
             admitted,
           );
-          outcome = named === undefined ? { diagnosis } : { failure: DIAGNOSIS_WITHHELD };
+          // A diagnosis is relayed as it stands and quoted by later replies,
+          // so what CAPTAIN-9 refuses in a reply is refused here, once.
+          const control = controlObjectRanges(diagnosis).some(
+            (range) => !admitted(range),
+          );
+          outcome = control
+            ? { failure: DIAGNOSIS_CONTROL_WITHHELD }
+            : named === undefined
+              ? { diagnosis }
+              : { failure: DIAGNOSIS_WITHHELD };
         }
       }
       await saveProgress(undefined, { ...step, result: { ...outcome } });

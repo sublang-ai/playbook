@@ -420,9 +420,10 @@ it.each(['claude', 'codex'] as const)('aborts the turn at the investigation dead
   vi.restoreAllMocks();
   const after = await harness.world();
   const read = await controller.read();
-  // The turn was aborted: its Boss turn rejects, the runtime records it
-  // aborted, and the one SDK call it reached was cancelled by that abort.
-  expect((outcome as { error?: unknown }).error).toBeInstanceOf(Error);
+  // The turn was aborted: its Boss turn rejects with the turn's abort
+  // reason, the runtime records it aborted, and the one SDK call it reached
+  // was cancelled by that abort.
+  expect(outcome).toEqual({ error: 'Captain investigation exceeded its 150-second limit' });
   expect(harness.records.filter(record => record.type === 'turn_aborted').map(record => record.turnId)).toEqual([2]);
   expect(harness.callsAborted).toBe(1);
   expect(read?.state).toBe('settled');

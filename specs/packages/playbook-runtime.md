@@ -367,6 +367,7 @@ When the runtime composes the step's prompt for an effect-authorized player call
 
 - the block is composed from that baseline observation, so the prompt the trace records is the prompt sent;
 - an exchange after the first whose own baseline is not as the call last observed [[call-continuation-2](call-continuation.md#call-continuation-2)] carries the block for that baseline with its message;
+- the block's first line names a preparation beside the Boss wherever a preparation may have made a listed entry: with a preparation's admitted change of a call that keeps a baseline, and in every exchange after the first of a call that keeps none;
 - an empty baseline projection adds nothing, and a call declared exclusively `unchanged` receives no block.
 
 #### playbook-runtime-47

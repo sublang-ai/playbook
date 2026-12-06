@@ -41,10 +41,14 @@ export function workerReportEvidence(report) {
         return [report];
     }
 }
-function boundedReports(reports) {
-    const omitted = '[Earlier worker reports omitted to keep the reporting context bounded; full observations remain saved.]';
+const WORKER_REPORTS_OMITTED = '[Earlier worker reports omitted to keep the reporting context bounded; full observations remain saved.]';
+/**
+ * The latest reports that fit the collection's bound (playbook-captain-79):
+ * the ones a block supplies, and so the only ones a reply may quote.
+ */
+export function selectedWorkerReports(reports) {
     const selected = [];
-    let remaining = WORKER_REPORT_TOTAL_LIMIT - omitted.length - 1;
+    let remaining = WORKER_REPORT_TOTAL_LIMIT - WORKER_REPORTS_OMITTED.length - 1;
     for (let index = reports.length - 1; index >= 0; index--) {
         const report = reports[index];
         if (report.length + 1 > remaining)
@@ -52,7 +56,11 @@ function boundedReports(reports) {
         selected.unshift(report);
         remaining -= report.length + 1;
     }
-    return selected.length < reports.length ? [omitted, ...selected] : selected;
+    return selected;
+}
+function boundedReports(reports) {
+    const selected = selectedWorkerReports(reports);
+    return selected.length < reports.length ? [WORKER_REPORTS_OMITTED, ...selected] : selected;
 }
 export function workerRecoveryReportBlock(reports) {
     return reports.length ? ['Saved worker observations (quoted)', ...boundedReports(reports)].join('\n') : undefined;

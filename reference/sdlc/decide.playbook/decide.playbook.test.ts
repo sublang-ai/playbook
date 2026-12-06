@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
 
 import type {
+  PlaybookStepRecord,
   PlayerResult,
   PlayerSessionStore,
   PlaybookEffectBoundary,
@@ -4703,6 +4704,43 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     });
     expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
     noContinuation(runtime);
+    await runtime.dispose();
+  });
+
+  it("records the exchange Boss's answer to a member's question starts under a new UUID at the first place (call-continuation-24)", async () => {
+    let coderCalls = 0;
+    const starts: Array<{ step: PlaybookStepRecord }> = [];
+    const runtime = createPlaybookRuntime({});
+    await runtime.init(session(completePorts({
+      recordStep: async (step) => {
+        if (step.exchange !== undefined && step.result === undefined) {
+          starts.push(JSON.parse(JSON.stringify({ step })));
+        }
+      },
+      callPlayer: async (roleId) => {
+        if (roleId === 'coder') coderCalls += 1;
+        return {
+          status: 'ok',
+          resumeToken: `${roleId}-thread`,
+          finalText: roleId === 'reviewer' ? 'Reviewer proposal' : coderCalls > 1 ? 'Coder proposal' : 'Which store should it use?',
+        };
+      },
+      callJudge: async (prompt) => {
+        if (isClassifierPrompt(prompt)) return JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askCoderProposal' });
+        return judgedOutput(prompt) === 'Which store should it use?'
+          ? JSON.stringify({ guard: 'needsBossReply' })
+          : JSON.stringify({ guard: 'proposed' });
+      },
+    })));
+    await runtime.handleBossInput({ text: 'Compare designs.', signal: signal() });
+    await runtime.handleBossInput({ text: 'Use the file store.', signal: signal() });
+    // No checkpoint keeps a member's identity: the answer's exchange is a new
+    // call, its count beginning again.
+    const [asking, answer] = starts
+      .filter(({ step }) => step.stateId === 'askCoderProposal')
+      .map(({ step }) => step.exchange!);
+    expect(answer).toEqual({ operationId: expect.any(String), ordinal: 1, allowance: false });
+    expect(answer!.operationId).not.toBe(asking!.operationId);
     await runtime.dispose();
   });
 });

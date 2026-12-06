@@ -4318,9 +4318,12 @@ function assertSettledEffectRecoveryCommands(commands) {
           'settled Captain session effect-ledger recovery requires one new physical receipt for each incomplete boundary',
         );
       }
+      // playbook-cli-63: the batch adds `after`, `physicalReceipt`, and a
+      // `callReceipt` where the boundary takes one, and nothing else.
       const preserved = { ...next };
       delete preserved.after;
       delete preserved.physicalReceipt;
+      if (expected.callReceipt === undefined) delete preserved.callReceipt;
       if (!isDeepStrictEqual(preserved, expected)) {
         throw new Error(
           'settled Captain session effect-ledger recovery cannot change boundary semantics or identity',

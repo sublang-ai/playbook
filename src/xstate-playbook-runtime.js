@@ -1483,12 +1483,19 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
             cohortTurn = undefined;
             release?.();
         };
+        let further = false;
         const runCall = async () => {
             for (;;) {
                 releaseCohortTurn();
                 const turn = boundary?.takeCohortTurn?.(call, activeSignal);
                 if (turn !== undefined)
                     cohortTurn = await turn;
+                // call-continuation-16: an exchange the check before it refuses has
+                // not started, so it is checked before it is recorded. The exchange
+                // that takes the machine out of its failure state was checked there.
+                if (further)
+                    await boundary?.checkBeforeFurtherExchange?.(call, activeSignal);
+                further = true;
                 await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
                 let result;
                 try {
@@ -3450,6 +3457,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
         // The call the invocation checkpoint carried before the next invocation
         // of the same step replaced it; a Boss answer continues it.
         let priorCheckpointCall;
+        // call-continuation-6: the step whose pending question the Boss reply
+        // being delivered answers, where that answer takes the authored path.
+        let answeredQuestionStateId;
         const invocationCalls = new WeakMap();
         const exchangeSteps = new WeakMap();
         const exchangeBoundaryIds = new WeakMap();
@@ -6645,14 +6655,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             const held = continued.status === 'checkpoint-mismatch'
                                 ? await heldBeforeFurtherExchangeCause(operationId, signal)
                                 : undefined;
-                            const failure = markFsmResultFailure(new Error(held === undefined
-                                ? `${label} deferred continuation remains unresolved`
-                                : `${label} repository check failed before the call's next exchange`));
-                            if (held !== undefined) {
-                                failureCauses.retain(failure, held);
-                                attachPlaybookFailureCause(failure, held);
-                            }
-                            throw failure;
+                            throw held === undefined
+                                ? markFsmResultFailure(new Error(`${label} deferred continuation remains unresolved`))
+                                : heldBeforeExchangeFailure(held);
                         }
                         const acknowledged = acknowledgeGovernedPlayerResult(continued, effectBoundary.boundaryId, 'runDeferred');
                         noteCallOperation(call, effectBoundary.boundaryId);
@@ -6777,7 +6782,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                     requiredRecoveryBaseline = undefined;
                                     captureRecoveryCheckpoint(input.stateId, freshPrompt, currentEffectLedger().boundaries.findIndex(({ boundaryId }) => boundaryId === effectBoundary.boundaryId), true);
                                 }
-                                return runTracedPlayerCall(selectedResume, effectAuthorizedPreExistingBlock(effectBoundary, context?.baseline), signal, 
+                                return runTracedPlayerCall(selectedResume, effectAuthorizedPreExistingBlock(effectBoundary, context?.baseline, 
+                                // playbook-runtime-94: past its first exchange a call
+                                // that keeps no baseline may meet a preparation's change
+                                // in the baseline it takes.
+                                exchange !== undefined && exchange.call.started > 1), signal, 
                                 // call-continuation-17: a cohort member's later exchange
                                 // is cancelled with its cohort, deciding no cause.
                                 exchange === undefined
@@ -6858,9 +6867,17 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             ...replyLost,
                         };
                 }
-                // call-continuation-1: the call Boss's answer continues keeps the
-                // operation's identity and its place; any other call is new.
-                const id = activeDeferredContinuation?.operationId ?? randomUUID();
+                // call-continuation-1 / -16: the call Boss's answer continues keeps
+                // its identity and its place — the operation's where the call keeps a
+                // baseline, else the one its invocation checkpoint named when it
+                // asked; any other call is new.
+                const answered = answeredQuestionStateId === input.stateId
+                    ? priorCheckpointCall
+                    : undefined;
+                answeredQuestionStateId = undefined;
+                const id = activeDeferredContinuation?.operationId ??
+                    answered?.operationId ??
+                    randomUUID();
                 const prior = priorCheckpointCall?.operationId === id
                     ? priorCheckpointCall.exchanges
                     : 0;
@@ -6879,6 +6896,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 heldCall = call;
                 invocationCalls.set(input, call);
                 return { call };
+            },
+            async checkBeforeFurtherExchange(call, signal) {
+                if (call.operationId === undefined)
+                    return;
+                const held = await holdUnlessAsLastObserved(call.operationId, signal);
+                if (held !== undefined)
+                    throw heldBeforeExchangeFailure(held);
             },
             async startExchange(input, call, allowance, signal) {
                 // call-continuation-16 / recovery-1: the call's identity and the
@@ -8276,15 +8300,19 @@ export function createXStatePlaybookRuntime(machine, spec) {
          * at its next exchange. The applied retry and Boss's words routed to a
          * call parked open (call-continuation-11) both take this one path.
          */
-        async function retryFromCheckpoint(checkpoint, continuation, signal) {
+        async function retryFromCheckpoint(checkpoint, continuation, signal, onAdmitted) {
             // call-continuation-3: the check before an exchange that takes the
             // machine out of its failure state is made before it leaves that
             // state; a failure there starts no player, leaves it there and holds
             // the call.
             if (continuation !== undefined &&
-                !(await keptCallMayLeaveFailureState(continuation.operationId, signal))) {
+                (await holdUnlessAsLastObserved(continuation.operationId, signal)) !==
+                    undefined) {
                 return false;
             }
+            // playbook-runtime-34: Boss's words are accepted once the check lets
+            // their exchange start, never where it refuses them.
+            onAdmitted?.();
             pendingCallContinuation = continuation;
             requiredRecoveryBaseline = currentEffectLedger().boundaries
                 .slice(checkpoint.boundaryPrefix).find(({ restored }) => restored !== undefined)?.restored;
@@ -8298,35 +8326,41 @@ export function createXStatePlaybookRuntime(machine, spec) {
             return true;
         }
         /**
-         * call-continuation-2 / -3: before a parked call that keeps a baseline
-         * leaves the failure state for its next exchange, compare the repository,
-         * the branch HEAD names included, with the call's last observation under
-         * the repository claim. A difference holds the call there — its
-         * operation's restoration made eligible, as the host does for a refused
-         * exchange — and answers `false`. A call that keeps none compares nothing.
+         * call-continuation-2 / -3: before a call that keeps a baseline starts
+         * its next exchange — leaving the failure state for it, or going on to a
+         * further one in the same turn — compare the repository, the branch HEAD
+         * names included, with the call's last observation under the repository
+         * claim. A difference holds the call where it stands — its operation's
+         * restoration made eligible, as the host does for a refused exchange —
+         * and answers the hold's cause. A call that keeps none compares nothing.
          */
-        async function keptCallMayLeaveFailureState(operationId, signal) {
+        async function holdUnlessAsLastObserved(operationId, signal) {
             const operation = boundOpenCallOperation(operationId);
             if (operation === undefined ||
                 repositoryCapability?.acquire === undefined ||
                 repositoryCapability.observe === undefined ||
                 effectLedgerCapability === undefined) {
-                return true;
+                return undefined;
             }
             const claim = await repositoryCapability.acquire({ signal });
             try {
                 await claim.assertOwner();
                 const observed = observedRepository(await repositoryCapability.observe());
                 if (keptCallStillAsLastObserved(operation, observed)) {
-                    return true;
+                    return undefined;
                 }
                 signal.throwIfAborted();
-                await holdKeptCall(operation, observed);
-                return false;
+                return await holdKeptCall(operation, observed);
             }
             finally {
                 await claim.release();
             }
+        }
+        /** The failure of a call the check before its next exchange holds. */
+        function heldBeforeExchangeFailure(held) {
+            const failure = markFsmResultFailure(new Error(`${label} repository check failed before the call's next exchange`));
+            failureCauses.retain(failure, held);
+            return attachPlaybookFailureCause(failure, held);
         }
         function observedRepository(value) {
             return snapshotJsonValue(value);
@@ -8371,6 +8405,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     call: { ...recoveryCheckpoint.call, held },
                 });
             }
+            return held;
         }
         /**
          * call-continuation-4: the observation after a preparation's admitted
@@ -9964,8 +9999,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             // call parked open, unchanged, as its next exchange — by the
                             // continuation the call advertises, the applied retry's path.
                             const checkpoint = parkedCall;
-                            onAccepted?.();
-                            const resumed = await retryFromCheckpoint(checkpoint, callContinuationFor(checkpoint, undefined, false, text), signal);
+                            const resumed = await retryFromCheckpoint(checkpoint, callContinuationFor(checkpoint, undefined, false, text), signal, onAccepted);
                             if (controlPlaneError !== undefined)
                                 throw controlPlaneError;
                             result = runResultFor(resumed ? settledOutcome(signal) : 'no-action');
@@ -10052,10 +10086,19 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             beginRunIfEntry(event);
                             recordBossExchange(event, acceptedPending);
                             onAccepted?.();
-                            actor.send(event);
-                            await waitForPlaybookQuiescence(actor, {
-                                pendingCalls: nestedBridge,
-                            });
+                            answeredQuestionStateId =
+                                event.type === 'BOSS_REPLY'
+                                    ? deferredPending?.resumeStateId
+                                    : undefined;
+                            try {
+                                actor.send(event);
+                                await waitForPlaybookQuiescence(actor, {
+                                    pendingCalls: nestedBridge,
+                                });
+                            }
+                            finally {
+                                answeredQuestionStateId = undefined;
+                            }
                             if (controlPlaneError !== undefined)
                                 throw controlPlaneError;
                             result = runResultFor(settledOutcome(signal));

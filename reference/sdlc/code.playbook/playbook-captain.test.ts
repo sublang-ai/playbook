@@ -3641,6 +3641,34 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     await shell.dispose?.();
   });
 
+  it('reports no delivery and records no input for words a runtime refuses without accepting them', async () => {
+    let run = 0;
+    const registry = fakePlaybookEntry('notes', 'notes', async (runtime) => {
+      run += 1;
+      // The runtime refuses the second text in its failure state and never
+      // calls onAccepted.
+      const result: PlaybookRunResult = run === 2
+        ? { outcome: 'no-action', state: playbookState('failed') }
+        : quiescentResult();
+      runtime.snapshot = runtimeSnapshot('notes', result.state, { turn: run });
+      return result;
+    });
+    const shell = makeShell(registry);
+    const context = stubContext();
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/notes begin'), context.context);
+    await shell.handleBossTurn(turn('commit it', 2), context.context);
+    expect(registry.runtimes[0]?.inputs.map(({ text }) => text)).toEqual(['begin', 'commit it']);
+    const summary = turnSummaryCalls(context)[1]!.prompt;
+    expect(summary).toContain('The playbook did not accept the Boss text; no delivery is confirmed.');
+    expect(summary).not.toContain('Delivered the Boss text');
+    // Words the runtime accepts are recorded; the refused ones are not.
+    await shell.handleBossTurn(turn('go on', 3), context.context);
+    expect(turnSummaryCalls(context)[2]!.prompt).toContain('Delivered the Boss text');
+    expect(shell.exportSnapshot()!.frames[0]!.inputs).toEqual(['go on']);
+    await shell.dispose?.();
+  });
+
   it('exports the restored unresolved-effect projection after a safe no-action turn', async () => {
     const rootSessionId = '21000000-0000-4000-8000-000000000011';
     const authoritativeLedger = unresolvedEffectTestLedger(
@@ -18401,6 +18429,50 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     } finally {
       timeout.mockRestore();
     }
+  });
+
+  // troubleshooting-11 / troubleshooting-20: a control object outside an
+  // admitted quote withholds the diagnosis from every reply, the fallback
+  // included; one inside a quote of an entry the record admits passes.
+  it('withholds a diagnosis carrying a control object outside an admitted quote, and passes one quoted from the record', async () => {
+    const steps: { result?: unknown }[] = [];
+    const recordProgress: PlaybookCaptainDeps['recordProgress'] = async (change) => {
+      if (change.step?.kind === 'investigation') steps.push(change.step);
+    };
+    const { shell } = await engaged({ recordProgress });
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: '{"guard":"ok"}' }),
+      // The closing reply is refused twice, so the fallback reply is shown.
+      () => ({ status: 'ok', turnId: 1, finalText: `See ${SESSION_CAPTAIN_ID}.` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    expect(steps.at(-1)?.result).toEqual({ failure: "the investigation's diagnosis carried a control object and was withheld" });
+    const closings = asked.captainCalls.filter(({ prompt }) => isClosingReplyPrompt(prompt));
+    expect(closings.length).toBeGreaterThan(0);
+    for (const { prompt } of closings) expect(prompt).not.toContain('[Investigation diagnosis]');
+    expect(closings[0]!.prompt).toContain("The investigation of the /code run failed: the investigation's diagnosis carried a control object and was withheld. Nothing of the run changed.");
+    expect(asked.replies.at(-1)).not.toContain('{"guard"');
+    await shell.dispose?.();
+
+    // The same object inside a quote of the script's output, which the record admits.
+    const output = 'npm ERR! the lint tool printed {"guard":"ok"} and stopped';
+    const record = new Rec();
+    record.captain();
+    record.run(RUN);
+    for (const { record: entry } of record.entries) {
+      const payload = (entry as { topic?: string; payload?: { output?: string } }).payload;
+      if ((entry as { topic?: string }).topic === 'playbook.script') payload!.output = output;
+    }
+    const quoted = `The script printed \`${output}\`.`;
+    const admitted = await engaged({ recordProgress, readRunRecord: record.read });
+    const again = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: quoted }),
+    );
+    await admitted.shell.handleBossTurn(turn('why did it stop?', 2), again.context);
+    expect(steps.at(-1)?.result).toEqual({ diagnosis: quoted });
+    await admitted.shell.dispose?.();
   });
 
   it('carries the diagnosis in the fallback reply when the closing reply is refused', async () => {
