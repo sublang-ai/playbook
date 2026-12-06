@@ -10817,42 +10817,64 @@ export function createPlaybookCaptainShell(
           assertOwner(): Promise<void>;
           release(): Promise<void>;
         } | undefined;
-        let preparation: { status: 'ready' | 'blocked'; summary: string; followUp?: string };
+        let preparation: { status: 'ready' | 'blocked'; summary: string; followUp?: string } | undefined;
         try {
-          claim = await capability.acquire({ signal: preparationSignal }) as NonNullable<typeof claim>;
-          await claim.assertOwner();
-          const result = await runEffect(() => callCaptainQueued(
+          const callPreparation = () => runEffect(() => callCaptainQueued(
               leaf, context, preparationPrompt,
               { visibility: 'hidden', resume: false, settings: callSettings(captainAgent!) }, preparationSignal,
               { attachments: leaf.attachments, preparation: true },
           ));
-          preparationSignal.throwIfAborted();
-          await claim.assertOwner();
-          if (result.status !== 'ok') {
-            throw new Error(`Captain preparation failed: ${String(result.error ?? result.status)}`);
+          let result: Awaited<ReturnType<typeof callPreparation>> | undefined;
+          if (leaf.runtime.prepare !== undefined) {
+            // call-continuation-4: the runtime holds the claim and observes
+            // the repository around the preparation; a call not as it last
+            // observed it is held and no preparation call is made.
+            const prepared = await leaf.runtime.prepare({ signal: preparationSignal, work: callPreparation });
+            if (prepared.status === 'done') result = prepared.value;
+          } else {
+            claim = await capability.acquire({ signal: preparationSignal }) as NonNullable<typeof claim>;
+            await claim.assertOwner();
+            result = await callPreparation();
           }
-          const value = controlReplyJson(result.finalText);
-          if (value === undefined) {
-            throw new Error('Captain preparation returned no valid result; the playbook remains parked');
+          if (result !== undefined) {
+            preparationSignal.throwIfAborted();
+            await claim?.assertOwner();
+            if (result.status !== 'ok') {
+              throw new Error(`Captain preparation failed: ${String(result.error ?? result.status)}`);
+            }
+            const value = controlReplyJson(result.finalText);
+            if (value === undefined) {
+              throw new Error('Captain preparation returned no valid result; the playbook remains parked');
+            }
+            // recovery-7: `followUp` only on `ready`, and only where the
+            // continuation is the retry that continues a player step's call.
+            const followUp = value && typeof value === 'object' && !Array.isArray(value)
+              ? (value as { followUp?: unknown }).followUp : undefined;
+            if (!value || typeof value !== 'object' || Array.isArray(value) ||
+                !['status,summary', 'followUp,status,summary'].includes(Object.keys(value).sort().join(',')) ||
+                !['ready', 'blocked'].includes(String((value as { status?: unknown }).status)) ||
+                typeof (value as { summary?: unknown }).summary !== 'string' ||
+                !(value as { summary: string }).summary.trim() ||
+                (Object.hasOwn(value, 'followUp') && (
+                  !openCall || (value as { status?: unknown }).status !== 'ready' ||
+                  typeof followUp !== 'string' || !followUp.trim()))) {
+              throw new Error('Captain preparation returned an invalid result; the playbook remains parked');
+            }
+            preparation = value as typeof preparation;
           }
-          // recovery-7: `followUp` only on `ready`, and only where the
-          // continuation is the retry that continues a player step's call.
-          const followUp = value && typeof value === 'object' && !Array.isArray(value)
-            ? (value as { followUp?: unknown }).followUp : undefined;
-          if (!value || typeof value !== 'object' || Array.isArray(value) ||
-              !['status,summary', 'followUp,status,summary'].includes(Object.keys(value).sort().join(',')) ||
-              !['ready', 'blocked'].includes(String((value as { status?: unknown }).status)) ||
-              typeof (value as { summary?: unknown }).summary !== 'string' ||
-              !(value as { summary: string }).summary.trim() ||
-              (Object.hasOwn(value, 'followUp') && (
-                !openCall || (value as { status?: unknown }).status !== 'ready' ||
-                typeof followUp !== 'string' || !followUp.trim()))) {
-            throw new Error('Captain preparation returned an invalid result; the playbook remains parked');
-          }
-          preparation = value as typeof preparation;
         } finally {
           deadline.removeEventListener('abort', onDeadline);
           await claim?.release();
+        }
+        if (preparation === undefined) {
+          // recovery-7: a preparation the open call's check refuses makes no
+          // Captain call, leaves the call held, and attributes its outcome
+          // to recovery as a blocked preparation does.
+          facts.push('The repository is not as the stopped call last left it, so no preparation was made; the call is held and the interrupted playbook remains parked.');
+          turn.report = { ...(turn.report ?? emptyReport()), facts, status: 'failed' };
+          journalOutcome([...facts]);
+          lastSettlementStatus = 'failed';
+          return { status: 'failed', facts: [...facts] };
         }
         preparedFollowUp = preparation.followUp;
         await saveProgress(undefined, { ...preparationStep, result: preparation });

@@ -23,6 +23,7 @@ import { createActor, fromPromise, initialTransition } from 'xstate';
 import { ACCEPTED_OUTCOME_ACTION_TYPE, createAcceptedOutcomeConsumer, } from './accepted-outcome.js';
 import { closeScriptOutputPipe, createScriptOutputTail, openScriptOutputPipe, readSystemCodePage, } from './script-output.js';
 import { assertPlaybookFailureCause } from './runtime.js';
+import { baselineWithAdmittedEntries, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
 import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, combineAbortSignals, createNestedPlaybookBridge, describePlaybookSemanticValueShape, detachPersistedMachineSnapshot, normalizeError, normalizePlaybookSnapshot, snapshotJsonValue, snapshotPlaybookSession, isPlaybookEffectLedgerMonotonicExtension, PlaybookSemanticCandidateStructureError, playbookObservedReceiptLabel, playbookRepositoryFailureCause, playbookRequiredDispositionLabel, reconcilePlaybookSemanticEvidence, validateCaptainResult, validatePlayerResult, waitForPlaybookQuiescence, } from './xstate-runtime.js';
 /** call-continuation-12: exchanges the Captain's side may start in a turn. */
 export const PLAYER_CALL_ALLOWANCE = 2;
@@ -727,7 +728,7 @@ function preExistingChangeGroup(entry) {
  * The pre-existing-changes block appended to an effect-authorized player
  * prompt, or `undefined` for an empty baseline projection.
  */
-function preExistingChangesBlock(baseline) {
+function preExistingChangesBlock(baseline, preparationAdmitted = false) {
     const projection = baseline?.projection;
     if (!isPlainObject(projection))
         return undefined;
@@ -759,7 +760,11 @@ function preExistingChangesBlock(baseline) {
         lines[lines.length - 1] += `, … and ${omitted} more`;
     }
     return [
-        '> Uncommitted changes present before this call, belonging to the Boss:',
+        // playbook-runtime-94: a preparation's admitted change is named as the
+        // preparation's, never claimed as the Boss's.
+        preparationAdmitted
+            ? '> Uncommitted changes present before this call, belonging to the Boss or made by a preparation for this call:'
+            : '> Uncommitted changes present before this call, belonging to the Boss:',
         ...lines,
         "> Leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.",
     ].join('\n');
@@ -770,9 +775,9 @@ function preExistingChangesBlock(baseline) {
  * `one-descendant-commit` disposition may commit nothing, so it is told
  * nothing.
  */
-export function effectAuthorizedPreExistingBlock(effectBoundary, baseline) {
+export function effectAuthorizedPreExistingBlock(effectBoundary, baseline, preparationAdmitted = false) {
     return effectBoundary.dispositions.includes('one-descendant-commit')
-        ? preExistingChangesBlock(baseline)
+        ? preExistingChangesBlock(baseline, preparationAdmitted)
         : undefined;
 }
 const PLACEHOLDER_PATTERN = /<(#|[A-Za-z_$][A-Za-z0-9_$-]*)>/g;
@@ -3637,12 +3642,15 @@ export function createXStatePlaybookRuntime(machine, spec) {
             // call-continuation-3: a held call the reconciliation returned is
             // bound again, no longer eligible, at the observation its failed
             // exchange started from; it is parked open like one that passed.
+            // call-continuation-4: a preparation's admitted change after that
+            // return extends the observation the call is parked at.
             return latest !== undefined &&
                 latest.sourceStateId === checkpoint.stateId &&
                 latest.physicalReceipt !== undefined &&
                 (latest.check === 'passed' ||
                     (latest.check === 'failed' &&
-                        isDeepStrictEqual(snapshotJsonValue(operation.checkpoint), snapshotJsonValue(latest.baseline))))
+                        (isDeepStrictEqual(snapshotJsonValue(operation.checkpoint), snapshotJsonValue(latest.baseline)) ||
+                            preparationChangeAdmitted(latest.baseline, operation.checkpoint))))
                 ? operation.operationId
                 : undefined;
         }
@@ -5190,6 +5198,24 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 throw new TypeError(`${label} open call settlement did not acknowledge its kept baseline`);
             }
         }
+        /**
+         * playbook-runtime-94 / call-continuation-4: the pre-existing-changes
+         * block of a kept call's later exchange — the paths of its original
+         * baseline with those its preparations admitted, derived from the ledger
+         * through `current`, the observation this exchange starts from, and never
+         * those of the call's own earlier exchanges.
+         */
+        function keptCallPreExistingBlock(effectBoundary, operation, current) {
+            const admitted = preparationAdmittedEntries(operationChain(operation), current);
+            return effectAuthorizedPreExistingBlock(effectBoundary, baselineWithAdmittedEntries(operation.originalBaseline, admitted), Object.keys(admitted).length > 0);
+        }
+        /** A logical operation's exchanges in order, as the ledger records them. */
+        function operationChain(operation, ledger = effectLedgerMirror) {
+            return operation.boundaryIds.flatMap((id) => {
+                const boundary = ledger.boundaries.find(({ boundaryId }) => boundaryId === id);
+                return boundary === undefined ? [] : [boundary];
+            });
+        }
         /** The call's logical operation while it is bound with no question. */
         function boundOpenCallOperation(operationId) {
             if (operationId === undefined)
@@ -6521,7 +6547,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 if (!isDeepStrictEqual(snapshotJsonValue(context?.playerContinuation), expectedContinuation)) {
                                     throw new TypeError(`${label} bound open call player continuation is invalid`);
                                 }
-                                return runTracedPlayerCall(selectedResume, effectAuthorizedPreExistingBlock(effectBoundary, operation.originalBaseline));
+                                return runTracedPlayerCall(selectedResume, keptCallPreExistingBlock(effectBoundary, operation, snapshotJsonValue(context?.baseline)));
                             },
                             // An exchange of an open call that could not keep the baseline
                             // — a failed check or an incomplete observation — and gave no
@@ -6641,9 +6667,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         // call-continuation-1: what the call's own earlier exchanges left
                         // is its work, so the pre-existing changes are those at the
                         // operation's original baseline, never at its checkpoint.
-                        const originalBaseline = effectLedgerMirror.logicalOperations.find(({ operationId }) => operationId === deferredContinuation.operationId)?.originalBaseline;
+                        const deferredOperation = effectLedgerMirror.logicalOperations.find(({ operationId }) => operationId === deferredContinuation.operationId);
                         try {
-                            deferredContinuation.result = await runTracedPlayerCall(selectedResume, effectAuthorizedPreExistingBlock(effectBoundary, originalBaseline ?? deferredContinuation.baseline));
+                            deferredContinuation.result = await runTracedPlayerCall(selectedResume, deferredOperation === undefined
+                                ? effectAuthorizedPreExistingBlock(effectBoundary, deferredContinuation.baseline)
+                                : keptCallPreExistingBlock(effectBoundary, deferredOperation, deferredContinuation.baseline));
                         }
                         catch (error) {
                             deferredContinuation.callError = error;
@@ -8212,38 +8240,132 @@ export function createXStatePlaybookRuntime(machine, spec) {
             const claim = await repositoryCapability.acquire({ signal });
             try {
                 await claim.assertOwner();
-                const observed = snapshotJsonValue(await repositoryCapability.observe());
-                if (isDeepStrictEqual(observed, snapshotJsonValue(operation.checkpoint))) {
+                const observed = observedRepository(await repositoryCapability.observe());
+                if (keptCallStillAsLastObserved(operation, observed)) {
                     return true;
                 }
                 signal.throwIfAborted();
-                const held = heldBeforeExchangeCause(operation, observed);
-                const next = {
-                    ...operation,
-                    checkpointRestorationEligible: true,
-                };
-                const acknowledged = assertPlaybookEffectLedger(await effectLedgerCapability.writeAhead([
-                    {
-                        kind: 'replace-logical-operations',
-                        replacements: [{ expected: operation, next }],
-                    },
-                ]), `${label} held call effect ledger`);
-                effectLedgerMirror = acknowledged;
-                refreshRetainedEffectReconciliation(acknowledged);
-                syncDeferredReconciliationOverlay();
-                refreshUnresolvedSemanticReconciliation(acknowledged);
-                if (deferredReconciliationOperationId !== operationId) {
-                    throw new TypeError(`${label} held call is not structurally unresolved`);
-                }
-                // call-continuation-3: the hold's cause, kept with the call on its
-                // durable invocation checkpoint.
-                if (recoveryCheckpoint?.call?.operationId === operationId) {
-                    recoveryCheckpoint = deepFreeze({
-                        ...recoveryCheckpoint,
-                        call: { ...recoveryCheckpoint.call, held },
-                    });
-                }
+                await holdKeptCall(operation, observed);
                 return false;
+            }
+            finally {
+                await claim.release();
+            }
+        }
+        function observedRepository(value) {
+            return snapshotJsonValue(value);
+        }
+        /**
+         * call-continuation-2: the repository, the branch HEAD names included,
+         * still equals the kept call's last observation.
+         */
+        function keptCallStillAsLastObserved(operation, observed) {
+            return isDeepStrictEqual(snapshotJsonValue(observed), snapshotJsonValue(operation.checkpoint));
+        }
+        /**
+         * call-continuation-3: hold a kept call whose repository is not as its
+         * last observation, which stays its last passing one — its operation's
+         * restoration made eligible, as the host does for a refused exchange,
+         * and the `foreign-change` cause kept with the call on its durable
+         * invocation checkpoint.
+         */
+        async function holdKeptCall(operation, observed) {
+            const { operationId } = operation;
+            const held = heldBeforeExchangeCause(operation, observed);
+            const next = {
+                ...operation,
+                checkpointRestorationEligible: true,
+            };
+            const acknowledged = assertPlaybookEffectLedger(await effectLedgerCapability.writeAhead([
+                {
+                    kind: 'replace-logical-operations',
+                    replacements: [{ expected: operation, next }],
+                },
+            ]), `${label} held call effect ledger`);
+            effectLedgerMirror = acknowledged;
+            refreshRetainedEffectReconciliation(acknowledged);
+            syncDeferredReconciliationOverlay();
+            refreshUnresolvedSemanticReconciliation(acknowledged);
+            if (deferredReconciliationOperationId !== operationId) {
+                throw new TypeError(`${label} held call is not structurally unresolved`);
+            }
+            if (recoveryCheckpoint?.call?.operationId === operationId) {
+                recoveryCheckpoint = deepFreeze({
+                    ...recoveryCheckpoint,
+                    call: { ...recoveryCheckpoint.call, held },
+                });
+            }
+        }
+        /**
+         * call-continuation-4: the observation after a preparation's admitted
+         * change takes the place of the one before it as the kept call's last
+         * observation; the kept baseline and every boundary stay.
+         */
+        async function admitPreparationChange(operation, observed) {
+            const acknowledged = assertPlaybookEffectLedger(await effectLedgerCapability.writeAhead([
+                {
+                    kind: 'replace-logical-operations',
+                    replacements: [
+                        { expected: operation, next: { ...operation, checkpoint: observed } },
+                    ],
+                },
+            ]), `${label} preparation effect ledger`);
+            effectLedgerMirror = acknowledged;
+            refreshRetainedEffectReconciliation(acknowledged);
+            syncDeferredReconciliationOverlay();
+            refreshUnresolvedSemanticReconciliation(acknowledged);
+        }
+        /**
+         * recovery-7 / call-continuation-4: a preparation for the parked leaf,
+         * run under the worktree's claim. For a kept call that is not held, the
+         * repository is observed before and after it: a repository not as the
+         * call last observed holds the call and runs nothing; after it, a change
+         * that adds only entries at the same HEAD and branch is admitted and any
+         * other holds the call. A held call, a call that waits on a question,
+         * and a call that keeps no baseline are observed for nothing: the
+         * preparation only holds the claim.
+         */
+        async function runPreparation(signal, work) {
+            const capability = repositoryCapability;
+            const claim = await capability.acquire({ signal });
+            try {
+                await claim.assertOwner();
+                refreshRetainedEffectFenceFromHost();
+                const operation = capability.observe === undefined
+                    ? undefined
+                    : boundOpenCallOperation(recoveryCheckpoint?.call?.operationId);
+                let before;
+                if (operation !== undefined) {
+                    before = observedRepository(await capability.observe());
+                    if (!keptCallStillAsLastObserved(operation, before)) {
+                        signal.throwIfAborted();
+                        await holdKeptCall(operation, before);
+                        return { status: 'refused' };
+                    }
+                }
+                let settled;
+                try {
+                    settled = { ok: true, value: await work() };
+                }
+                catch (error) {
+                    settled = { ok: false, error };
+                }
+                if (operation !== undefined && before !== undefined) {
+                    await claim.assertOwner();
+                    const after = observedRepository(await capability.observe());
+                    const current = boundOpenCallOperation(operation.operationId);
+                    if (current !== undefined && !keptCallStillAsLastObserved(current, after)) {
+                        if (preparationChangeAdmitted(before, after)) {
+                            await admitPreparationChange(current, after);
+                        }
+                        else {
+                            await holdKeptCall(current, after);
+                        }
+                    }
+                }
+                if (!settled.ok)
+                    throw settled.error;
+                return { status: 'done', value: settled.value };
             }
             finally {
                 await claim.release();
@@ -9243,6 +9365,32 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     ...(recovery === undefined ? {} : { recovery }),
                 });
             },
+            // recovery-7 / call-continuation-4: a preparation's claim and the
+            // observations around it, offered where the runtime governs a
+            // repository it can claim.
+            ...(repositoryCapability?.acquire === undefined
+                ? {}
+                : {
+                    async prepare(options) {
+                        if (options === null ||
+                            typeof options !== 'object' ||
+                            !(options.signal instanceof AbortSignal) ||
+                            typeof options.work !== 'function') {
+                            throw new TypeError('createPlaybookRuntime.prepare: options must carry a signal and work');
+                        }
+                        if (disposed || disposalPromise !== undefined) {
+                            throw new Error('createPlaybookRuntime.prepare: runtime is disposing or disposed');
+                        }
+                        if (!actor || !savedPorts) {
+                            throw new Error('createPlaybookRuntime.prepare: init must be called first');
+                        }
+                        if (activeSignal !== undefined) {
+                            throw new Error('createPlaybookRuntime.prepare: another runtime turn is active');
+                        }
+                        assertDeferredSettlementOpen('prepare');
+                        return runPreparation(options.signal, options.work);
+                    },
+                }),
             // DR-029 / PBRT-52: revalidate the named action against the live
             // state and execute it at most once per idempotency key. The receipt
             // discriminates rejected-before-any-effect from executed and from

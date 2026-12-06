@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fromPromise, waitFor, } from 'xstate';
 import { assertPlaybookFailureCause } from './runtime.js';
+import { baselineWithAdmittedEntries, lastPassingObservation, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
 // DR-019: the generic linked-runtime factory and its strategy helpers live
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
@@ -1644,7 +1645,9 @@ function effectLogicalOperation(value, index, boundaryById) {
             if (boundaryIndex === 0) {
                 throw new TypeError(`${path}.boundaryIds[0] is the operation's first boundary and cannot carry a callReceipt`);
             }
-            if (!jsonValuesEqual(boundary.callReceipt.baseline, originalBaseline)) {
+            // playbook-runtime-67: the receipt from the original baseline, a
+            // preparation's admitted entries counted as part of its projection.
+            if (!jsonValuesEqual(boundary.callReceipt.baseline, baselineWithAdmittedEntries(originalBaseline, preparationAdmittedEntries(boundaries.slice(0, boundaryIndex + 1))))) {
                 throw new TypeError(`${path}.boundaryIds[${boundaryIndex}] callReceipt.baseline must equal the original baseline`);
             }
         }
@@ -1652,12 +1655,17 @@ function effectLogicalOperation(value, index, boundaryById) {
             continue;
         const previous = boundaries[boundaryIndex - 1];
         // A held call returned to the observation its failed exchange started
-        // from continues from that observation (call-continuation-3).
+        // from continues from that observation (call-continuation-3), and a
+        // preparation's admitted change extends the observation the call last
+        // passed (call-continuation-4).
+        const previousPassing = lastPassingObservation(previous);
         if (previous.physicalReceipt === undefined ||
             previous.after === undefined ||
             !(observedStatesEqual(boundary.baseline, previous.after) ||
                 (previous.check === 'failed' &&
-                    observedStatesEqual(boundary.baseline, previous.baseline)))) {
+                    observedStatesEqual(boundary.baseline, previous.baseline)) ||
+                (previousPassing !== undefined &&
+                    preparationChangeAdmitted(previousPassing, boundary.baseline)))) {
             throw new TypeError(`${path}.boundaryIds must form one completed checkpoint chain`);
         }
     }
@@ -1669,12 +1677,18 @@ function effectLogicalOperation(value, index, boundaryById) {
     if (checkpoint !== undefined) {
         assertObservationIdentity(checkpoint, originalBaseline, `${path}.checkpoint`);
         // DR-115: a call held after an exchange whose end failed the repository
-        // check keeps that exchange's baseline as its last passing observation.
+        // check keeps that exchange's baseline as its last passing observation;
+        // call-continuation-4: the observation after a preparation's admitted
+        // change takes the place of the one before it.
+        const latestPassing = lastPassingObservation(latestBoundary);
         if (!(latestAfter !== undefined &&
             observedStatesEqual(checkpoint, latestAfter)) &&
             !(latestBoundary.check === 'failed' &&
-                observedStatesEqual(checkpoint, latestBoundary.baseline))) {
-            throw new TypeError(`${path}.checkpoint must equal its latest boundary after, or its baseline where its check failed`);
+                observedStatesEqual(checkpoint, latestBoundary.baseline)) &&
+            !(latestBoundary.physicalReceipt !== undefined &&
+                latestPassing !== undefined &&
+                preparationChangeAdmitted(latestPassing, checkpoint))) {
+            throw new TypeError(`${path}.checkpoint must equal its latest boundary after, its baseline where its check failed, or an admitted preparation change of it`);
         }
     }
     if (own(value, 'pendingQuestion')) {
@@ -1697,7 +1711,7 @@ function effectLogicalOperation(value, index, boundaryById) {
         if (boundaries.some((boundary) => boundary.physicalReceipt === undefined)) {
             throw new TypeError(`${path}.logicalReceipt requires every physical boundary receipt`);
         }
-        effectReceipt(value.logicalReceipt, `${path}.logicalReceipt`, originalBaseline, latestAfter, true, boundaries.at(-1).dispositions);
+        effectReceipt(value.logicalReceipt, `${path}.logicalReceipt`, baselineWithAdmittedEntries(originalBaseline, preparationAdmittedEntries(boundaries)), latestAfter, true, boundaries.at(-1).dispositions);
     }
     return value;
 }
