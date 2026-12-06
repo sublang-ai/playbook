@@ -480,7 +480,8 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     ]) {
       expect(src).toMatch(/describe\?\s*\(\s*\)\s*:\s*PlaybookControlView;/);
       expect(applyMemberSignature(src)).toEqual({
-        parameters: 'input:{actionId:string;key:string;signal:AbortSignal}',
+        parameters:
+          'input:{actionId:string;key:string;signal:AbortSignal;followUp?:string;automatic?:true}',
         result: 'PlaybookControlReceipt',
       });
     }

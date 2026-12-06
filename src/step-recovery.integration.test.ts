@@ -457,7 +457,15 @@ describe('interrupted-step recovery with real Git', () => {
           });
           expect(calls).toHaveLength(failedJudge ? 2 : 3 + repeatedCalls);
           if (failedJudge) expect(judgeCalls).toBe(5);
-          if (!failedJudge) expect(calls.at(-1)).toBe(calls[1]);
+          if (failureKind === 'player') {
+            // call-continuation-15: the retry continues the stopped call as
+            // its next exchange; with no session to resume it runs on a new
+            // one with the step's prompt, the receipt's account of the call's
+            // work, and the fixed request to go on.
+            expect(calls.at(-1)).toBe(
+              `${calls[1]}\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it.\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
+            );
+          } else if (!failedJudge) expect(calls.at(-1)).toBe(calls[1]);
           expect(calls.at(-1)).toContain('first-completed');
           if (unwantedFiles) {
             const saved = hostCapabilities.effectLedger.snapshot().boundaries[1]!;

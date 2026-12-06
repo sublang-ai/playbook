@@ -903,10 +903,12 @@ describe('linked REVIEW runtime', () => {
         },
       ]);
       expect(host.statuses).not.toContain(`→ ${guard}`);
+      // call-continuation-14: the stopped call passed its check, so it parks
+      // open with its continuation and no reconciliation.
       expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
+        'retry:step',
       ]);
+      expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
       await runtime.dispose();
     },
   );
@@ -932,7 +934,7 @@ describe('linked REVIEW runtime', () => {
         '{"guard":"hasFindings"}',
         // The candidate may carry only the guard plus semantic-owned fields;
         // a judge-supplied latestCommit is a structural error, and the one
-        // corrective adjudication repeats it, so the boundary stays parked.
+        // corrective adjudication repeats it, so the call parks open.
         '{"guard":"committed","latestCommit":"deadbeef"}',
         '{"guard":"committed","latestCommit":"deadbeef"}',
       ],
@@ -961,10 +963,12 @@ describe('linked REVIEW runtime', () => {
       },
     ]);
     expect(host.statuses).not.toContain('→ committed');
+    // call-continuation-6 / -14: the unreadable reply stops the call, which
+    // passed its check, so it parks open with its continuation.
     expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
+      'retry:step',
     ]);
+    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     await runtime.dispose();
   });
 

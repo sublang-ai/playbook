@@ -6173,7 +6173,10 @@ export function createPlaybookCaptainShell(
   ) => Promise<PlaybookCallStart>;
 
   const createPorts = (frame: EngagementFrame): PlaybookPorts => ({
-    ...(recordProgress === undefined ? {} : { recordStep: async (step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot) => {
+    ...(recordProgress === undefined ? {} : { recordStep: async (recorded: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot) => {
+      // The store does not yet keep a player exchange's identity
+      // (call-continuation-16); the exchange's own step is saved without it.
+      const { exchange: _exchange, ...step } = recorded;
       journalledFrames.add(frame);
       const turn = activeTurn;
       if (step.kind === 'player' && step.result === undefined) {

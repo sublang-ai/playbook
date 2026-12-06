@@ -97,7 +97,14 @@ class ScriptedAdapter implements AgentAdapter {
       ScriptedAdapter.playerCalls += 1;
       if (fate === 'error') {
         if (ScriptedAdapter.changeBeforeFailure) {
-          await writeFile(ScriptedAdapter.changeBeforeFailure, 'unresolved edit\n');
+          // call-continuation-2 / -14: an edit that passes its check would
+          // park the call open with no unresolved effect; amending the commit
+          // the exchange started at rewrites history, so the check fails and
+          // the call is held behind an unresolved effect.
+          const file = ScriptedAdapter.changeBeforeFailure;
+          await writeFile(file, 'unresolved edit\n');
+          const cwd = join(file, '..');
+          await execFileAsync('git', ['commit', '-qa', '--amend', '--no-edit'], { cwd });
         }
         yield createEvent(
           'done',

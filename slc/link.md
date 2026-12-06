@@ -496,6 +496,7 @@ interface PlaybookRecoveryCheckpoint {
   readonly boundaryPrefix: number;
   readonly result?: JsonValue;
   readonly delivered?: true;
+  readonly call?: { readonly operationId: string; readonly exchanges: number };
 }
 
 interface PlaybookStepRecord {
@@ -503,6 +504,11 @@ interface PlaybookStepRecord {
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
+  readonly exchange?: {
+    readonly operationId: string;
+    readonly ordinal: number;
+    readonly allowance: boolean;
+  };
 }
 
 interface PlaybookRuntimeSnapshot {
@@ -2298,7 +2304,7 @@ type PlaybookControlReceipt =
 
 // Optional PlaybookRuntime members — both or neither:
 describe?(): PlaybookControlView;
-apply?(input: { actionId: string; key: string; signal: AbortSignal }): Promise<PlaybookControlReceipt>;
+apply?(input: { actionId: string; key: string; signal: AbortSignal; followUp?: string; automatic?: true }): Promise<PlaybookControlReceipt>;
 
 // Independent optional host-only unresolved-envelope identity seam:
 unresolvedEffectEnvelopes?(): readonly (

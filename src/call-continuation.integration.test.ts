@@ -23,7 +23,9 @@ import {
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import type {
   PlaybookPorts,
+  PlaybookRuntimeSnapshot,
   PlaybookSession,
+  PlaybookStepRecord,
   PlaybookTraceEvent,
   PlayerCallOptions,
   PlayerResult,
@@ -198,7 +200,12 @@ type JudgeScript = (prompt: string) => string;
 
 interface Harness {
   readonly cwd: string;
-  readonly runtime: ReturnType<typeof createRuntime>;
+  runtime: ReturnType<typeof createRuntime>;
+  /** The progress journal: each recorded step with its position. */
+  readonly steps: Array<{ step: PlaybookStepRecord; position?: PlaybookRuntimeSnapshot }>;
+  onStep?: (step: PlaybookStepRecord) => void;
+  /** Disposes the runtime and restores a fresh one from `snapshot`, else its own export. */
+  restart(snapshot?: PlaybookRuntimeSnapshot): Promise<void>;
   readonly hostCapabilities: Awaited<
     ReturnType<typeof createWorktreeHostCapabilities>
   >;
@@ -239,7 +246,16 @@ async function withHarness(
     const playerCalls: Harness['playerCalls'] = [];
     const judgePrompts: string[] = [];
     const traces: PlaybookTraceEvent[] = [];
+    const steps: Harness['steps'] = [];
+    let harness: Harness | undefined;
     const ports: PlaybookPorts = {
+      recordStep: async (step, position) => {
+        steps.push({
+          step: JSON.parse(JSON.stringify(step)),
+          ...(position === undefined ? {} : { position: JSON.parse(JSON.stringify(position)) }),
+        });
+        harness?.onStep?.(step);
+      },
       callPlayer: async (_role, prompt, _signal, options) => {
         playerCalls.push({ prompt, options });
         const next = players.shift();
@@ -278,18 +294,36 @@ async function withHarness(
     };
     runtime = factory({ configuredOptions: {}, hostCapabilities });
     await runtime.init(session);
-    const bound = runtime;
-    await run({
+    let disposed = false;
+    harness = {
       cwd,
-      runtime: bound,
+      runtime,
+      steps,
       hostCapabilities,
       playerCalls,
       judgePrompts,
       traces,
       git,
       turn: (text) =>
-        bound.handleBossInput({ text, signal: new AbortController().signal }),
-    });
+        harness!.runtime.handleBossInput({ text, signal: new AbortController().signal }),
+      restart: async (snapshot) => {
+        const saved =
+          snapshot ?? JSON.parse(JSON.stringify(harness!.runtime.exportSnapshot!()));
+        if (!disposed) await harness!.runtime.dispose();
+        const next = factory({ configuredOptions: {}, hostCapabilities });
+        runtime = next;
+        harness!.runtime = next;
+        disposed = false;
+        try {
+          await next.restore!(session, saved);
+        } catch (error) {
+          await next.dispose();
+          disposed = true;
+          throw error;
+        }
+      },
+    };
+    await run(harness);
   } finally {
     await runtime?.dispose();
     await rm(cwd, { recursive: true, force: true });
@@ -598,12 +632,13 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           expect(operation!.pendingQuestion).toBeUndefined();
           expect(operation!.logicalReceipt).toBeUndefined();
           expect(ledger.boundaries[1]!.callReceipt?.classification).toBe('worktree-only-change');
-          // Until a stopped call parks open, its kept baseline is fenced as
-          // an unresolved effect.
+          // call-continuation-14: the call parks open with its allowance
+          // spent; it passed its check, so it advertises its continuation
+          // and no reconciliation, and lists no unresolved effect.
           expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
-            'reconcile:unresolved-effect',
-            'abandon:unresolved-effect',
+            'retry:START',
           ]);
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
         },
       );
     });
@@ -991,11 +1026,17 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([
             { kind: 'logical-operation', operationId: operation!.operationId },
           ]);
+          // call-continuation-3: a held call advertises reconciliation and
+          // abandonment, never its continuation.
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
+            'reconcile:unresolved-effect',
+            'abandon:unresolved-effect',
+          ]);
         },
       );
     });
 
-    it('leaves the operation unresolved, never closed, when a follow-up exchange of a kept call fails', async () => {
+    it('parks the call open, its operation never closed, when a follow-up exchange of a kept call fails (call-continuation-14)', async () => {
       let harness: Harness | undefined;
       await withHarness(
         [
@@ -1013,12 +1054,14 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const [operation] = ledger.logicalOperations;
           expect(operation!.boundaryIds).toEqual(ledger.boundaries.map(({ boundaryId }) => boundaryId));
           expect(operation!.logicalReceipt).toBeUndefined();
-          expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([
-            { kind: 'logical-operation', operationId: operation!.operationId },
+          // The stopped exchange passed its check, so the call parks open:
+          // its retry is advertised and no unresolved effect is listed.
+          expect(ledger.boundaries.map(({ check }) => check)).toEqual(['passed', 'passed']);
+          expect(h.runtime.describe!().lastError?.cause?.code).toBe('player-failed');
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
+            'retry:START',
           ]);
-          expect(h.runtime.describe!().actions.map(({ id }) => id)).toContain(
-            'reconcile:unresolved-effect',
-          );
         },
       );
     });
@@ -1060,6 +1103,309 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         createRuntime,
         async (cwd) => {
           await writeFile(join(cwd, 'notes.txt'), 'Boss notes\n');
+        },
+      );
+    });
+  });
+  describe('a call parked open and continued (call-continuation-12 to -16)', () => {
+    const partialEdits = (cwd: () => string): PlayerScript => {
+      let edits = 0;
+      return async () => {
+        edits += 1;
+        await writeFile(join(cwd(), 'partial.txt'), `partial ${edits}\n`);
+        return { status: 'ok', finalText: 'Still working; partial edits are in place.', resumeToken: 'session-1' };
+      };
+    };
+    const SPENT = 'Still not committed after two follow-ups.';
+    const parkSpent = (h: Harness) => h.turn('change the file');
+    const parkedJudges = (): JudgeScript[] => [
+      notYet('The edits are not committed.', 'Commit the edits and report.'),
+      notYet('The edits are not committed.', 'Commit the edits and report.'),
+      notYet(SPENT, 'Commit the edits and report.'),
+    ];
+    const exchangeSteps = (h: Harness) =>
+      h.steps.filter(({ step }) => step.exchange !== undefined);
+
+    it('journals each exchange before it starts with the allowance it spends, at most two by the Captain in a turn, and parks the call open (call-continuation-12, -14, -16)', async () => {
+      let harness: Harness | undefined;
+      const order: string[] = [];
+      const partial = partialEdits(() => harness!.cwd);
+      await withHarness(
+        [
+          async (...args) => { order.push('player'); return partial(...args); },
+          async (...args) => { order.push('player'); return partial(...args); },
+          async (...args) => { order.push('player'); return partial(...args); },
+        ],
+        parkedJudges(),
+        async (h) => {
+          harness = h;
+          h.onStep = (step) => { if (step.exchange !== undefined) order.push(step.result === undefined ? 'start' : 'result'); };
+          const result = await parkSpent(h);
+          expect(result.outcome).toBe('failed');
+          expect(h.playerCalls).toHaveLength(3);
+          expect(order).toEqual(['start', 'player', 'result', 'start', 'player', 'result', 'start', 'player', 'result']);
+          const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          const starts = exchangeSteps(h).filter(({ step }) => step.result === undefined);
+          expect(starts.map(({ step }) => step.exchange)).toEqual([
+            { operationId: operation!.operationId, ordinal: 1, allowance: false },
+            { operationId: operation!.operationId, ordinal: 2, allowance: true },
+            { operationId: operation!.operationId, ordinal: 3, allowance: true },
+          ]);
+          // Each start carries the position with the call on the checkpoint.
+          expect(starts.map(({ position }) => position?.recoveryCheckpoint?.call)).toEqual([
+            { operationId: operation!.operationId, exchanges: 1 },
+            { operationId: operation!.operationId, exchanges: 2 },
+            { operationId: operation!.operationId, exchanges: 3 },
+          ]);
+          const results = exchangeSteps(h).filter(({ step }) => step.result !== undefined);
+          expect(results.map(({ step }) => step.result)).toEqual([
+            { exchange: 'not-yet', account: 'The edits are not committed.' },
+            { exchange: 'not-yet', account: 'The edits are not committed.' },
+            { exchange: 'not-yet', account: SPENT },
+          ]);
+          // Parked open: its continuation and no reconciliation.
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
+            operationId: operation!.operationId,
+            exchanges: 3,
+          });
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+          // An automatic continuation is refused once the allowance is spent.
+          const refused = await h.runtime.apply!({
+            actionId: 'retry:START',
+            key: 'automatic-spent',
+            signal: new AbortController().signal,
+            automatic: true,
+          });
+          expect(refused).toMatchObject({ disposition: 'rejected' });
+          expect(h.playerCalls).toHaveLength(3);
+        },
+      );
+    });
+
+    for (const restart of [false, true]) {
+      it(`continues a parked call as its next exchange under the same operation on the same session, the reading told how many exchanges it leaves out (call-continuation-15, -16, -8; ${restart ? 'restored' : 'live'})`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [
+            partialEdits(() => harness!.cwd),
+            partialEdits(() => harness!.cwd),
+            partialEdits(() => harness!.cwd),
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.'),
+          ],
+          [...parkedJudges(), guard('committed')],
+          async (h) => {
+            harness = h;
+            await parkSpent(h);
+            const [parked] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+            if (restart) await h.restart();
+            expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+            const receipt = await h.runtime.apply!({
+              actionId: 'retry:START',
+              key: 'continue',
+              signal: new AbortController().signal,
+            });
+            expect(receipt).toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+            expect(h.playerCalls).toHaveLength(4);
+            const continued = h.playerCalls[3]!;
+            // The same session, without the step's prompt again, the kept
+            // account as the Captain's follow-up.
+            expect(continued.options.resume).toBe('session-1');
+            expect(continued.prompt).not.toContain('Make the commit: change the file');
+            expect(continued.prompt.endsWith(`${CAPTAIN_FOLLOW_UP_MARK}\n${SPENT}`)).toBe(true);
+            // Boss's selection opens a turn: its exchange spends no allowance.
+            const start = exchangeSteps(h).filter(({ step }) => step.result === undefined).at(-1)!;
+            expect(start.step.exchange).toEqual({
+              operationId: parked!.operationId,
+              ordinal: 4,
+              allowance: false,
+            });
+            // The reading keeps the step's instruction and counts the earlier
+            // turn's exchanges among those it leaves out.
+            const reading = h.judgePrompts.at(-1)!;
+            expect(reading).toContain('Make the commit: change the file');
+            expect(reading).toContain("This call's exchanges, in order (4 so far;");
+            expect(reading).toContain('3 earlier exchange(s) of this call are left out.');
+            expect(reading).toContain(`The account this call kept when it last stopped:\n\n${fenced(SPENT)}`);
+            // The operation closes on the cumulative receipt.
+            const ledger = h.hostCapabilities.effectLedger.snapshot();
+            expect(ledger.logicalOperations).toHaveLength(1);
+            const [operation] = ledger.logicalOperations;
+            expect(operation!.operationId).toBe(parked!.operationId);
+            expect(operation!.boundaryIds).toHaveLength(4);
+            expect(operation!.logicalReceipt).toMatchObject({ classification: 'one-descendant-commit' });
+            expect(h.runtime.unresolvedEffectEnvelopes?.() ?? []).toEqual([]);
+          },
+        );
+      });
+    }
+
+    it('carries a selected follow-up and refuses a blank one or one on an action that continues no call', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd),
+          partialEdits(() => harness!.cwd),
+          partialEdits(() => harness!.cwd),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.'),
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          await parkSpent(h);
+          const signal = new AbortController().signal;
+          for (const followUp of ['', '   ']) {
+            expect(await h.runtime.apply!({ actionId: 'retry:START', key: `blank-${followUp.length}`, signal, followUp }))
+              .toMatchObject({ disposition: 'rejected' });
+          }
+          expect(h.playerCalls).toHaveLength(3);
+          const receipt = await h.runtime.apply!({
+            actionId: 'retry:START',
+            key: 'with-follow-up',
+            signal,
+            followUp: 'Commit the partial edits now.',
+          });
+          expect(receipt).toMatchObject({ disposition: 'executed' });
+          expect(h.playerCalls[3]!.prompt.endsWith(
+            `${CAPTAIN_FOLLOW_UP_MARK}\nCommit the partial edits now.`,
+          )).toBe(true);
+        },
+      );
+    });
+
+    it('lets automatic recovery continue a stopped call within its allowance, opening a turn on Boss\'s selection, and never one no outcome can fit (call-continuation-12, -13)', async () => {
+      let harness: Harness | undefined;
+      const crash = async (): Promise<PlayerResult> => ({ status: 'error', error: 'The player process exited.' });
+      await withHarness(
+        [
+          crash,
+          crash,
+          crash,
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [guard('committed')],
+        async (h) => {
+          harness = h;
+          const signal = new AbortController().signal;
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          for (const key of ['automatic-1', 'automatic-2']) {
+            expect(await h.runtime.apply!({ actionId: 'retry:START', key, signal, automatic: true }))
+              .toMatchObject({ disposition: 'failed', run: { outcome: 'failed' } });
+          }
+          expect(h.playerCalls).toHaveLength(3);
+          // Each automatic continuation's exchange spent the allowance.
+          expect(
+            exchangeSteps(h)
+              .filter(({ step }) => step.result === undefined)
+              .map(({ step }) => [step.exchange!.ordinal, step.exchange!.allowance]),
+          ).toEqual([[1, false], [2, true], [3, true]]);
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'automatic-3', signal, automatic: true }))
+            .toMatchObject({ disposition: 'rejected' });
+          expect(h.playerCalls).toHaveLength(3);
+          // Boss's own selection opens a turn and continues the call.
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'boss', signal }))
+            .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+          expect(h.playerCalls).toHaveLength(4);
+          expect(h.playerCalls[3]!.prompt.endsWith(`${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`)).toBe(true);
+        },
+      );
+    });
+
+    it('refuses automatic recovery for a call no outcome can fit and accepts Boss\'s selection (call-continuation-13)', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [
+          () => JSON.stringify({ reading: 'none-can-fit', account: 'No declared outcome fits this step.' }),
+          guard('committed'),
+        ],
+        async (h) => {
+          harness = h;
+          const signal = new AbortController().signal;
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'automatic', signal, automatic: true }))
+            .toMatchObject({ disposition: 'rejected' });
+          expect(h.playerCalls).toHaveLength(1);
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'boss', signal }))
+            .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+          expect(h.playerCalls[1]!.prompt.endsWith(
+            `${CAPTAIN_FOLLOW_UP_MARK}\nNo declared outcome fits this step.`,
+          )).toBe(true);
+        },
+      );
+    });
+
+    it('completes the bound operation by the assessment of the saved result of the call\'s only exchange (call-continuation-15)', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+        [
+          () => { throw new Error('ECONNRESET: judge down'); },
+          guard('committed'),
+        ],
+        async (h) => {
+          harness = h;
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
+            'retry:adjudication',
+            'retry:START',
+          ]);
+          const [bound] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          expect(bound!.logicalReceipt).toBeUndefined();
+          expect(await h.runtime.apply!({ actionId: 'retry:adjudication', key: 'assess', signal: new AbortController().signal }))
+            .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+          expect(h.playerCalls).toHaveLength(1);
+          const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          expect(operation!.operationId).toBe(bound!.operationId);
+          expect(operation!.logicalReceipt).toMatchObject({ classification: 'one-descendant-commit' });
+          expect(h.runtime.unresolvedEffectEnvelopes?.() ?? []).toEqual([]);
+        },
+      );
+    });
+
+    it('validates the call on the checkpoint and reads a legacy checkpoint without one from the open operation (call-continuation-16)', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd),
+          partialEdits(() => harness!.cwd),
+          partialEdits(() => harness!.cwd),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.'),
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          await parkSpent(h);
+          const snapshot = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
+          const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          for (const call of [
+            { operationId: operation!.operationId, exchanges: 0 },
+            { operationId: operation!.operationId, exchanges: 1.5 },
+            { operationId: 'not-a-uuid', exchanges: 1 },
+            { operationId: operation!.operationId },
+            { operationId: operation!.operationId, exchanges: 1, extra: true },
+          ]) {
+            const invalid = JSON.parse(JSON.stringify(snapshot));
+            invalid.recoveryCheckpoint.call = call;
+            await expect(h.restart(invalid)).rejects.toThrow(/call/);
+          }
+          const legacy = JSON.parse(JSON.stringify(snapshot));
+          delete legacy.recoveryCheckpoint.call;
+          await h.restart(legacy);
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
+            operationId: operation!.operationId,
+            exchanges: 3,
+          });
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'legacy', signal: new AbortController().signal }))
+            .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+          expect(h.playerCalls[3]!.options.resume).toBe('session-1');
+          const [closed] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          expect(closed!.operationId).toBe(operation!.operationId);
+          expect(closed!.logicalReceipt).toBeDefined();
         },
       );
     });
