@@ -2495,3 +2495,301 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
     );
   });
 });
+
+// call-continuation-4 / -22, recovery-7: a preparation for a call parked open,
+// run through the runtime's `prepare` under the worktree's claim, its change
+// observed before and after it on a real Git worktree.
+describe("a preparation's own change (call-continuation-4)", () => {
+  const prepare = <T>(h: Harness, work: () => Promise<T>, signal = new AbortController().signal) =>
+    h.runtime.prepare!({ signal, work });
+  const apply = (h: Harness, actionId: string, key: string) =>
+    h.runtime.apply!({ actionId, key, signal: new AbortController().signal });
+  const actionIds = (h: Harness) => h.runtime.describe!().actions.map(({ id }) => id);
+  const HELD_ACTIONS = ['reconcile:unresolved-effect', 'abandon:unresolved-effect'];
+  const edit = (cwd: () => string, path: string, content: string, text: string): PlayerScript =>
+    async () => {
+      await writeFile(join(cwd(), path), content);
+      return { status: 'ok', finalText: text };
+    };
+  const failed: PlayerScript = async () => ({ status: 'error', error: 'The player process exited.' });
+  /**
+   * A call that keeps its baseline, parked open: its first exchange leaves
+   * an edit and is followed up, its second fails. No exchange returned a
+   * session, so its continuation runs on a new one.
+   */
+  const keptPlayers = (cwd: () => string, ...more: PlayerScript[]): PlayerScript[] => [
+    edit(cwd, 'file.txt', 'edited\n', 'Edited; still verifying.'),
+    failed,
+    ...more,
+  ];
+  const keptJudges = (...more: JudgeScript[]): JudgeScript[] => [
+    notYet('The edit is not committed.', 'Commit the edit and report.'),
+    ...more,
+  ];
+  const parkKept = async (h: Harness) => {
+    const result = await h.turn('change the file');
+    expect(result.outcome).toBe('failed');
+    expect(actionIds(h)).toEqual(['retry:START']);
+    const ledger = h.hostCapabilities.effectLedger.snapshot();
+    expect(ledger.logicalOperations).toHaveLength(1);
+    return ledger;
+  };
+  const addOther = async (cwd: string) => {
+    await writeFile(join(cwd, 'other.txt'), 'other\n');
+    execFileSync('git', ['add', 'other.txt'], { cwd });
+    execFileSync('git', ['commit', '-qm', 'other'], { cwd });
+  };
+
+  it('makes no preparation call where the repository is not as the call last observed it, and holds the call', async () => {
+    let harness: Harness | undefined;
+    await withHarness(keptPlayers(() => harness!.cwd), keptJudges(), async (h) => {
+      harness = h;
+      const before = await parkKept(h);
+      await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+      let worked = false;
+      const outcome = await prepare(h, async () => {
+        worked = true;
+      });
+      expect(outcome).toEqual({ status: 'refused' });
+      expect(worked).toBe(false);
+      // Held as a failed check before an exchange holds it: the cause
+      // `foreign-change`, reconciliation and abandonment advertised.
+      expect(actionIds(h)).toEqual(HELD_ACTIONS);
+      expect(h.runtime.describe!().lastError?.cause?.code).toBe('foreign-change');
+      const ledger = h.hostCapabilities.effectLedger.snapshot();
+      expect(ledger.logicalOperations[0]).toEqual({
+        ...before.logicalOperations[0],
+        checkpointRestorationEligible: true,
+      });
+      expect(ledger.boundaries).toEqual(before.boundaries);
+      expect(h.playerCalls).toHaveLength(2);
+    });
+  });
+
+  for (const change of ['an untracked file', 'an edit of a file the call had not touched'] as const) {
+    it(`admits ${change}: the continuation passes its check, the receipt counts it as present before the player's work, and a new session is told of it`, async () => {
+      let harness: Harness | undefined;
+      const path = change === 'an untracked file' ? 'prep.txt' : 'other.txt';
+      await withHarness(
+        keptPlayers(() => harness!.cwd, async () => {
+          harness!.git('add', '-A');
+          harness!.git('commit', '-qm', 'the step');
+          return { status: 'ok', finalText: 'Committed the edit.' };
+        }),
+        keptJudges(guard('committed')),
+        async (h) => {
+          harness = h;
+          const before = await parkKept(h);
+          const [operation] = before.logicalOperations;
+          const outcome = await prepare(h, async () => {
+            await writeFile(join(h.cwd, path), 'prepared\n');
+            return 'repaired';
+          });
+          expect(outcome).toEqual({ status: 'done', value: 'repaired' });
+          const observed = JSON.parse(JSON.stringify(await h.hostCapabilities.repository.observe()));
+          let ledger = h.hostCapabilities.effectLedger.snapshot();
+          // The observation after the change takes the place of the call's
+          // last observation; the kept baseline and every boundary stay.
+          expect(ledger.logicalOperations[0]).toEqual({ ...operation, checkpoint: observed });
+          expect(ledger.boundaries).toEqual(before.boundaries);
+          expect(ledger.logicalOperations[0]!.originalBaseline.projection).not.toHaveProperty(path);
+          expect(actionIds(h)).toEqual(['retry:START']);
+          // The admission is the ledger's: a restored runtime reads it alike.
+          if (change === 'an untracked file') {
+            await h.restart();
+            expect(actionIds(h)).toEqual(['retry:START']);
+          }
+
+          const applied = await apply(h, 'retry:START', 'retry-after-preparation');
+          expect(applied.disposition).toBe('executed');
+          expect(h.runtime.describe!().state.stateId).toBe('done');
+          // The continuation ran on a new session, told the admitted path
+          // as a preparation's, never the call's own edit.
+          const continued = h.playerCalls[2]!;
+          expect(continued.options.resume).toBe(false);
+          const group = change === 'an untracked file' ? 'untracked' : 'modified';
+          expect(continued.prompt).toContain(
+            `> Uncommitted changes present before this call, belonging to the Boss or made by a preparation for this call:\n> - ${group}: ${path}\n`,
+          );
+          expect(continued.prompt).not.toMatch(/> - \w+: .*file\.txt/);
+          ledger = h.hostCapabilities.effectLedger.snapshot();
+          const third = ledger.boundaries[2]!;
+          expect(third.check).toBe('passed');
+          expect(third.baseline).toEqual(observed);
+          // The receipt stays drawn from the kept baseline, the admitted
+          // entry counted in its projection and accounted as pre-existing.
+          const receipt = ledger.logicalOperations[0]!.logicalReceipt!;
+          expect(receipt.classification).toBe('one-descendant-commit');
+          expect(receipt.baseline.head).toBe(operation!.originalBaseline.head);
+          expect(receipt.baseline.projection).toHaveProperty(path);
+          expect(receipt.baseline.projection).not.toHaveProperty('file.txt');
+          expect(receipt.preExisting?.absorbed).toEqual([path]);
+          expect(third.callReceipt).toEqual(receipt);
+          expect(ledger.logicalOperations[0]!.originalBaseline).toEqual(operation!.originalBaseline);
+        },
+        createRuntime,
+        change === 'an untracked file' ? undefined : addOther,
+      );
+    });
+  }
+
+  for (const change of ['commits', 'switches the branch at the same commit', "alters the call's own change"] as const) {
+    it(`holds the call where the preparation ${change}, starting no exchange`, async () => {
+      let harness: Harness | undefined;
+      await withHarness(keptPlayers(() => harness!.cwd), keptJudges(), async (h) => {
+        harness = h;
+        const before = await parkKept(h);
+        const outcome = await prepare(h, async () => {
+          if (change === 'commits') {
+            await writeFile(join(h.cwd, 'prep.txt'), 'prepared\n');
+            h.git('add', 'prep.txt');
+            h.git('commit', '-qm', 'prepared');
+          } else if (change === 'switches the branch at the same commit') {
+            h.git('checkout', '-q', '-b', 'elsewhere');
+          } else {
+            await writeFile(join(h.cwd, 'file.txt'), 'prepared over the edit\n');
+          }
+          return 'done';
+        });
+        expect(outcome).toEqual({ status: 'done', value: 'done' });
+        const ledger = h.hostCapabilities.effectLedger.snapshot();
+        // Held with its last passing observation the one before the change.
+        expect(ledger.logicalOperations[0]).toEqual({
+          ...before.logicalOperations[0],
+          checkpointRestorationEligible: true,
+        });
+        expect(actionIds(h)).toEqual(HELD_ACTIONS);
+        expect(h.runtime.describe!().lastError?.cause?.code).toBe('foreign-change');
+        const refused = await apply(h, 'retry:START', 'retry-after-held');
+        expect(refused.disposition).toBe('rejected');
+        expect(h.playerCalls).toHaveLength(2);
+        expect(h.hostCapabilities.effectLedger.snapshot().boundaries).toHaveLength(2);
+      });
+    });
+  }
+
+  it("leaves a call that keeps no baseline its next exchange's own baseline, which takes the preparation's file and passes its end check", async () => {
+    let harness: Harness | undefined;
+    await withHarness(
+      [
+        () => ({ status: 'ok', finalText: 'Still working.' }),
+        failed,
+        async () => {
+          await writeFile(join(harness!.cwd, 'file.txt'), 'completed\n');
+          harness!.git('add', 'file.txt');
+          harness!.git('commit', '-qm', 'the step');
+          return { status: 'ok', finalText: 'Committed.' };
+        },
+      ],
+      [notYet('Nothing changed yet.', 'Make the commit and report.'), guard('committed')],
+      async (h) => {
+        harness = h;
+        await h.turn('change the file');
+        expect(actionIds(h)).toEqual(['retry:START']);
+        const before = h.hostCapabilities.effectLedger.snapshot();
+        expect(before.logicalOperations).toEqual([]);
+        const outcome = await prepare(h, async () => {
+          await writeFile(join(h.cwd, 'prep.txt'), 'prepared\n');
+        });
+        expect(outcome).toEqual({ status: 'done', value: undefined });
+        // Nothing stored: the change is the next exchange's baseline.
+        expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(before);
+        await apply(h, 'retry:START', 'retry-keepless');
+        expect(h.runtime.describe!().state.stateId).toBe('done');
+        const last = h.hostCapabilities.effectLedger.snapshot().boundaries.at(-1)!;
+        expect(last.baseline.projection).toHaveProperty('prep.txt');
+        expect(last.check).toBe('passed');
+        expect(last.physicalReceipt?.classification).toBe('one-descendant-commit');
+      },
+    );
+  });
+
+  it('records nothing for a held call, which stays held', async () => {
+    let harness: Harness | undefined;
+    await withHarness(keptPlayers(() => harness!.cwd), keptJudges(), async (h) => {
+      harness = h;
+      await parkKept(h);
+      await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+      expect(await prepare(h, async () => undefined)).toEqual({ status: 'refused' });
+      const held = h.hostCapabilities.effectLedger.snapshot();
+      let worked = false;
+      const outcome = await prepare(h, async () => {
+        worked = true;
+        await writeFile(join(h.cwd, 'prep.txt'), 'prepared\n');
+      });
+      expect(outcome).toEqual({ status: 'done', value: undefined });
+      expect(worked).toBe(true);
+      expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(held);
+      expect(actionIds(h)).toEqual(HELD_ACTIONS);
+    });
+  });
+
+  it("admits nothing for a call that waits on a question, whose answer's own check then holds it", async () => {
+    let harness: Harness | undefined;
+    await withHarness(
+      [
+        async () => {
+          await writeFile(join(harness!.cwd, 'file.txt'), 'draft\n');
+          return { status: 'ok', finalText: 'Should the file keep its name?', resumeToken: 'session-1' };
+        },
+      ],
+      [guard('needsBossReply')],
+      async (h) => {
+        harness = h;
+        expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+        const before = h.hostCapabilities.effectLedger.snapshot();
+        expect(before.logicalOperations[0]!.pendingQuestion).toBeDefined();
+        const outcome = await prepare(h, async () => {
+          await writeFile(join(h.cwd, 'prep.txt'), 'prepared\n');
+        });
+        expect(outcome).toEqual({ status: 'done', value: undefined });
+        expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(before);
+        expect((await h.turn('Rename it.')).outcome).toBe('no-action');
+        expect(h.playerCalls).toHaveLength(1);
+        expect(actionIds(h)).toEqual(HELD_ACTIONS);
+      },
+      createDeferredRuntime,
+    );
+  });
+
+  for (const ending of ['fails', 'is aborted'] as const) {
+    for (const change of ['admitted', 'held'] as const) {
+      it(`judges the change of a preparation that ${ending} (${change}) before its error surfaces`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(keptPlayers(() => harness!.cwd), keptJudges(), async (h) => {
+          harness = h;
+          const before = await parkKept(h);
+          const controller = new AbortController();
+          const error = new Error('The Captain preparation call failed.');
+          await expect(
+            prepare(
+              h,
+              async () => {
+                await writeFile(
+                  join(h.cwd, change === 'admitted' ? 'prep.txt' : 'file.txt'),
+                  'prepared\n',
+                );
+                if (ending === 'fails') throw error;
+                controller.abort(new Error('Boss cancelled the preparation.'));
+                throw controller.signal.reason;
+              },
+              controller.signal,
+            ),
+          ).rejects.toThrow(ending === 'fails' ? error.message : 'Boss cancelled the preparation.');
+          const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          if (change === 'admitted') {
+            expect(operation!.checkpoint!.projection).toHaveProperty('prep.txt');
+            expect(operation!.checkpointRestorationEligible).toBe(false);
+            expect(actionIds(h)).toEqual(['retry:START']);
+          } else {
+            expect(operation).toEqual({
+              ...before.logicalOperations[0],
+              checkpointRestorationEligible: true,
+            });
+            expect(actionIds(h)).toEqual(HELD_ACTIONS);
+          }
+        });
+      });
+    }
+  }
+});

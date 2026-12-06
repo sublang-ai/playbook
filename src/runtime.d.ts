@@ -572,6 +572,25 @@ export interface PlaybookRuntime {
         /** call-continuation-12: a continuation that automatic recovery starts. */
         automatic?: true;
     }): Promise<PlaybookControlReceipt>;
+    /**
+     * recovery-7 / call-continuation-4 optional preparation capability: run
+     * `work`, the shell's preparation, under the worktree's exclusive claim at
+     * parked quiescence. Where the parked call keeps a baseline and is not
+     * held, the runtime observes the repository before and after `work`: one
+     * not as the call last observed holds the call and runs nothing
+     * (`refused`); after it, the change is admitted or holds the call, and is
+     * judged also when `work` throws, which then rethrows. A runtime lacking
+     * it leaves the claim to the shell.
+     */
+    prepare?<T>(options: {
+        readonly signal: AbortSignal;
+        readonly work: () => Promise<T>;
+    }): Promise<{
+        readonly status: 'refused';
+    } | {
+        readonly status: 'done';
+        readonly value: T;
+    }>;
     handleBossInput(turn: {
         text: string;
         signal: AbortSignal;
