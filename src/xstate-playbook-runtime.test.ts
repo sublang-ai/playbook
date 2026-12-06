@@ -83,7 +83,7 @@ import { _internal as inspectArtifact } from '../reference/sdlc/inspect.playbook
 import { prMachine } from '../reference/sdlc/pr.playbook/pr.fsm.js';
 import { _internal as prArtifact } from '../reference/sdlc/pr.playbook/pr.playbook.js';
 import { reviewMachine } from '../reference/sdlc/review.playbook/review.fsm.js';
-import { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
+import reviewRuntime, { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
 
 /** The player output a governed judge prompt reads, without its further evidence. */
 const judgedOutput = (prompt: string): string =>
@@ -6813,6 +6813,49 @@ describe('parked-session snapshot over the shared factory', () => {
     await adoptedPlain.dispose();
   });
 
+  // playbook-runtime-39 (listed under playbook-runtime-36 by the audit): each
+  // `session.started` carries exactly the descriptions its machine's states
+  // declare by state id, for CODE, REVIEW, DECIDE and a direct-Captain run.
+  it.each([
+    ['CODE', codeMachine, () => createCodePlaybookRuntime(codeRuntimeConstruction()), () => makeCodeSession],
+    [
+      'REVIEW',
+      reviewMachine,
+      () => reviewRuntime(governedRuntimeConstruction({}, 'review') as never),
+      () => makeSession,
+    ],
+    ['DECIDE', decideMachine, () => createDecidePlaybookRuntime(decideRuntimeConstruction()), () => makeSession],
+    ['direct-Captain', captainMachine, () => createCaptainRuntime({}), () => makeSession],
+  ] as const)('starts a %s session with exactly the descriptions its states declare (playbook-runtime-39)', async (_label, machine, create, session) => {
+    // The oracle reads the machine's own configuration, not the runtime.
+    const declared: Record<string, string> = {};
+    const walk = (states: Record<string, unknown> | undefined) => {
+      for (const node of Object.values(states ?? {})) {
+        const config = node as {
+          meta?: { playbook?: { stateId?: unknown; description?: unknown } };
+          states?: Record<string, unknown>;
+        };
+        const playbook = config.meta?.playbook;
+        if (typeof playbook?.stateId === 'string' && typeof playbook.description === 'string') {
+          declared[playbook.stateId] = playbook.description;
+        }
+        walk(config.states);
+      }
+    };
+    walk((machine.config as { states?: Record<string, unknown> }).states);
+    expect(Object.keys(declared).length).toBeGreaterThan(1);
+    const { ports, telemetry } = makeRecordingPorts();
+    const runtime = create() as PlaybookRuntime;
+    const playbookSession = (session() as (ports: PlaybookPorts) => PlaybookSession)(ports);
+    await runtime.init(playbookSession);
+    const started = telemetry
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'session.started');
+    expect(started).toHaveLength(1);
+    expect((started[0]!.payload as { stateDescriptions?: unknown }).stateDescriptions).toEqual(declared);
+    await runtime.dispose();
+  });
+
   it('adopts a parked snapshot under a fresh engagement identity', async () => {
     let playerCalls = 0;
     let judgeCalls = 0;
@@ -8697,6 +8740,19 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       id: 'retry:step', label: 'Retry: verify state', standing: 'ready',
     };
     expect(fencedView.actions).toEqual([verificationRetry]);
+    // playbook-runtime-72: a follow-up accompanies only the retry that
+    // continues a player step's call, never a script step's retry.
+    await expect(
+      fenced.runtime.apply!({
+        actionId: 'retry:step',
+        key: 'retry-with-follow-up',
+        signal: sigOf(),
+        followUp: 'Run it again.',
+      }),
+    ).resolves.toEqual({
+      disposition: 'rejected',
+      reason: "followUp accompanies only the retry that continues a player step's call",
+    });
     await expect(
       fenced.runtime.apply!({
         actionId: 'jump:implement',
@@ -12055,6 +12111,59 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         ),
     );
     expect(failedStatus?.payload).toMatchObject({ stateId: 'failed' });
+    await runtime.dispose();
+  });
+
+  // playbook-runtime-100: a member's rejected call cancels its sibling, whose
+  // finish records `aborted`, and the turn fails with that member's cause on
+  // the run result and the control view.
+  it("cancels the sibling of a member whose call rejects and fails the cohort with that member's cause", async () => {
+    const host = cohortHost();
+    let betaSignal: AbortSignal | undefined;
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        if (roleId === 'alpha') {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          throw new Error('alpha transport down');
+        }
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    // A rejected port rejects the public turn with the original error, which
+    // carries the member's cause; the machine settles in its failure state.
+    const rejection = await runtime
+      .handleBossInput(turn('Pick a cache design.'))
+      .then(() => undefined, (error: unknown) => error);
+    const cause = {
+      code: 'player-failed',
+      evidence: {
+        roleId: 'alpha',
+        error: { name: 'Error', message: 'alpha transport down' },
+      },
+    };
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toBe('alpha transport down');
+    expect(runtime.describe!().state.stateId).toBe('failed');
+    expect(betaSignal?.aborted).toBe(true);
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    expect(host.cohortCalls).toHaveLength(1);
+    const finishes = playbookTraces(telemetry)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+    expect(finishes).toEqual([
+      { roleId: 'alpha', status: 'error' },
+      { roleId: 'beta', status: 'aborted' },
+    ]);
     await runtime.dispose();
   });
 

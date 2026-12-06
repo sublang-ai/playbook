@@ -4392,6 +4392,45 @@ describe('DR-032 shared role runtime transition', () => {
     await runtime.dispose();
   });
 
+  // playbook-runtime-72: an absent receipt — a started boundary whose
+  // completion was never acknowledged — permits no further exchange after an
+  // empty first result and settles the FSM in its failure state with the
+  // call still open on its checkpoint.
+  it('settles in the failure state with the call open and no further exchange where an empty result leaves no receipt (playbook-runtime-72)', async () => {
+    const hostCapabilities = emptyLedgerHostCapabilities({
+      failCompletionAt: [0],
+    });
+    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
+      status: 'ok',
+      finalText: '',
+    }));
+    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+      retryMachine,
+      retrySchema3Spec(),
+    )({ configuredOptions: {}, hostCapabilities });
+    await runtime.init(session(recordingPorts(callPlayer)));
+
+    await expect(
+      runtime.handleBossInput(bossTurn('the task')),
+    ).rejects.toThrow('completion acknowledgement unavailable');
+    expect(callPlayer).toHaveBeenCalledOnce();
+    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledOnce();
+    const [boundary] = hostCapabilities.effectLedger.snapshot().boundaries;
+    expect(boundary).not.toHaveProperty('physicalReceipt');
+    const view = runtime.describe?.();
+    expect(view?.state.stateId).toBe('failed');
+    expect(view?.actions.map(({ id }) => id)).toEqual([]);
+    // The call is still open on the step's invocation checkpoint.
+    expect(runtime.exportSnapshot?.()?.recoveryCheckpoint).toMatchObject({
+      stateId: 'work',
+      call: { exchanges: 1 },
+    });
+    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([
+      { kind: 'boundary', boundaryId: boundary!.boundaryId },
+    ]);
+    await runtime.dispose();
+  });
+
   it('advertises and applies a failed-state retry only for an all-unchanged host attempt', async () => {
     const hostCapabilities = emptyLedgerHostCapabilities();
     const callPlayer = vi

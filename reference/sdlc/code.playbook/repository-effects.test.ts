@@ -4456,6 +4456,55 @@ describe('repository check and call baselines', () => {
     expect(open).not.toHaveProperty('logicalReceipt');
   });
 
+  // playbook-runtime-70: a later boundary of a logical operation whose
+  // exchange has no after observation gains an `observation-ambiguous`
+  // call receipt from the operation's original baseline, without `after`.
+  it('gives a later boundary with no after observation an ambiguous call receipt without after', async () => {
+    const repo = await initRepository('playbook-check-no-after-');
+    const backing = fakeEffectLedgerService();
+    const { capability } = await codeCapability(repo, backing.service);
+    const first = await capability.repository.runExclusive({
+      effectBoundary: effectBoundary('30000000-0000-4000-8000-000000000003', 1),
+      operation: async () => {
+        await writeFile(join(repo, 'draft.txt'), 'draft\n', 'utf8');
+        return 'thread-1';
+      },
+      completeEffectBoundary: ({ operation }: any) => ({
+        deferred: { operationId, playerContinuation: operation.value },
+      }),
+    });
+    expect(first.deferredStatus).toBe('bound');
+    const second = await capability.repository.runDeferred({
+      mode: 'continue',
+      operationId,
+      effectBoundary: effectBoundary('60000000-0000-4000-8000-000000000006', 2),
+      operation: async () => {
+        await writeFile(join(repo, 'more.txt'), 'more\n', 'utf8');
+        return 'thread-2';
+      },
+      afterObservation: {
+        afterFirstSample: () =>
+          writeFile(join(repo, 'racing.txt'), 'racing\n', 'utf8'),
+      },
+      completeEffectBoundary: () => ({
+        deferred: { playerContinuation: 'thread-2' },
+      }),
+    });
+    expect(second.receipt.classification).toBe('observation-ambiguous');
+    expect(second.receipt).not.toHaveProperty('after');
+    const later = second.effectLedger.boundaries[1];
+    expect(later.logicalOperationId).toBe(operationId);
+    expect(later).not.toHaveProperty('after');
+    expect(later.check).toBe('failed');
+    expect(later.callReceipt).toEqual({
+      classification: 'observation-ambiguous',
+      baseline: first.effectLedger.logicalOperations[0].originalBaseline,
+    });
+    expect(later.callReceipt).not.toHaveProperty('after');
+    // The first boundary of the operation carries none.
+    expect(second.effectLedger.boundaries[0]).not.toHaveProperty('callReceipt');
+  });
+
   it('refuses a branch switched at the same commit and restores once it is switched back', async () => {
     const repo = await initRepository('playbook-check-branch-');
     const backing = fakeEffectLedgerService();
