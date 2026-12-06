@@ -288,7 +288,9 @@ it.each([
           // DR-090 §3, call-continuation-18: the player's body follows its role line and the instruction line.
           const body = prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '');
           players.push(body);
-          if (body.startsWith('flow work:')) {
+          // call-continuation-3, recovery-12: a restored step continues its
+          // call with the restoration statement, not the step's prompt again.
+          if (body.startsWith('flow work:') || body.startsWith('Captain ⟶\nThe repository was returned to the state this call last left it in;')) {
             if (committed) {
               await writeFile(join(dir, 'commit.txt'), 'work');
               git('add', 'commit.txt');
@@ -657,7 +659,7 @@ it.each([
 // `followUp`, and journals each exchange.
 describe('a stopped player call continued by recovery', () => {
   const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
-  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'kept-changed';
   async function scenario(kind: Kind) {
     const dir = await mkdtemp(join(tmpdir(), 'captain-open-call-'));
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -668,6 +670,8 @@ describe('a stopped player call continued by recovery', () => {
     const applies: any[] = [];
     const steps: any[] = [];
     let crashed = false;
+    let decision = '{"action":"recover"}';
+    let edits = 0;
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
@@ -686,14 +690,14 @@ describe('a stopped player call continued by recovery', () => {
           });
         } else if (prompt.includes('Select exactly one action from the closed set')) {
           order.push('decision');
-          result = '{"action":"recover"}';
+          result = decision;
         } else if (prompt.includes('An action just settled')) {
           order.push('closing');
           closings.push(prompt);
           result = 'The work has stopped.';
         } else if (prompt.includes('This is hidden control work.')) {
           order.push('judge');
-          result = kind === 'spent' || kind === 'lost-exchange'
+          result = kind === 'spent' || kind === 'lost-exchange' || kind === 'kept-changed'
             ? JSON.stringify({ reading: 'not-yet', account: 'The work is not finished.', followUp: 'Finish the work and report it.' })
             : kind === 'none-can-fit'
               ? JSON.stringify({ reading: 'none-can-fit', account: 'Only Boss can choose, and no outcome asks him.' })
@@ -703,6 +707,11 @@ describe('a stopped player call continued by recovery', () => {
           players.push(prompt);
           if (players.length === 1 && (kind === 'follow-up' || kind === 'blocked-follow-up')) {
             throw new Error('missing local prerequisite');
+          }
+          if (kind === 'kept-changed') {
+            // call-continuation-1: uncommitted work keeps the call's baseline.
+            edits += 1;
+            await writeFile(join(dir, 'partial.txt'), `partial ${edits}\n`);
           }
           result = kind === 'follow-up' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
         }
@@ -721,7 +730,7 @@ describe('a stopped player call continued by recovery', () => {
     await writeFile(join(dir, '.gitignore'), 'sessions/\n');
     git('add', 'config.yaml', '.gitignore');
     git('commit', '-qm', 'config');
-    const flow = entry('flow', false, false, false, true);
+    const flow = entry('flow', kind === 'kept-changed', false, false, true);
     const loadModule = async () => ({
       default: {
         ...flow,
@@ -773,7 +782,8 @@ describe('a stopped player call continued by recovery', () => {
     };
     controller = await openSessionHost({ ...options, mode: 'new' });
     return {
-      dir, order, players, preparations, closings, applies, steps, options,
+      dir, order, players, preparations, closings, applies, steps, options, git,
+      decide(next: string) { decision = next; },
       get controller() { return controller!; },
       set controller(next) { controller = next; },
       revive() { crashed = false; },
@@ -889,6 +899,66 @@ describe('a stopped player call continued by recovery', () => {
       expect(h.controller.listRuntimeActions().some(({ id }) => id.startsWith('retry:'))).toBe(true);
     } finally { await h.dispose(); }
   }, 30_000);
+
+  for (const [restart, change] of [[false, 'edit'], [true, 'edit'], [false, 'branch']] as const) {
+    it(`tells Boss why a parked call its repository changed under is held, and what the run advertises (call-continuation-3; ${change === 'edit' ? 'a foreign edit' : 'a branch switched at the same commit'}; ${restart ? 'restored' : 'live'})`, async () => {
+      const h = await scenario('kept-changed');
+      try {
+        const first = await h.controller.handleBossTurn('/flow original flow request');
+        expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+        expect(h.controller.listRuntimeActions().map(({ id }) => id)).toEqual(['retry:START']);
+        const head = h.git('rev-parse', 'HEAD');
+        const branch = h.git('rev-parse', '--abbrev-ref', 'HEAD');
+        if (change === 'edit') await writeFile(join(h.dir, 'foreign.txt'), 'foreign\n');
+        else h.git('switch', '-q', '-c', 'elsewhere');
+        const replyOf = (turn: any) =>
+          turn.snapshot.journal.filter(({ kind }: any) => kind === 'reply').at(-1)?.payload as string;
+        // The failure line names the hold's cause, then every door out.
+        const held = [
+          // A switched branch names no path.
+          `✕ foreign-change · ${head} ⟶ ${head}${change === 'edit' ? ' · foreign.txt' : ''}`,
+          '▸ Retry unresolved effect reconciliation',
+          '▸ Abandon unresolved workflow attempt',
+          '▸ Stop /flow',
+          '▸ Investigate /flow',
+        ].join('\n');
+        const retried = await h.controller.submitRuntimeAction('retry:START');
+        // The check before the exchange failed: no player started.
+        expect(h.players).toHaveLength(3);
+        expect(replyOf(retried).endsWith(`\n\n${held}`)).toBe(true);
+        expect(replyOf(retried)).not.toContain('no-outcome');
+        expect(h.closings.at(-1)).toContain(
+          change === 'edit'
+            ? "- /flow failed: the repository was changed while the step's call was stopped: foreign.txt."
+            : "- /flow failed: the repository was changed while the step's call was stopped.",
+        );
+        expect(h.controller.listRuntimeActions().map(({ id }) => id)).toEqual([
+          'reconcile:unresolved-effect',
+          'abandon:unresolved-effect',
+        ]);
+        if (restart) {
+          const id = h.controller.sessionId;
+          await h.controller.dispose();
+          h.controller = await openSessionHost({ ...h.options, mode: 'resume', sessionId: id });
+        }
+        h.decide('{"action":"deliver"}');
+        const delivered = await h.controller.handleBossTurn('Go on with the work.');
+        expect(h.players).toHaveLength(3);
+        expect(delivered.snapshot.journal.filter(({ kind }: any) => kind === 'outcome').at(-1).payload).toEqual([
+          'The playbook did not accept the Boss text; no delivery is confirmed.',
+        ]);
+        expect(replyOf(delivered).endsWith(`\n\n${held}`)).toBe(true);
+        // Once the repository is back, the hold and its cause are gone.
+        if (change === 'edit') await rm(join(h.dir, 'foreign.txt'));
+        else h.git('switch', '-q', branch);
+        const returned = await h.controller.submitRuntimeAction('reconcile:unresolved-effect');
+        // Parked open again, the call goes on as the shell's recovery does.
+        expect(h.applies.at(-1)).toMatchObject({ actionId: 'retry:START', automatic: true });
+        expect(h.players.length).toBeGreaterThan(3);
+        expect(replyOf(returned)).not.toContain('foreign-change');
+      } finally { await h.dispose(); }
+    }, 60_000);
+  }
 
   it('restores and reports an exchange lost with the process without repeating it', async () => {
     const h = await scenario('lost-exchange');

@@ -117,6 +117,11 @@ type GovernedPlayerSettlement = {
     readonly error: unknown;
     /** A declared outcome whose effect the receipt contradicts. */
     readonly contradiction?: PlaybookSemanticContradiction;
+    /**
+     * call-continuation-3 / -6: the exchange failed the repository check,
+     * so its reply stays unread and the call is held.
+     */
+    readonly held?: true;
 };
 /**
  * call-continuation-1: one step's open call of a player, owned by one bridge

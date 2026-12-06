@@ -676,10 +676,18 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           );
           expect(ledger.boundaries[0]?.check).toBe('failed');
           expect(ledger.logicalOperations).toEqual([]);
-          expect(h.runtime.describe!().lastError?.cause).toEqual({
-            code: 'no-outcome',
-            evidence: { reply: 'not-yet', account: 'The step changed the repository.' },
+          // call-continuation-3: the exchange failed its check at its end,
+          // so its reply stays unread — no reading is asked for — and the
+          // call is held under the cause the receipt proves.
+          expect(h.judgePrompts).toEqual([]);
+          expect(ledger.boundaries[0]?.finalText).toBe('Still working; partial edits are in place.');
+          expect(ledger.boundaries[0]).not.toHaveProperty('semanticCandidate');
+          expect(h.runtime.describe!().lastError?.cause).toMatchObject({
+            code: 'foreign-change',
+            evidence: { required: 'unchanged', observed: 'concurrent-or-foreign-change' },
           });
+          expect(h.steps.filter(({ step }) => step.result !== undefined).map(({ step }) => step.result))
+            .toEqual([{ exchange: 'held' }]);
           // The boundary that left a change stays unresolved and fences; a
           // step that may change nothing also offers its verified restoration.
           expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
@@ -1752,6 +1760,544 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           expect(held.state.stateId).toBe('failed');
           expect(h.classifierPrompts).toHaveLength(classified);
           expect(h.playerCalls).toHaveLength(3);
+        },
+      );
+    });
+  });
+
+  describe('a held call and its return (call-continuation-3, recovery-12)', () => {
+    const apply = (h: Harness, actionId: string, key: string) =>
+      h.runtime.apply!({ actionId, key, signal: new AbortController().signal });
+    const actionIds = (h: Harness) => h.runtime.describe!().actions.map(({ id }) => id);
+    const exchangeStarts = (h: Harness) =>
+      h.steps
+        .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
+        .map(({ step }) => step.exchange!);
+    const exchangeResults = (h: Harness) =>
+      h.steps
+        .filter(({ step }) => step.exchange !== undefined && step.result !== undefined)
+        .map(({ step }) => step.result);
+    const transitionsSince = (h: Harness, from: number) =>
+      h.traces.slice(from).filter(({ type }) => type === 'fsm.transition');
+    const RESTORED =
+      'The repository was returned to the state this call last left it in; this step may change nothing in it.';
+    const GO_ON = `${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`;
+
+    /** Boss's message to a held call starts no player and is classified by nothing. */
+    const expectBossHeld = async (h: Harness) => {
+      const calls = h.playerCalls.length;
+      const classified = h.classifierPrompts.length;
+      h.classify = () => '{"type":"CONTINUE_CALL"}';
+      const held = await h.turn('Go on with it.');
+      expect(held.outcome).toBe('no-action');
+      expect(held.state.stateId).toBe('failed');
+      expect(h.playerCalls).toHaveLength(calls);
+      expect(h.classifierPrompts).toHaveLength(classified);
+    };
+
+    for (const restart of [false, true]) {
+      it(`holds a read-only step's call over its stray file unread, and returns it parked open only once the repository and its branch are back, its retry continuing the same call (${restart ? 'restored' : 'live'})`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [
+            async () => {
+              await writeFile(join(harness!.cwd, 'stray.txt'), 'stray\n');
+              return { status: 'ok', finalText: 'The file is fine.', resumeToken: 'session-1' };
+            },
+            () => ({ status: 'ok', finalText: 'The file is fine.', resumeToken: 'session-1' }),
+          ],
+          [guard('committed')],
+          async (h) => {
+            harness = h;
+            const branch = h.git('rev-parse', '--abbrev-ref', 'HEAD');
+            expect((await h.turn('check the file')).outcome).toBe('failed');
+            // Unread: no adjudication, journal `held`, the cause the receipt proves.
+            expect(h.judgePrompts).toEqual([]);
+            expect(exchangeResults(h)).toEqual([{ exchange: 'held' }]);
+            expect(h.runtime.describe!().lastError?.cause?.code).toBe('foreign-change');
+            expect(h.runtime.describe!().state.stateId).toBe('failed');
+            expect(actionIds(h)).toEqual([
+              'retry:restored-step',
+              'reconcile:unresolved-effect',
+              'abandon:unresolved-effect',
+            ]);
+            await expectBossHeld(h);
+            if (restart) await h.restart();
+            // Not back yet: the return starts nothing and consumes nothing.
+            expect(await apply(h, 'reconcile:unresolved-effect', 'stray-present')).toMatchObject({
+              disposition: 'executed',
+              run: { outcome: 'no-action' },
+            });
+            await rm(join(h.cwd, 'stray.txt'));
+            // HEAD names another branch at the same commit: still held.
+            h.git('switch', '-q', '-c', 'elsewhere');
+            expect(await apply(h, 'reconcile:unresolved-effect', 'other-branch')).toMatchObject({
+              disposition: 'executed',
+              run: { outcome: 'no-action' },
+            });
+            expect(await apply(h, 'retry:restored-step', 'other-branch-restore')).toMatchObject({
+              disposition: 'failed',
+            });
+            expect(h.playerCalls).toHaveLength(1);
+            expect(h.hostCapabilities.effectLedger.snapshot().boundaries[0]).not.toHaveProperty('restored');
+            expect(actionIds(h)).toContain('reconcile:unresolved-effect');
+            h.git('switch', '-q', branch);
+            const returned = await apply(h, 'reconcile:unresolved-effect', 'back');
+            expect(returned).toMatchObject({ disposition: 'executed' });
+            expect((returned as { run?: { outcome?: string } }).run?.outcome).not.toBe('no-action');
+            expect(h.playerCalls).toHaveLength(1);
+            expect(h.judgePrompts).toEqual([]);
+            // Parked open: its continuation, no unresolved effect.
+            const boundary = h.hostCapabilities.effectLedger.snapshot().boundaries[0]!;
+            expect(boundary.restored).toEqual(boundary.baseline);
+            expect(boundary.check).toBe('failed');
+            expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+            expect(actionIds(h)).toEqual(['retry:START']);
+            expect(await apply(h, 'retry:START', 'continue')).toMatchObject({
+              disposition: 'executed',
+              run: { outcome: 'terminal' },
+            });
+            expect(h.playerCalls).toHaveLength(2);
+            const continued = h.playerCalls[1]!;
+            expect(continued.options.resume).toBe('session-1');
+            expect(continued.prompt.endsWith(GO_ON)).toBe(true);
+            expect(continued.prompt).not.toContain(RESTORED);
+            const [first, second] = exchangeStarts(h);
+            expect(second).toEqual({ operationId: first!.operationId, ordinal: 2, allowance: false });
+            // The unread reply was never accepted: only the next exchange's.
+            expect(h.judgePrompts).toHaveLength(1);
+            expect(h.judgePrompts[0]).not.toContain('stray');
+          },
+          createReadOnlyRuntime,
+        );
+      });
+
+      it(`holds a call whose first exchange rewrote history at the observation it started from, and continues the same call once reconciliation finds it there (${restart ? 'restored' : 'live'})`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [
+            async () => {
+              harness!.git('commit', '-q', '--amend', '--allow-empty', '-m', 'rewritten');
+              return { status: 'ok', finalText: 'Committed the step.', resumeToken: 'session-1' };
+            },
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+          ],
+          [guard('committed')],
+          async (h) => {
+            harness = h;
+            const branch = h.git('rev-parse', '--abbrev-ref', 'HEAD');
+            const original = h.git('rev-parse', 'HEAD');
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            expect(h.judgePrompts).toEqual([]);
+            expect(exchangeResults(h)).toEqual([{ exchange: 'held' }]);
+            expect(h.runtime.describe!().lastError?.cause).toMatchObject({
+              code: 'history-rewritten',
+              evidence: { required: 'one-descendant-commit', baselineHead: original },
+            });
+            const ledger = h.hostCapabilities.effectLedger.snapshot();
+            expect(ledger.boundaries[0]).toMatchObject({
+              check: 'failed',
+              finalText: 'Committed the step.',
+              physicalReceipt: { classification: 'rewritten-or-non-descendant' },
+            });
+            const [operation] = ledger.logicalOperations;
+            expect(operation).toMatchObject({
+              checkpoint: ledger.boundaries[0]!.baseline,
+              checkpointRestorationEligible: true,
+              playerContinuation: { v: 1, playerId: 'worker' },
+            });
+            expect(operation).not.toHaveProperty('pendingQuestion');
+            expect(actionIds(h)).toEqual([
+              'reconcile:unresolved-effect',
+              'abandon:unresolved-effect',
+            ]);
+            await expectBossHeld(h);
+            if (restart) await h.restart();
+            h.git('reset', '-q', '--hard', original);
+            h.git('switch', '-q', '-c', 'elsewhere');
+            expect(await apply(h, 'reconcile:unresolved-effect', 'other-branch')).toMatchObject({
+              run: { outcome: 'no-action' },
+            });
+            expect(actionIds(h)).toEqual([
+              'reconcile:unresolved-effect',
+              'abandon:unresolved-effect',
+            ]);
+            h.git('switch', '-q', branch);
+            const returned = await apply(h, 'reconcile:unresolved-effect', 'back');
+            expect((returned as { run?: { outcome?: string } }).run?.outcome).not.toBe('no-action');
+            expect(h.playerCalls).toHaveLength(1);
+            expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+            expect(actionIds(h)).toEqual(['retry:START']);
+            // The failed exchange's boundary stays as it is.
+            expect(h.hostCapabilities.effectLedger.snapshot().boundaries[0]).toEqual(ledger.boundaries[0]);
+            expect(await apply(h, 'retry:START', 'continue')).toMatchObject({
+              run: { outcome: 'terminal' },
+            });
+            expect(h.playerCalls).toHaveLength(2);
+            expect(h.playerCalls[1]!.options.resume).toBe('session-1');
+            expect(h.playerCalls[1]!.prompt.endsWith(GO_ON)).toBe(true);
+            expect(exchangeStarts(h).at(-1)).toEqual({
+              operationId: operation!.operationId,
+              ordinal: 2,
+              allowance: false,
+            });
+            const closed = h.hostCapabilities.effectLedger.snapshot().logicalOperations[0]!;
+            expect(closed.boundaryIds).toHaveLength(2);
+            expect(closed.logicalReceipt).toMatchObject({ classification: 'one-descendant-commit' });
+          },
+        );
+      });
+    }
+
+    it('returns a held call that waited on a question to the same wait only where its observation and branch are back, the question republished and a fresh answer needed', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          async () => {
+            await writeFile(join(harness!.cwd, 'file.txt'), 'draft\n');
+            return { status: 'ok', finalText: 'Should the file keep its name?', resumeToken: 'session-1' };
+          },
+          async () => {
+            const { cwd, git } = harness!;
+            await writeFile(join(cwd, 'file.txt'), 'renamed\n');
+            git('add', 'file.txt');
+            git('commit', '-qm', 'renamed');
+            return { status: 'ok', finalText: 'Committed the renamed file.', resumeToken: 'session-1' };
+          },
+        ],
+        [guard('needsBossReply'), guard('committed')],
+        async (h) => {
+          harness = h;
+          const branch = h.git('rev-parse', '--abbrev-ref', 'HEAD');
+          expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+          await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+          expect((await h.turn('Rename it.')).outcome).toBe('no-action');
+          expect(h.playerCalls).toHaveLength(1);
+          expect(h.runtime.describe!().pendingQuestions).toEqual([]);
+          await rm(join(h.cwd, 'foreign.txt'));
+          h.git('switch', '-q', '-c', 'elsewhere');
+          expect(await apply(h, 'reconcile:unresolved-effect', 'other-branch')).toMatchObject({
+            run: { outcome: 'no-action' },
+          });
+          expect(h.runtime.describe!().pendingQuestions).toEqual([]);
+          h.git('switch', '-q', branch);
+          await apply(h, 'reconcile:unresolved-effect', 'back');
+          expect(h.playerCalls).toHaveLength(1);
+          expect(h.runtime.describe!().pendingQuestions.map(({ question }) => question)).toEqual([
+            'Should the file keep its name?',
+          ]);
+          expect((await h.turn('Rename it.')).outcome).toBe('terminal');
+          expect(h.playerCalls).toHaveLength(2);
+          expect(h.playerCalls[1]!.prompt).toContain('Boss ⟶\nRename it.');
+        },
+        createDeferredRuntime,
+      );
+    });
+
+    it("keeps held a read-only step's call whose exchange moved a commit, even with the repository put back, its attempt Boss's to abandon", async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          async () => {
+            const { cwd, git } = harness!;
+            await writeFile(join(cwd, 'file.txt'), 'changed\n');
+            git('add', 'file.txt');
+            git('commit', '-qm', 'stray commit');
+            return { status: 'ok', finalText: 'The file is fine.', resumeToken: 'session-1' };
+          },
+        ],
+        [guard('committed')],
+        async (h) => {
+          harness = h;
+          const original = h.git('rev-parse', 'HEAD');
+          expect((await h.turn('check the file')).outcome).toBe('failed');
+          expect(h.judgePrompts).toEqual([]);
+          expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual([]);
+          h.git('reset', '-q', '--hard', original);
+          expect(await apply(h, 'reconcile:unresolved-effect', 'put-back')).toMatchObject({
+            disposition: 'executed',
+            run: { outcome: 'no-action' },
+          });
+          expect(h.playerCalls).toHaveLength(1);
+          expect(h.runtime.describe!().state.stateId).toBe('failed');
+          expect(h.hostCapabilities.effectLedger.snapshot().boundaries[0]).not.toHaveProperty('restored');
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).not.toEqual([]);
+          expect(actionIds(h)).toContain('abandon:unresolved-effect');
+          expect(actionIds(h)).not.toContain('retry:START');
+        },
+        createReadOnlyRuntime,
+      );
+    });
+
+    for (const kind of ['a foreign edit', 'a branch switched at the same commit'] as const) {
+      it(`holds a kept call under foreign-change where ${kind} came between two exchanges of one turn, starting no further exchange (call-continuation-3)`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [
+            async () => {
+              await writeFile(join(harness!.cwd, 'file.txt'), 'edited\n');
+              return { status: 'ok', finalText: 'Still verifying the edit.', resumeToken: 'session-1' };
+            },
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed.'),
+          ],
+          [
+            () => {
+              if (kind === 'a foreign edit') {
+                void writeFile(join(harness!.cwd, 'foreign.txt'), 'foreign\n');
+              } else {
+                harness!.git('switch', '-q', '-c', 'elsewhere');
+              }
+              return JSON.stringify({ reading: 'not-yet', account: 'Not committed.', followUp: 'Commit and report.' });
+            },
+            guard('committed'),
+          ],
+          async (h) => {
+            harness = h;
+            const head = h.git('rev-parse', 'HEAD');
+            const settled = await h.turn('change the file');
+            expect(settled.outcome).toBe('failed');
+            expect(h.playerCalls).toHaveLength(1);
+            expect(h.runtime.describe!().state.stateId).toBe('failed');
+            const cause = {
+              code: 'foreign-change',
+              evidence: {
+                required: 'one-descendant-commit',
+                observed: 'concurrent-or-foreign-change',
+                baselineHead: head,
+                afterHead: head,
+                paths: { changed: kind === 'a foreign edit' ? ['foreign.txt'] : [] },
+              },
+            };
+            expect(h.runtime.describe!().lastError?.cause).toEqual(cause);
+            expect(actionIds(h)).toEqual([
+              'reconcile:unresolved-effect',
+              'abandon:unresolved-effect',
+            ]);
+            await h.restart();
+            expect(h.runtime.describe!().lastError?.cause).toEqual(cause);
+          },
+        );
+      });
+    }
+
+    it("holds a kept call whose later exchange left its HEAD's history, bound at that exchange's start, and parks it open on its return", async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          async () => {
+            await writeFile(join(harness!.cwd, 'file.txt'), 'edited\n');
+            return { status: 'ok', finalText: 'Still verifying the edit.', resumeToken: 'session-1' };
+          },
+          async () => {
+            harness!.git('commit', '-q', '--amend', '--allow-empty', '-m', 'rewritten');
+            return { status: 'ok', finalText: 'Committed.', resumeToken: 'session-1' };
+          },
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edit.'),
+        ],
+        [notYet('Not committed.', 'Commit and report.'), guard('committed')],
+        async (h) => {
+          harness = h;
+          const original = h.git('rev-parse', 'HEAD');
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          expect(h.playerCalls).toHaveLength(2);
+          // Only the first exchange's reply was read.
+          expect(h.judgePrompts).toHaveLength(1);
+          expect(exchangeResults(h)).toEqual([
+            { exchange: 'not-yet', account: 'Not committed.' },
+            { exchange: 'held' },
+          ]);
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          expect(ledger.boundaries.map(({ check }) => check)).toEqual(['passed', 'failed']);
+          const [operation] = ledger.logicalOperations;
+          expect(operation!.boundaryIds).toEqual(ledger.boundaries.map(({ boundaryId }) => boundaryId));
+          expect(operation!.checkpoint).toEqual(ledger.boundaries[1]!.baseline);
+          expect(operation!.checkpoint).toEqual(ledger.boundaries[0]!.after);
+          expect(operation!.checkpointRestorationEligible).toBe(true);
+          expect(actionIds(h)).toEqual([
+            'reconcile:unresolved-effect',
+            'abandon:unresolved-effect',
+          ]);
+          await expectBossHeld(h);
+          h.git('reset', '-q', '--soft', original);
+          await apply(h, 'reconcile:unresolved-effect', 'back');
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+          expect(actionIds(h)).toEqual(['retry:START']);
+          expect(await apply(h, 'retry:START', 'continue')).toMatchObject({
+            run: { outcome: 'terminal' },
+          });
+          expect(h.playerCalls).toHaveLength(3);
+          expect(exchangeStarts(h).at(-1)).toEqual({
+            operationId: operation!.operationId,
+            ordinal: 3,
+            allowance: false,
+          });
+          expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations[0]!.logicalReceipt)
+            .toMatchObject({ classification: 'one-descendant-commit' });
+        },
+      );
+    });
+
+    it.each(['the applied retry', "Boss's words"] as const)('checks a parked kept call before %s leaves the failure state, holding it there with no transition and no player, and parks it open again on its return', async (route) => {
+      let harness: Harness | undefined;
+      let edits = 0;
+      const partial = async (): Promise<PlayerResult> => {
+        edits += 1;
+        await writeFile(join(harness!.cwd, 'partial.txt'), `partial ${edits}\n`);
+        return { status: 'ok', finalText: 'Still working; partial edits are in place.', resumeToken: 'session-1' };
+      };
+      await withHarness(
+        [partial, partial, partial, commitStep(() => harness!.git, () => harness!.cwd, 'Committed.')],
+        [
+          notYet('Not done.', 'Finish and report.'),
+          notYet('Not done.', 'Finish and report.'),
+          notYet('Still not done.', 'Finish and report.'),
+          guard('committed'),
+        ],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          expect(actionIds(h)).toEqual(['retry:START']);
+          const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+          const traces = h.traces.length;
+          if (route === 'the applied retry') {
+            const refused = await apply(h, 'retry:START', 'changed-while-parked');
+            expect(refused).toMatchObject({ disposition: 'executed', run: { outcome: 'no-action' } });
+          } else {
+            h.classify = () => '{"type":"CONTINUE_CALL"}';
+            const refused = await h.turn('Go on with it.');
+            expect(refused.outcome).toBe('no-action');
+            expect(refused.state.stateId).toBe('failed');
+          }
+          expect(h.playerCalls).toHaveLength(3);
+          // The machine never left its failure state.
+          expect(transitionsSince(h, traces)).toEqual([]);
+          expect(h.runtime.describe!().state.stateId).toBe('failed');
+          // Held under the cause the check found, in place of the stop's own,
+          // the same after a restart.
+          const heldCause = {
+            code: 'foreign-change',
+            evidence: {
+              required: 'one-descendant-commit',
+              observed: 'concurrent-or-foreign-change',
+              paths: { changed: ['foreign.txt'] },
+            },
+          };
+          expect(h.runtime.describe!().lastError?.cause).toMatchObject(heldCause);
+          await h.restart();
+          expect(h.runtime.describe!().lastError?.cause).toMatchObject(heldCause);
+          expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations[0]!.checkpointRestorationEligible).toBe(true);
+          expect(actionIds(h)).toEqual([
+            'reconcile:unresolved-effect',
+            'abandon:unresolved-effect',
+          ]);
+          await expectBossHeld(h);
+          await rm(join(h.cwd, 'foreign.txt'));
+          await apply(h, 'reconcile:unresolved-effect', 'back');
+          expect(actionIds(h)).toEqual(['retry:START']);
+          expect(await apply(h, 'retry:START', 'continue')).toMatchObject({
+            run: { outcome: 'terminal' },
+          });
+          expect(exchangeStarts(h).at(-1)).toEqual({
+            operationId: operation!.operationId,
+            ordinal: 4,
+            allowance: false,
+          });
+        },
+      );
+    });
+
+    it.each([
+      ['a foreign edit', (h: Harness) => h.git('rev-parse', '--abbrev-ref', 'HEAD'), (_h: Harness) => undefined],
+      ['a branch switched at the same commit', () => 'elsewhere', (h: Harness) => { h.git('switch', '-q', '-c', 'elsewhere'); }],
+      ['a detached HEAD', () => undefined, (h: Harness) => { h.git('checkout', '-q', '--detach'); }],
+    ] as const)('lets a call that keeps no baseline go on past %s, its next message saying so and naming the branch (call-continuation-2)', async (_label, expected, move) => {
+      let harness: Harness | undefined;
+      let branch: string | undefined;
+      await withHarness(
+        [
+          () => ({ status: 'ok', finalText: 'Still working.', resumeToken: 'session-1' }),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [
+          () => {
+            branch = expected(harness!);
+            void writeFile(join(harness!.cwd, 'foreign.txt'), 'foreign\n');
+            move(harness!);
+            return JSON.stringify({ reading: 'not-yet', account: 'Not done.', followUp: 'Finish and report.' });
+          },
+          guard('committed'),
+        ],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          expect(h.playerCalls).toHaveLength(2);
+          const statement = `The repository is not as this call last observed it; ${
+            branch === undefined ? 'HEAD now names no branch.' : `HEAD now names the branch ${branch}.`
+          } Verify again whatever you rely on.`;
+          expect(h.playerCalls[1]!.prompt.endsWith(
+            `${statement}\n\n${CAPTAIN_FOLLOW_UP_MARK}\nFinish and report.`,
+          )).toBe(true);
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          expect(ledger.boundaries.map(({ check }) => check)).toEqual(['passed', 'passed']);
+        },
+      );
+    });
+
+    for (const session of ['resumed', 'new'] as const) {
+      it.each([
+        ['a foreign edit and a branch switch', 'moved'],
+        ['a detached HEAD', 'detached'],
+        ['nothing moved', 'still'],
+      ] as const)(`tells a call that keeps no baseline, in Boss's answer to its question, whether the repository moved — %s (${session} session; call-continuation-2)`, async (_label, kind) => {
+        let harness: Harness | undefined;
+        const token = session === 'resumed' ? { resumeToken: 'session-1' } : {};
+        await withHarness(
+          [
+            () => ({ status: 'ok', finalText: 'Should the file keep its name?', ...token }),
+            () => ({ status: 'ok', finalText: 'Still deciding.', ...token }),
+          ],
+          [guard('needsBossReply'), notYet('Not done.')],
+          async (h) => {
+            harness = h;
+            expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+            expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual([]);
+            if (kind === 'moved') {
+              await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+              h.git('switch', '-q', '-c', 'elsewhere');
+            } else if (kind === 'detached') {
+              h.git('checkout', '-q', '--detach');
+            }
+            await h.turn('Rename it.');
+            expect(h.playerCalls).toHaveLength(2);
+            const prompt = h.playerCalls[1]!.prompt;
+            expect(h.playerCalls[1]!.options.resume).toBe(session === 'resumed' ? 'session-1' : false);
+            const statement = kind === 'moved'
+              ? 'The repository is not as this call last observed it; HEAD now names the branch elsewhere. Verify again whatever you rely on.'
+              : 'The repository is not as this call last observed it; HEAD now names no branch. Verify again whatever you rely on.';
+            if (kind === 'still') {
+              expect(prompt).not.toContain('The repository is not as this call last observed it');
+              expect(prompt).toContain('Boss ⟶\nRename it.');
+            } else {
+              // Its own block, directly before Boss's answer.
+              expect(prompt).toContain(`\n\n${statement}\n\nBoss ⟶\nRename it.`);
+            }
+          },
+        );
+      });
+    }
+
+    it('tells nothing to a call that keeps no baseline where the repository is as it last observed it', async () => {
+      await withHarness(
+        [
+          () => ({ status: 'ok', finalText: 'Still working.', resumeToken: 'session-1' }),
+          () => ({ status: 'ok', finalText: 'Still working.', resumeToken: 'session-1' }),
+        ],
+        [notYet('Not done.', 'Finish and report.'), notYet('Not done.')],
+        async (h) => {
+          await h.turn('change the file');
+          expect(h.playerCalls).toHaveLength(2);
+          expect(h.playerCalls[1]!.prompt).not.toContain('The repository is not as this call last observed it');
         },
       );
     });
