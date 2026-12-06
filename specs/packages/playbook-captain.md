@@ -1397,7 +1397,7 @@ When the shell puts a failure into words, for the Boss or for a turn's settlemen
 | `pre-existing-lost` | `uncommitted changes you had were lost: <lost>.` |
 | `commits-more-than-one` | `the step made more than one commit; HEAD moved from <baselineHead> to <afterHead>.` |
 | `history-rewritten` | `the repository history was rewritten; HEAD moved from <baselineHead> to <afterHead>.` |
-| `foreign-change` | `the repository changed during a step that required no changes: <changed>.` |
+| `foreign-change` | `the repository changed during a step that required no changes: <changed>.`, or where its `required` is not `unchanged` `the repository was changed while the step's call was stopped: <changed>.`, each without the colon and the list where the evidence names no path |
 | `observation-unstable` | `the repository could not be observed after the step; the repository stood at <baselineHead> before it.` |
 | `attribution-ambiguous` | `the repository change could not be attributed to this step: it should have left <required> but left <observed>.` |
 | `receipt-missing` | `the step's effect on the repository was not fully recorded; the repository stood at <baselineHead> before it.` |
