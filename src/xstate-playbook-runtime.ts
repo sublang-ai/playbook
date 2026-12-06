@@ -254,6 +254,17 @@ export interface RuntimeBoundaryCalls {
    */
   cohortCancellation?(call: OpenPlayerCall): AbortSignal | undefined;
   /**
+   * call-continuation-17: a cohort member's later exchange runs exclusively —
+   * it waits for the one before it among its cohort's members to settle and
+   * resolves to the release of its own turn; undefined for a call that is no
+   * member of an unsettled cohort. It rejects, starting nothing, where the
+   * signal or the cohort's cancellation aborts while it waits.
+   */
+  takeCohortTurn?(
+    call: OpenPlayerCall,
+    signal: AbortSignal,
+  ): Promise<() => void> | undefined;
+  /**
    * call-continuation-17: a member's outcome waits until every member of its
    * cohort has one; it rejects with the cohort's failure where one fails.
    */
@@ -2766,8 +2777,19 @@ export function createPlayerBridge(
       let emptyAsked = false;
       let findingStated = false;
       let cohortCancellation: AbortSignal | undefined;
+      // call-continuation-17: the turn a cohort member's later exchange holds
+      // from before it starts until it settles.
+      let cohortTurn: (() => void) | undefined;
+      const releaseCohortTurn = (): void => {
+        const release = cohortTurn;
+        cohortTurn = undefined;
+        release?.();
+      };
       const runCall = async (): Promise<PlaybookActorOutput> => {
       for (;;) {
+        releaseCohortTurn();
+        const turn = boundary?.takeCohortTurn?.(call, activeSignal);
+        if (turn !== undefined) cohortTurn = await turn;
         await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
         let result: PlayerResult;
         try {
@@ -2920,14 +2942,18 @@ export function createPlayerBridge(
       // call-continuation-17: a cohort member's outcome is delivered only
       // once every member has one, and a member's call that ends without one
       // fails the cohort as a whole, its accepted members included.
+      // A failing member's turn is released only once its cohort has been
+      // cancelled, so no sibling waiting its turn starts after the failure.
       let output: PlaybookActorOutput;
       try {
         output = await runCall();
       } catch (error) {
         const cohortFailure = boundary?.failCohortMember?.(call, error);
+        releaseCohortTurn();
         if (cohortFailure === undefined) throw error;
         throw await cohortFailure;
       }
+      releaseCohortTurn();
       await boundary?.deliverCohortMember?.(call);
       return output;
     };
@@ -3374,6 +3400,7 @@ interface XStateCohortMember {
  */
 interface CohortMembership {
   readonly cancellation: AbortSignal;
+  takeTurn(signal: AbortSignal): Promise<() => void>;
   deliver(): Promise<void>;
   fail(error: unknown): Promise<unknown>;
 }
@@ -9378,9 +9405,41 @@ export function createXStatePlaybookRuntime<
           ended.add(member);
           if (ended.size === members.length) everyMemberEnded.resolve();
         };
+        // call-continuation-17: one chain per cohort, so at most one later
+        // exchange among its members is in flight; each waits for the one
+        // before it to settle, and the cohort's cancellation ends a waiting
+        // member before its player starts.
+        let exchangeTurns: Promise<void> = Promise.resolve();
+        const takeTurn = async (
+          signal: AbortSignal,
+        ): Promise<() => void> => {
+          const previous = exchangeTurns;
+          const released = deferredValue<void>();
+          exchangeTurns = released.promise;
+          const release = (): void => released.resolve();
+          const waitSignal = combineAbortSignals(signal, cancellation.signal);
+          try {
+            waitSignal.throwIfAborted();
+            await new Promise<void>((resolve, reject) => {
+              const aborted = (): void => reject(waitSignal.reason);
+              waitSignal.addEventListener('abort', aborted, { once: true });
+              void previous.then(() => {
+                waitSignal.removeEventListener('abort', aborted);
+                resolve();
+              });
+            });
+            waitSignal.throwIfAborted();
+          } catch (error) {
+            // A member that never takes its turn passes it on in order.
+            void previous.then(release);
+            throw error;
+          }
+          return release;
+        };
         for (const member of members) {
           cohortMemberships.set(member.call!, {
             cancellation: cancellation.signal,
+            takeTurn,
             deliver: () => {
               const gate = deferredValue<void>();
               reached.push({ member, gate });
@@ -10290,6 +10349,10 @@ export function createXStatePlaybookRuntime<
 
       cohortCancellation(call) {
         return cohortMemberships.get(call)?.cancellation;
+      },
+
+      takeCohortTurn(call, signal) {
+        return cohortMemberships.get(call)?.takeTurn(signal);
       },
 
       async recordNamedCommit(result, settlement) {
