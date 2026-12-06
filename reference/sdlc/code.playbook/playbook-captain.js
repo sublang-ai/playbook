@@ -10,7 +10,7 @@ import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 export { isUltracodeSupported } from './ultracode.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
-import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
+import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock } from './worker-evidence.js';
@@ -819,7 +819,6 @@ const PLAYER_ABORTED_SENTENCE = 'the player call was aborted.';
  * Boss has to decode. Anything not listed here is foreign text (CAPTAIN-74).
  */
 const SEMANTIC_RECONCILIATION_PHRASES = {
-    'no-matching-outcome': 'the playbook has no next step for this result.',
     'missing-repository-receipt': REPOSITORY_EVIDENCE_SENTENCE,
     'invalid-repository-receipt': REPOSITORY_EVIDENCE_SENTENCE,
     'repository-disposition-mismatch': REPOSITORY_EVIDENCE_SENTENCE,
@@ -900,27 +899,11 @@ function runtimeReasonPhrase(reason) {
     }
     return LABELLED_RUNTIME_REASONS.find(([minted]) => minted.test(reason))?.[1];
 }
-/** A declared repository disposition, as what the step was to leave. */
-const REQUIRED_DISPOSITION_PHRASES = {
-    unchanged: 'no change',
-    'one-descendant-commit': 'one new commit',
-    deferred: 'a change deferred to a later step',
-};
 /** A `no-outcome` cause's reply kind, as what the player's reply was (CAPTAIN-71). */
 const NO_OUTCOME_SENTENCES = {
     empty: 'the player returned nothing.',
     'not-yet': "the player's reply is not yet a result of the step.",
     'none-can-fit': 'no result the step allows fits the player\'s reply.',
-};
-/** A receipt classification, as what the step left. */
-const OBSERVED_CLASSIFICATION_PHRASES = {
-    unchanged: 'no change',
-    'one-descendant-commit': 'one new commit',
-    'multiple-commits': 'more than one new commit',
-    'rewritten-or-non-descendant': 'rewritten history',
-    'worktree-only-change': 'uncommitted changes only',
-    'concurrent-or-foreign-change': 'a change where the step required none',
-    'observation-ambiguous': 'a change that could not be attributed',
 };
 /**
  * An error-class name leading a message (CAPTAIN-74): `Error`, `Exception`,
@@ -1076,13 +1059,10 @@ function causeReason(cause, describePlaybook, speakable = SPEAKABLE_ANYWHERE) {
         case 'attribution-ambiguous': {
             const required = evidence.required === undefined
                 ? undefined
-                : REQUIRED_DISPOSITION_PHRASES[evidence.required];
+                : playbookRequiredDispositionLabel(evidence.required);
             const observed = evidence.observed === undefined
                 ? undefined
-                : evidence.observed === 'observation-ambiguous' &&
-                    evidence.afterHead === undefined
-                    ? 'a state that could not be read'
-                    : OBSERVED_CLASSIFICATION_PHRASES[evidence.observed];
+                : playbookObservedReceiptLabel(evidence.observed, evidence.afterHead);
             return phrase(required === undefined || observed === undefined
                 ? 'the repository change could not be attributed to this step.'
                 : `the repository change could not be attributed to this step: it should have left ${required} but left ${observed}.`);
@@ -6716,6 +6696,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         break;
                     }
                     if (!leaf || !turn.stoppedFrames.delete(leaf.sessionId) || !view?.recovery)
+                        break;
+                    // call-continuation-13 (in part): a call that stopped with no
+                    // outcome is not recovered automatically while its allowance is
+                    // not carried across a re-invoked step, so recovery cannot
+                    // multiply its exchanges. Boss still sees the failure and its
+                    // controls.
+                    if (view.lastError?.cause?.code === 'no-outcome')
                         break;
                     settlement = { ...settlement, ...await settleSelection({ action: 'recover' }, signal, true) };
                     if (settlement.status !== 'ok')

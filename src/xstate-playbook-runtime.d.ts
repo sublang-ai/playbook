@@ -1,6 +1,6 @@
 import type { AnyStateMachine, EventObject, PromiseActorLogic } from 'xstate';
-import { type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
-import type { CaptainResult, JsonValue, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlayerResult } from './runtime.js';
+import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
+import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
 export interface PlaybookPendingBossQuestionContext {
     questionId: string;
     resumeStateId: string;
@@ -52,7 +52,15 @@ export type JudgePurpose = 'boss-input-classification' | 'player-output-adjudica
  * exercise composition/adjudication without a live runtime.
  */
 export interface RuntimeBoundaryCalls {
-    callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal): Promise<PlayerResult>;
+    callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal, 
+    /**
+     * call-continuation-1: the open call this exchange belongs to, and, for a
+     * later exchange, the follow-up it carries.
+     */
+    exchange?: {
+        readonly call: OpenPlayerCall;
+        readonly followUp?: string;
+    }): Promise<PlayerResult>;
     /**
      * Return the host-acknowledged adjudication performed while a governed
      * repository claim was still held. The value is consumable once.
@@ -65,6 +73,14 @@ export interface RuntimeBoundaryCalls {
      * the resolved player, and the reported error are known.
      */
     markPlayerResultFailure?(error: Error, result?: PlayerResult): Error;
+    /**
+     * call-continuation-7: build the failure of a call that stops with no
+     * outcome, its `no-outcome` cause attached and retained.
+     */
+    markNoOutcome?(message: string, evidence: {
+        readonly reply: PlaybookNoOutcomeReply;
+        readonly account?: string;
+    }): Error;
     callJudge(purpose: JudgePurpose, stateId: string | undefined, prompt: string, signal: AbortSignal): Promise<string>;
     callCaptain?(input: PlaybookCaptainInput, prompt: string, signal: AbortSignal, callOptions?: XStateCaptainCallOptions): Promise<CaptainResult>;
 }
@@ -73,9 +89,32 @@ type GovernedPlayerSettlement = {
     readonly status: 'resolved';
     readonly output: PlaybookActorOutput;
 } | {
+    readonly status: 'reading';
+    readonly reading: PlaybookSemanticReading;
+} | {
     readonly status: 'unresolved';
     readonly error: unknown;
+    /** A declared outcome whose effect the receipt contradicts. */
+    readonly contradiction?: PlaybookSemanticContradiction;
 };
+/**
+ * call-continuation-1: one step's open call of a player, owned by one bridge
+ * invocation. The boundary appends each exchange; the bridge spends the
+ * allowance before each exchange the Captain's side starts.
+ */
+export interface OpenPlayerCall {
+    readonly exchanges: PlayerCallExchange[];
+    allowance: number;
+}
+/** call-continuation-12: exchanges the Captain's side may start in a turn. */
+export declare const PLAYER_CALL_ALLOWANCE = 2;
+/** call-continuation-6: the fixed request after an empty reply. */
+export declare const PLAYER_GO_ON_REQUEST = "Go on with the step and reply with its result.";
+/** call-continuation-6: the stated finding after a contradicted outcome. */
+export declare function playerContradictionFinding(required: PlaybookSemanticContradiction['required'], observed: PlaybookSemanticContradiction['observed'], afterHead: string | undefined): string;
+/** call-continuation-10: the Captain's own mark before a follow-up. */
+export declare const CAPTAIN_FOLLOW_UP_MARK = "Captain \u27F6";
+export declare function captainFollowUpBlock(text: string): string;
 /**
  * Presentation selection for one traced direct-Captain call
  * (slc/link.md §Captain adjudication). `'visible'` (the default) is the
@@ -501,6 +540,29 @@ export declare function defaultBuildJudgePrompt(input: PlaybookPlayerInput, fina
  * renders the identical contract instead of restating it.
  */
 export declare function renderGovernedOutcomeContract(guard: string, description: string, outcome: XStateGovernedOutcomeSpec | undefined, shapes?: Readonly<Record<string, PlaybookSemanticValueShape>>): string[];
+/** One exchange of a player step's call: the message sent and its reply. */
+export interface PlayerCallExchange {
+    readonly message: string;
+    readonly reply: string;
+}
+/**
+ * call-continuation-8: the further evidence a governed reading is given
+ * beside the player output and the declared outcomes.
+ */
+export interface GovernedReadingEvidence {
+    /** Every exchange of this call so far, in order; the last one's reply is the output read. */
+    readonly exchanges: readonly PlayerCallExchange[];
+    readonly bossExchanges: readonly PlaybookBossExchange[];
+    readonly finding: {
+        readonly commits: readonly string[] | 'not determined';
+        readonly uncommitted: 'yes' | 'no' | 'not determined';
+        readonly mayChange: boolean;
+    };
+    readonly backgroundTasks?: readonly PlayerBackgroundTask[];
+    readonly followUpsLeft: number;
+}
+/** call-continuation-9: the instruction every follow-up is written under. */
+export declare const PLAYER_FOLLOW_UP_INSTRUCTION: readonly string[];
 export interface PlayerAdjudicationSpec {
     buildJudgePrompt?: (input: PlaybookPlayerInput, finalText: string) => string;
     extractRequiredFields?: (description: string) => string[];
@@ -521,7 +583,11 @@ interface PlayerBridgeSpec {
     composePlayerPrompt: (input: PlaybookPlayerInput) => string;
     adjudication: PlayerAdjudicationSpec;
     resumableStateIds: ReadonlySet<string>;
-    allowsCorrectiveReplay?: (result: PlayerResult) => boolean;
+    /**
+     * Whether the exchange that ended with this result may be followed by a
+     * further exchange of the same call (call-continuation-2).
+     */
+    allowsFurtherExchange?: (result: PlayerResult) => boolean;
     run?: (input: PlaybookPlayerInput, signal: AbortSignal, execute: () => Promise<PlaybookActorOutput>) => Promise<PlaybookActorOutput>;
 }
 export declare function createPlayerBridge(spec: PlayerBridgeSpec, ports: PlaybookPorts, getActiveSignal?: () => AbortSignal | undefined, boundary?: RuntimeBoundaryCalls, onControlPlaneError?: (error: unknown) => void): PromiseActorLogic<PlaybookActorOutput, PlaybookPlayerInput>;

@@ -15052,10 +15052,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     })),
     ...[
       {
-        reason: 'no-matching-outcome',
-        sentence: 'the playbook has no next step for this result.',
-      },
-      {
         reason: 'No declared outcome matches: The request needs a choice Boss has not made.',
         sentence: 'No declared outcome matches: The request needs a choice Boss has not made.',
       },

@@ -1,5 +1,5 @@
 import { type AnyActorRef, type PromiseActorLogic, type SnapshotFrom } from 'xstate';
-import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
+import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
 export * from './xstate-playbook-runtime.js';
 /**
  * Immutable cancellation provenance for one runtime operation. The captured
@@ -91,11 +91,32 @@ export interface PlaybookRetainedSemanticEvidence {
     readonly finalText?: string;
     readonly semanticCandidate: Readonly<Record<string, JsonValue>>;
 }
-export type PlaybookSemanticReconciliationReason = 'no-matching-outcome' | 'missing-presentation-evidence' | 'missing-repository-receipt' | 'invalid-repository-receipt' | 'repository-disposition-mismatch' | 'missing-effect-evidence' | 'missing-runtime-evidence' | 'inconsistent-runtime-evidence';
+export type PlaybookSemanticReconciliationReason = 'missing-presentation-evidence' | 'missing-repository-receipt' | 'invalid-repository-receipt' | 'repository-disposition-mismatch' | 'missing-effect-evidence' | 'missing-runtime-evidence' | 'inconsistent-runtime-evidence';
+/**
+ * A governed reading that a reply is no declared outcome (call-continuation-6,
+ * PBRT-10): not yet an outcome, with the Captain's optional follow-up for the
+ * player, or one no declared outcome can fit. Its account is what Boss is told
+ * when the call stops.
+ */
+export interface PlaybookSemanticReading {
+    readonly kind: 'not-yet' | 'none-can-fit';
+    readonly account: string;
+    readonly followUp?: string;
+}
+/** What a receipt showed against what the accepted outcome required. */
+export interface PlaybookSemanticContradiction {
+    readonly required: PlaybookRepositoryDisposition;
+    readonly observed: PlaybookRepositoryReceipt['classification'];
+    readonly afterHead?: string;
+}
 /** A fail-closed semantic/effect reconciliation decision. */
 export type PlaybookSemanticReconciliation = {
     readonly status: 'resolved' | 'deferred';
     readonly output: PlaybookReconciledSemanticOutput;
+    readonly evidence: PlaybookRetainedSemanticEvidence;
+} | {
+    readonly status: 'reading';
+    readonly reading: PlaybookSemanticReading;
     readonly evidence: PlaybookRetainedSemanticEvidence;
 } | {
     readonly status: 'unresolved';
@@ -103,7 +124,13 @@ export type PlaybookSemanticReconciliation = {
     /** DR-063 §1: why it stays unresolved, as a closed structured cause. */
     readonly cause: PlaybookFailureCause;
     readonly evidence: PlaybookRetainedSemanticEvidence;
+    /** A declared outcome whose effect the receipt contradicts. */
+    readonly contradiction?: PlaybookSemanticContradiction;
 };
+/** A declared repository disposition, as what the step was to leave. */
+export declare function playbookRequiredDispositionLabel(disposition: PlaybookRepositoryDisposition): string;
+/** A receipt classification, as what the step left. */
+export declare function playbookObservedReceiptLabel(classification: PlaybookRepositoryReceipt['classification'], afterHead: string | undefined): string;
 /**
  * A judge candidate is structurally invalid, rather than merely awaiting or
  * conflicting with effect evidence. Callers use this distinction to spend at

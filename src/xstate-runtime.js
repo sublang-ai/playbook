@@ -961,6 +961,38 @@ function isPlaybookSemanticValueShape(value, shape) {
             return false;
     }
 }
+/** A declared repository disposition, as what the step was to leave. */
+export function playbookRequiredDispositionLabel(disposition) {
+    switch (disposition) {
+        case 'unchanged':
+            return 'no change';
+        case 'one-descendant-commit':
+            return 'one new commit';
+        case 'deferred':
+            return 'a change deferred to a later step';
+    }
+}
+/** A receipt classification, as what the step left. */
+export function playbookObservedReceiptLabel(classification, afterHead) {
+    switch (classification) {
+        case 'unchanged':
+            return 'no change';
+        case 'one-descendant-commit':
+            return 'one new commit';
+        case 'multiple-commits':
+            return 'more than one new commit';
+        case 'rewritten-or-non-descendant':
+            return 'rewritten history';
+        case 'worktree-only-change':
+            return 'uncommitted changes only';
+        case 'concurrent-or-foreign-change':
+            return 'a change where the step required none';
+        case 'observation-ambiguous':
+            return afterHead === undefined
+                ? 'a state that could not be read'
+                : 'a change that could not be attributed';
+    }
+}
 /**
  * A judge candidate is structurally invalid, rather than merely awaiting or
  * conflicting with effect evidence. Callers use this distinction to spend at
@@ -1163,8 +1195,53 @@ function playbookRepositoryFailureCause(required, receipt) {
 function unresolvedSemanticEvidence(reason, evidence, cause = assertPlaybookFailureCause({
     code: 'runtime-defect',
     evidence: { reason },
-})) {
-    return Object.freeze({ status: 'unresolved', reason, cause, evidence });
+}), contradiction) {
+    return Object.freeze({
+        status: 'unresolved',
+        reason,
+        cause,
+        evidence,
+        ...(contradiction === undefined
+            ? {}
+            : { contradiction: Object.freeze(contradiction) }),
+    });
+}
+const READING_KINDS = [
+    'not-yet',
+    'none-can-fit',
+];
+/**
+ * PBRT-10: admit exactly `{reading:'not-yet',account,followUp?}` or
+ * `{reading:'none-can-fit',account}`, each text nonblank; any other object
+ * carrying `reading` is a structurally invalid candidate.
+ */
+function snapshotSemanticReading(report) {
+    const kind = report.reading;
+    if (typeof kind !== 'string' ||
+        !READING_KINDS.includes(kind)) {
+        semanticCandidateStructureError('reading must be "not-yet" or "none-can-fit"');
+    }
+    const allowed = kind === 'not-yet'
+        ? ['reading', 'account', 'followUp']
+        : ['reading', 'account'];
+    const extra = Object.keys(report).filter((key) => !allowed.includes(key));
+    if (extra.length > 0) {
+        semanticCandidateStructureError(`reading ${JSON.stringify(kind)} must contain only ${allowed.join(', ')}; extra ${extra.join(', ')}`);
+    }
+    const account = report.account;
+    if (typeof account !== 'string' || account.trim().length === 0) {
+        semanticCandidateStructureError('reading must contain a nonblank account');
+    }
+    const followUp = report.followUp;
+    if (own(report, 'followUp') &&
+        (typeof followUp !== 'string' || followUp.trim().length === 0)) {
+        semanticCandidateStructureError('reading followUp must be a nonblank string where present');
+    }
+    return Object.freeze({
+        kind: kind,
+        account: account.trim(),
+        ...(typeof followUp === 'string' ? { followUp: followUp.trim() } : {}),
+    });
 }
 /**
  * DR-088 §2: whether the player's final text names one commit as a word, by
@@ -1194,12 +1271,13 @@ export function reconcilePlaybookSemanticEvidence(input) {
     catch (error) {
         semanticCandidateStructureError(`must be detached plain JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (isRecord(report) && Object.keys(report).length === 1 &&
-        typeof report.blocked === 'string' && report.blocked.trim().length > 0) {
-        return unresolvedSemanticEvidence('no-matching-outcome', retainedSemanticEvidence(report, input.finalText), assertPlaybookFailureCause({
-            code: 'runtime-defect',
-            evidence: { reason: `No declared outcome matches: ${report.blocked}` },
-        }));
+    if (isRecord(report) && own(report, 'reading')) {
+        const reading = snapshotSemanticReading(report);
+        return Object.freeze({
+            status: 'reading',
+            reading,
+            evidence: retainedSemanticEvidence(report, input.finalText),
+        });
     }
     const { candidate, outcome } = snapshotSemanticCandidate(input.semanticCandidate, input.outcomes, input.semanticValueShapes);
     const evidence = retainedSemanticEvidence(candidate, input.finalText);
@@ -1240,7 +1318,13 @@ export function reconcilePlaybookSemanticEvidence(input) {
             receipt.after !== undefined &&
             receipt.after.head === receipt.baseline.head);
     if (!dispositionMatches) {
-        return unresolvedSemanticEvidence('repository-disposition-mismatch', evidence, playbookRepositoryFailureCause(disposition, receipt));
+        return unresolvedSemanticEvidence('repository-disposition-mismatch', evidence, playbookRepositoryFailureCause(disposition, receipt), {
+            required: disposition,
+            observed: receipt.classification,
+            ...(receipt.after?.head === undefined
+                ? {}
+                : { afterHead: receipt.after.head }),
+        });
     }
     let runtimeFields = Object.freeze({});
     if (input.runtimeFields !== undefined) {

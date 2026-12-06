@@ -46,7 +46,10 @@ import {
   defaultExtractRequiredFields,
   emptyPlaybookEffectLedger,
   normalizePlaybookSnapshot,
+  CAPTAIN_FOLLOW_UP_MARK,
   PLAYER_FINISH_INSTRUCTION,
+  PLAYER_FOLLOW_UP_INSTRUCTION,
+  PLAYER_GO_ON_REQUEST,
   reconcilePlaybookSemanticEvidence,
   resumableStateIdsFromMachine,
   RUNTIME_ABI,
@@ -79,6 +82,10 @@ import { prMachine } from '../reference/sdlc/pr.playbook/pr.fsm.js';
 import { _internal as prArtifact } from '../reference/sdlc/pr.playbook/pr.playbook.js';
 import { reviewMachine } from '../reference/sdlc/review.playbook/review.fsm.js';
 import { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
+
+/** The player output a governed judge prompt reads, without its further evidence. */
+const judgedOutput = (prompt: string): string =>
+  /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? prompt;
 
 const escapeRegExp = (text: string): string =>
   text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -4102,9 +4109,17 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
 
       expect(result.outcome).toBe('terminal');
       expect(playerCalls).toHaveLength(2);
-      // The same composed call, repeated — and the corrective call continues
-      // the player session the first result left (PBRT-38 token adoption).
-      expect(playerCalls[1].prompt).toBe(playerCalls[0].prompt);
+      // call-continuation-6/10: the fixed request under the Captain's mark,
+      // on the player session the first result left (PBRT-38 token
+      // adoption): the role block and the run's Boss exchanges (none here),
+      // without the step's prompt again.
+      expect(playerCalls[1].prompt).toBe(
+        `Role: coder\n${PLAYER_FINISH_INSTRUCTION}\n\n` +
+          `${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
+      );
+      expect(PLAYER_GO_ON_REQUEST).toBe(
+        'Go on with the step and reply with its result.',
+      );
       expect(playerCalls[0].resume).toBe(false);
       expect(playerCalls[1].resume).toBe('tok-1');
       const playerTraces = telemetry
@@ -4129,9 +4144,11 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
 
   it('starts the corrective call fresh when the first result cleared the token', async () => {
     const resumes: Array<string | false> = [];
+    const prompts: string[] = [];
     const { ports } = makeRecordingPorts({
-      callPlayer: async (_playerId, _prompt, _signal, options) => {
+      callPlayer: async (_playerId, prompt, _signal, options) => {
         resumes.push(options.resume);
+        prompts.push(prompt);
         return resumes.length === 1
           ? { status: 'ok', finalText: '' }
           : { status: 'ok', finalText: 'All done, boss.' };
@@ -4144,6 +4161,11 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
 
     expect(result.outcome).toBe('terminal');
     expect(resumes).toEqual([false, false]);
+    // call-continuation-10: on a new session the step's prompt comes again,
+    // then the request under the Captain's mark.
+    expect(prompts[1]).toBe(
+      `${prompts[0]}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
+    );
     await runtime.dispose();
   });
 
@@ -4168,6 +4190,8 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
       expect(result.state.stateId).toBe('failed');
       expect('error' in result ? result.error : undefined).toMatchObject({
         message: expect.stringMatching(/no finalText/) as unknown as string,
+        // call-continuation-7: a second empty reply stops the call.
+        cause: { code: 'no-outcome', evidence: { reply: 'empty' } },
       });
       await runtime.dispose();
     },
@@ -11849,7 +11873,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           return classifierReplies.shift()!;
         }
         return JSON.stringify({
-          guard: prompt.includes('Need ') ? 'needsBossReply' : 'proposed',
+          guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
         });
       },
     });
@@ -11940,7 +11964,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         prompt.startsWith(PAIR_CLASSIFIER)
           ? JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askAlpha' })
           : JSON.stringify({
-              guard: prompt.includes('Need ') ? 'needsBossReply' : 'proposed',
+              guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
             }),
     });
     const source = createPairRuntimeFactory(host.construction);
@@ -12012,7 +12036,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       callJudge: async (prompt) => prompt.startsWith(PAIR_CLASSIFIER)
         ? JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askAlpha' })
         : JSON.stringify({
-            guard: prompt.includes('Which cache should I use?')
+            guard: judgedOutput(prompt).includes('Which cache should I use?')
               ? 'needsBossReply' : 'proposed',
           }),
       recordStep: async (step, position) => {
@@ -12132,7 +12156,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           return JSON.stringify({ type: 'BOSS_INTERRUPT', targetId: 'proposals' });
         }
         return JSON.stringify({
-          guard: prompt.includes('Need ') ? 'needsBossReply' : 'proposed',
+          guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
         });
       },
     });

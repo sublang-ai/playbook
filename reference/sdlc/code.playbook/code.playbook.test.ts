@@ -607,7 +607,7 @@ describe('linked CODE runtime', () => {
   });
 
   it.each([
-    ['blocked contradictory completion', { blocked: 'A commit is reported, but current-phase completion remains contradictory.' }, 'no-matching-outcome'],
+    ['contradictory completion no outcome can fit', { reading: 'none-can-fit', account: 'A commit is reported, but current-phase completion remains contradictory.' }, 'no declared outcome can fit'],
     ['wrong question after a commit', { guard: 'needsBossReply' }, 'repository-disposition-mismatch'],
   ])('keeps %s unresolved despite current-call guidance', async (_label, candidate, reason) => {
     const finalText = 'I committed the candidate, but still need Boss to decide the required behavior before this current coding phase can be complete.';
@@ -702,8 +702,9 @@ describe('linked CODE runtime', () => {
     const host = await harness({
       players: [
         { status: 'ok', finalText: 'Finished.', repositoryEffect: 'unchanged' },
+        { status: 'ok', finalText: 'Finished, really.', repositoryEffect: 'unchanged' },
       ],
-      judges: [{ guard: 'directCommit' }],
+      judges: [{ guard: 'directCommit' }, { guard: 'directCommit' }],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -717,6 +718,16 @@ describe('linked CODE runtime', () => {
       outcome: 'failed',
       state: { stateId: 'failed' },
     });
+    // call-continuation-6: the first contradiction is stated to the player
+    // once under the Captain's mark; the second stops the call under its
+    // own cause.
+    expect(host.playerCalls).toHaveLength(2);
+    expect(host.playerCalls[1]?.prompt).toContain(
+      'Captain ⟶\nThe repository does not bear out your reply: the step should have left one new commit and the repository shows no change.\nGo on with the step and reply with its result.',
+    );
+    expect(runtime.describe?.().lastError?.cause).toMatchObject({
+      code: 'commit-missing',
+    });
     // The complete `unchanged` receipt passes the PBRT-71 replay fence, so
     // the root interrupt's jump back to the first phase is offered with the
     // retry; both restart the same work.
@@ -726,8 +737,8 @@ describe('linked CODE runtime', () => {
     ]);
     expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     expect(host.childRequests).toEqual([]);
-    expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt)
-      .toMatchObject({ classification: 'unchanged' });
+    expect(host.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification))
+      .toEqual(['unchanged', 'unchanged']);
     expect(host.statuses).not.toContain('→ directCommit');
     await runtime.dispose();
   });

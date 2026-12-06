@@ -1018,6 +1018,14 @@ function sourceItemOf(
   return undefined;
 }
 
+/** The player output a governed judge prompt reads, without its further evidence. */
+function judgedOutput(prompt: string): string {
+  return (
+    /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ??
+    prompt
+  );
+}
+
 function isClassifierPrompt(prompt: string): boolean {
   return prompt.startsWith('Classify the following Boss message');
 }
@@ -2448,10 +2456,10 @@ describe('DECIDE deferred effect continuation', () => {
         if (sourceItemOf(prompt) === 'DECIDE-2') {
           return JSON.stringify({ guard: 'proposed' });
         }
-        if (prompt.includes('Approve the second checkpoint?')) {
+        if (judgedOutput(prompt).includes('Approve the second checkpoint?')) {
           return JSON.stringify({ guard: 'needsBossReply' });
         }
-        if (prompt.includes('Approve this checkpoint?')) {
+        if (judgedOutput(prompt).includes('Approve this checkpoint?')) {
           return JSON.stringify({ guard: 'needsBossReply' });
         }
         return JSON.stringify({ guard: 'committed' });
@@ -3999,8 +4007,10 @@ describe('DECIDE merge over the commit already at HEAD (DR-088)', () => {
       let coderCalls = 0;
       const runtime = createLinkedPlaybookRuntime({
         configuredOptions: {},
+        // The merge's exchange and the follow-up that states the
+        // contradiction both leave the repository unchanged.
         hostCapabilities: createTestEffectHost({
-          exclusiveClassifications: ['unchanged'],
+          exclusiveClassifications: ['unchanged', 'unchanged'],
         }).hostCapabilities,
       });
       await runtime.init(
@@ -4458,7 +4468,11 @@ describe('DECIDE failure causes (DR-063)', () => {
   it('reads a mismatched merge receipt as the repository cause the receipt proves', async () => {
     const { runtime, statuses, run } = await failedRun(
       {},
-      createTestEffectHost({ exclusiveClassifications: ['unchanged'] }),
+      // The merge and the follow-up stating the contradiction both leave
+      // the repository unchanged.
+      createTestEffectHost({
+        exclusiveClassifications: ['unchanged', 'unchanged'],
+      }),
     );
     expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
     const cause: Cause = {
