@@ -26,6 +26,10 @@ import {
   emptyPlaybookEffectLedger,
   snapshotJsonValue,
 } from '../../../../src/xstate-runtime.js';
+import {
+  baselineWithAdmittedEntries,
+  preparationAdmittedEntries,
+} from '../../../../src/preparation-change.js';
 import { applyEffectLedgerCommands } from './session-store.js';
 import {
   classifyOwnerMachine,
@@ -1998,15 +2002,31 @@ function checkpointMatches(checkpoint, observation) {
   );
 }
 
+// DR-115 / playbook-runtime-67: the receipt from a logical operation's
+// original baseline through the exchange of `boundaryId`, every preparation's
+// admitted change before that exchange's end counted as part of the baseline
+// projection (call-continuation-4), so it reads as present before the
+// player's work and never as the player's.
 async function cumulativeLogicalReceipt(
-  originalBaseline,
+  ledger,
+  operation,
+  boundaryId,
   physicalReceipt,
   dispositions,
 ) {
-  if (physicalReceipt.after === undefined) {
-    return receipt('observation-ambiguous', originalBaseline);
+  const chain = [];
+  for (const id of operation.boundaryIds) {
+    chain.push(boundaryById(ledger, id));
+    if (id === boundaryId) break;
   }
-  return classifyRepositoryReceipt(originalBaseline, physicalReceipt.after, {
+  const baseline = baselineWithAdmittedEntries(
+    operation.originalBaseline,
+    preparationAdmittedEntries(chain),
+  );
+  if (physicalReceipt.after === undefined) {
+    return receipt('observation-ambiguous', baseline);
+  }
+  return classifyRepositoryReceipt(baseline, physicalReceipt.after, {
     allowedDispositions: dispositions,
   });
 }
@@ -2779,7 +2799,9 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
     let latestBoundary = boundaryById(beforeCompletion, seed.boundaryId);
     let latestOperation = logicalOperationById(beforeCompletion, operationId);
     const logicalReceipt = await cumulativeLogicalReceipt(
-      latestOperation.originalBaseline,
+      beforeCompletion,
+      latestOperation,
+      seed.boundaryId,
       effectReceipt,
       latestBoundary.dispositions,
     );
@@ -3271,7 +3293,9 @@ export async function recoverIncompleteRepositoryEffects({
             ? undefined
             : snapshotJsonValue(
                 await cumulativeLogicalReceipt(
-                  owningOperation.originalBaseline,
+                  ledger,
+                  owningOperation,
+                  saved.boundaryId,
                   effectReceipt,
                   saved.dispositions,
                 ),

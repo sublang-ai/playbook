@@ -43,6 +43,9 @@ class RecoveryAdapter implements AgentAdapter {
   static captainAdapter = 'claude';
   static composedStart = false;
   static emptyReplies = false;
+  // call-continuation-4: the stopped exchange leaves an edit, so the call
+  // keeps its baseline; `alter` has the preparation change that edit.
+  static keptEdit: 'admitted' | 'foreign' | 'alter' | undefined;
   static questionReply: string | undefined;
   static followUp: string | undefined;
   static inputs: string[] = [];
@@ -118,6 +121,8 @@ class RecoveryAdapter implements AgentAdapter {
         );
         return;
       }
+      if (preparation === 'ready' && RecoveryAdapter.keptEdit === 'alter')
+        await writeFile(join(RecoveryAdapter.cwd, 'partial.txt'), 'altered by the preparation');
       if (preparation === 'ready') {
         await mkdir(join(RecoveryAdapter.cwd, 'node_modules'), {
           recursive: true,
@@ -181,6 +186,8 @@ class RecoveryAdapter implements AgentAdapter {
         return;
       }
       if (first && !RecoveryAdapter.startWithQuestion) {
+        if (RecoveryAdapter.keptEdit !== undefined)
+          await writeFile(join(RecoveryAdapter.cwd, 'partial.txt'), 'partial work');
         if (RecoveryAdapter.preparation === 'unresolved') {
           // call-continuation-2 / -14: work that passes its check parks the
           // call open with no unresolved effect; amending the commit the
@@ -403,6 +410,9 @@ describe('Captain preparation through a durable session', () => {
     { startWithQuestion: true, preparation: 'ready', interruptContinuation: true },
     { startWithQuestion: false, preparation: 'ready', interruptContinuation: true },
     { startWithQuestion: false, preparation: 'ready', nested: true },
+    // call-continuation-4 / recovery-7: a preparation for a call that keeps
+    // its baseline, through the runtime's claim and observations.
+    ...(['admitted', 'foreign', 'alter'] as const).map((keptEdit) => ({ startWithQuestion: false, preparation: 'ready', keptEdit })),
     ...[
       'blocked',
       'malformed',
@@ -416,7 +426,7 @@ describe('Captain preparation through a durable session', () => {
     ].map((preparation) => ({ startWithQuestion: false, preparation })),
   ])
     it(
-      `restored ${'nested' in scenario ? 'nested ' : ''}${'throws' in scenario ? 'throwing ' : ''}${scenario.startWithQuestion ? 'question' : 'failed step'} with ${scenario.preparation} preparation${'interrupted' in scenario ? ' after preparation interruption' : ''}${'cliRetry' in scenario ? ' from SDK to CLI' : 'cliStart' in scenario ? ' from CLI to SDK' : ''}${'longContinuation' in scenario ? ' during a long continuation' : ''}${'hostRetry' in scenario ? ' after a host retry' : ''}${'interruptContinuation' in scenario ? ' after a committed continuation' : ''}${'alreadyAnswered' in scenario ? ' for an already answered question' : ''}${'admissionFailure' in scenario ? ' after rejected admission' : ''}${'questionReply' in scenario ? ` with check ${scenario.questionReply}` : ''}${'settleAbort' in scenario ? ' with drained cancellation' : ''}${'crashBeforeSave' in scenario ? ' before saving progress' : ''}${'captainAdapter' in scenario ? ` using ${scenario.captainAdapter}` : ''}${'interactive' in scenario ? ' in the interactive pane' : ''}${'composedStart' in scenario ? ' with the agreed handoff' : ''}${'proseWrapped' in scenario ? ' from a prose-wrapped reply' : ''}${'emptyReplies' in scenario ? ' after two empty replies' : ''}${'followUp' in scenario ? ' with a follow-up' : ''}`,
+      `restored ${'nested' in scenario ? 'nested ' : ''}${'throws' in scenario ? 'throwing ' : ''}${scenario.startWithQuestion ? 'question' : 'failed step'} with ${scenario.preparation} preparation${'interrupted' in scenario ? ' after preparation interruption' : ''}${'cliRetry' in scenario ? ' from SDK to CLI' : 'cliStart' in scenario ? ' from CLI to SDK' : ''}${'longContinuation' in scenario ? ' during a long continuation' : ''}${'hostRetry' in scenario ? ' after a host retry' : ''}${'interruptContinuation' in scenario ? ' after a committed continuation' : ''}${'alreadyAnswered' in scenario ? ' for an already answered question' : ''}${'admissionFailure' in scenario ? ' after rejected admission' : ''}${'questionReply' in scenario ? ` with check ${scenario.questionReply}` : ''}${'settleAbort' in scenario ? ' with drained cancellation' : ''}${'crashBeforeSave' in scenario ? ' before saving progress' : ''}${'captainAdapter' in scenario ? ` using ${scenario.captainAdapter}` : ''}${'interactive' in scenario ? ' in the interactive pane' : ''}${'composedStart' in scenario ? ' with the agreed handoff' : ''}${'proseWrapped' in scenario ? ' from a prose-wrapped reply' : ''}${'emptyReplies' in scenario ? ' after two empty replies' : ''}${'followUp' in scenario ? ' with a follow-up' : ''}${'keptEdit' in scenario ? ` over a kept edit (${scenario.keptEdit})` : ''}`,
       withFixture('captain-preparation-', async (dir) => {
         const { startWithQuestion, preparation } = scenario;
         const nested = 'nested' in scenario && scenario.nested;
@@ -448,6 +458,7 @@ describe('Captain preparation through a durable session', () => {
         );
         RecoveryAdapter.composedStart = 'composedStart' in scenario;
         RecoveryAdapter.emptyReplies = 'emptyReplies' in scenario;
+        RecoveryAdapter.keptEdit = 'keptEdit' in scenario ? scenario.keptEdit : undefined;
         RecoveryAdapter.captainAdapter = 'captainAdapter' in scenario ? scenario.captainAdapter : 'claude';
         RecoveryAdapter.cwd = cwd;
         RecoveryAdapter.startWithQuestion = startWithQuestion;
@@ -920,7 +931,51 @@ describe('Captain preparation through a durable session', () => {
             return;
           }
           RecoveryAdapter.applies = [];
+          if (RecoveryAdapter.keptEdit === 'foreign')
+            await writeFile(join(cwd, 'foreign.txt'), 'another party');
           const resumed = await controller.recover(instruction);
+          if ('keptEdit' in scenario) {
+            const prepared = RecoveryAdapter.calls.filter(({ kind }) => kind === 'prepare');
+            const players = RecoveryAdapter.calls.filter(({ kind }) => kind === 'player');
+            const journal = JSON.stringify(resumed.snapshot.journal);
+            const ledger = resumed.snapshot.frames!.at(-1)!.runtime.effectLedger!;
+            expect(ledger.logicalOperations).toHaveLength(1);
+            if (scenario.keptEdit === 'admitted') {
+              // Admitted: the continuation runs on a new session and is told
+              // the preparation's repair as present before its work.
+              expect(prepared).toHaveLength(1);
+              expect(players).toHaveLength(2);
+              expect(players[1]!.prompt).toContain('> Uncommitted changes present before this call, belonging to the Boss or made by a preparation for this call:\n> - modified: tracked.txt\n');
+              expect(players[1]!.prompt).not.toContain('partial.txt');
+              expect(RecoveryAdapter.applies).toEqual([{ actionId: expect.stringMatching(/^retry:/) }]);
+              expect(resumed.snapshot.lastSettlementStatus).toBe('ok');
+              expect(resumed.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('awaitBossReply');
+              expect(ledger.boundaries.at(-1)!.check).toBe('passed');
+              return;
+            }
+            // recovery-7: refused, no Captain call; not admitted, no
+            // continuation. Either way the leaf stays parked with its call
+            // held, the turn's outcome attributed to recovery.
+            expect(prepared).toHaveLength(scenario.keptEdit === 'foreign' ? 0 : 1);
+            expect(players).toHaveLength(1);
+            expect(RecoveryAdapter.applies).toEqual([]);
+            expect(resumed.snapshot.lastAction).toBe('recover');
+            expect(resumed.snapshot.lastSettlementStatus).toBe('failed');
+            expect(resumed.snapshot.frames!.at(-1)!.sessionId).toBe(sourceId);
+            expect(resumed.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
+            expect(ledger.logicalOperations[0]!.checkpointRestorationEligible).toBe(true);
+            expect(controller.listRuntimeActions().map(({ id }) => id)).toEqual([
+              'reconcile:unresolved-effect',
+              'abandon:unresolved-effect',
+            ]);
+            if (scenario.keptEdit === 'foreign') {
+              expect(journal).toContain('no preparation was made; the call is held');
+            } else {
+              expect(journal).toContain('Captain preparation reported: Prepared and checked the missing tool.');
+              expect(journal).toContain('The continuation changed during preparation');
+            }
+            return;
+          }
           if ('followUp' in scenario) {
             // recovery-7: a preparation that writes a `followUp` where the
             // continuation delivers Boss's answer is a failed preparation: the
