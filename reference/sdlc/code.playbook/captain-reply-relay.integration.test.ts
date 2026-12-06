@@ -94,7 +94,10 @@ it('relays an accepted inspection report in a block quote as supplied and attrib
   );
   expect(prompt).toContain(`Player "inspector" reported: ${JSON.stringify(REPORT)}`);
   expect(prompt).toContain(
-    "Where the turn's product is an answer for Boss — an accepted worker report that answers Boss's question — relay that answer as the supplied report holds it",
+    "Where the turn's product is an answer for Boss — an accepted worker report that answers Boss's question, or the diagnosis of an investigation — relay that answer as the supplied evidence holds it, attributed to the player that produced the report or to the investigation, and not as a summary of it",
+  );
+  expect(prompt).toContain(
+    "Beside a diagnosis, state the failure and the available controls exactly as the outcome report gives them, and carry out or promise nothing the diagnosis recommends: it waits for Boss's word.",
   );
   // The relay holds a `start` decision object, admitted only as a quote of the
   // supplied report: surfaced unchanged on the first call, no re-ask.
