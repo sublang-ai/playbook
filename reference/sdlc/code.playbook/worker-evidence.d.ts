@@ -10,5 +10,10 @@ export declare function workerReportExcerpt(boundary: PlaybookEffectBoundary, pl
  * a relay of the player's own words stands in what was supplied.
  */
 export declare function workerReportEvidence(report: string): readonly string[];
+/**
+ * The latest reports that fit the collection's bound (playbook-captain-79):
+ * the ones a block supplies, and so the only ones a reply may quote.
+ */
+export declare function selectedWorkerReports(reports: readonly string[]): readonly string[];
 export declare function workerRecoveryReportBlock(reports: readonly string[]): string | undefined;
 export declare function workerReportBlock(reports: readonly string[]): string | undefined;

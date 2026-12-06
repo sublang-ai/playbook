@@ -660,7 +660,7 @@ it.each([
 // `followUp`, and journals each exchange.
 describe('a stopped player call continued by recovery', () => {
   const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
-  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'kept-changed' | 'prerequisite';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'kept-changed' | 'prerequisite' | 'aborted';
   // troubleshooting-21: a fact only the run's record holds — the player's
   // own words — and the preparation's follow-up that quotes it.
   const MISSING = 'the zlint-4.2.1 binary is missing from PATH';
@@ -733,8 +733,12 @@ describe('a stopped player call continued by recovery', () => {
             ? [`Starting the step: I found that ${MISSING}.`, 'I cannot go on without that prerequisite.', 'Still checking.'][players.length - 1] ?? 'Still checking.'
             : kind === 'follow-up' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
         }
+        // The provider reports the first exchange interrupted while Boss's
+        // own signal stands: the runtime's cause is `aborted`.
+        const status = kind === 'aborted' && players.length === 1 && order.at(-1) === 'player'
+          ? 'interrupted' as const : 'success' as const;
         yield createEvent('done', this.agent, {
-          status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+          status, result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
         }, 'test-session');
       }
     }
@@ -959,6 +963,27 @@ describe('a stopped player call continued by recovery', () => {
       expect(h.preparations).toHaveLength(0);
       expect(h.applies).toEqual([]);
       expect(h.order).toEqual(['player', 'judge', 'closing']);
+      expect(h.controller.listRuntimeActions().some(({ id }) => id.startsWith('retry:'))).toBe(true);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  // call-continuation-13 / recovery-14: an exchange its provider reports
+  // aborted, Boss's signal standing, parks the call with cause `aborted`;
+  // automatic recovery neither prepares nor continues it, and Boss sees the
+  // failure and its controls.
+  it('never continues automatically a call whose exchange its provider reported aborted', async () => {
+    const h = await scenario('aborted');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      const leaf = first.snapshot.frames.at(-1).runtime;
+      expect(leaf.state.stateId).toBe('failed');
+      expect(leaf.machine.context.lastError.cause.code).toBe('aborted');
+      expect(h.preparations).toHaveLength(0);
+      expect(h.applies).toEqual([]);
+      expect(h.players).toHaveLength(1);
+      expect(h.order).toEqual(['player', 'closing']);
+      const reply = first.snapshot.journal.filter(({ kind }: any) => kind === 'reply').at(-1)?.payload as string;
+      expect(reply.endsWith('\n\n✕ aborted\n▸ Retry: Do the work\n▸ Stop /flow\n▸ Investigate /flow')).toBe(true);
       expect(h.controller.listRuntimeActions().some(({ id }) => id.startsWith('retry:'))).toBe(true);
     } finally { await h.dispose(); }
   }, 30_000);

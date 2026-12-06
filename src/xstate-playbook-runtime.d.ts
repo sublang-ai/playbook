@@ -114,6 +114,13 @@ export interface RuntimeBoundaryCalls {
      * invocation checkpoint and record the exchange with the allowance it spends.
      */
     startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
+    /**
+     * call-continuation-3 / -16: the check before a further exchange of the
+     * turn, made before that exchange is recorded as started. It rejects with
+     * the hold's failure, the call held, where a call that keeps a baseline
+     * finds the repository not as it last observed.
+     */
+    checkBeforeFurtherExchange?(call: OpenPlayerCall, signal: AbortSignal): Promise<void>;
     /** call-continuation-16: record an exchange that delivered no output. */
     settleExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
     /**
