@@ -229,6 +229,7 @@ interface PlaybookAdoptionContext {
   readonly sourceSessionId: string;
   readonly sourceGenerationId: string;
   readonly targetChildSessionId?: string;
+  readonly sourceSequence?: number;
 }
 
 interface PlaybookSession {
@@ -974,11 +975,15 @@ Direct-Captain start and finish payloads shall carry `allowedTools` exactly when
 the originating `CaptainCallOptions` selects it and shall omit the member when
 the call preserves the host Captain's configured tools.
 `session.started` and `session.disposed` carry their descriptor as top-level
-`state` and its singular `stateId` when present. An adopted runtime begins its
+`state` and its singular `stateId` when present. `session.started` also
+carries optional `stateDescriptions`, an object giving by state id the
+nonempty description each state of the machine declares, omitted where no
+state declares one. An adopted runtime begins its
 fresh target trace with `session.started` at sequence `1`; that event also
 carries an exact nested `adoption` object with `sourceSessionId` and
 `sourceGenerationId`, plus the source/target call and child-session identities
-when a suspended edge was rebased. The suspended form carries the fresh target
+when a suspended edge was rebased, plus the optional `sourceSequence` the
+adoption context supplied. The suspended form carries the fresh target
 call id as top-level `callId` and carries no source `turnId`. Every judge start
 and finish carries the working snapshot's singular `stateId` when one exists;
 classification uses the current descriptor and adjudication uses the invoking
@@ -2166,8 +2171,10 @@ or telemetry effect, `adopt` shall validate and detach the target session, the
 snapshot, and an exact closed-schema `PlaybookAdoptionContext` whose nonempty
 `sourceSessionId` names the retained frame's source runtime session, whose
 nonempty `sourceGenerationId` names the retained stack root's source
-`rootSessionId`, and whose optional nonempty `targetChildSessionId` is present
-exactly when the snapshot carries a suspended call. The source session and
+`rootSessionId`, whose optional nonempty `targetChildSessionId` is present
+exactly when the snapshot carries a suspended call, and whose optional
+`sourceSequence` is a positive safe integer: the source session's trace
+sequence at which the retained generation was captured. The source session and
 generation ids shall coincide exactly for a root frame. The target session and
 root ids shall each differ from their source counterparts, and a supplied
 target child id shall differ from every source and target identity visible to
@@ -2205,7 +2212,9 @@ top-level `state` and optional `stateId` plus an exact `adoption` object:
 - with a suspended call, `{ sourceSessionId, sourceGenerationId,
   sourceCallId, sourceChildSessionId, targetCallId: 'playbook-1',
   targetChildSessionId }`, while the event also carries top-level
-  `callId: 'playbook-1'` and no `turnId`.
+  `callId: 'playbook-1'` and no `turnId`;
+- either form also carries `sourceSequence` exactly where the adoption
+  context supplied it.
 
 The runtime shall then start the actor with inspection effects suppressed,
 claim the rebased descriptor, require the reconstructed active normalized

@@ -335,6 +335,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     );
     expect(interfaceProperties(runtimeDts, 'PlaybookAdoptionContext')).toEqual([
       'sourceGenerationId:string',
+      'sourceSequence?:number',
       'sourceSessionId:string',
       'targetChildSessionId?:string',
     ]);

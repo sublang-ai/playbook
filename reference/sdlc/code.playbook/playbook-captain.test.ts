@@ -1654,6 +1654,7 @@ function makeShell(
     continuity?: PlaybookCaptainDeps['continuity'];
     recordProgress?: PlaybookCaptainDeps['recordProgress'];
     resolveAttachments?: PlaybookCaptainDeps['resolveAttachments'];
+    readRunRecord?: PlaybookCaptainDeps['readRunRecord'];
   } = {},
 ) {
   const list = Array.isArray(entries) ? entries : [entries];
@@ -1771,6 +1772,7 @@ function makeShell(
       hostCapabilities,
       ...(opts.recordProgress ? { recordProgress: opts.recordProgress } : {}),
       ...(opts.resolveAttachments ? { resolveAttachments: opts.resolveAttachments } : {}),
+      ...(opts.readRunRecord ? { readRunRecord: opts.readRunRecord } : {}),
       ...(opts.continuity ? { continuity: opts.continuity } : {}),
       ...(opts.unresolvedEffectSettlement
         ? {
@@ -2679,6 +2681,103 @@ describe('createPlaybookCaptainShell internal Captain and lifecycle routing', ()
     expect(telemetryWithTopic(session, 'playbook.fsm.state')).toEqual([
       stateTelemetry('internalRouting'),
     ]);
+  });
+
+  // troubleshooting-1, -5: the engaged run's outline in every decision digest,
+  // drawn from the record the host supplies, and none without it.
+  describe('the run outline in the decision digest', () => {
+    const ROOT_ID = '20000000-0000-4000-8000-000000000001';
+    const traceEntry = (seq: number, sequence: number, type: string, payload: object, callId?: string) => ({
+      seq,
+      record: {
+        type: 'captain_telemetry',
+        topic: 'playbook.trace',
+        payload: {
+          schemaVersion: 4,
+          sessionId: ROOT_ID,
+          playbookId: 'code',
+          rootSessionId: ROOT_ID,
+          depth: 0,
+          sequence,
+          timestamp: 0,
+          type,
+          ...(callId === undefined ? {} : { callId }),
+          payload,
+        },
+      },
+    });
+    const RECORD = [
+      traceEntry(1, 1, 'session.started', {
+        state: { stateId: 'editing' },
+        stateDescriptions: { editing: 'Edit the code for the intent' },
+      }),
+      traceEntry(2, 2, 'player.call.started', { stateId: 'editing', sourceItem: 'code-3', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: 'PLANTED PROMPT' }, 'player-1'),
+      traceEntry(3, 3, 'player.call.finished', { stateId: 'editing', sourceItem: 'code-3', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: 'PLANTED FINAL' }, 'player-1'),
+      traceEntry(4, 4, 'fsm.transition', { from: 'editing', to: 'reviewing', event: null, previousState: null, state: { stateId: 'reviewing' } }),
+      traceEntry(5, 5, 'outcome.accepted', { source: 'editing', target: 'reviewing', acceptedOutcome: 'committed' }),
+      traceEntry(6, 6, 'status.emitted', { message: 'Executed script for checking (exit 2).', state: { stateId: 'checking' }, stateId: 'checking' }),
+      { seq: 7, record: { type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'checking', sourceItem: 'code-5', command: 'npm run check', exitStatus: 2, durationMs: 4, output: 'PLANTED OUTPUT', outputTruncated: false } } },
+    ];
+    const OUTLINE = [
+      '[Run outline]',
+      '- Edit the code for the intent — role coder, player code-coder; result committed',
+      '- a step with no published description — script `npm run check` exited 2',
+    ].join('\n');
+
+    const runTurns = async (readRunRecord?: PlaybookCaptainDeps['readRunRecord']) => {
+      const registry = fakeCodeEntry();
+      const shell = makeShell(registry, {
+        sessionIds: [ROOT_ID],
+        ...(readRunRecord === undefined ? {} : { readRunRecord }),
+      });
+      await shell.init!(stubSession().session);
+      const context = stubContext([
+        { status: 'ok', turnId: 1, finalText: 'Started CODE.' },
+        captainJson({ action: 'deliver' }),
+        { status: 'ok', turnId: 2, finalText: 'Handed it over.' },
+        captainJson({ action: 'deliver' }),
+        { status: 'ok', turnId: 3, finalText: 'Handed it over again.' },
+      ]);
+      await shell.handleBossTurn(turn('/code coordinate first'), context.context);
+      await shell.handleBossTurn(turn('continue coordinating', 2), context.context);
+      await shell.handleBossTurn(turn('and once more', 3), context.context);
+      await shell.dispose?.();
+      return context.captainCalls.map(({ prompt }) => prompt);
+    };
+
+    it('carries the engaged run\'s outline after the ControlView digest in every decision, read incrementally', async () => {
+      const reads: (number | undefined)[] = [];
+      const prompts = await runTurns(async (options) => {
+        reads.push(options?.afterSeq);
+        return { entries: RECORD.filter(({ seq }) => seq > (options?.afterSeq ?? 0)) };
+      });
+      const decisions = prompts.filter(isDecisionPrompt);
+      expect(decisions).toHaveLength(2);
+      for (const prompt of decisions) {
+        expect(prompt).toContain(`${OUTLINE}\n\n[Catalog digest]`);
+        expect(prompt.indexOf('[ControlView digest]')).toBeLessThan(prompt.indexOf('[Run outline]'));
+        for (const planted of ['PLANTED', ROOT_ID, 'player-1', 'code-3', 'code-5']) {
+          expect(prompt.split('[Run outline]')[1]!.split('[Catalog digest]')[0]).not.toContain(planted);
+        }
+      }
+      expect(reads).toEqual([0, 7]);
+      // No closing reply, and no prompt while the shell was idle, carries one.
+      for (const prompt of prompts.filter((prompt) => !isDecisionPrompt(prompt))) {
+        expect(prompt).not.toContain('[Run outline]');
+      }
+    });
+
+    it('carries none without the dependency or when the read fails', async () => {
+      for (const prompts of [
+        await runTurns(),
+        await runTurns(async () => {
+          throw new Error('replay unavailable');
+        }),
+      ]) {
+        expect(prompts.filter(isDecisionPrompt)).toHaveLength(2);
+        for (const prompt of prompts) expect(prompt).not.toContain('[Run outline]');
+      }
+    });
   });
 
   it('treats an unregistered slash near-miss as internal Captain input', async () => {
@@ -13759,6 +13858,40 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     });
     await target.dispose?.();
     await source.dispose?.();
+  });
+
+  it('supplies each retained frame\'s capture point as the adoption sourceSequence (troubleshooting-2)', async () => {
+    const code = fakeCodeEntry();
+    enableGenerationRetention(code);
+    const shell = makeShell(code, { sessionIds: [TARGET_ROOT_ID] });
+    await shell.init!(stubSession(roster).session);
+    const generation = retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode');
+    const frame = generation.frames[0]!;
+    await shell.installRetainedGenerations({
+      code: {
+        ...generation,
+        frames: [
+          {
+            ...frame,
+            runtime: {
+              ...frame.runtime,
+              sequences: { ...frame.runtime.sequences, trace: 42 },
+            },
+          },
+        ],
+      },
+    });
+    const resumed = stubContext([
+      captainJson({ action: 'resume', playbookId: 'code' }),
+      { status: 'ok', turnId: 1, finalText: 'The retained edit resumed.' },
+    ]);
+    await shell.handleBossTurn(turn('continue the retained root'), resumed.context);
+    expect(code.runtimes[0]?.adoptions[0]?.context).toEqual({
+      sourceSessionId: SOURCE_ROOT_ID,
+      sourceGenerationId: SOURCE_ROOT_ID,
+      sourceSequence: 42,
+    });
+    await shell.dispose?.();
   });
 
   it('defers offers on an active restored shell and adopts a root from the current ledger', async () => {

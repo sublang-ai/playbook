@@ -574,6 +574,11 @@ export interface PlaybookAdoptionContext {
   readonly sourceSessionId: string;
   readonly sourceGenerationId: string;
   readonly targetChildSessionId?: string;
+  /**
+   * The source session's trace sequence at which the adopted generation was
+   * captured, a positive safe integer (troubleshooting-2).
+   */
+  readonly sourceSequence?: number;
 }
 
 export type PlaybookTraceType =

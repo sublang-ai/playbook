@@ -15,6 +15,7 @@ import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
 import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, } from './ledger-facts.js';
+import { createRunRecordIndex, renderRunOutline, scopeRun, } from './run-record.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
     if (checkpoint.boundaries.some(({ physicalReceipt }) => physicalReceipt === undefined)) {
         return false;
@@ -2880,6 +2881,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     // The returned shell must not retain the caller's aggregate dependency
     // object after its one live capability input has moved to a clearable slot.
     const recordProgress = deps.recordProgress;
+    const readRunRecord = deps.readRunRecord;
     const journalledFrames = new WeakSet();
     // DR-115 §3: the evidence whose facts a settled reply carried. It changes
     // only at installation, restore, and a turn's settlement decision.
@@ -5626,6 +5628,41 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             turn.suppliedIdentifiers.add(id.slice(colon + 1));
         }
     };
+    // troubleshooting-1, -5: one index of the host's record for the shell's
+    // lifetime, folded incrementally before each decision digest; the outline is
+    // drawn from it and the effect ledger alone. A read that fails supplies no
+    // record for that decision.
+    const runRecordIndex = readRunRecord === undefined ? undefined : createRunRecordIndex();
+    const runOutline = async () => {
+        const root = frames[0];
+        const leaf = leafFrame();
+        if (runRecordIndex === undefined || root === undefined || leaf === undefined) {
+            return undefined;
+        }
+        try {
+            runRecordIndex.add(await readRunRecord({ afterSeq: runRecordIndex.lastSeq }));
+        }
+        catch {
+            return undefined;
+        }
+        let liveCode = lastError?.cause?.code;
+        if (typeof leaf.runtime.describe === 'function') {
+            try {
+                liveCode = leaf.runtime.describe().lastError?.cause?.code;
+            }
+            catch {
+                // The mirrored cause stands where the view cannot be read.
+            }
+        }
+        return renderRunOutline(scopeRun(runRecordIndex, root.sessionId), {
+            ledger: currentEffectLedger(),
+            quote: compactEvidence,
+            describePlaybook: describeNestedPlaybook,
+            ...(liveCode === undefined
+                ? {}
+                : { liveFailure: { code: liveCode, sessionId: leaf.sessionId } }),
+        });
+    };
     // Records evidence the shell is about to hand the current call for relay
     // (CAPTAIN-9, DR-113): called where the prompt is composed, like
     // `recordSuppliedIdentifier`, so a quote of it is admitted as evidence.
@@ -5959,6 +5996,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             signal.throwIfAborted();
             const kind = servingCall ?? 'decision';
             const turn = activeTurn;
+            // troubleshooting-5: the engaged run's outline, drawn once per decision.
+            const outline = kind === 'decision' ? await runOutline() : undefined;
             const compose = (options) => {
                 // CAPTAIN-9 (DR-113): the evidence a reply may quote is what this
                 // call is supplied, recorded as its prompt is composed below.
@@ -5975,6 +6014,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     ...(kind === 'closingReply'
                         ? []
                         : [labeledBlock('ControlView digest', controlViewDigest())]),
+                    ...(kind === 'decision' && outline !== undefined
+                        ? [labeledBlock('Run outline', outline)]
+                        : []),
                     ...(kind === 'decision'
                         ? [labeledBlock('Catalog digest', catalogDigest())]
                         : []),
@@ -6360,6 +6402,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 await runEffect(() => frame.runtime.adopt(frameSession(frame), sourceFrame.runtime, {
                     sourceSessionId: sourceFrame.sessionId,
                     sourceGenerationId: generation.frames[0].rootSessionId,
+                    // troubleshooting-2: the source's trace sequence at capture.
+                    ...(Number.isSafeInteger(sourceFrame.runtime.sequences.trace) &&
+                        sourceFrame.runtime.sequences.trace > 0
+                        ? { sourceSequence: sourceFrame.runtime.sequences.trace }
+                        : {}),
                     ...(targetChild === undefined
                         ? {}
                         : { targetChildSessionId: targetChild.sessionId }),
