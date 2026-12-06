@@ -54,6 +54,7 @@ import {
   isPlaybookEffectLedgerMonotonicExtension,
   normalizeError,
   parseJudgeJson,
+  PLAYER_CALL_ALLOWANCE,
   PLAYER_FOLLOW_UP_INSTRUCTION,
   playbookObservedReceiptLabel,
   playbookRequiredDispositionLabel,
@@ -757,6 +758,11 @@ interface ActiveTurn {
   terminalText?: string;
   readonly workerReports: Map<string, string>;
   readonly workerStepStarts: Map<string, ReadonlySet<string>>;
+  /**
+   * call-continuation-12 / -16: per call's `operationId`, the exchanges this
+   * turn started on the Captain's side, each spending the allowance on record.
+   */
+  readonly spentAllowance: Map<string, number>;
   readonly workerCalls: Map<string, { frame: EngagementFrame; callId: string; roleId: string; playerId: string; stateId: string; finalText: string }>;
   evidence?: readonly SessionAssetRef[];
   attachments: readonly SessionAssetRef[];
@@ -6197,6 +6203,10 @@ export function createPlaybookCaptainShell(
       const turn = activeTurn;
       if (step.kind === 'player' && step.result === undefined) {
         turn?.workerStepStarts.set(step.id, new Set(turn.workerCalls.keys()));
+        if (turn && step.exchange?.allowance === true) {
+          const { operationId } = step.exchange;
+          turn.spentAllowance.set(operationId, (turn.spentAllowance.get(operationId) ?? 0) + 1);
+        }
       }
       let workerEvidence: { boundaryId: string; playerId: string } | undefined;
       const guard = payloadRecord(step.result)?.guard;
@@ -9650,12 +9660,16 @@ export function createPlaybookCaptainShell(
           try { view = leaf?.runtime.describe?.(); } catch { break; }
           if (!leaf || !turn.stoppedFrames.delete(leaf.sessionId) || !view?.recovery) break;
           // call-continuation-13: automatic recovery never continues a call
-          // that no declared outcome can fit; Boss sees the failure and its
-          // controls. A call whose allowance is spent is refused by the
-          // runtime, an unsuccessful continuation (recovery-14).
+          // that no declared outcome can fit, nor one whose allowance this
+          // turn's journal shows spent; Boss sees the failure and its
+          // controls. Where nothing was journalled, the runtime's refusal of
+          // a spent allowance is an unsuccessful continuation (recovery-14).
           const cause = view.lastError?.cause;
           if (cause?.code === 'no-outcome' &&
               (cause.evidence as { reply?: unknown }).reply === 'none-can-fit') break;
+          const openCall = openCallOf(leaf, view.recovery);
+          if (openCall !== undefined &&
+              (turn.spentAllowance.get(openCall.operationId) ?? 0) >= PLAYER_CALL_ALLOWANCE) break;
           settlement = { ...settlement, ...await settleSelection({ action: 'recover' }, signal, true) };
           if (settlement.status !== 'ok') break;
         }
@@ -9776,15 +9790,17 @@ export function createPlaybookCaptainShell(
   // runtime's published offer and the invocation checkpoint it exports: a
   // call on record whose result is neither saved nor delivered, and no
   // assessment of a saved result in its place (recovery-10).
-  const continuesOpenCall = (
+  // Answers that call's identity, or undefined where the continuation is
+  // anything else.
+  const openCallOf = (
     leaf: EngagementFrame,
     offer: NonNullable<PlaybookControlView['recovery']>,
-  ): boolean => {
+  ): { readonly operationId: string; readonly exchanges: number } | undefined => {
     if (offer.continuation.kind !== 'runtime' ||
-        offer.continuation.actionId === SAVED_RESULT_ASSESSMENT_ACTION_ID) return false;
+        offer.continuation.actionId === SAVED_RESULT_ASSESSMENT_ACTION_ID) return undefined;
     let checkpoint: PlaybookRuntimeSnapshot['recoveryCheckpoint'];
-    try { checkpoint = leaf.runtime.exportSnapshot?.()?.recoveryCheckpoint; } catch { return false; }
-    return checkpoint?.call !== undefined && checkpoint.result === undefined && checkpoint.delivered !== true;
+    try { checkpoint = leaf.runtime.exportSnapshot?.()?.recoveryCheckpoint; } catch { return undefined; }
+    return checkpoint?.result === undefined && checkpoint?.delivered !== true ? checkpoint?.call : undefined;
   };
 
   const executeSelection = async (
@@ -10083,7 +10099,7 @@ export function createPlaybookCaptainShell(
       if (before === undefined || offer === undefined || capability === undefined || !abortPreparation) {
         return rejectSelection(selection, `${frameLabel(leaf)} offers no recovery preparation`);
       }
-      const openCall = continuesOpenCall(leaf, offer);
+      const openCall = openCallOf(leaf, offer) !== undefined;
       let questionAnswered = false;
       if (automaticRecovery && offer.continuation.kind === 'reply') {
         const root = rootFrame();
@@ -11776,6 +11792,7 @@ export function createPlaybookCaptainShell(
         attachments,
         workerReports: new Map(),
         workerStepStarts: new Map(),
+        spentAllowance: new Map(),
         workerCalls: new Map(),
         appliedActionCount: 0,
         stoppedFrames: new Set<string>(),
