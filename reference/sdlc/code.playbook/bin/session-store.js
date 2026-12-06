@@ -75,6 +75,8 @@ export const CAPTAIN_SESSION_EXECUTION_PROJECTION_SCHEMA_VERSION = 2;
 const PLAYER_ID_PATTERN = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/;
 const ROLE_ID_WHITESPACE_OR_CONTROL = /[\s\p{Cc}]/u;
 const RESERVED_ID = 'captain';
+// call-continuation-16: how a player exchange that delivered no output settled.
+const PLAYER_EXCHANGE_SETTLEMENTS = Object.freeze(['not-yet', 'none-can-fit', 'empty', 'contradicted', 'failed', 'aborted', 'held']);
 
 // PBCLI-4: a local role id is its source role name lowercased by Unicode case
 // mapping — nonempty, free of whitespace and control characters, and equal to
@@ -3672,8 +3674,9 @@ function validateCanonicalCaptainSessionRecord(
       if (!Array.isArray(progress.steps)) throw new Error('Captain steps must be an array');
       const ids = new Set();
       const workerBoundaryIds = new Set();
+      const exchangeOrdinals = new Map();
       for (const step of progress.steps) {
-        exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'workerEvidence'], 'Captain step');
+        exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'workerEvidence', 'exchange'], 'Captain step');
         assertUuid(step.id, 'Captain step id');
         assertUuid(step.runtimeSessionId, 'Captain step runtime');
         if (ids.has(step.id)) throw new Error('Captain step ids must be unique');
@@ -3724,6 +3727,26 @@ function validateCanonicalCaptainSessionRecord(
             throw new Error('Worker evidence must name its accepted player boundary');
           }
           workerBoundaryIds.add(evidence.boundaryId);
+        }
+        if (step.exchange !== undefined) {
+          // recovery-18 / call-continuation-16: a player exchange names its
+          // call's stable UUID, its one-based place in that call, rising in
+          // journal order, and whether it spent the turn's allowance.
+          if (step.kind !== 'player') throw new Error('Only a player step records an exchange');
+          const exchange = requireRecord(step.exchange, 'Player exchange');
+          exactOptionalKeys(exchange, ['operationId', 'ordinal', 'allowance'], [], 'Player exchange');
+          assertUuid(exchange.operationId, 'Player exchange operation');
+          if (!Number.isSafeInteger(exchange.ordinal) || exchange.ordinal < 1) throw new Error('Player exchange ordinal must be a positive integer');
+          if (typeof exchange.allowance !== 'boolean') throw new Error('Player exchange allowance must be a boolean');
+          if (exchange.ordinal <= (exchangeOrdinals.get(exchange.operationId) ?? 0)) throw new Error('Player exchange ordinals must rise within their call');
+          exchangeOrdinals.set(exchange.operationId, exchange.ordinal);
+          // An exchange that delivered no output records how it settled; the
+          // one that delivered the step's output records the actor result.
+          if (step.result !== undefined && typeof step.result?.guard !== 'string') {
+            exactOptionalKeys(requireRecord(step.result, 'Player exchange result'), ['exchange'], ['account'], 'Player exchange result');
+            if (!PLAYER_EXCHANGE_SETTLEMENTS.includes(step.result.exchange)) throw new Error('Unknown player exchange settlement');
+            if (step.result.account !== undefined) requireNonblank(step.result.account, 'Player exchange account');
+          }
         }
       }
       if (progress.positionStepId !== undefined && progress.positionStepId !== null && !ids.has(progress.positionStepId)) throw new Error('Captain progress positionStepId must name a recorded step');
