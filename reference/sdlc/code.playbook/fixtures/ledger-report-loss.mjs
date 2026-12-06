@@ -7,7 +7,7 @@
 // the runtime observes it, so a later process completes that boundary in
 // recovery. Usage: ledger-report-loss.mjs <root> <sessionId> <scenario>.
 
-import { commits, guard, withLedgerReports } from '../ledger-report-harness.js';
+import { commits, guard, notYet, withLedgerReports } from '../ledger-report-harness.js';
 
 const [root, sessionId, scenario] = process.argv.slice(2);
 const die = () => process.kill(process.pid, 'SIGKILL');
@@ -29,6 +29,34 @@ await withLedgerReports({ root, sessionId, steps }, async (h) => {
     h.players.push(commits('a.txt'));
     h.judges.push(guard('committed'));
     h.close = () => die();
+  } else if (scenario === 'commit-then-lost') {
+    // The call's one exchange commits in a clean worktree and is lost before
+    // its reply is recorded.
+    h.players.push(async ({ git, file }) => {
+      await file('a.txt', 'a\n');
+      git('add', 'a.txt');
+      git('commit', '-qm', 'a');
+      die();
+    });
+  } else if (scenario === 'edit-then-two-commits') {
+    // Exchange 1 leaves an edit uncommitted and is read not yet; exchange 2,
+    // the follow-up, makes two commits that hold all of the call's work,
+    // leaving the worktree clean, and is lost before its reply is recorded.
+    h.players.push(
+      async ({ file }) => {
+        await file('a.txt', 'a\n');
+        return 'a.txt is drafted; still working.';
+      },
+      async ({ git, file }) => {
+        git('add', 'a.txt');
+        git('commit', '-qm', 'a');
+        await file('b.txt', 'b\n');
+        git('add', 'b.txt');
+        git('commit', '-qm', 'b');
+        die();
+      },
+    );
+    h.judges.push(notYet('Nothing is committed yet.', 'Commit the work and report.'));
   } else throw new Error(`unknown scenario ${scenario}`);
   await h.turn('/flow make the files');
 });

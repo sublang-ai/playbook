@@ -549,6 +549,65 @@ describe('commits a boundary completed in recovery proves (playbook-captain-84)'
       },
     );
   }, T);
+
+  it('marks a call’s two commits gained on one line, with no movement line, where its second exchange, lost with its host, is completed in recovery', async () => {
+    await afterProcessLoss(
+      'edit-then-two-commits',
+      () => undefined,
+      async (h) => {
+        const first = h.git('rev-parse', 'HEAD~1');
+        const second = h.git('rev-parse', 'HEAD');
+        expect(h.git('status', '--porcelain')).toBe('');
+        const gained = commitLine([first, second], 'main', '~');
+        // The restored report is cancelled once shown, so the fact stays owed
+        // to the next turn's result phase, whose prompt reads its statement.
+        h.cancelNextReply = true;
+        await h.controller.recover().catch(() => undefined);
+        expect(h.replies).toHaveLength(1);
+        expect(h.replies[0]).toContain('exchange 2 started; no result was saved.');
+        expect(marked(h.replies[0]!)).toEqual([gained]);
+        expect(h.replies[0]).not.toContain('⟶');
+        const ledger: any = (await h.controller.read())?.effectLedger;
+        expect(ledger.boundaries).toHaveLength(2);
+        expect(ledger.boundaries[1]).not.toHaveProperty('check');
+        // call-continuation-5, playbook-runtime-79: the unfinished exchange is
+        // Boss's to reconcile or abandon; no retry continues the call.
+        expect(h.controller.listRuntimeActions().map(({ id }) => id)).toEqual([
+          'reconcile:unresolved-effect',
+          'abandon:unresolved-effect',
+        ]);
+        await h.controller.submitRuntimeAction('reconcile:unresolved-effect');
+        expect(h.replies).toHaveLength(2);
+        expect(marked(h.replies[1]!)).toEqual([gained]);
+        expect(h.replies[1]).not.toContain('⟶');
+        const statement = `The repository gained 2 new commits on branch main after the step started, oldest first: ${first}, ${second}; its record does not show who made them.`;
+        expect(h.closingPrompts.at(-1)).toContain(statement);
+        expect(h.closingPrompts.at(-1)).not.toContain('The step made');
+        expect(h.closingPrompts.at(-1)).not.toContain('The step moved HEAD');
+        expect(marked(await laterReply(h))).toEqual([]);
+      },
+    );
+  }, T);
+
+  it('reports a first exchange lost after a commit as started with no result saved, marks its commit gained, and offers reconciliation and abandonment but no retry', async () => {
+    await afterProcessLoss(
+      'commit-then-lost',
+      () => undefined,
+      async (h) => {
+        const commit = h.git('rev-parse', 'HEAD');
+        await h.controller.recover();
+        expect(h.replies).toHaveLength(1);
+        expect(h.replies[0]).toContain('exchange 1 started; no result was saved.');
+        expect(marked(h.replies[0]!)).toEqual([commitLine([commit], 'main', '~')]);
+        // call-continuation-5, playbook-runtime-79.
+        expect(h.controller.listRuntimeActions()).toEqual([
+          { id: 'reconcile:unresolved-effect', label: 'Retry unresolved effect reconciliation', standing: 'no-op', reason: 'receipt-complete' },
+          { id: 'abandon:unresolved-effect', label: 'Abandon unresolved workflow attempt', standing: 'ready' },
+        ]);
+        expect(marked(await laterReply(h))).toEqual([]);
+      },
+    );
+  }, T);
 });
 
 // playbook-captain-68: a leaf behind an unresolved effect whose receipts are
