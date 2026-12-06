@@ -14,7 +14,11 @@ import {
 } from '@sublang/cligent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assign, createMachine } from 'xstate';
-import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
+import {
+  captainFollowUpBlock,
+  createXStatePlaybookRuntime,
+  PLAYER_FOLLOW_UP_INSTRUCTION,
+} from '../../../src/xstate-runtime.js';
 import codePlaybookRegistryEntry from './code.registry.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
@@ -26,6 +30,7 @@ import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js'
 import { runPlaybookCli } from './bin/playbook.js';
 
 const execFileAsync = promisify(execFile);
+const FOLLOW_UP = 'The local tool is installed now; run the step again and report its result.';
 class RecoveryAdapter implements AgentAdapter {
   static cwd = '';
   static startWithQuestion = false;
@@ -39,7 +44,9 @@ class RecoveryAdapter implements AgentAdapter {
   static composedStart = false;
   static emptyReplies = false;
   static questionReply: string | undefined;
+  static followUp: string | undefined;
   static inputs: string[] = [];
+  static applies: Array<{ actionId: string; followUp?: string; automatic?: true }> = [];
   static interruptPreparation: (() => void) | undefined;
   static calls: Array<{
     kind: string;
@@ -139,6 +146,7 @@ class RecoveryAdapter implements AgentAdapter {
                   ? 'Prepared and checked the missing tool.'
                   : preparation === 'missing-transition' ? 'The playbook has no transition for this outcome. Boss must clarify the playbook before it can continue.'
                   : 'The tool needs Boss input.',
+              ...(RecoveryAdapter.followUp === undefined ? {} : { followUp: RecoveryAdapter.followUp }),
             });
       // A tools-enabled Captain summarizes before it answers; the contract is
       // the one JSON object in the reply, not the reply's bytes (recovery-7).
@@ -358,10 +366,14 @@ describe('Captain preparation through a durable session', () => {
   });
   for (const scenario of [
     { startWithQuestion: false, preparation: 'ready', automatic: true },
-    // call-continuation-13 (in part): a call stopped with no outcome is not
-    // offered to automatic recovery while its allowance does not carry
-    // across a re-invoked step.
+    // recovery-7 / -8: the preparation's `followUp` continues the call.
+    { startWithQuestion: false, preparation: 'ready', automatic: true, followUp: true },
+    // call-continuation-13: a call stopped with no outcome and allowance left
+    // is offered to automatic recovery, which continues it as its next
+    // exchange, spending the allowance's last.
     { startWithQuestion: false, preparation: 'ready', automatic: true, emptyReplies: true },
+    // recovery-7: never a `followUp` where the continuation delivers Boss's answer.
+    { startWithQuestion: true, preparation: 'ready', followUp: true },
     { startWithQuestion: true, preparation: 'ready', alreadyAnswered: true, automatic: true, composedStart: true },
     ...['codex', 'kimi', 'opencode', 'gemini'].flatMap((captainAdapter) => [
       { startWithQuestion: true, preparation: 'ready', alreadyAnswered: true, automatic: true, captainAdapter },
@@ -404,7 +416,7 @@ describe('Captain preparation through a durable session', () => {
     ].map((preparation) => ({ startWithQuestion: false, preparation })),
   ])
     it(
-      `restored ${'nested' in scenario ? 'nested ' : ''}${'throws' in scenario ? 'throwing ' : ''}${scenario.startWithQuestion ? 'question' : 'failed step'} with ${scenario.preparation} preparation${'interrupted' in scenario ? ' after preparation interruption' : ''}${'cliRetry' in scenario ? ' from SDK to CLI' : 'cliStart' in scenario ? ' from CLI to SDK' : ''}${'longContinuation' in scenario ? ' during a long continuation' : ''}${'hostRetry' in scenario ? ' after a host retry' : ''}${'interruptContinuation' in scenario ? ' after a committed continuation' : ''}${'alreadyAnswered' in scenario ? ' for an already answered question' : ''}${'admissionFailure' in scenario ? ' after rejected admission' : ''}${'questionReply' in scenario ? ` with check ${scenario.questionReply}` : ''}${'settleAbort' in scenario ? ' with drained cancellation' : ''}${'crashBeforeSave' in scenario ? ' before saving progress' : ''}${'captainAdapter' in scenario ? ` using ${scenario.captainAdapter}` : ''}${'interactive' in scenario ? ' in the interactive pane' : ''}${'composedStart' in scenario ? ' with the agreed handoff' : ''}${'proseWrapped' in scenario ? ' from a prose-wrapped reply' : ''}${'emptyReplies' in scenario ? ' after two empty replies' : ''}`,
+      `restored ${'nested' in scenario ? 'nested ' : ''}${'throws' in scenario ? 'throwing ' : ''}${scenario.startWithQuestion ? 'question' : 'failed step'} with ${scenario.preparation} preparation${'interrupted' in scenario ? ' after preparation interruption' : ''}${'cliRetry' in scenario ? ' from SDK to CLI' : 'cliStart' in scenario ? ' from CLI to SDK' : ''}${'longContinuation' in scenario ? ' during a long continuation' : ''}${'hostRetry' in scenario ? ' after a host retry' : ''}${'interruptContinuation' in scenario ? ' after a committed continuation' : ''}${'alreadyAnswered' in scenario ? ' for an already answered question' : ''}${'admissionFailure' in scenario ? ' after rejected admission' : ''}${'questionReply' in scenario ? ` with check ${scenario.questionReply}` : ''}${'settleAbort' in scenario ? ' with drained cancellation' : ''}${'crashBeforeSave' in scenario ? ' before saving progress' : ''}${'captainAdapter' in scenario ? ` using ${scenario.captainAdapter}` : ''}${'interactive' in scenario ? ' in the interactive pane' : ''}${'composedStart' in scenario ? ' with the agreed handoff' : ''}${'proseWrapped' in scenario ? ' from a prose-wrapped reply' : ''}${'emptyReplies' in scenario ? ' after two empty replies' : ''}${'followUp' in scenario ? ' with a follow-up' : ''}`,
       withFixture('captain-preparation-', async (dir) => {
         const { startWithQuestion, preparation } = scenario;
         const nested = 'nested' in scenario && scenario.nested;
@@ -443,6 +455,8 @@ describe('Captain preparation through a durable session', () => {
         RecoveryAdapter.proseWrapped = 'proseWrapped' in scenario;
         RecoveryAdapter.calls = [];
         RecoveryAdapter.inputs = [];
+        RecoveryAdapter.applies = [];
+        RecoveryAdapter.followUp = 'followUp' in scenario ? FOLLOW_UP : undefined;
         RecoveryAdapter.questionReply = 'questionReply' in scenario ? scenario.questionReply : undefined;
         const configPath = join(dir, 'playbook.config.yaml');
         await writeFile(
@@ -466,6 +480,8 @@ describe('Captain preparation through a durable session', () => {
                     return {
                       ...runtime,
                       async apply(input: Parameters<NonNullable<typeof runtime.apply>>[0]) {
+                        const { signal: _signal, key: _key, ...visible } = input;
+                        RecoveryAdapter.applies.push(visible);
                         const result = await runtime.apply!(input);
                         interruptContinuation?.();
                         return result;
@@ -738,13 +754,28 @@ describe('Captain preparation through a durable session', () => {
             }
             if ('emptyReplies' in scenario) {
               expect(first.state).toBe('settled');
-              expect(first.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
-              expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'prepare')).toHaveLength(0);
+              expect(first.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('awaitBossReply');
+              expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'prepare')).toHaveLength(1);
               const players = RecoveryAdapter.calls.filter(({ kind }) => kind === 'player');
-              expect(players).toHaveLength(2);
+              expect(players).toHaveLength(3);
               expect(players[1]!.prompt).toContain('Captain ⟶\nGo on with the step and reply with its result.');
-              expect(JSON.stringify(first.snapshot.frames!.at(-1)!.runtime)).toContain('"no-outcome"');
+              // call-continuation-15: with no follow-up from the preparation,
+              // the continued call's next exchange carries the fixed request.
+              expect(players[2]!.prompt).toContain('Captain ⟶\nGo on with the step and reply with its result.');
+              expect(RecoveryAdapter.applies).toEqual([{ actionId: expect.stringMatching(/^retry:/), automatic: true }]);
               return;
+            }
+            // recovery-14: automatic recovery marks the continuation of the
+            // player's open call `automatic`, with the preparation's follow-up.
+            expect(RecoveryAdapter.applies).toEqual([{
+              actionId: expect.stringMatching(/^retry:/),
+              ...(RecoveryAdapter.followUp === undefined ? {} : { followUp: FOLLOW_UP }),
+              automatic: true,
+            }]);
+            if (RecoveryAdapter.followUp !== undefined) {
+              const prepared = RecoveryAdapter.calls.find(({ kind }) => kind === 'prepare')!;
+              for (const line of PLAYER_FOLLOW_UP_INSTRUCTION) expect(prepared.prompt).toContain(`> ${line}`);
+              expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'player')[1]!.prompt).toContain(captainFollowUpBlock(FOLLOW_UP));
             }
             expect(first.state).toBe('settled');
             expect(first.snapshot.frames).toHaveLength(nested ? 2 : 1);
@@ -868,7 +899,11 @@ describe('Captain preparation through a durable session', () => {
           await expect(missingInput).rejects.toThrow('requires a Boss instruction');
           if ('hostRetry' in scenario) {
             const action = controller.listRuntimeActions().find(({ id }) => id.startsWith('retry:'))!;
+            RecoveryAdapter.applies = [];
             const retried = await controller.submitRuntimeAction(action.id);
+            // call-continuation-12: a host's selection is no automatic
+            // continuation; the automatic recovery of its own stop is.
+            expect(RecoveryAdapter.applies).toEqual([{ actionId: action.id }, { actionId: action.id, automatic: true }]);
             expect(retried.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('awaitBossReply');
             expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'player')).toHaveLength(3);
             const outcomes = retried.snapshot.journal.filter(({ kind }) => kind === 'outcome');
@@ -884,7 +919,22 @@ describe('Captain preparation through a durable session', () => {
             expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'player')).toHaveLength(1);
             return;
           }
+          RecoveryAdapter.applies = [];
           const resumed = await controller.recover(instruction);
+          if ('followUp' in scenario) {
+            // recovery-7: a preparation that writes a `followUp` where the
+            // continuation delivers Boss's answer is a failed preparation: the
+            // leaf stays parked at its question and nothing is delivered.
+            expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'prepare')).toHaveLength(1);
+            expect(RecoveryAdapter.calls.find(({ kind }) => kind === 'prepare')!.prompt).not.toContain('"followUp"');
+            expect(resumed.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('awaitBossReply');
+            expect(resumed.snapshot.lastSettlementStatus).toBe('failed');
+            expect(JSON.stringify(resumed.snapshot.journal)).toContain('Captain preparation returned an invalid result');
+            expect(RecoveryAdapter.calls.filter(({ kind }) => kind === 'player')).toHaveLength(1);
+            expect(RecoveryAdapter.inputs).toHaveLength(1);
+            expect(RecoveryAdapter.applies).toEqual([]);
+            return;
+          }
           if (preparation !== 'ready') {
             expect(
               RecoveryAdapter.calls.filter((call) => call.kind === 'prepare'),
@@ -911,6 +961,8 @@ describe('Captain preparation through a durable session', () => {
             }
             return;
           }
+          // recovery-14: Boss's selected recovery is no automatic continuation.
+          expect(RecoveryAdapter.applies.every(({ automatic }) => automatic === undefined)).toBe(true);
           expect(resumed.state).toBe('settled');
           expect(resumed.snapshot.lastAction).toBe('recover');
           expect(resumed.snapshot.lastSettlementStatus).toBe('ok');

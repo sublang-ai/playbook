@@ -8,10 +8,12 @@ import { join } from 'node:path';
 import { QUESTION, questionRegistry } from '../../../acceptance-fixtures/captain-question-flow.js';
 import { createEvent } from '@sublang/cligent';
 import { assign, createMachine } from 'xstate';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
+  captainFollowUpBlock,
   createXStatePlaybookRuntime,
   emptyPlaybookEffectLedger,
+  PLAYER_FOLLOW_UP_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 import { runPlaybookCli } from './bin/playbook.js';
 import { createSessionStore, isUncertainTurnDiscardable } from './session-store.js';
@@ -22,7 +24,7 @@ import { loadLaunchPlan } from './bin/launch-config.js';
 const meta = (stateId: string) => ({
   playbook: { stateId, description: stateId },
 });
-function entry(id: string, commit: boolean, child = false, counts = false) {
+function entry(id: string, commit: boolean, child = false, counts = false, keepsError = false) {
   const factory = createXStatePlaybookRuntime(
     createMachine(
       {
@@ -68,7 +70,19 @@ function entry(id: string, commit: boolean, child = false, counts = false) {
                   },
                 },
               },
-              onError: 'failed',
+              // A compiled machine keeps the failure as a JSON-safe
+              // `lastError`, from which the runtime publishes its cause.
+              onError: keepsError
+                ? {
+                    target: 'failed',
+                    actions: assign({
+                      lastError: ({ event }: any) => ({
+                        name: event.error?.name ?? 'Error',
+                        message: String(event.error?.message ?? event.error),
+                      }),
+                    }) as any,
+                  }
+                : 'failed',
             },
           },
           ...(child
@@ -189,6 +203,7 @@ it.each([
   'step',
   'adjudication',
   'adjudication-discard',
+  'adjudication-follow-up',
   'restored',
   'adopted-assessment',
   'vanished',
@@ -222,7 +237,7 @@ it.each([
     let failedFinish = kind === 'auto-child';
     let leafCalls = 0;
     const records: any[] = [];
-    const committed = ['adjudication', 'adjudication-discard', 'adopted-assessment'].includes(kind);
+    const committed = ['adjudication', 'adjudication-discard', 'adjudication-follow-up', 'adopted-assessment'].includes(kind);
     class Adapter {
       readonly agent = 'claude-code';
       async *run(prompt: string) {
@@ -243,6 +258,7 @@ it.each([
             summary: allow
               ? 'Prerequisites checked.'
               : 'Wait for the test instruction.',
+            ...(allow && kind === 'adjudication-follow-up' ? { followUp: 'Report the commit you made.' } : {}),
           });
         } else if (
           prompt.includes('Select exactly one action from the closed set')
@@ -494,6 +510,21 @@ it.each([
         return;
       }
 
+      if (kind === 'adjudication-follow-up') {
+        // recovery-7: where the continuation assesses the saved result, a
+        // preparation's `followUp` makes it a failed preparation: the leaf
+        // stays parked and nothing is applied.
+        expect(controller.listRuntimeActions().map(({ id }) => id)).toContain('retry:adjudication');
+        allow = true;
+        const parked = await controller.recover('Prepare and continue.');
+        expect(parked.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+        expect(preparations).toHaveLength(2);
+        expect(preparations.at(-1)).not.toContain('"followUp"');
+        expect(JSON.stringify(parked.snapshot.journal)).toContain('Captain preparation returned an invalid result');
+        expect(players.filter((prompt) => prompt.startsWith('flow work:'))).toHaveLength(1);
+        expect(controller.listRuntimeActions().map(({ id }) => id)).toContain('retry:adjudication');
+        return;
+      }
       if (kind === 'adjudication-discard') {
         loseAcknowledgement = true;
         await expect(controller.submitRuntimeAction('retry:adjudication')).rejects.toThrow();
@@ -616,3 +647,249 @@ it.each([
   },
   30_000,
 );
+
+// recovery-7, -8, -14, -18, -27; call-continuation-12, -13, -15, -16;
+// troubleshooting-15: the shell continues a stopped player call through
+// automatic recovery, within the call's allowance, carrying a preparation's
+// `followUp`, and journals each exchange.
+describe('a stopped player call continued by recovery', () => {
+  const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'none-can-fit' | 'lost-exchange';
+  async function scenario(kind: Kind) {
+    const dir = await mkdtemp(join(tmpdir(), 'captain-open-call-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    const order: string[] = [];
+    const players: string[] = [];
+    const preparations: string[] = [];
+    const closings: string[] = [];
+    const applies: any[] = [];
+    const steps: any[] = [];
+    let crashed = false;
+    let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
+    class Adapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string) {
+        let result: string;
+        if (prompt.includes('Check whether existing instructions already answer')) {
+          order.push('question-check');
+          result = '{"instructionIndex":null}';
+        } else if (prompt.includes('You are Captain preparing an interrupted playbook')) {
+          order.push('prepare');
+          preparations.push(prompt);
+          result = JSON.stringify({
+            status: kind === 'blocked-follow-up' ? 'blocked' : 'ready',
+            summary: 'Installed and checked the missing tool.',
+            ...(kind === 'follow-up' || kind === 'blocked-follow-up' ? { followUp: FOLLOW_UP } : {}),
+          });
+        } else if (prompt.includes('Select exactly one action from the closed set')) {
+          order.push('decision');
+          result = '{"action":"recover"}';
+        } else if (prompt.includes('An action just settled')) {
+          order.push('closing');
+          closings.push(prompt);
+          result = 'The work has stopped.';
+        } else if (prompt.includes('This is hidden control work.')) {
+          order.push('judge');
+          result = kind === 'spent' || kind === 'lost-exchange'
+            ? JSON.stringify({ reading: 'not-yet', account: 'The work is not finished.', followUp: 'Finish the work and report it.' })
+            : kind === 'none-can-fit'
+              ? JSON.stringify({ reading: 'none-can-fit', account: 'Only Boss can choose, and no outcome asks him.' })
+              : '{"guard":"done"}';
+        } else {
+          order.push('player');
+          players.push(prompt);
+          if (players.length === 1 && (kind === 'follow-up' || kind === 'blocked-follow-up')) {
+            throw new Error('missing local prerequisite');
+          }
+          result = kind === 'follow-up' ? 'Work complete.' : 'Still working on it.';
+        }
+        yield createEvent('done', this.agent, {
+          status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+        }, 'test-session');
+      }
+    }
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    git('commit', '--allow-empty', '-qm', 'baseline');
+    const configPath = join(dir, 'config.yaml');
+    await writeFile(configPath, 'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n');
+    await writeFile(join(dir, '.gitignore'), 'sessions/\n');
+    git('add', 'config.yaml', '.gitignore');
+    git('commit', '-qm', 'config');
+    const flow = entry('flow', false, false, false, true);
+    const loadModule = async () => ({
+      default: {
+        ...flow,
+        createRuntime: (...args: Parameters<typeof flow.createRuntime>) => {
+          const runtime = flow.createRuntime(...args);
+          return {
+            ...runtime,
+            async apply(input: Parameters<NonNullable<typeof runtime.apply>>[0]) {
+              const { signal: _signal, key: _key, ...visible } = input;
+              applies.push(visible);
+              order.push(`apply:${input.automatic === true ? 'automatic' : 'selected'}`);
+              const receipt = await runtime.apply!(input);
+              applies.at(-1).disposition = receipt.disposition;
+              return receipt;
+            },
+          };
+        },
+      },
+    });
+    const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
+    const wrappedStore = {
+      ...store,
+      async acquire(id: string) {
+        const lease = await store.acquire(id);
+        return {
+          ...lease,
+          async recordProgress(change: any) {
+            if (crashed) throw new Error('process lost');
+            await lease.recordProgress(change);
+            if (change.step) steps.push(structuredClone(change.step));
+            if (kind === 'lost-exchange' && change.step?.result?.exchange === 'not-yet') {
+              // The process is lost after the exchange's result is saved and
+              // before the call's next exchange or the turn's settlement.
+              crashed = true;
+              controller!.host.abortActiveTurn('process lost');
+            }
+          },
+          async settle(point: any) {
+            if (crashed) throw new Error('process lost before settlement');
+            return lease.settle(point);
+          },
+        };
+      },
+    };
+    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+    const options = {
+      store: wrappedStore, config, loadModule, cwd: dir,
+      adapterImports: { claude: async () => Adapter } as never,
+    };
+    controller = await openSessionHost({ ...options, mode: 'new' });
+    return {
+      dir, order, players, preparations, closings, applies, steps, options,
+      get controller() { return controller!; },
+      set controller(next) { controller = next; },
+      revive() { crashed = false; },
+      async dispose() { await controller?.dispose(); await rm(dir, { recursive: true, force: true }); },
+    };
+  }
+  const exchangeSteps = (steps: any[]) => steps.filter((step) => step.kind === 'player' && step.result === undefined);
+
+  it('carries the preparation\'s followUp into the automatic continuation of the call', async () => {
+    const h = await scenario('follow-up');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      expect(first.snapshot.mode).toBe('chat');
+      expect(h.preparations).toHaveLength(1);
+      // recovery-7: the member and the instruction it is written under.
+      expect(h.preparations[0]).toContain('"followUp"');
+      for (const line of PLAYER_FOLLOW_UP_INSTRUCTION) expect(h.preparations[0]).toContain(`> ${line}`);
+      // recovery-8 / recovery-14: the advertised retry, the follow-up, and the mark.
+      expect(h.applies).toEqual([{ actionId: 'retry:START', followUp: FOLLOW_UP, automatic: true, disposition: 'executed' }]);
+      // call-continuation-15: the next exchange carries the follow-up.
+      expect(h.players).toHaveLength(2);
+      expect(h.players[1]).toContain(captainFollowUpBlock(FOLLOW_UP));
+      // recovery-18 / call-continuation-16: one start per exchange, one call.
+      const starts = exchangeSteps(h.steps);
+      expect(starts.map(({ exchange }) => [exchange.ordinal, exchange.allowance])).toEqual([[1, false], [2, true]]);
+      expect(new Set(starts.map(({ exchange }) => exchange.operationId)).size).toBe(1);
+      expect(h.steps.find((step) => step.id === starts[0].id && step.result !== undefined)?.result).toEqual({ exchange: 'failed' });
+      expect(h.steps.find((step) => step.id === starts[1].id && step.result !== undefined)?.result).toEqual({ guard: 'done' });
+      expect(h.order).toEqual(['player', 'prepare', 'apply:automatic', 'player', 'judge', 'closing']);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('refuses a followUp on a blocked preparation without continuing', async () => {
+    const h = await scenario('blocked-follow-up');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      expect(h.preparations).toHaveLength(1);
+      expect(h.applies).toEqual([]);
+      expect(h.players).toHaveLength(1);
+      expect(JSON.stringify(first.snapshot.journal)).toContain('Captain preparation returned an invalid result');
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('bounds automatic recovery by the call\'s allowance, and a selected retry renews it', async () => {
+    const h = await scenario('spent');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      // troubleshooting-15: the call's own follow-ups, then the prepared
+      // continuation the runtime refuses for the spent allowance, once,
+      // then the report.
+      expect(h.order).toEqual([
+        'player', 'judge', 'player', 'judge', 'player', 'judge',
+        'prepare', 'apply:automatic', 'closing',
+      ]);
+      expect(h.preparations[0]).toContain('"followUp"');
+      expect(h.applies).toEqual([{ actionId: 'retry:START', automatic: true, disposition: 'rejected' }]);
+      expect(first.snapshot.lastSettlementStatus).toBe('failed');
+      expect(h.closings.at(-1)).toContain("the call's allowance in this turn is spent");
+      const starts = exchangeSteps(h.steps);
+      expect(starts.map(({ exchange }) => [exchange.ordinal, exchange.allowance])).toEqual([[1, false], [2, true], [3, true]]);
+      expect(h.steps.filter(({ result }) => result?.exchange === 'not-yet')).toHaveLength(3);
+
+      // call-continuation-12: a host's selection opens a turn and its allowance.
+      h.order.length = 0;
+      const retry = h.controller.listRuntimeActions().find(({ id }) => id.startsWith('retry:'))!;
+      const retried = await h.controller.submitRuntimeAction(retry.id);
+      expect(retried.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      expect(h.applies[1]).toEqual({ actionId: retry.id, disposition: 'failed' });
+      expect(h.order.slice(0, 7)).toEqual(['apply:selected', 'player', 'judge', 'player', 'judge', 'player', 'judge']);
+      expect(h.players).toHaveLength(6);
+      // The continued call keeps its identity and its places.
+      const continued = exchangeSteps(h.steps).slice(3);
+      expect(continued.map(({ exchange }) => [exchange.ordinal, exchange.allowance])).toEqual([[4, false], [5, true], [6, true]]);
+      expect(new Set(exchangeSteps(h.steps).map(({ exchange }) => exchange.operationId)).size).toBe(1);
+      expect(h.applies.slice(2)).toEqual([{ actionId: retry.id, automatic: true, disposition: 'rejected' }]);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('never continues automatically a call that no declared outcome can fit', async () => {
+    const h = await scenario('none-can-fit');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      expect(h.preparations).toHaveLength(0);
+      expect(h.applies).toEqual([]);
+      expect(h.order).toEqual(['player', 'judge', 'closing']);
+      expect(h.controller.listRuntimeActions().some(({ id }) => id.startsWith('retry:'))).toBe(true);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('restores and reports an exchange lost with the process without repeating it', async () => {
+    const h = await scenario('lost-exchange');
+    try {
+      await expect(h.controller.handleBossTurn('/flow original flow request')).rejects.toThrow();
+      const saved = await h.controller.read();
+      expect(saved.state).toBe('uncertain');
+      const journal = saved.uncertain.progress.steps;
+      expect(journal).toEqual([expect.objectContaining({
+        kind: 'player',
+        exchange: { operationId: expect.any(String), ordinal: 1, allowance: false },
+        result: { exchange: 'not-yet', account: 'The work is not finished.' },
+      })]);
+      expect(saved.uncertain.progress.positionStepId).toBe(journal[0].id);
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      // recovery-27: restored and reported, never repeated or followed up;
+      // the exchange's own result is never the step's actor result.
+      expect(h.order.filter((call) => call !== 'closing')).toEqual([]);
+      expect(h.players).toHaveLength(1);
+      const leaf = restored.snapshot.frames.at(-1);
+      expect(leaf.runtime.recoveryCheckpoint.result).toBeUndefined();
+      expect(JSON.stringify(restored.snapshot.journal)).toContain('/flow player call: exchange 1 ended without an outcome (not-yet).');
+    } finally { await h.dispose(); }
+  }, 30_000);
+});

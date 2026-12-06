@@ -7062,3 +7062,63 @@ describe('exclusive Captain session leases (PBCLI-23/24)', () => {
     await successor.release();
   });
 });
+
+describe('player exchanges in the progress journal (recovery-18, call-continuation-16)', () => {
+  const operationId = '70000000-0000-4000-8000-0000000000e1';
+  const step = (id: string, ordinal: number, allowance: boolean) => ({
+    id, kind: 'player', stateId: 'implement', runtimeSessionId: frameRuntimeId, playbookId: 'code',
+    exchange: { operationId, ordinal, allowance },
+  });
+  const first = step('60000000-0000-4000-8000-0000000000e1', 1, false);
+  const second = step('60000000-0000-4000-8000-0000000000e2', 2, true);
+
+  it('keeps each exchange with its settlement and the accepted result, and refuses a malformed one', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const execution = executionProjection();
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'exchanges', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step: first });
+    const notYet = { ...first, result: { exchange: 'not-yet', account: 'The edits are not committed.' } };
+    await lease.recordProgress({ step: notYet });
+    await lease.recordProgress({ snapshot: null, step: second });
+    const accepted = { ...second, result: { guard: 'done' } };
+    await lease.recordProgress({ step: accepted });
+    const saved = await lease.read();
+    expect(saved.uncertain.progress.steps).toEqual([notYet, accepted]);
+    // A second reader sees the same durable journal.
+    await lease.release();
+    expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress.steps).toEqual([notYet, accepted]);
+
+    const next = await fixedStore(sessionsDir, tokenR).acquire(sessionId);
+    const freshId = '60000000-0000-4000-8000-0000000000e3';
+    const { exchange: _exchange, ...withoutExchange } = second;
+    for (const [invalid, reason] of [
+      [{ snapshot: null, step: { ...step(freshId, 3, true), kind: 'captain' } }, /Only a player step records an exchange/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId, ordinal: 3 } } }, /Player exchange/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId, ordinal: 3, allowance: true, extra: 1 } } }, /Player exchange/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId: 'not-a-uuid', ordinal: 3, allowance: true } } }, /operation/],
+      [{ snapshot: null, step: step(freshId, 0, true) }, /positive integer/],
+      [{ snapshot: null, step: step(freshId, 3.5, true) }, /positive integer/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId, ordinal: 3, allowance: 'yes' } } }, /boolean/],
+      // The exchange's place rises within its call.
+      [{ snapshot: null, step: step(freshId, 2, false) }, /rise/],
+      [{ step: { ...second, result: { guard: 'other' } } }, /cannot be replaced/],
+      [{ step: { ...withoutExchange, result: { guard: 'done' } } }, /cannot be replaced/],
+    ] as const) {
+      await expect(next.recordProgress(invalid as any)).rejects.toThrow(reason);
+    }
+    const third = step(freshId, 3, true);
+    await next.recordProgress({ snapshot: null, step: third });
+    for (const result of [
+      { exchange: 'unknown' },
+      { exchange: 'not-yet', account: '   ' },
+      { exchange: 'empty', extra: true },
+      'not-yet',
+    ]) {
+      await expect(next.recordProgress({ step: { ...third, result } as any })).rejects.toThrow(/exchange/i);
+    }
+    expect((await next.read()).uncertain.progress.steps).toEqual([notYet, accepted, third]);
+    await next.release();
+  });
+});
