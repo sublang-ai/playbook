@@ -352,7 +352,7 @@ playbooks:
         expect(InterruptedCodex.firstCalls).toBe(1);
         expect(InterruptedCodex.secondCalls).toBe(1);
         const second = recovered.effectLedger.boundaries[1];
-        expect(second.semanticCandidate).toHaveProperty('blocked');
+        expect(second.semanticCandidate).toHaveProperty('reading');
         expect(second.correctionBudget.spent).toBe(false);
         const facts = recovered.snapshot.journal.filter((entry) => entry.kind === 'outcome');
         expect(JSON.stringify(facts)).toMatch(/preparation reported.*blocked.*(transition|path|playbook|outcome)/i);

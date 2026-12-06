@@ -2218,6 +2218,14 @@ const CLASSIFIER_MARKER = 'Classify the following Boss message';
 const ADJUDICATION_MARKER = 'Pick exactly one outcome by `guard`';
 const GOVERNED_ADJUDICATION_MARKER = 'Pick exactly one declared `guard`';
 
+/** The player output a governed judge prompt reads, without its further evidence. */
+function judgedOutput(prompt: string): string {
+  return (
+    /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ??
+    prompt
+  );
+}
+
 /**
  * The DECIDE source item a governed adjudication prompt adjudicates, read
  * from the acting role and the declared outcomes the engine's prompt names.
@@ -2976,13 +2984,14 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
           'unchanged',
         ],
         adjudicate: (prompt) => {
-          if (prompt.includes('stale in the advanced world')) {
+          const output = judgedOutput(prompt);
+          if (output.includes('stale in the advanced world')) {
             return { guard: 'hasFindings' };
           }
-          if (prompt.includes('Accepted and fixed')) {
+          if (output.includes('Accepted and fixed')) {
             return { guard: 'committed' };
           }
-          if (prompt.includes('No unsettled findings')) {
+          if (output.includes('No unsettled findings')) {
             return { guard: 'noFindings' };
           }
           throw new Error(`unexpected stale-world adjudication: ${prompt}`);
@@ -4035,9 +4044,12 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     await harness.init();
     await harness.turn('/code continue IR-036 task 4', 1);
 
-    // The corrective re-ask happened.
+    // The go-on request happened: with no session to resume, the player is
+    // sent the step's prompt again with the Captain's request after it.
     expect(harness.playerCalls).toEqual(['code-coder', 'code-coder']);
-    expect(harness.playerPrompts[0]).toBe(harness.playerPrompts[1]);
+    expect(harness.playerPrompts[1]).toBe(
+      `${harness.playerPrompts[0]}\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
+    );
     // Normal lifecycle markers only: no failure marker anywhere.
     expect(harness.statuses[0]).toBe('◇ /code started');
     expect(harness.statuses.join('\n')).not.toContain('◆ failed');

@@ -1481,7 +1481,6 @@ export interface PlaybookRetainedSemanticEvidence {
 }
 
 export type PlaybookSemanticReconciliationReason =
-  | 'no-matching-outcome'
   | 'missing-presentation-evidence'
   | 'missing-repository-receipt'
   | 'invalid-repository-receipt'
@@ -1489,6 +1488,25 @@ export type PlaybookSemanticReconciliationReason =
   | 'missing-effect-evidence'
   | 'missing-runtime-evidence'
   | 'inconsistent-runtime-evidence';
+
+/**
+ * A governed reading that a reply is no declared outcome (call-continuation-6,
+ * PBRT-10): not yet an outcome, with the Captain's optional follow-up for the
+ * player, or one no declared outcome can fit. Its account is what Boss is told
+ * when the call stops.
+ */
+export interface PlaybookSemanticReading {
+  readonly kind: 'not-yet' | 'none-can-fit';
+  readonly account: string;
+  readonly followUp?: string;
+}
+
+/** What a receipt showed against what the accepted outcome required. */
+export interface PlaybookSemanticContradiction {
+  readonly required: PlaybookRepositoryDisposition;
+  readonly observed: PlaybookRepositoryReceipt['classification'];
+  readonly afterHead?: string;
+}
 
 /** A fail-closed semantic/effect reconciliation decision. */
 export type PlaybookSemanticReconciliation =
@@ -1498,12 +1516,58 @@ export type PlaybookSemanticReconciliation =
       readonly evidence: PlaybookRetainedSemanticEvidence;
     }
   | {
+      readonly status: 'reading';
+      readonly reading: PlaybookSemanticReading;
+      readonly evidence: PlaybookRetainedSemanticEvidence;
+    }
+  | {
       readonly status: 'unresolved';
       readonly reason: PlaybookSemanticReconciliationReason;
       /** DR-063 §1: why it stays unresolved, as a closed structured cause. */
       readonly cause: PlaybookFailureCause;
       readonly evidence: PlaybookRetainedSemanticEvidence;
+      /** A declared outcome whose effect the receipt contradicts. */
+      readonly contradiction?: PlaybookSemanticContradiction;
     };
+
+/** A declared repository disposition, as what the step was to leave. */
+export function playbookRequiredDispositionLabel(
+  disposition: PlaybookRepositoryDisposition,
+): string {
+  switch (disposition) {
+    case 'unchanged':
+      return 'no change';
+    case 'one-descendant-commit':
+      return 'one new commit';
+    case 'deferred':
+      return 'a change deferred to a later step';
+  }
+}
+
+/** A receipt classification, as what the step left. */
+export function playbookObservedReceiptLabel(
+  classification: PlaybookRepositoryReceipt['classification'],
+  afterHead: string | undefined,
+): string {
+  switch (classification) {
+    case 'unchanged':
+      return 'no change';
+    case 'one-descendant-commit':
+      return 'one new commit';
+    case 'multiple-commits':
+      return 'more than one new commit';
+    case 'rewritten-or-non-descendant':
+      return 'rewritten history';
+    case 'worktree-only-change':
+      return 'uncommitted changes only';
+    case 'concurrent-or-foreign-change':
+      return 'a change where the step required none';
+    case 'observation-ambiguous':
+      return afterHead === undefined
+        ? 'a state that could not be read'
+        : 'a change that could not be attributed';
+  }
+}
 
 /**
  * A judge candidate is structurally invalid, rather than merely awaiting or
@@ -1766,8 +1830,69 @@ function unresolvedSemanticEvidence(
     code: 'runtime-defect',
     evidence: { reason },
   }),
+  contradiction?: PlaybookSemanticContradiction,
 ): PlaybookSemanticReconciliation {
-  return Object.freeze({ status: 'unresolved', reason, cause, evidence });
+  return Object.freeze({
+    status: 'unresolved',
+    reason,
+    cause,
+    evidence,
+    ...(contradiction === undefined
+      ? {}
+      : { contradiction: Object.freeze(contradiction) }),
+  });
+}
+
+const READING_KINDS: readonly PlaybookSemanticReading['kind'][] = [
+  'not-yet',
+  'none-can-fit',
+];
+
+/**
+ * PBRT-10: admit exactly `{reading:'not-yet',account,followUp?}` or
+ * `{reading:'none-can-fit',account}`, each text nonblank; any other object
+ * carrying `reading` is a structurally invalid candidate.
+ */
+function snapshotSemanticReading(
+  report: Readonly<Record<string, JsonValue>>,
+): PlaybookSemanticReading {
+  const kind = report.reading;
+  if (
+    typeof kind !== 'string' ||
+    !READING_KINDS.includes(kind as PlaybookSemanticReading['kind'])
+  ) {
+    semanticCandidateStructureError(
+      'reading must be "not-yet" or "none-can-fit"',
+    );
+  }
+  const allowed =
+    kind === 'not-yet'
+      ? ['reading', 'account', 'followUp']
+      : ['reading', 'account'];
+  const extra = Object.keys(report).filter((key) => !allowed.includes(key));
+  if (extra.length > 0) {
+    semanticCandidateStructureError(
+      `reading ${JSON.stringify(kind)} must contain only ${allowed.join(', ')}; extra ${extra.join(', ')}`,
+    );
+  }
+  const account = report.account;
+  if (typeof account !== 'string' || account.trim().length === 0) {
+    semanticCandidateStructureError('reading must contain a nonblank account');
+  }
+  const followUp = report.followUp;
+  if (
+    own(report, 'followUp') &&
+    (typeof followUp !== 'string' || followUp.trim().length === 0)
+  ) {
+    semanticCandidateStructureError(
+      'reading followUp must be a nonblank string where present',
+    );
+  }
+  return Object.freeze({
+    kind: kind as PlaybookSemanticReading['kind'],
+    account: account.trim(),
+    ...(typeof followUp === 'string' ? { followUp: followUp.trim() } : {}),
+  });
 }
 
 /**
@@ -1801,16 +1926,13 @@ export function reconcilePlaybookSemanticEvidence(
   } catch (error) {
     semanticCandidateStructureError(`must be detached plain JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (isRecord(report) && Object.keys(report).length === 1 &&
-      typeof report.blocked === 'string' && report.blocked.trim().length > 0) {
-    return unresolvedSemanticEvidence(
-      'no-matching-outcome',
-      retainedSemanticEvidence(report as Readonly<Record<string, JsonValue>>, input.finalText),
-      assertPlaybookFailureCause({
-        code: 'runtime-defect',
-        evidence: { reason: `No declared outcome matches: ${report.blocked}` },
-      }),
-    );
+  if (isRecord(report) && own(report, 'reading')) {
+    const reading = snapshotSemanticReading(report);
+    return Object.freeze({
+      status: 'reading',
+      reading,
+      evidence: retainedSemanticEvidence(report, input.finalText),
+    });
   }
   const { candidate, outcome } = snapshotSemanticCandidate(
     input.semanticCandidate,
@@ -1880,6 +2002,13 @@ export function reconcilePlaybookSemanticEvidence(
       'repository-disposition-mismatch',
       evidence,
       playbookRepositoryFailureCause(disposition, receipt),
+      {
+        required: disposition,
+        observed: receipt.classification,
+        ...(receipt.after?.head === undefined
+          ? {}
+          : { afterHead: receipt.after.head }),
+      },
     );
   }
 
