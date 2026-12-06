@@ -19,6 +19,7 @@ import { runPlaybookCli } from './bin/playbook.js';
 import { createSessionStore, isUncertainTurnDiscardable } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { executionConfigFromPlan } from './bin/run.js';
+import { _internal } from './playbook-captain.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 
 const meta = (stateId: string) => ({
@@ -242,17 +243,9 @@ it.each([
       readonly agent = 'claude-code';
       async *run(prompt: string) {
         let result = '{"guard":"done"}';
-        if (prompt.includes('Check whether existing instructions already answer')) {
-          questionChecks.push(prompt);
-          result = ['auto-child', 'start-prepares-question'].includes(kind) ? '{"instructionIndex":0}' : '{"instructionIndex":null}';
-        } else if (prompt.includes('Classify the following Boss message')) {
-          // PBRT-2: past a call parked open, Boss's text is a fresh directive.
-          result = prompt.includes('\nCall parked open: ')
-            ? '{"type":"START"}'
-            : '{"type":"BOSS_REPLY","questionId":"choice"}';
-        } else if (
-          prompt.includes('You are Captain preparing an interrupted playbook')
-        ) {
+        // troubleshooting-14: a preparation's prompt quotes the run's record,
+        // other calls' words included, so it is told apart by its start.
+        if (prompt.startsWith('You are Captain preparing an interrupted playbook')) {
           preparations.push(prompt);
           if (kind === 'start-prepares-question') allow = true;
           if (allow) await rm(join(dir, 'stray'), { force: true });
@@ -263,6 +256,14 @@ it.each([
               : 'Wait for the test instruction.',
             ...(allow && kind === 'adjudication-follow-up' ? { followUp: 'Report the commit you made.' } : {}),
           });
+        } else if (prompt.includes('Check whether existing instructions already answer')) {
+          questionChecks.push(prompt);
+          result = ['auto-child', 'start-prepares-question'].includes(kind) ? '{"instructionIndex":0}' : '{"instructionIndex":null}';
+        } else if (prompt.includes('Classify the following Boss message')) {
+          // PBRT-2: past a call parked open, Boss's text is a fresh directive.
+          result = prompt.includes('\nCall parked open: ')
+            ? '{"type":"START"}'
+            : '{"type":"BOSS_REPLY","questionId":"choice"}';
         } else if (
           prompt.includes('Select exactly one action from the closed set')
         ) {
@@ -659,7 +660,11 @@ it.each([
 // `followUp`, and journals each exchange.
 describe('a stopped player call continued by recovery', () => {
   const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
-  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'kept-changed';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'kept-changed' | 'prerequisite';
+  // troubleshooting-21: a fact only the run's record holds — the player's
+  // own words — and the preparation's follow-up that quotes it.
+  const MISSING = 'the zlint-4.2.1 binary is missing from PATH';
+  const PREPARED_FOLLOW_UP = `The run's record shows your report that ${MISSING}; it is installed now, so run the step and report its result.`;
   async function scenario(kind: Kind) {
     const dir = await mkdtemp(join(tmpdir(), 'captain-open-call-'));
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -672,6 +677,7 @@ describe('a stopped player call continued by recovery', () => {
     let crashed = false;
     let decision = '{"action":"recover"}';
     let edits = 0;
+    let judges = 0;
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
@@ -687,6 +693,7 @@ describe('a stopped player call continued by recovery', () => {
             status: kind === 'blocked-follow-up' ? 'blocked' : 'ready',
             summary: 'Installed and checked the missing tool.',
             ...(kind === 'follow-up' || kind === 'blocked-follow-up' ? { followUp: FOLLOW_UP } : {}),
+            ...(kind === 'prerequisite' ? { followUp: PREPARED_FOLLOW_UP } : {}),
           });
         } else if (prompt.includes('Select exactly one action from the closed set')) {
           order.push('decision');
@@ -697,7 +704,14 @@ describe('a stopped player call continued by recovery', () => {
           result = 'The work has stopped.';
         } else if (prompt.includes('This is hidden control work.')) {
           order.push('judge');
-          result = kind === 'spent' || kind === 'lost-exchange' || kind === 'kept-changed'
+          judges += 1;
+          result = kind === 'prerequisite'
+            ? JSON.stringify(judges === 2
+              // call-continuation-9: no message would move the step; the
+              // reading says what would.
+              ? { reading: 'not-yet', account: 'The step cannot go on until its missing prerequisite is installed; no message to the player would move it.' }
+              : { reading: 'not-yet', account: 'The work is not finished.', followUp: 'Say what stops you and finish the step.' })
+            : kind === 'spent' || kind === 'lost-exchange' || kind === 'kept-changed'
             ? JSON.stringify({ reading: 'not-yet', account: 'The work is not finished.', followUp: 'Finish the work and report it.' })
             : kind === 'none-can-fit'
               ? JSON.stringify({ reading: 'none-can-fit', account: 'Only Boss can choose, and no outcome asks him.' })
@@ -713,7 +727,11 @@ describe('a stopped player call continued by recovery', () => {
             edits += 1;
             await writeFile(join(dir, 'partial.txt'), `partial ${edits}\n`);
           }
-          result = kind === 'follow-up' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
+          result = kind === 'prerequisite'
+            // The fact stands in the first exchange alone: the saved result
+            // the preparation is also given is the latest reply.
+            ? [`Starting the step: I found that ${MISSING}.`, 'I cannot go on without that prerequisite.', 'Still checking.'][players.length - 1] ?? 'Still checking.'
+            : kind === 'follow-up' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
         }
         yield createEvent('done', this.agent, {
           status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
@@ -813,6 +831,51 @@ describe('a stopped player call continued by recovery', () => {
       expect(h.steps.find((step) => step.id === starts[0].id && step.result !== undefined)?.result).toEqual({ exchange: 'failed' });
       expect(h.steps.find((step) => step.id === starts[1].id && step.result !== undefined)?.result).toEqual({ guard: 'done' });
       expect(h.order).toEqual(['player', 'prepare', 'apply:automatic', 'player', 'judge', 'closing']);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  // troubleshooting-21: a run stopped on a player's missing prerequisite —
+  // the call's own follow-up, one preparation reading the run's record, one
+  // prepared continuation of the same call carrying what it found, then the
+  // report, in that order and within the call's allowance.
+  it('continues a call stopped on a missing prerequisite once, from what the preparation found in the record, then reports', async () => {
+    const h = await scenario('prerequisite');
+    try {
+      const first = await h.controller.handleBossTurn('/flow original flow request');
+      expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      // troubleshooting-15: (1) the call's own follow-up within its
+      // allowance; (2) one automatic preparation and continuation; (3) the
+      // report and the closing reply. No third automatic exchange.
+      expect(h.order).toEqual([
+        'player', 'judge', 'player', 'judge',
+        'prepare', 'apply:automatic', 'player', 'judge',
+        'closing',
+      ]);
+      expect(h.players).toHaveLength(3);
+      expect(h.players[1]).toContain(captainFollowUpBlock('Say what stops you and finish the step.'));
+      // troubleshooting-14: one preparation, given the outline, the record
+      // and the earlier diagnoses under the authored line.
+      expect(h.preparations).toHaveLength(1);
+      const preparation = h.preparations[0]!;
+      expect(preparation).toContain(`${_internal.PREPARATION_RECORD_LINE}\nReturn exactly one JSON object`);
+      expect([...preparation.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label))
+        .toEqual(['Run outline', 'Run record', 'Earlier diagnoses']);
+      expect(preparation).toContain('[Run outline]\n');
+      expect(preparation).toContain('Do the work');
+      // The fact the follow-up quotes stands in the record block it was given.
+      const record = preparation.split('\n[Run record]\n')[1]!.split('\n\n[Earlier diagnoses]\n')[0]!;
+      expect(record).toContain(MISSING);
+      expect(preparation.split('\n\n[Run outline]\n')[0]).not.toContain(MISSING);
+      // The continuation is the same call's next exchange, paid from its
+      // allowance and carrying the preparation's followUp.
+      expect(h.applies).toEqual([{ actionId: 'retry:START', followUp: PREPARED_FOLLOW_UP, automatic: true, disposition: 'failed' }]);
+      expect(h.players[2]).toContain(captainFollowUpBlock(PREPARED_FOLLOW_UP));
+      const starts = exchangeSteps(h.steps);
+      expect(starts.map(({ exchange }) => [exchange.ordinal, exchange.allowance])).toEqual([[1, false], [2, true], [3, true]]);
+      expect(new Set(starts.map(({ exchange }) => exchange.operationId)).size).toBe(1);
+      expect(h.steps.filter((step) => step.kind === 'preparation' && step.result !== undefined)).toHaveLength(1);
+      // The report ends the turn: the closing reply is the turn's last call.
+      expect(h.closings).toHaveLength(1);
     } finally { await h.dispose(); }
   }, 30_000);
 

@@ -17744,7 +17744,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
 
   // One engaged CODE leaf parked on the judge's failure, optionally waiting on
   // a question; `apply` is recorded and never expected.
-  function stoppedCode(options: { pending?: boolean } = {}) {
+  function stoppedCode(options: { pending?: boolean; recovery?: boolean } = {}) {
     const applied: string[] = [];
     const code = fakeCodeEntry();
     delete code.entry.summaryPolicy;
@@ -17759,6 +17759,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
           : [],
         actions: [{ ...RETRY }],
         lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: JUDGE_CAUSE },
+        ...(options.recovery ? { recovery: { prompt: PROMPT, continuation: { kind: 'runtime' as const, actionId: RETRY.id } } } : {}),
       });
       runtime.apply = async ({ actionId }) => {
         applied.push(actionId);
@@ -17792,16 +17793,26 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   }
 
   async function engaged(
-    options: { readRunRecord?: boolean; abortPreparation?: PlaybookCaptainDeps['abortPreparation'] | false; pending?: boolean; captainAdapter?: string; recordProgress?: PlaybookCaptainDeps['recordProgress'] } = {},
+    options: { readRunRecord?: boolean | PlaybookCaptainDeps['readRunRecord']; abortPreparation?: PlaybookCaptainDeps['abortPreparation'] | false; pending?: boolean; captainAdapter?: string; recordProgress?: PlaybookCaptainDeps['recordProgress']; recovery?: boolean } = {},
   ) {
     const record = new Rec();
     record.captain();
     record.run(RUN);
-    const { code, applied } = stoppedCode({ pending: options.pending });
+    const { code, applied } = stoppedCode({ pending: options.pending, recovery: options.recovery });
+    // A preparation holds the worktree's claim (recovery-7).
+    const caps = fakeHostCapabilities(code.entry, 'default-code-lease');
+    const hostCapabilities = options.recovery
+      ? {
+          hostCapabilities: {
+            code: { ...caps, repository: { ...caps.repository, acquire: vi.fn(async () => ({ assertOwner: async () => undefined, release: async () => undefined })) } },
+          } as PlaybookCaptainDeps['hostCapabilities'],
+        }
+      : {};
     const aborts: (string | undefined)[] = [];
     const shell = makeShell(code, {
       sessionIds: [RUN],
-      ...(options.readRunRecord === false ? {} : { readRunRecord: record.read }),
+      ...(options.readRunRecord === false ? {} : { readRunRecord: typeof options.readRunRecord === 'function' ? options.readRunRecord : record.read }),
+      ...hostCapabilities,
       ...(options.abortPreparation === false
         ? {}
         : { abortPreparation: options.abortPreparation ?? ((reason) => { aborts.push(reason); }) }),
@@ -18150,5 +18161,76 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(chat.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt).not.toContain('investigate:');
     expect(chat.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
     await shell.dispose?.();
+  });
+
+  // troubleshooting-14 / recovery-7: a preparation is given the run's
+  // outline, record and earlier diagnoses, by the investigation's renderers.
+  describe('a preparation given the run\'s record (troubleshooting-14)', () => {
+    const { PREPARATION_RECORD_LINE } = _internal;
+    const isPreparationPrompt = (prompt: string) => prompt.startsWith('You are Captain preparing an interrupted playbook');
+    const READY = JSON.stringify({ status: 'ready', summary: 'Installed the lint tool and checked it.' });
+    const recovering = () => routed(
+      (prompt) => prompt.includes('[Boss message]\nwhy did it stop?')
+        ? { action: 'runtime', actionId: INVESTIGATE.id }
+        : { action: 'recover' },
+      undefined,
+      (prompt) => ({ status: 'ok', turnId: 1, finalText: isPreparationPrompt(prompt) ? READY : 'The step is prepared and continued.' }),
+    );
+    async function prepared(options: Parameters<typeof engaged>[0] = {}, investigateFirst = false) {
+      const { shell, applied } = await engaged({ recovery: true, ...options });
+      if (investigateFirst) {
+        await shell.handleBossTurn(turn('why did it stop?', 2), recovering().context);
+      }
+      const asked = recovering();
+      await shell.handleBossTurn(turn('Install the tool and continue.', 3), asked.context);
+      const preparations = asked.captainCalls.filter(({ prompt }) => isPreparationPrompt(prompt));
+      expect(preparations).toHaveLength(1);
+      expect(applied).toEqual([RETRY.id]);
+      await shell.dispose?.();
+      return { prompt: preparations[0]!.prompt, asked };
+    }
+    const labelsOf = (prompt: string) => [...prompt.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label);
+
+    it('holds the outline, record and earlier diagnoses after its evidence, under one authored line, where the host supplies the record', async () => {
+      const { prompt } = await prepared();
+      expect(labelsOf(prompt)).toEqual(['Run outline', 'Run record', 'Earlier diagnoses']);
+      // The authored line stands before the reply contract.
+      expect(prompt).toContain(`${PREPARATION_RECORD_LINE}\nReturn exactly one JSON object`);
+      // The blocks follow the existing quoted evidence, the failure last of it.
+      const [lines, blocks] = prompt.split('\n\n[Run outline]\n');
+      expect(lines!.split('\n').at(-1)).toMatch(/^Failure \(quoted evidence\): /);
+      expect(blocks).toContain('Implement the intent');
+      expect(prompt).toContain('[Earlier diagnoses]\nNone: this run has not been investigated before in this session.');
+      // Without the record, or where its read throws, the prompt is today's.
+      const today = prompt.replace(`${PREPARATION_RECORD_LINE}\n`, '').split('\n\n[Run outline]\n')[0];
+      const { prompt: unsupplied } = await prepared({ readRunRecord: false });
+      expect(unsupplied).toBe(today);
+      const failing = new Rec();
+      failing.captain();
+      failing.run(RUN);
+      const { prompt: unread } = await prepared({
+        readRunRecord: async (options) => {
+          if (options?.afterSeq === undefined) throw new Error('the record is unreadable');
+          return failing.read(options);
+        },
+      });
+      expect(unread).toBe(today);
+    });
+
+    it('gives an earlier diagnosis of the same run under its block', async () => {
+      const { prompt } = await prepared({}, true);
+      expect(prompt).toContain(`[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`);
+    });
+
+    it('lets the preparation alone of the turn read a script step\'s recorded output', async () => {
+      const { prompt, asked } = await prepared();
+      expect(prompt.split('[Run record]\n')[1]!.split('\n\n[Earlier diagnoses]')[0]).toContain(`Script output: ${JSON.stringify(OUTPUT)}`);
+      // playbook-captain's script-output rule: no decision, closing, judge or
+      // player call of the scenario gains it.
+      const others = asked.captainCalls.filter(({ prompt }) => !isPreparationPrompt(prompt));
+      expect(others.some(({ prompt }) => isDecisionPrompt(prompt))).toBe(true);
+      expect(others.some(({ prompt }) => isClosingReplyPrompt(prompt))).toBe(true);
+      for (const call of [...others, ...asked.playerCalls]) expect(call.prompt).not.toContain('planted script output');
+    });
   });
 });
