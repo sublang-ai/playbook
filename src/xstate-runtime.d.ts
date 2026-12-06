@@ -148,6 +148,14 @@ export declare class PlaybookSemanticCandidateStructureError extends TypeError {
     constructor(message: string);
 }
 /**
+ * DR-063 §1: the cause of an unresolved repository-disposition mismatch, read
+ * from the disposition the accepted arm required and the receipt the host
+ * proved. The receipt states the failure; nothing here infers one. It is also
+ * the cause a call holds under where its exchange failed the repository check
+ * (call-continuation-3, -6).
+ */
+export declare function playbookRepositoryFailureCause(required: PlaybookRepositoryDisposition, receipt: PlaybookRepositoryReceipt): PlaybookFailureCause;
+/**
  * Reconcile one exact semantic candidate with host-owned effect evidence.
  * Presentation prose remains opaque: it is retained verbatim and only its
  * trimmed value is copied into linker-declared presentation fields. No

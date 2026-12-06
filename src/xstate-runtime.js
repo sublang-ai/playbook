@@ -1102,9 +1102,11 @@ function divergentProjectionPaths(baseline, after) {
 /**
  * DR-063 §1: the cause of an unresolved repository-disposition mismatch, read
  * from the disposition the accepted arm required and the receipt the host
- * proved. The receipt states the failure; nothing here infers one.
+ * proved. The receipt states the failure; nothing here infers one. It is also
+ * the cause a call holds under where its exchange failed the repository check
+ * (call-continuation-3, -6).
  */
-function playbookRepositoryFailureCause(required, receipt) {
+export function playbookRepositoryFailureCause(required, receipt) {
     // DR-088 §3: a receipt listing more than one new commit reads as
     // `multiple-commits`, so its statement names more than one commit.
     const observed = receipt.commits === undefined ? receipt.classification : 'multiple-commits';
@@ -1646,9 +1648,13 @@ function effectLogicalOperation(value, index, boundaryById) {
         if (boundaryIndex === 0)
             continue;
         const previous = boundaries[boundaryIndex - 1];
+        // A held call returned to the observation its failed exchange started
+        // from continues from that observation (call-continuation-3).
         if (previous.physicalReceipt === undefined ||
             previous.after === undefined ||
-            !observedStatesEqual(boundary.baseline, previous.after)) {
+            !(observedStatesEqual(boundary.baseline, previous.after) ||
+                (previous.check === 'failed' &&
+                    observedStatesEqual(boundary.baseline, previous.baseline)))) {
             throw new TypeError(`${path}.boundaryIds must form one completed checkpoint chain`);
         }
     }
@@ -2152,7 +2158,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
             const value = checkpoint.call;
             if (!isRecord(value))
                 throw new TypeError('recoveryCheckpoint.call must be an object');
-            rejectUnknownKeys(value, ['operationId', 'exchanges'], 'recoveryCheckpoint.call');
+            rejectUnknownKeys(value, ['operationId', 'exchanges', 'held'], 'recoveryCheckpoint.call');
             const exchanges = value.exchanges;
             if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 1) {
                 throw new TypeError('recoveryCheckpoint.call.exchanges must be a positive integer');
@@ -2161,7 +2167,12 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
             if (!isRecord(children) || !Object.values(children).some((child) => isRecord(child) && child.src === 'player')) {
                 throw new TypeError('recoveryCheckpoint.call requires a player invocation');
             }
-            call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges });
+            // call-continuation-3: the cause of a hold found before the call's
+            // next exchange, kept with the call it holds.
+            const held = own(value, 'held')
+                ? assertPlaybookFailureCause(snapshotJsonValue(value.held))
+                : undefined;
+            call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges, ...(held === undefined ? {} : { held: Object.freeze(held) }) });
         }
         recoveryCheckpoint = Object.freeze({ stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true } : {}), ...(call === undefined ? {} : { call }) });
     }

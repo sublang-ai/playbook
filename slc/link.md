@@ -497,7 +497,11 @@ interface PlaybookRecoveryCheckpoint {
   readonly boundaryPrefix: number;
   readonly result?: JsonValue;
   readonly delivered?: true;
-  readonly call?: { readonly operationId: string; readonly exchanges: number };
+  readonly call?: {
+    readonly operationId: string;
+    readonly exchanges: number;
+    readonly held?: PlaybookFailureCause;
+  };
 }
 
 interface PlaybookStepRecord {

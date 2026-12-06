@@ -1135,8 +1135,16 @@ function causeReason(cause, describePlaybook, speakable = SPEAKABLE_ANYWHERE) {
             return phrase(`the step made more than one commit; HEAD moved from ${evidence.baselineHead} to ${evidence.afterHead}.`);
         case 'history-rewritten':
             return phrase(`the repository history was rewritten; HEAD moved from ${evidence.baselineHead} to ${evidence.afterHead}.`);
-        case 'foreign-change':
-            return phrase(`the repository changed during a step that required no changes: ${causePathList(paths?.changed, paths?.truncated)}.`);
+        case 'foreign-change': {
+            // CAPTAIN-71: a call that keeps a baseline found its repository
+            // changed before its next exchange (call-continuation-3); a hold over
+            // a moved HEAD or a switched branch names no path.
+            const changed = causePathList(paths?.changed, paths?.truncated);
+            const statement = evidence.required === 'unchanged'
+                ? 'the repository changed during a step that required no changes'
+                : "the repository was changed while the step's call was stopped";
+            return phrase(changed === '' ? `${statement}.` : `${statement}: ${changed}.`);
+        }
         case 'observation-unstable':
             return phrase(`the repository could not be observed after the step; the repository stood at ${evidence.baselineHead} before it.`);
         case 'attribution-ambiguous': {

@@ -15471,6 +15471,35 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       sentence: 'the repository changed during a step that required no changes: README.md.',
     },
     {
+      // call-continuation-3: a kept call found its repository changed
+      // before its next exchange.
+      cause: {
+        code: 'foreign-change',
+        evidence: {
+          required: 'one-descendant-commit',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_BEFORE,
+          paths: { changed: ['README.md'] },
+        },
+      },
+      sentence: "the repository was changed while the step's call was stopped: README.md.",
+    },
+    {
+      // A branch switched at the same commit names no path.
+      cause: {
+        code: 'foreign-change',
+        evidence: {
+          required: 'one-descendant-commit',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_BEFORE,
+          paths: { changed: [] },
+        },
+      },
+      sentence: "the repository was changed while the step's call was stopped.",
+    },
+    {
       cause: {
         code: 'observation-unstable',
         evidence: {

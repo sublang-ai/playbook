@@ -2430,6 +2430,16 @@ async function runDurableExclusive({ coordinator, host, ledgerService, options }
         );
       }
       const eligible = check === 'passed';
+      // call-continuation-3 / playbook-runtime-73: a call that keeps its
+      // baseline and whose exchange failed the check at its end is held
+      // there, bound with the observation the exchange started from as its
+      // checkpoint, its restoration eligible.
+      const held =
+        !eligible &&
+        !Object.prototype.hasOwnProperty.call(
+          completion.deferred,
+          'pendingQuestion',
+        );
       completedBoundaryValue = {
         ...completedBoundaryValue,
         logicalOperationId: operationId,
@@ -2446,8 +2456,10 @@ async function runDurableExclusive({ coordinator, host, ledgerService, options }
               originalBaseline: latest.baseline,
               ...(eligible
                 ? boundCallGroup(effectReceipt.after, completion.deferred)
-                : {}),
-              checkpointRestorationEligible: false,
+                : held
+                  ? boundCallGroup(latest.baseline, completion.deferred)
+                  : {}),
+              checkpointRestorationEligible: held,
             },
           ],
         },
@@ -2811,16 +2823,27 @@ async function runDurableDeferred({ coordinator, host, ledgerService, options })
     }
     const eligibleDeferred =
       completion.deferred !== undefined && check === 'passed';
+    // call-continuation-3 / playbook-runtime-73: an exchange whose end failed
+    // the check holds the call, its player continuation bound again with the
+    // observation the exchange started from as the checkpoint, however its
+    // completion reads, and its restoration eligible as for a refused answer.
     const nextOperation =
-      completion.deferred !== undefined && eligibleDeferred
+      check === 'failed'
         ? {
             ...withoutDeferredBinding(latestOperation),
-            ...boundCallGroup(effectReceipt.after, completion.deferred),
-            checkpointRestorationEligible: false,
+            checkpoint: checkpointObservation,
+            playerContinuation: boundPlayerContinuation,
+            checkpointRestorationEligible: true,
           }
-        : completion.deferred !== undefined || completion.unresolved === true
-          ? latestOperation
-          : { ...latestOperation, logicalReceipt };
+        : completion.deferred !== undefined && eligibleDeferred
+          ? {
+              ...withoutDeferredBinding(latestOperation),
+              ...boundCallGroup(effectReceipt.after, completion.deferred),
+              checkpointRestorationEligible: false,
+            }
+          : completion.deferred !== undefined || completion.unresolved === true
+            ? latestOperation
+            : { ...latestOperation, logicalReceipt };
     const commands = snapshotJsonValue(
       [
         {

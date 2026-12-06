@@ -471,6 +471,13 @@ export interface PlaybookRecoveryCheckpoint {
     readonly call?: {
         readonly operationId: string;
         readonly exchanges: number;
+        /**
+         * call-continuation-3: the cause the call is held under where the check
+         * before its next exchange failed while the machine stood in its
+         * failure state, built from the call's last observation and the one
+         * that check made.
+         */
+        readonly held?: PlaybookFailureCause;
     };
 }
 export interface PlaybookStepRecord {
