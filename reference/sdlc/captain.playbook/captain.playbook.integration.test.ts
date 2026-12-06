@@ -104,6 +104,20 @@ function gearsPrompt(itemId: 'captain-1' | 'captain-2' | 'captain-3'): string {
 }
 
 const DECISION_PROMPT = gearsPrompt('captain-1');
+
+// DR-113 (captain-playbook-15, -16, -26): the conversation, project-question,
+// and reply-length lines the compiled decision prompt carries, in order.
+const CONVERSATION_DECISION_LINES: readonly string[] = [
+  "A turn that asks for no work on the project, addresses nothing to the working playbook, and asks for no stop, replacement, resumption, or recovery of a run is conversation: a greeting, small talk, a question about what you and the enabled playbooks can do, general knowledge, an explanation, brainstorming, the weighing of a plan, or a draft or an example written in your reply. Settle it with respond, answering as you would in plain chat.",
+  "In conversation, do not turn the talk toward a playbook, and ask Boss a question only where your reply needs the answer. Where it is unclear whether Boss wants talk or work, answer what you can and ask which Boss wants.",
+  "Work on the project — changing it, reviewing a change, recording a decision, or inspecting what it holds — stays with the playbooks. When the conversation arrives at work, say which enabled playbook fits, and select start only once Boss has asked for that work: Boss's stated wish is the authorization, no command is required, and a passing remark starts nothing. While a run is engaged, start no other work without Boss's explicit request to replace that run.",
+  "Answer a question whose answer lies in the project's content from what this session established — the conversation, the reported outcomes, and the ControlView digest — where that answers it, and never from a guess. Only where it does not, or where Boss asks to look again, does the answer need a worker's inspection. With no run engaged and an enabled playbook whose intent serves the question, select start of that playbook on the question in this turn, without a preliminary exchange. With a run engaged, select switch to such a playbook only where the ControlView digest does not rule a switch out and Boss explicitly asks to replace the run with the inspection; otherwise start none and reply that the answer needs an inspection, which can start once no run is engaged or, unless the digest rules a switch out, on Boss's word to replace the run. Where no enabled playbook serves the question, reply that you cannot look.",
+  "A question about a run — what it did, or why it stopped or ended — is no such question: answer it from what this session recorded, say so where that does not answer it, and start no inspection for it.",
+  "A respond reply that reports a run's progress or status, or explains a pending question, stays within 60 words unless extra words are essential to preserve choices, constraints, result evidence, or an answer it relays: give the answer or actual question first and omit routine status and routing updates. Every other respond reply is as long as the question deserves, in Markdown, with no word limit.",
+  "Claim no work that was not done, add no guarantees or conditions beyond the supplied facts, and say so where your reply rests on something you have not seen. Where you quote a pending question, quote its own words.",
+  "Write `text` as plain human prose. Outside a quote of evidence supplied with this call, name no guard or result property of your control decision and include no control object, hidden control data, workspace-investigation request, internal state id, session id, call id, stack data, or private reasoning; a reply saying that an answer needs an inspection is no workspace-investigation request.",
+];
+
 const COMMAND_RESPOND_PROMPT = gearsPrompt('captain-2');
 const CLOSING_REPLY_PROMPT = gearsPrompt('captain-3');
 
@@ -419,6 +433,14 @@ describe('captain.playbook chat turns (CAPPLAY-12, CAPPLAY-20, A29-15 economy)',
       // blocks — not only a reseed-seeded prompt.
       expect(prompt).toContain('the labeled ControlView digest block');
       expect(prompt).toContain('the labeled catalog digest block');
+      // (8) DR-113: conversation is answered as plain chat, project questions
+      // follow the inspection table, and only a report of a run's progress or
+      // status or an explained question is bounded to 60 words.
+      for (const line of CONVERSATION_DECISION_LINES) {
+        expect(prompt).toContain(line);
+      }
+      expect(prompt).not.toContain('Keep the reply to 60 words');
+      expect(prompt.match(/60 words/g)).toHaveLength(1);
     }
     await harness.runtime.dispose();
   });
@@ -5662,7 +5684,7 @@ describe('CAPTAIN-39 durable continuity', () => {
         // the shell spends its one prose re-ask...
         decisionReply({
           action: 'respond',
-          text: 'The adjudicator is still deciding.',
+          text: 'Still deciding: {"guard": "ok"}',
         }),
         // ...and its ambiguous transport failure allows no fresh retry.
         { status: 'error', error: 'transport down' },
@@ -6406,7 +6428,7 @@ describe('CAPTAIN-40 injection and prose validation', () => {
           expect(options.resume).toBe('A2');
           expect(prompt).toContain('[Reply rejected]');
           expect(prompt).toContain(
-            'the reply leaked hidden control syntax or internal control vocabulary',
+            'the reply carried a control object',
           );
           return {
             status: 'ok',
@@ -6479,7 +6501,7 @@ describe('CAPTAIN-40 injection and prose validation', () => {
         (prompt) => {
           expect(prompt).toContain('[Reply rejected]');
           expect(prompt).toContain(
-            'the reply leaked hidden control syntax or internal control vocabulary',
+            'the reply carried a control object',
           );
           return { status: 'ok', finalText: 'Started CODE on the parser fix.' };
         },
@@ -7416,5 +7438,477 @@ describe('released Captain snapshot compatibility (CAPPLAY-22)', () => {
     expect(continued.sequences.captainCall).toBe(snapshot.sequences.captainCall + 2);
     expect(continued.state.stateId).toBe('hub');
     await harness.runtime.dispose();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DR-113: reply validation refuses control objects and internal identifiers,
+// and no other word; a quote of supplied evidence stands as evidence
+// (playbook-captain-96 verifying playbook-captain-9, playbook-captain-34,
+// playbook-captain-69).
+// ---------------------------------------------------------------------------
+
+/** Every Captain call the harness saw that carried a corrective re-ask. */
+function correctiveCalls(harness: ReturnType<typeof makeShellHarness>) {
+  return harness.captainCalls.filter((call) =>
+    call.prompt.includes('[Reply rejected]'),
+  );
+}
+
+describe('DR-113 reply validation holds no fixed word list (playbook-captain-96)', () => {
+  const free = [
+    'The compiler reported an undeclared identifier, so the adjudicator pattern from the docs does not apply.',
+    'A `BOSS_REPLY` event carries your answer, and `playbookId` names the playbook.',
+    'An event looks like this: {"event": "BOSS_REPLY", "answer": "yes", "action": "approve"}',
+  ].join('\n\n');
+
+  it('surfaces a respond reply holding the former vocabulary and a JSON example unchanged on the first call', async () => {
+    const code = shellEntry('code', 'code');
+    const harness = makeShellHarness(
+      [code],
+      [decisionReply({ action: 'respond', text: free })],
+    );
+    await harness.init();
+    await harness.turn('what does undeclared mean in that compiler message?', 1);
+
+    expect(correctiveCalls(harness)).toEqual([]);
+    expect(harness.captainCalls).toHaveLength(1);
+    expect(harness.surfaced).toEqual([free]);
+  });
+
+  it('surfaces a closing reply holding the former vocabulary and a JSON example unchanged on the first call', async () => {
+    const code = shellEntry('code', 'code');
+    const harness = makeShellHarness(
+      [code],
+      [{ status: 'ok', finalText: free }],
+    );
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+
+    expect(harness.closingPrompts()).toHaveLength(1);
+    expect(correctiveCalls(harness)).toEqual([]);
+    expect(harness.surfaced).toEqual([free]);
+  });
+
+  const refused: readonly (readonly [string, string])[] = [
+    [
+      'a start decision object',
+      'Starting it: {"action": "start", "playbookId": "code", "input": "fix the parser"}',
+    ],
+    [
+      'a respond object with a further member',
+      'Here: {"action": "respond", "text": "CODE is working.", "note": "x"}',
+    ],
+    ['a JSON object with a guard member', 'Decided: {"guard": "done"}'],
+    [
+      'a control object nested in a JSON example',
+      'Example: {"reply": {"action": "dismiss"}}',
+    ],
+  ];
+
+  for (const [name, reply] of refused) {
+    it(`refuses a closing reply holding ${name}`, async () => {
+      const code = shellEntry('code', 'code');
+      const harness = makeShellHarness(
+        [code],
+        [
+          { status: 'ok', finalText: reply },
+          (prompt) => {
+            expect(prompt).toContain('the reply carried a control object');
+            expect(prompt).toContain(
+              'Answer again in plain human prose: no control object, and no state, session, or selection identifier outside a quote of evidence supplied with this call.',
+            );
+            return { status: 'ok', finalText: 'Started CODE on the parser fix.' };
+          },
+        ],
+      );
+      await harness.init();
+      await harness.turn('/code fix the parser', 1);
+
+      expect(correctiveCalls(harness)).toHaveLength(1);
+      expect(harness.surfaced).toEqual(['Started CODE on the parser fix.']);
+    });
+  }
+
+  it('refuses a respond reply holding a start decision object', async () => {
+    const code = shellEntry('code', 'code');
+    const harness = makeShellHarness(
+      [code],
+      [
+        decisionReply({
+          action: 'respond',
+          text: 'I would select {"action": "start", "playbookId": "code", "input": "fix it"}.',
+        }),
+        { status: 'ok', finalText: 'I can start CODE on that once you ask.' },
+      ],
+    );
+    await harness.init();
+    await harness.turn('what would you do?', 1);
+
+    expect(correctiveCalls(harness)).toHaveLength(1);
+    expect(harness.surfaced).toEqual(['I can start CODE on that once you ask.']);
+    expect(code.runtimes).toHaveLength(0);
+  });
+});
+
+describe('DR-113 a quote of supplied evidence stands as evidence (playbook-captain-96)', () => {
+  // The pending question holds an advertised action id and a `start` decision
+  // object, both refused outside a quote of the supplied question.
+  const QUESTION =
+    'Should I use retry:verifyStep again, or do you want {"action": "start", "playbookId": "code", "input": "again"} instead?';
+  const questioning = () =>
+    shellEntry('code', 'code', {
+      control: {
+        actions: [{ id: 'retry:verifyStep', label: 'Retry the check' }],
+        pendingQuestions: [
+          { questionId: 'q-7', player: 'coder', question: QUESTION },
+        ],
+      },
+    });
+
+  const admitted: readonly (readonly [string, string])[] = [
+    ['a block quote', `The coder asks:\n\n> ${QUESTION}`],
+    ['a fenced code block', `The coder asks:\n\n\`\`\`\n${QUESTION}\n\`\`\``],
+    ['a tilde fence', `The coder asks:\n\n~~~text\n${QUESTION}\n~~~`],
+    ['a code span', `The coder asks: \`${QUESTION}\``],
+    ['quotation marks', `The coder asks “${QUESTION}”`],
+  ];
+
+  for (const [form, reply] of admitted) {
+    it(`surfaces a closing reply quoting the pending question in ${form}`, async () => {
+      const harness = makeShellHarness([questioning()], [{ status: 'ok', finalText: reply }]);
+      await harness.init();
+      await harness.turn('/code fix the parser', 1);
+
+      expect(harness.closingPrompts().at(-1)).toContain(JSON.stringify(QUESTION));
+      expect(correctiveCalls(harness)).toEqual([]);
+      expect(harness.surfaced).toEqual([reply]);
+    });
+  }
+
+  it('admits a quote whose whitespace runs differ from the supplied question', async () => {
+    const reply = `The coder asks:\n\n> ${QUESTION.replace('again, or', 'again,\n>   or')}`;
+    const harness = makeShellHarness([questioning()], [{ status: 'ok', finalText: reply }]);
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+
+    expect(correctiveCalls(harness)).toEqual([]);
+    expect(harness.surfaced).toEqual([reply]);
+  });
+
+  const outside: readonly (readonly [string, string, string])[] = [
+    [
+      'the question outside a quote',
+      `The coder asks: ${QUESTION}`,
+      'the reply carried a control object',
+    ],
+    [
+      'a quote whose text stands in no supplied evidence',
+      '> Should I use retry:verifyStep now, or {"action": "start", "playbookId": "code", "input": "now"}?',
+      'the reply carried a control object',
+    ],
+    [
+      'the advertised action id outside a quote',
+      'You can run retry:verifyStep to try again.',
+      'the reply repeated an internal identifier the host supplied for selection only',
+    ],
+    [
+      'the advertised action id in a quote of no supplied evidence',
+      'Run “retry:verifyStep now” to try again.',
+      'the reply repeated an internal identifier the host supplied for selection only',
+    ],
+  ];
+
+  for (const [name, reply, reason] of outside) {
+    it(`refuses a closing reply holding ${name}`, async () => {
+      const harness = makeShellHarness(
+        [questioning()],
+        [
+          { status: 'ok', finalText: reply },
+          (prompt) => {
+            expect(prompt).toContain(`Your previous reply was not surfaced to Boss: ${reason}.`);
+            return { status: 'ok', finalText: 'The coder is waiting on your choice.' };
+          },
+        ],
+      );
+      await harness.init();
+      await harness.turn('/code fix the parser', 1);
+
+      expect(correctiveCalls(harness)).toHaveLength(1);
+      expect(harness.surfaced).toEqual(['The coder is waiting on your choice.']);
+    });
+  }
+
+  it('admits a respond reply quoting the pending question it was supplied', async () => {
+    const reply = `The coder is still waiting on this:\n\n> ${QUESTION}`;
+    const harness = makeShellHarness(
+      [questioning()],
+      [
+        { status: 'ok', finalText: 'The coder has a question.' },
+        decisionReply({ action: 'respond', text: reply }),
+      ],
+    );
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+    await harness.turn('what exactly is it asking?', 2);
+
+    expect(correctiveCalls(harness)).toEqual([]);
+    expect(harness.surfaced).toEqual(['The coder has a question.', reply]);
+  });
+});
+
+describe('DR-113 the shell keeps its own control vocabulary (playbook-captain-96)', () => {
+  it('appends a pending question holding undeclared to the fallback in its own words', async () => {
+    const question = 'The compiler says `x` is undeclared; should I declare it in parser.ts?';
+    const code = shellEntry('code', 'code', {
+      control: {
+        actions: [],
+        pendingQuestions: [{ questionId: 'q-1', player: 'coder', question }],
+      },
+    });
+    const unusable = { status: 'ok', finalText: 'Pick one: {"action": "dismiss"}' };
+    const harness = makeShellHarness([code], [unusable, unusable]);
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+
+    expect(correctiveCalls(harness)).toHaveLength(1);
+    const fallback = harness.surfaced.at(-1)!;
+    expect(fallback).toContain('I could not finish reporting that turn');
+    expect(fallback).toContain(
+      `The player is still waiting for your answer. Original question:\n\n> ${question}`,
+    );
+    // Its own statements, outside the appended question, hold none of the
+    // shell's control vocabulary.
+    const own = fallback.slice(0, fallback.indexOf('The player is still waiting'));
+    expect(own).not.toMatch(
+      /\bundeclared\b|\badjudicator\b|\bBOSS_(?:TURN|REPLY|INTERRUPT)\b|\bactionId\b|\bplaybookId\b/i,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// captain-playbook-27 (scripted half): conversational openers and project
+// questions through the real shell. The model's choices are scripted; the
+// rows check the shell's contract and the prompt the Captain is given.
+// ---------------------------------------------------------------------------
+
+describe('DR-113 the Captain converses freely (captain-playbook-27)', () => {
+  const openers: readonly (readonly [string, string, string])[] = [
+    ['a greeting', 'hi there!', 'Hello! What would you like to work on today?'],
+    [
+      'a general-knowledge question',
+      'what is a monad, in one paragraph?',
+      'A monad is a pattern for chaining computations that carry context, such as failure or state, through a single bind operation.',
+    ],
+    [
+      'a request for a draft',
+      'draft a two-line release note for a parser fix',
+      'Fixed: the parser no longer drops trailing comments.\nThanks to everyone who reported it.',
+    ],
+  ];
+
+  for (const [name, boss, reply] of openers) {
+    it(`settles ${name} as respond in one decision call that starts no playbook`, async () => {
+      const code = shellEntry('code', 'code');
+      const inspect = shellEntry('inspect', 'inspect');
+      const harness = makeShellHarness(
+        [code, inspect],
+        [decisionReply({ action: 'respond', text: reply })],
+      );
+      await harness.init();
+      await harness.turn(boss, 1);
+
+      expect(harness.captainCalls).toHaveLength(1);
+      expect(harness.decisionPrompts()).toHaveLength(1);
+      const decision = harness.decisionPrompts()[0]!;
+      for (const line of CONVERSATION_DECISION_LINES) {
+        expect(decision).toContain(line);
+      }
+      expect(harness.surfaced).toEqual([reply]);
+      expect(code.runtimes).toHaveLength(0);
+      expect(inspect.runtimes).toHaveLength(0);
+    });
+  }
+
+  it('surfaces a multi-paragraph Markdown respond reply over 60 words unchanged', async () => {
+    const reply = [
+      '## Two ways to structure the parser',
+      'A **recursive-descent** parser mirrors the grammar directly: each rule becomes a function, errors are easy to report, and the code reads like the specification it implements.',
+      'A **table-driven** parser generates its tables from the grammar instead, which handles larger grammars and left recursion well but makes error messages harder to tailor.',
+      '- Prefer the first for a small, hand-maintained grammar.\n- Prefer the second when the grammar changes often.',
+    ].join('\n\n');
+    expect(reply.split(/\s+/).length).toBeGreaterThan(60);
+    const harness = makeShellHarness(
+      [shellEntry('code', 'code')],
+      [decisionReply({ action: 'respond', text: reply })],
+    );
+    await harness.init();
+    await harness.turn('how should I structure a parser?', 1);
+
+    expect(correctiveCalls(harness)).toEqual([]);
+    expect(harness.surfaced).toEqual([reply]);
+  });
+
+  it('bounds only reports of work to 60 words in the decision and result-phase prompts', async () => {
+    const harness = makeShellHarness(
+      [shellEntry('code', 'code')],
+      [
+        decisionReply({ action: 'respond', text: 'Sure.' }),
+        { status: 'ok', finalText: 'Started CODE.' },
+      ],
+    );
+    await harness.init();
+    await harness.turn('hello', 1);
+    await harness.turn('/code fix the parser', 2);
+
+    const decision = harness.decisionPrompts()[0]!;
+    expect(decision).toContain(
+      "A respond reply that reports a run's progress or status, or explains a pending question, stays within 60 words",
+    );
+    expect(decision).toContain(
+      'Every other respond reply is as long as the question deserves, in Markdown, with no word limit.',
+    );
+    expect(decision.match(/60 words/g)).toHaveLength(1);
+    expect(harness.closingPrompts()[0]).toContain(
+      'Keep the reply to 60 words unless extra words are essential to preserve choices, constraints, result evidence, or an answer it relays.',
+    );
+  });
+
+  it('starts the fitting playbook with the agreed request only in the turn Boss asks for the work', async () => {
+    const code = shellEntry('code', 'code');
+    const agreed = 'Make the parser keep trailing comments, with a regression test.';
+    const harness = makeShellHarness(
+      [code],
+      [
+        decisionReply({
+          action: 'respond',
+          text: 'Keeping trailing comments is a small parser change; /code fits it. Tell me when you want it done.',
+        }),
+        decisionReply({ action: 'start', playbookId: 'code', input: agreed }),
+        { status: 'ok', finalText: 'Started CODE on keeping trailing comments.' },
+      ],
+    );
+    await harness.init();
+    await harness.turn('I wonder whether the parser should keep trailing comments', 1);
+
+    expect(harness.surfaced).toEqual([
+      'Keeping trailing comments is a small parser change; /code fits it. Tell me when you want it done.',
+    ]);
+    expect(code.runtimes).toHaveLength(0);
+
+    await harness.turn('yes, please do that, with a test', 2);
+
+    expect(code.runtimes).toHaveLength(1);
+    expect(code.runtimes[0]!.inputs).toEqual([agreed]);
+    expect(harness.surfaced.at(-1)).toBe('Started CODE on keeping trailing comments.');
+  });
+
+  it('starts the inspecting playbook on a project question in the same turn when no run is engaged', async () => {
+    const inspect = shellEntry('inspect', 'inspect');
+    const question = 'Which parser module handles comments?';
+    const harness = makeShellHarness(
+      [shellEntry('code', 'code'), inspect],
+      [
+        decisionReply({ action: 'start', playbookId: 'inspect', input: question }),
+        { status: 'ok', finalText: 'Started an inspection of the parser modules.' },
+      ],
+    );
+    await harness.init();
+    await harness.turn(question, 1);
+
+    expect(harness.decisionPrompts()).toHaveLength(1);
+    expect(inspect.runtimes).toHaveLength(1);
+    expect(inspect.runtimes[0]!.inputs).toEqual([question]);
+  });
+
+  it('answers that an inspection is needed and leaves an engaged run, its parked state, and its question untouched', async () => {
+    const question = 'Which file should I edit?';
+    const code = shellEntry('code', 'code', {
+      control: {
+        actions: [],
+        pendingQuestions: [{ questionId: 'q-3', player: 'coder', question }],
+      },
+    });
+    const inspect = shellEntry('inspect', 'inspect');
+    const reply =
+      'That needs an inspection of the project. I can start one once no run is engaged, or now if you ask me to replace the coding run.';
+    const harness = makeShellHarness(
+      [code, inspect],
+      [
+        { status: 'ok', finalText: 'Started CODE.' },
+        decisionReply({ action: 'respond', text: reply }),
+        decisionReply({ action: 'respond', text: 'The coder still asks which file to edit.' }),
+      ],
+    );
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+    await harness.turn('which parser module handles comments?', 2);
+
+    expect(harness.surfaced.at(-1)).toBe(reply);
+    expect(inspect.runtimes).toHaveLength(0);
+    expect(code.runtimes).toHaveLength(1);
+    expect(code.runtimes[0]!.inputs).toEqual(['fix the parser']);
+    expect(code.runtimes[0]!.disposeCount).toBe(0);
+
+    await harness.turn('what is pending?', 3);
+    const digest = harness.decisionPrompts().at(-1)!;
+    expect(digest).toContain('Active path: /code');
+    expect(digest).toContain(JSON.stringify(question));
+  });
+
+  it('switches to the inspecting playbook on Boss’s explicit request to replace the run', async () => {
+    const code = shellEntry('code', 'code');
+    const inspect = shellEntry('inspect', 'inspect');
+    const question = 'Which parser module handles comments?';
+    const harness = makeShellHarness(
+      [code, inspect],
+      [
+        { status: 'ok', finalText: 'Started CODE.' },
+        decisionReply({ action: 'switch', playbookId: 'inspect', input: question }),
+        { status: 'ok', finalText: 'Stopped CODE and started an inspection.' },
+      ],
+    );
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+    await harness.turn('drop the coding run and look up which parser module handles comments', 2);
+
+    expect(code.runtimes[0]!.disposeCount).toBe(1);
+    expect(inspect.runtimes).toHaveLength(1);
+    expect(inspect.runtimes[0]!.inputs).toEqual([question]);
+  });
+
+  it('says it cannot look when no enabled playbook serves the question', async () => {
+    const code = shellEntry('code', 'code');
+    const reply = 'I cannot look into the project for that: no enabled playbook inspects it.';
+    const harness = makeShellHarness(
+      [code],
+      [decisionReply({ action: 'respond', text: reply })],
+    );
+    await harness.init();
+    await harness.turn('which parser module handles comments?', 1);
+
+    expect(harness.captainCalls).toHaveLength(1);
+    expect(harness.surfaced).toEqual([reply]);
+    expect(code.runtimes).toHaveLength(0);
+  });
+
+  it('starts no inspection for a question about what a run did', async () => {
+    const code = shellEntry('code', 'code');
+    const inspect = shellEntry('inspect', 'inspect');
+    const reply = 'The coding run started on the parser fix; this session recorded nothing more.';
+    const harness = makeShellHarness(
+      [code, inspect],
+      [
+        { status: 'ok', finalText: 'Started CODE.' },
+        decisionReply({ action: 'respond', text: reply }),
+      ],
+    );
+    await harness.init();
+    await harness.turn('/code fix the parser', 1);
+    await harness.turn('what did that run do?', 2);
+
+    expect(harness.surfaced.at(-1)).toBe(reply);
+    expect(inspect.runtimes).toHaveLength(0);
+    expect(code.runtimes[0]!.disposeCount).toBe(0);
   });
 });

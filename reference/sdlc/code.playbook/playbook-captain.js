@@ -13,7 +13,7 @@ import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
 import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
-import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock } from './worker-evidence.js';
+import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
     if (checkpoint.boundaries.some(({ physicalReceipt }) => physicalReceipt === undefined)) {
         return false;
@@ -259,6 +259,32 @@ function pendingQuestionLines(pending) {
     }
     return lines;
 }
+/** CAPTAIN-9 (DR-113): each pending question's own text, the evidence a reply may quote. */
+function pendingQuestionTexts(pending) {
+    const list = Array.isArray(pending)
+        ? pending
+        : pending === undefined || pending === null
+            ? []
+            : [pending];
+    const texts = [];
+    for (const item of list) {
+        if (typeof item === 'string') {
+            texts.push(item);
+            continue;
+        }
+        if (typeof item !== 'object' || item === null)
+            continue;
+        const record = item;
+        const text = typeof record.question === 'string'
+            ? record.question
+            : typeof record.text === 'string'
+                ? record.text
+                : undefined;
+        if (text !== undefined)
+            texts.push(text);
+    }
+    return texts;
+}
 function pendingQuestionIds(pending) {
     const list = Array.isArray(pending)
         ? pending
@@ -306,9 +332,12 @@ function renderReseedDigest(records) {
 function renderCatchUpDigest(records) {
     return renderJournalDigest(records, 'This retained conversation missed the host journal records below. Treat this deterministic journal suffix as authoritative.');
 }
-// DR-028 / CAPTAIN-9: validated captain speech carries no control JSON and no
-// internal control vocabulary.
-const CONTROL_VOCABULARY = [
+// CAPTAIN-69 (DR-113): the shell's own control vocabulary. It weighs only
+// the statements the shell composes itself — a recorded reason, an action
+// label, a failure mark — never a Captain reply: reply validation holds no
+// fixed word list, so a Captain explaining a compiler's "undeclared
+// identifier" or the shape of a JSON example is heard as written.
+const SHELL_CONTROL_VOCABULARY = [
     /"action"\s*:/i,
     /\badjudicator\b/i,
     /\bundeclared\b/i,
@@ -317,6 +346,10 @@ const CONTROL_VOCABULARY = [
     /\bactionId\b/,
     /\bplaybookId\b/,
 ];
+/** Whether words the shell composed hold its control vocabulary (CAPTAIN-69). */
+function holdsShellControlVocabulary(words) {
+    return SHELL_CONTROL_VOCABULARY.some((pattern) => pattern.test(words));
+}
 /**
  * Whether an identifier is one the host can tell apart from ordinary English.
  * An internal capital, digit, underscore, dot, hyphen, or colon has one source
@@ -339,7 +372,7 @@ const CONTROL_VOCABULARY = [
  * the duty to keep the match safe. The floor was invisible in the spec, which
  * states this criterion as a character class and nothing more, and it silently
  * excused exactly the ids a runtime is most likely to mint. The match is
- * token-aware now (`repeatsIdentifier`), so the proxy has nothing left to buy.
+ * token-aware now (`identifierOccurrences`), so the proxy has nothing left to buy.
  */
 function machineShapedIdentifier(id) {
     return /[0-9_.:-]/.test(id) || /(?!^)[A-Z]/.test(id);
@@ -347,20 +380,185 @@ function machineShapedIdentifier(id) {
 /** The identifier-shaped tokens of a text, under that same grammar. */
 const IDENTIFIER_TOKENS = /[A-Za-z0-9_$]+(?:[.:-][A-Za-z0-9_$]+)*/g;
 /**
- * Whether prose repeats an identifier — as a token of its own, not as a
+ * Where prose repeats an identifier — as a token of its own, not as a
  * substring of something else. A supplied id of `5` occurs inside `1.5.2` and
  * a supplied id of `q1` inside a build tag; refusing a reply for either would
  * refuse the reply for text it did not repeat, and it was that over-breadth
  * the old length floor was silently paying for.
  */
-function repeatsIdentifier(prose, id) {
-    if (id.length === 0 || !prose.includes(id))
-        return false;
-    for (const token of prose.match(IDENTIFIER_TOKENS) ?? []) {
-        if (token === id)
-            return true;
+function identifierOccurrences(prose, id, caseFolded) {
+    if (id.length === 0)
+        return [];
+    const wanted = caseFolded ? id.toLowerCase() : id;
+    const occurrences = [];
+    for (const match of prose.matchAll(IDENTIFIER_TOKENS)) {
+        const token = caseFolded ? match[0].toLowerCase() : match[0];
+        if (token === wanted) {
+            const start = match.index ?? 0;
+            occurrences.push({ start, end: start + match[0].length });
+        }
     }
-    return false;
+    return occurrences;
+}
+/** CAPTAIN-9: a quote's text, every whitespace run read as one space. */
+function normalizedQuoteText(text) {
+    return text.replace(/\s+/g, ' ').trim();
+}
+/** The quotation-mark pairs CAPTAIN-9 reads as quotes; straight single quotes are apostrophes. */
+const QUOTATION_PAIRS = [
+    ['"', '"'],
+    ['\u201c', '\u201d'],
+    ['\u2018', '\u2019'],
+];
+/**
+ * CAPTAIN-9 (DR-113): every quote a reply holds — a Markdown block quote, a
+ * fenced code block, a code span, or a passage between a pair of quotation
+ * marks — with the text it quotes, the quoting marks removed.
+ */
+function quoteSpans(reply) {
+    const spans = [];
+    const lines = [];
+    let at = 0;
+    for (const text of reply.split('\n')) {
+        lines.push({ start: at, end: at + text.length, text });
+        at += text.length + 1;
+    }
+    let index = 0;
+    while (index < lines.length) {
+        const line = lines[index];
+        const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line.text);
+        if (fence) {
+            const marker = fence[1];
+            let close = index + 1;
+            while (close < lines.length &&
+                !new RegExp(`^ {0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`).test(lines[close].text)) {
+                close += 1;
+            }
+            const last = Math.min(close, lines.length - 1);
+            spans.push({
+                start: line.start,
+                end: lines[last].end,
+                text: lines
+                    .slice(index + 1, close)
+                    .map(({ text }) => text)
+                    .join('\n'),
+            });
+            index = last + 1;
+            continue;
+        }
+        if (/^ *>/.test(line.text)) {
+            let last = index;
+            while (last + 1 < lines.length && /^ *>/.test(lines[last + 1].text)) {
+                last += 1;
+            }
+            spans.push({
+                start: line.start,
+                end: lines[last].end,
+                text: lines
+                    .slice(index, last + 1)
+                    .map(({ text }) => text.replace(/^ *> ?/, ''))
+                    .join('\n'),
+            });
+            index = last + 1;
+            continue;
+        }
+        index += 1;
+    }
+    for (const span of codeSpans(reply)) {
+        spans.push({ start: span.start, end: span.end, text: span.content });
+    }
+    for (const [open, close] of QUOTATION_PAIRS) {
+        let from = 0;
+        for (;;) {
+            const opened = reply.indexOf(open, from);
+            if (opened < 0)
+                break;
+            const closed = reply.indexOf(close, opened + open.length);
+            if (closed < 0)
+                break;
+            spans.push({
+                start: opened,
+                end: closed + close.length,
+                text: reply.slice(opened + open.length, closed),
+            });
+            from = closed + close.length;
+        }
+    }
+    return spans;
+}
+/**
+ * CAPTAIN-9 (DR-113): the quotes of a reply whose text stands in evidence the
+ * shell supplied to that call for relay — a pending question or an accepted
+ * worker report. A quote whose text stands in none is the Captain's own words.
+ */
+function admittedQuoteSpans(reply, evidence) {
+    if (evidence.length === 0)
+        return [];
+    const supplied = evidence.map(normalizedQuoteText);
+    return quoteSpans(reply).filter(({ text }) => {
+        const quoted = normalizedQuoteText(text);
+        return quoted.length > 0 && supplied.some((item) => item.includes(quoted));
+    });
+}
+/**
+ * CAPTAIN-9: where a reply carries a control object — a JSON object whose own
+ * `action` member is a string naming an action of the closed set, or which
+ * has an own `guard` member. Every `{` opens a candidate, matched by a
+ * string-aware brace scan, so a nested object is weighed as well; text that
+ * does not parse as JSON is prose.
+ */
+function controlObjectRanges(reply) {
+    const ranges = [];
+    for (let open = reply.indexOf('{'); open >= 0; open = reply.indexOf('{', open + 1)) {
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        let end = -1;
+        for (let at = open; at < reply.length; at += 1) {
+            const character = reply[at];
+            if (inString) {
+                if (escaped)
+                    escaped = false;
+                else if (character === '\\')
+                    escaped = true;
+                else if (character === '"')
+                    inString = false;
+                continue;
+            }
+            if (character === '"')
+                inString = true;
+            else if (character === '{')
+                depth += 1;
+            else if (character === '}') {
+                depth -= 1;
+                if (depth === 0) {
+                    end = at + 1;
+                    break;
+                }
+            }
+        }
+        if (end < 0)
+            continue;
+        let parsed;
+        try {
+            parsed = JSON.parse(reply.slice(open, end));
+        }
+        catch {
+            continue;
+        }
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+            continue;
+        }
+        const own = (key) => Object.hasOwn(parsed, key);
+        const action = parsed.action;
+        if ((own('action') &&
+            typeof action === 'string' &&
+            SNAPSHOT_ACTIONS.has(action)) ||
+            own('guard')) {
+            ranges.push({ start: open, end });
+        }
+    }
+    return ranges;
 }
 /**
  * CAPTAIN-9's identifier duty. Both rejectable sets — live session ids and the
@@ -388,38 +586,41 @@ function repeatsIdentifier(prose, id) {
  * literals, and it never refuses an English word that happens to also name a
  * state.
  */
-function proseRejection(prose, liveSessionIds = [], liveStateIds = [], suppliedIds = []) {
+function proseRejection(prose, liveSessionIds = [], liveStateIds = [], suppliedIds = [], suppliedEvidence = []) {
     if (prose === undefined || prose.trim().length === 0) {
         return 'the reply carried no text';
     }
-    for (const pattern of CONTROL_VOCABULARY) {
-        if (pattern.test(prose)) {
-            return 'the reply leaked hidden control syntax or internal control vocabulary';
-        }
+    // Occurrences are found on the whole reply first and only then tested for
+    // containment in an admitted quote, so deleting quoted text can never join
+    // two halves into something the reply did not say.
+    const quotes = admittedQuoteSpans(prose, suppliedEvidence);
+    const quoted = ({ start, end }) => quotes.some((quote) => quote.start <= start && end <= quote.end);
+    if (controlObjectRanges(prose).some((range) => !quoted(range))) {
+        return 'the reply carried a control object';
     }
-    return identifierRejection(prose, liveSessionIds, liveStateIds, suppliedIds);
+    return identifierRejection(prose, liveSessionIds, liveStateIds, suppliedIds, quoted);
 }
 /**
  * CAPTAIN-9's identifier duty alone: whether `prose` repeats a live session
  * identifier, a live internal state identifier, or an identifier the shell
- * supplied for selection only.
+ * supplied for selection only, outside a range `admitted` admits.
  */
-function identifierRejection(prose, liveSessionIds, liveStateIds, suppliedIds) {
-    const caseFoldedProse = prose.toLowerCase();
+function identifierRejection(prose, liveSessionIds, liveStateIds, suppliedIds, admitted = () => false) {
+    const outside = (occurrences) => occurrences.some((range) => !admitted(range));
     for (const sessionId of liveSessionIds) {
         // UUID hexadecimal is case-insensitive. A model uppercasing A-F has not
         // changed the identifier and must not bypass the live-session check.
-        if (repeatsIdentifier(caseFoldedProse, sessionId.toLowerCase())) {
+        if (outside(identifierOccurrences(prose, sessionId, true))) {
             return 'the reply leaked a live session identifier';
         }
     }
     for (const stateId of liveStateIds) {
-        if (repeatsIdentifier(prose, stateId)) {
+        if (outside(identifierOccurrences(prose, stateId, false))) {
             return 'the reply leaked an internal state identifier';
         }
     }
     for (const suppliedId of suppliedIds) {
-        if (repeatsIdentifier(prose, suppliedId)) {
+        if (outside(identifierOccurrences(prose, suppliedId, false))) {
             return 'the reply repeated an internal identifier the host supplied for selection only';
         }
     }
@@ -432,7 +633,8 @@ function identifierRejection(prose, liveSessionIds, liveStateIds, suppliedIds) {
  * prose is that `text`, which then passes the same validation as any reply.
  * Refusing the envelope instead spends the one corrective re-ask on a shape
  * whose meaning is unambiguous, and a model that answers the same way twice
- * costs the Boss the whole reply. Any other JSON stays control JSON.
+ * costs the Boss the whole reply. Any other reply is validated as written,
+ * where a control object it carries is refused.
  */
 function respondEnvelopeText(reply) {
     const trimmed = reply?.trim();
@@ -4848,7 +5050,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         ? Object.values(output) : [output];
                     const [text] = values;
                     if (values.length === 1 && typeof text === 'string' && text.trim() &&
-                        !/[\p{Cc}\u2028\u2029]/u.test(text) && replyRejection(text) === undefined) {
+                        !/[\p{Cc}\u2028\u2029]/u.test(text) && proseRejection(text, liveSessionIdentifiers(), liveStateIdentifiers(), suppliedIdentifiers()) === undefined) {
                         terminalText = text;
                     }
                 }
@@ -5264,6 +5466,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             for (const questionId of pendingQuestionIds(pendingBossQuestions)) {
                 recordSuppliedIdentifier(questionId);
             }
+            for (const text of pendingQuestionTexts(pendingBossQuestions)) {
+                recordSuppliedEvidence(text);
+            }
             const pending = pendingQuestionLines(pendingBossQuestions);
             lines.push(pending.length === 0
                 ? 'Pending Boss questions: none.'
@@ -5292,6 +5497,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             recordSuppliedIdentifier(action.id);
         for (const question of view.pendingQuestions) {
             recordSuppliedIdentifier(question.questionId);
+        }
+        for (const text of pendingQuestionTexts(view.pendingQuestions)) {
+            recordSuppliedEvidence(text);
         }
         lines.push([
             digestLine `Leaf ${frameLabel(leaf)}: state`,
@@ -5611,17 +5819,29 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             turn.suppliedIdentifiers.add(id.slice(colon + 1));
         }
     };
-    // The one predicate every Boss-visible Captain reply passes, whether the
-    // words came from the model or the shell's conservative failure fallback.
-    const replyRejection = (prose) => proseRejection(prose, liveSessionIdentifiers(), liveStateIdentifiers(), suppliedIdentifiers());
+    // Records evidence the shell is about to hand the current call for relay
+    // (CAPTAIN-9, DR-113): called where the prompt is composed, like
+    // `recordSuppliedIdentifier`, so a quote of it is admitted as evidence.
+    const recordSuppliedEvidence = (text) => {
+        if (text.trim().length > 0)
+            activeTurn?.suppliedEvidence.add(text);
+    };
+    // The one predicate every Boss-visible Captain reply passes. A quote of the
+    // evidence supplied to the call stands as evidence; nothing else is admitted
+    // for being quoted.
+    const replyRejection = (prose) => proseRejection(prose, liveSessionIdentifiers(), liveStateIdentifiers(), suppliedIdentifiers(), [...(activeTurn?.suppliedEvidence ?? [])]);
+    // CAPTAIN-69 (DR-113): the shell's own words pass CAPTAIN-9 with no quote
+    // admitted and, beside it, the shell's control vocabulary.
+    const shellRefuses = (words) => holdsShellControlVocabulary(words) ||
+        proseRejection(words, liveSessionIdentifiers(), liveStateIdentifiers(), suppliedIdentifiers()) !== undefined;
     // CAPTAIN-74: whether a recorded reason may be quoted outside a code span —
     // what the renderer asks before it quotes one as prose.
-    const speakableWords = (words) => replyRejection(words) === undefined;
+    const speakableWords = (words) => !shellRefuses(words);
     // CAPTAIN-69: the guard every statement the shell says passes on its own —
     // CAPTAIN-9 outside its code spans, and inside one only its identifiers —
     // with the reasons the renderer gave that turn and the shell words it may
     // say neutrally.
-    const statementGuard = (text, turn) => guardedStatement(text, (content) => identifierRejection(content, liveSessionIdentifiers(), liveStateIdentifiers(), suppliedIdentifiers()) !== undefined, (words) => replyRejection(words) !== undefined, turn.statedReasons, turn.shellWords);
+    const statementGuard = (text, turn) => guardedStatement(text, (content) => identifierRejection(content, liveSessionIdentifiers(), liveStateIdentifiers(), suppliedIdentifiers()) !== undefined, shellRefuses, turn.statedReasons, turn.shellWords);
     /** A reason the renderer gave a statement this turn, noted for the assembly. */
     const noteReason = (reason) => {
         if (reason !== undefined) {
@@ -5645,7 +5865,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     {
                         // CAPTAIN-69: a mark whose words CAPTAIN-9 refuses — a path
                         // naming control vocabulary, say — reads its code alone.
-                        text: `${MARK_FAILED} ${replyRejection(failure.mark) === undefined
+                        text: `${MARK_FAILED} ${!shellRefuses(failure.mark)
                             ? failure.mark
                             : failure.code}`,
                         kind: 'failure',
@@ -5912,7 +6132,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     };
     const correctiveProseBlock = (rejection) => labeledBlock('Reply rejected', [
         `Your previous reply was not surfaced to Boss: ${rejection}.`,
-        'Answer again in plain human chat prose only: no JSON, no control fields, no internal control vocabulary, no state or session identifiers.',
+        'Answer again in plain human prose: no control object, and no state, session, or selection identifier outside a quote of evidence supplied with this call.',
     ].join('\n'));
     // -------------------------------------------------------------------------
     // The session Captain's own ports (CAPTAIN-9/11/16): no player, no judge,
@@ -5932,30 +6152,42 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             signal.throwIfAborted();
             const kind = servingCall ?? 'decision';
             const turn = activeTurn;
-            const compose = (options) => sessionCaptainEnvelope(prompt, [
-                ...(turn ? [labeledBlock('Boss message', turn.bossText)] : []),
-                ...(kind === 'closingReply'
-                    ? []
-                    : [labeledBlock('ControlView digest', controlViewDigest())]),
-                ...(kind === 'decision'
-                    ? [labeledBlock('Catalog digest', catalogDigest())]
-                    : []),
-                ...(kind === 'closingReply' && turn?.workerReports.size
-                    ? [workerReportBlock([...turn.workerReports.values()])]
-                    : []),
-                ...(kind === 'closingReply' && turn?.report
-                    ? [
-                        labeledBlock('ControlView digest', controlViewDigest()),
-                        outcomeReportBlock(turn.report, turn.unresolvedEffects ?? []),
-                    ]
-                    : []),
-                ...(options.proseRejection === undefined
-                    ? []
-                    : [correctiveProseBlock(options.proseRejection)]),
-                ...(options.reseedDigest === undefined
-                    ? []
-                    : [labeledBlock('Conversation recap', options.reseedDigest)]),
-            ]);
+            const compose = (options) => {
+                // CAPTAIN-9 (DR-113): the evidence a reply may quote is what this
+                // call is supplied, recorded as its prompt is composed below.
+                turn?.suppliedEvidence.clear();
+                if (kind === 'closingReply' && turn?.workerReports.size) {
+                    for (const report of turn.workerReports.values()) {
+                        for (const text of workerReportEvidence(report)) {
+                            recordSuppliedEvidence(text);
+                        }
+                    }
+                }
+                return sessionCaptainEnvelope(prompt, [
+                    ...(turn ? [labeledBlock('Boss message', turn.bossText)] : []),
+                    ...(kind === 'closingReply'
+                        ? []
+                        : [labeledBlock('ControlView digest', controlViewDigest())]),
+                    ...(kind === 'decision'
+                        ? [labeledBlock('Catalog digest', catalogDigest())]
+                        : []),
+                    ...(kind === 'closingReply' && turn?.workerReports.size
+                        ? [workerReportBlock([...turn.workerReports.values()])]
+                        : []),
+                    ...(kind === 'closingReply' && turn?.report
+                        ? [
+                            labeledBlock('ControlView digest', controlViewDigest()),
+                            outcomeReportBlock(turn.report, turn.unresolvedEffects ?? []),
+                        ]
+                        : []),
+                    ...(options.proseRejection === undefined
+                        ? []
+                        : [correctiveProseBlock(options.proseRejection)]),
+                    ...(options.reseedDigest === undefined
+                        ? []
+                        : [labeledBlock('Conversation recap', options.reseedDigest)]),
+                ]);
+            };
             // CAPTAIN-7: a turn whose decision the host already made allocates no
             // decision call. The host's selection is this state's decision reply, so
             // it passes the runtime's own reply validation and reaches the shell
@@ -8444,6 +8676,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 controlFailures: new Set(),
                 settingsPreflightFailures: new Set(),
                 suppliedIdentifiers: new Set(),
+                suppliedEvidence: new Set(),
                 outcomeRecorded: false,
             };
             if (decided?.kind === 'report') {
