@@ -1591,6 +1591,184 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.release();
   });
 
+  it('writes the check and call receipt with their receipt and a named commit once (DR-115)', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const execution = schema3ExecutionProjection();
+    const store = fixedStore(sessionsDir, tokenO);
+    const lease = await store.acquire(sessionId);
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    const authority = effectAuthority(execution);
+    await lease.beginTurn({
+      input: 'continue one call across exchanges',
+      attemptId: attempt1,
+      attemptedExecutionProjection: execution,
+    });
+    const laterBoundaryId = '70000000-0000-4000-8000-000000000005';
+    const standaloneBoundaryId = secondEffectBoundaryId;
+    const firstAfter = effectObservation('b'.repeat(40));
+    const laterAfter = effectObservation('c'.repeat(40));
+    const commitReceipt = (
+      baseline: ReturnType<typeof effectObservation>,
+      after: ReturnType<typeof effectObservation>,
+    ) => ({
+      classification: 'one-descendant-commit',
+      baseline,
+      after,
+      commitOid: after.head,
+    });
+    const started = await lease.writeEffectLedger(authority, [
+      {
+        kind: 'start-boundaries',
+        boundaries: [
+          effectBoundaryStart(),
+          effectBoundaryStart({
+            boundaryId: standaloneBoundaryId,
+            logicalOperationId: undefined,
+          }),
+        ],
+      },
+      {
+        kind: 'append-logical-operations',
+        operations: [effectLogicalOperationStart()],
+      },
+    ]);
+    // A boundary start carries none of the completion members.
+    await expect(
+      lease.writeEffectLedger(authority, [
+        {
+          kind: 'start-boundaries',
+          boundaries: [
+            {
+              ...effectBoundaryStart({
+                boundaryId: laterBoundaryId,
+                logicalOperationId: undefined,
+              }),
+              check: 'passed',
+            },
+          ],
+        },
+      ]),
+    ).rejects.toThrow(/check/);
+
+    const firstCompleted = {
+      ...started.boundaries[0],
+      after: firstAfter,
+      physicalReceipt: commitReceipt(effectObservation(), firstAfter),
+      check: 'passed',
+      namedCommit: firstAfter.head,
+    };
+    const standaloneCompleted = {
+      ...started.boundaries[1],
+      after: firstAfter,
+      physicalReceipt: commitReceipt(effectObservation(), firstAfter),
+    };
+    const completed = await lease.writeEffectLedger(authority, [
+      {
+        kind: 'replace-boundaries',
+        replacements: [
+          { expected: started.boundaries[0], next: firstCompleted },
+          { expected: started.boundaries[1], next: standaloneCompleted },
+        ],
+      },
+    ]);
+    expect(completed.boundaries[0]).toMatchObject({
+      check: 'passed',
+      namedCommit: firstAfter.head,
+    });
+
+    const laterStart = {
+      ...effectBoundaryStart({ boundaryId: laterBoundaryId }),
+      baseline: firstAfter,
+    };
+    const chained = await lease.writeEffectLedger(authority, [
+      { kind: 'start-boundaries', boundaries: [laterStart] },
+      {
+        kind: 'replace-logical-operations',
+        replacements: [
+          {
+            expected: completed.logicalOperations[0],
+            next: {
+              ...completed.logicalOperations[0],
+              boundaryIds: [effectBoundaryId, laterBoundaryId],
+            },
+          },
+        ],
+      },
+    ]);
+    const laterCompleted = {
+      ...chained.boundaries[2],
+      after: laterAfter,
+      physicalReceipt: commitReceipt(firstAfter, laterAfter),
+      check: 'passed',
+      callReceipt: commitReceipt(effectObservation(), laterAfter),
+    };
+    const continued = await lease.writeEffectLedger(authority, [
+      {
+        kind: 'replace-boundaries',
+        replacements: [
+          { expected: chained.boundaries[2], next: laterCompleted },
+        ],
+      },
+    ]);
+    expect(continued.boundaries[2]).toMatchObject({
+      check: 'passed',
+      callReceipt: { baseline: effectObservation(), after: laterAfter },
+    });
+
+    const replaceBoundary = (expected: any, next: any) =>
+      lease.writeEffectLedger(authority, [
+        { kind: 'replace-boundaries', replacements: [{ expected, next }] },
+      ]);
+    const [first, standalone, later] = continued.boundaries as any[];
+    const { check: _check, ...firstWithoutCheck } = first;
+    const { callReceipt: _callReceipt, ...laterWithoutCallReceipt } = later;
+    await expect(
+      replaceBoundary(first, { ...first, check: 'failed' }),
+    ).rejects.toThrow(/cannot remove or replace boundary field check/);
+    await expect(replaceBoundary(first, firstWithoutCheck)).rejects.toThrow(
+      /cannot remove or replace boundary field check/,
+    );
+    await expect(
+      replaceBoundary(later, laterWithoutCallReceipt),
+    ).rejects.toThrow(/cannot remove or replace boundary field callReceipt/);
+    await expect(
+      replaceBoundary(later, {
+        ...later,
+        callReceipt: {
+          classification: 'observation-ambiguous',
+          baseline: effectObservation(),
+          after: laterAfter,
+        },
+      }),
+    ).rejects.toThrow(/cannot remove or replace boundary field callReceipt/);
+    await expect(
+      replaceBoundary(standalone, { ...standalone, check: 'passed' }),
+    ).rejects.toThrow(/cannot add boundary field check to a complete boundary/);
+    await expect(
+      replaceBoundary(standalone, {
+        ...standalone,
+        callReceipt: standalone.physicalReceipt,
+      }),
+    ).rejects.toThrow(
+      /cannot add boundary field callReceipt to a complete boundary/,
+    );
+    await expect(
+      replaceBoundary(first, { ...first, namedCommit: 'd'.repeat(40) }),
+    ).rejects.toThrow(/cannot remove or replace boundary field namedCommit/);
+
+    // A named commit may follow the receipt once, and then never change.
+    const named = await replaceBoundary(standalone, {
+      ...standalone,
+      namedCommit: firstAfter.head,
+    });
+    expect(named.boundaries[1]).toMatchObject({ namedCommit: firstAfter.head });
+    const { namedCommit: _named, ...unnamed } = named.boundaries[1] as any;
+    await expect(
+      replaceBoundary(named.boundaries[1], unnamed),
+    ).rejects.toThrow(/cannot remove or replace boundary field namedCommit/);
+    await lease.release();
+  });
+
   it('persists abandonment disposal and crash-recovers its exact settlement (PBCLI-71/72)', async () => {
     const { sessionsDir } = await fixtureDir();
     const execution = retentionSchema3ExecutionProjection();

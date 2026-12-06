@@ -701,6 +701,18 @@ export interface PlaybookEffectBoundary {
   readonly correctionBudget: { readonly limit: 1; readonly spent: boolean };
   readonly cohortId?: string;
   readonly logicalOperationId?: string;
+  /**
+   * What the repository check found at this exchange's end, written with the
+   * physical receipt and never changed after it (DR-115).
+   */
+  readonly check?: 'passed' | 'failed';
+  /**
+   * The receipt from the logical operation's original baseline to this
+   * exchange's after observation, on a non-first boundary of an operation.
+   */
+  readonly callReceipt?: PlaybookRepositoryReceipt;
+  /** The commit already at HEAD that resolved a commit outcome (DR-115). */
+  readonly namedCommit?: string;
 }
 
 /** One physical boundary before the host assigns attempt and sequence data. */
@@ -715,6 +727,9 @@ export type PlaybookEffectBoundaryStart = Omit<
   | 'finalText'
   | 'semanticCandidate'
   | 'initialSemanticCandidate'
+  | 'check'
+  | 'callReceipt'
+  | 'namedCommit'
 >;
 
 /** One deferred logical operation spanning its ordered physical boundaries. */

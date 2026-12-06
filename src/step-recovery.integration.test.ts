@@ -253,7 +253,7 @@ describe('interrupted-step recovery with real Git', () => {
               const candidate = JSON.parse(JSON.stringify(snapshot));
               const boundary = candidate.effectLedger.boundaries.at(-1);
               if (kind === 'foreign') boundary.runtimeSessionId = randomUUID();
-              else { delete boundary.after; delete boundary.physicalReceipt; delete boundary.semanticCandidate; }
+              else { delete boundary.after; delete boundary.physicalReceipt; delete boundary.check; delete boundary.semanticCandidate; }
               expect(() => assertPlaybookEffectLedger(candidate.effectLedger)).not.toThrow();
               const unsafe = createRuntime({ configuredOptions: {}, hostCapabilities: { ...hostCapabilities, effectLedger: { ...hostCapabilities.effectLedger, snapshot: () => candidate.effectLedger } } });
               try {
@@ -344,7 +344,7 @@ describe('interrupted-step recovery with real Git', () => {
             const ledger = JSON.parse(JSON.stringify(hostCapabilities.effectLedger.snapshot()));
             const unchanged = { ...original, after: original.baseline,
               physicalReceipt: { classification: 'unchanged', baseline: original.baseline, after: original.baseline } };
-            const { after: _after, physicalReceipt: _receipt, semanticCandidate: _candidate, ...incomplete } = original;
+            const { after: _after, physicalReceipt: _receipt, check: _check, semanticCandidate: _candidate, ...incomplete } = original;
             const cohortId = randomUUID();
             const cohort = { ...unchanged, cohortId };
             const operationId = randomUUID();
