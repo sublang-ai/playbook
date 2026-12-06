@@ -27,6 +27,9 @@ import {
   normalizeError,
   normalizePlaybookSnapshot,
   PlaybookSemanticCandidateStructureError,
+  playbookObservedReceiptLabel,
+  playbookRequiredDispositionLabel,
+  playerContradictionFinding,
   reconcilePlaybookSemanticEvidence,
   registerPlaybookAbortCleanup,
   snapshotJsonValue,
@@ -2212,6 +2215,101 @@ describe('semantic outcome reconciliation', () => {
         output: { guard: 'complete', irNumber: ['IR-048', 49] },
       });
     }
+  });
+
+  // PBRT-10 / call-continuation-6: a governed judge may read a reply as no
+  // declared outcome; the reading is retained and never needs a receipt.
+  it.each([
+    [
+      'not yet an outcome with a follow-up',
+      { reading: 'not-yet', account: '  The tests are still running.  ', followUp: ' Wait for them and report. ' },
+      { kind: 'not-yet', account: 'The tests are still running.', followUp: 'Wait for them and report.' },
+    ],
+    [
+      'not yet an outcome without a follow-up',
+      { reading: 'not-yet', account: 'Nothing was reported.' },
+      { kind: 'not-yet', account: 'Nothing was reported.' },
+    ],
+    [
+      'one no declared outcome can fit',
+      { reading: 'none-can-fit', account: 'Only Boss can choose, and no outcome asks him.' },
+      { kind: 'none-can-fit', account: 'Only Boss can choose, and no outcome asks him.' },
+    ],
+  ] as const)('admits a reading of %s', (_label, candidate, reading) => {
+    const result = reconcilePlaybookSemanticEvidence({
+      outcomes,
+      semanticCandidate: candidate,
+      finalText: 'Still working.',
+    });
+    expect(result).toEqual({
+      status: 'reading',
+      reading,
+      evidence: { finalText: 'Still working.', semanticCandidate: candidate },
+    });
+    expect(Object.isFrozen(result)).toBe(true);
+    if (result.status !== 'reading') throw new Error('expected a reading');
+    expect(Object.isFrozen(result.reading)).toBe(true);
+  });
+
+  it.each([
+    ['an unknown reading', { reading: 'maybe', account: 'Unsure.' }],
+    ['a reading without an account', { reading: 'not-yet' }],
+    ['a blank account', { reading: 'none-can-fit', account: '   ' }],
+    ['a non-string account', { reading: 'not-yet', account: 7 }],
+    ['a blank follow-up', { reading: 'not-yet', account: 'Unfinished.', followUp: ' ' }],
+    ['a non-string follow-up', { reading: 'not-yet', account: 'Unfinished.', followUp: null }],
+    ['a follow-up on none-can-fit', { reading: 'none-can-fit', account: 'No fit.', followUp: 'Try again.' }],
+    ['an extra key', { reading: 'not-yet', account: 'Unfinished.', guard: 'complete' }],
+    ['the retired blocked reply', { blocked: 'No declared outcome matches.' }],
+  ])('rejects %s as a structurally invalid candidate', (_label, candidate) => {
+    expect(() =>
+      reconcilePlaybookSemanticEvidence({
+        outcomes,
+        semanticCandidate: candidate,
+        finalText: 'Still working.',
+        receipt: unchangedReceipt,
+      }),
+    ).toThrow(PlaybookSemanticCandidateStructureError);
+  });
+
+  // call-continuation-6: a contradicted outcome carries what was required
+  // and what the receipt shows, worded by the one shared table.
+  it('carries the contradiction of a declared outcome by its receipt', () => {
+    const result = reconcilePlaybookSemanticEvidence({
+      outcomes,
+      semanticCandidate: { guard: 'committed', irTask: 'task 9' },
+      finalText: 'Committed.',
+      receipt: unchangedReceipt,
+    });
+    expect(result).toMatchObject({
+      status: 'unresolved',
+      reason: 'repository-disposition-mismatch',
+      cause: { code: 'commit-missing' },
+      contradiction: {
+        required: 'one-descendant-commit',
+        observed: 'unchanged',
+        afterHead: EFFECT_BASELINE.head,
+      },
+    });
+    if (result.status !== 'unresolved') throw new Error('expected unresolved');
+    expect(
+      playerContradictionFinding(
+        result.contradiction!.required,
+        result.contradiction!.observed,
+        result.contradiction!.afterHead,
+      ),
+    ).toBe(
+      'The repository does not bear out your reply: the step should have left one new commit and the repository shows no change.',
+    );
+    expect(playbookRequiredDispositionLabel('deferred')).toBe(
+      'a change deferred to a later step',
+    );
+    expect(playbookObservedReceiptLabel('observation-ambiguous', undefined)).toBe(
+      'a state that could not be read',
+    );
+    expect(playbookObservedReceiptLabel('observation-ambiguous', 'a'.repeat(40))).toBe(
+      'a change that could not be attributed',
+    );
   });
 
   it('rejects accessor-backed semantic evidence before reading its value', () => {

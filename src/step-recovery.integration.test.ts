@@ -204,8 +204,8 @@ describe('interrupted-step recovery with real Git', () => {
             callJudge: async (prompt) => {
               judgeCalls++;
               if (missingTransition && calls.length === 2) {
-                expect(prompt).toContain('If no declared outcome matches');
-                return '{"blocked":"Boss must choose whether to keep the data, but the playbook offers only done."}';
+                expect(prompt).toContain('If the player output is no declared outcome');
+                return '{"reading":"none-can-fit","account":"Boss must choose whether to keep the data, but the playbook offers only done."}';
               }
               if (fail && failedJudge)
                 throw new Error(
@@ -316,10 +316,10 @@ describe('interrupted-step recovery with real Git', () => {
           if (missingTransition) {
             expect(judgeCalls).toBe(2);
             const boundary = hostCapabilities.effectLedger.snapshot().boundaries[1]!;
-            expect(boundary.semanticCandidate).toEqual({ blocked: 'Boss must choose whether to keep the data, but the playbook offers only done.' });
+            expect(boundary.semanticCandidate).toEqual({ reading: 'none-can-fit', account: 'Boss must choose whether to keep the data, but the playbook offers only done.' });
             expect(boundary.correctionBudget.spent).toBe(false);
             expect(runtime.describe!().recovery?.evidence).toMatchObject({ savedPlayerText: expect.stringContaining('Boss must decide') });
-            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'runtime-defect', evidence: { reason: expect.stringContaining('No declared outcome matches') } } });
+            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'no-outcome', evidence: { reply: 'none-can-fit', account: 'Boss must choose whether to keep the data, but the playbook offers only done.' } } });
             expect(calls).toHaveLength(2);
             return;
           }
@@ -397,10 +397,10 @@ describe('interrupted-step recovery with real Git', () => {
           }
           fail = false;
           if (failureKind === 'blocked-judge') {
-            judgeReply = '{"blocked":"No declared result allows this completed commit."}';
+            judgeReply = '{"reading":"none-can-fit","account":"No declared result allows this completed commit."}';
             expect(await runtime.apply!({ actionId, key: 'blocked-assessment', signal: new AbortController().signal })).toMatchObject({ disposition: 'failed' });
-            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'runtime-defect', evidence: { reason: expect.stringContaining('No declared result') } } });
-            expect(hostCapabilities.effectLedger.snapshot().boundaries[0]!.semanticCandidate).toEqual({ blocked: 'No declared result allows this completed commit.' });
+            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'no-outcome', evidence: { reply: 'none-can-fit', account: 'No declared result allows this completed commit.' } } });
+            expect(hostCapabilities.effectLedger.snapshot().boundaries[0]!.semanticCandidate).toEqual({ reading: 'none-can-fit', account: 'No declared result allows this completed commit.' });
             expect(runtime.describe!().actions.map(({ id }) => id)).not.toContain(actionId);
             expect(calls).toHaveLength(1);
             expect(judgeCalls).toBe(2);

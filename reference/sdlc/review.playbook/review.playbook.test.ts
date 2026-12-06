@@ -777,8 +777,20 @@ describe('linked REVIEW runtime', () => {
           resumeToken: 'coder-1',
           repositoryEffect: 'unchanged',
         },
+        // The Captain states the contradiction once; the Coder claims the
+        // commit again and still leaves the repository unchanged.
+        {
+          status: 'ok',
+          finalText: 'Accepted and committed.',
+          resumeToken: 'coder-2',
+          repositoryEffect: 'unchanged',
+        },
       ],
-      judgeReplies: ['{"guard":"hasFindings"}', '{"guard":"committed"}'],
+      judgeReplies: [
+        '{"guard":"hasFindings"}',
+        '{"guard":"committed"}',
+        '{"guard":"committed"}',
+      ],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(session(host.ports));
@@ -795,12 +807,19 @@ describe('linked REVIEW runtime', () => {
     expect(playerCalls.map(({ playerId }) => playerId)).toEqual([
       'reviewer',
       'coder',
+      'coder',
     ]);
+    expect(playerCalls[2]?.prompt).toContain(
+      'Captain ⟶\nThe repository does not bear out your reply:',
+    );
+    expect(playerCalls[2]?.prompt).toContain(
+      'Go on with the step and reply with its result.',
+    );
     expect(
       host.effectLedger
         .snapshot()
         .boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification),
-    ).toEqual(['unchanged', 'unchanged']);
+    ).toEqual(['unchanged', 'unchanged', 'unchanged']);
     expect(host.statuses).not.toContain('→ committed');
     expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     // Besides the ordinary retry, Boss may jump back into any round whose
