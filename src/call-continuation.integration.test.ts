@@ -2877,6 +2877,118 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       );
     });
   });
+
+  // recovery-2 / recovery-10: a player invocation's checkpoint as a host
+  // before `call` wrote it, and the assessment of a saved result after a
+  // real commit, through live and JSON-round-tripped restored runtimes.
+  describe('legacy checkpoints and the saved-result assessment (recovery-2, recovery-10)', () => {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const failedExchange: PlayerScript = () => ({ status: 'error', error: 'The player process exited.' });
+    const withoutCall = (h: Harness): PlaybookRuntimeSnapshot => {
+      const legacy = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
+      expect(legacy.recoveryCheckpoint.call).toBeDefined();
+      delete legacy.recoveryCheckpoint.call;
+      return legacy;
+    };
+
+    it('reads a legacy checkpoint after a question answered once as two exchanges of its open operation (recovery-2)', async () => {
+      await withHarness(
+        [
+          () => ({ status: 'ok', finalText: 'Should the file keep its name?', resumeToken: 'session-1' }),
+          failedExchange,
+        ],
+        [guard('needsBossReply')],
+        async (h) => {
+          expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+          expect((await h.turn('Keep it.')).outcome).toBe('failed');
+          const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          expect(operation!.boundaryIds).toHaveLength(2);
+          expect(operation!.logicalReceipt).toBeUndefined();
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
+            operationId: operation!.operationId,
+            exchanges: 2,
+          });
+          await h.restart(withoutCall(h));
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
+            operationId: operation!.operationId,
+            exchanges: 2,
+          });
+          // The reading is retained through a further export and restore.
+          await h.restart();
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
+            operationId: operation!.operationId,
+            exchanges: 2,
+          });
+          expect(h.playerCalls).toHaveLength(2);
+        },
+        createDeferredRuntime,
+      );
+    });
+
+    it('reads a legacy checkpoint with no open operation as one exchange under one UUID that a further export and restore keeps (recovery-2)', async () => {
+      await withHarness([failedExchange], [], async (h) => {
+        expect((await h.turn('change the file')).outcome).toBe('failed');
+        expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual([]);
+        const legacy = withoutCall(h);
+        await h.restart(legacy);
+        const read = h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call;
+        expect(read?.exchanges).toBe(1);
+        expect(read?.operationId).toMatch(UUID);
+        await h.restart();
+        expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual(read);
+        await h.restart(JSON.parse(JSON.stringify(h.runtime.exportSnapshot!())));
+        expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual(read);
+        expect(h.runtime.describe!().actions.map(({ id }) => id)).toContain('retry:START');
+        expect(h.playerCalls).toHaveLength(1);
+      });
+    });
+
+    for (const restart of [false, true]) {
+      it(`offers and completes the assessment of a bound boundary's saved result with one judge call and no further boundary (recovery-10, ${restart ? 'restored' : 'live'})`, async () => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+          [
+            () => { throw new Error('ECONNRESET: judge down'); },
+            guard('committed'),
+          ],
+          async (h) => {
+            harness = h;
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            if (restart) await h.restart();
+            const before = h.hostCapabilities.effectLedger.snapshot();
+            const [boundary] = before.boundaries;
+            const [operation] = before.logicalOperations;
+            expect(before.boundaries).toHaveLength(1);
+            // The commit's boundary is bound to its call's operation.
+            expect(boundary!.logicalOperationId).toBe(operation!.operationId);
+            expect(operation!.boundaryIds).toEqual([boundary!.boundaryId]);
+            expect(operation!.logicalReceipt).toBeUndefined();
+            const view = h.runtime.describe!();
+            // The assessment is the recovery's continuation; the call's next
+            // exchange stays advertised.
+            expect(view.actions.map(({ id }) => id)).toEqual(['retry:adjudication', 'retry:START']);
+            expect(view.actions[0]).toMatchObject({ label: 'Retry assessment of the saved result' });
+            expect(view.recovery?.continuation).toEqual({ kind: 'runtime', actionId: 'retry:adjudication' });
+            const judged = h.judgePrompts.length;
+            expect(await h.runtime.apply!({ actionId: 'retry:adjudication', key: 'assess', signal: new AbortController().signal }))
+              .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+            expect(h.judgePrompts).toHaveLength(judged + 1);
+            expect(h.playerCalls).toHaveLength(1);
+            const after = h.hostCapabilities.effectLedger.snapshot();
+            expect(after.boundaries.map(({ boundaryId }) => boundaryId)).toEqual([boundary!.boundaryId]);
+            const [completed] = after.logicalOperations;
+            expect(completed!.operationId).toBe(operation!.operationId);
+            expect(completed!.logicalReceipt).toMatchObject({
+              classification: 'one-descendant-commit',
+              commitOid: h.git('rev-parse', 'HEAD'),
+            });
+            expect(h.runtime.unresolvedEffectEnvelopes?.() ?? []).toEqual([]);
+          },
+        );
+      });
+    }
+  });
 });
 
 // playbook-runtime-77 / -69 (DR-115): a commit outcome resolved by the commit

@@ -3,7 +3,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assign, createMachine } from 'xstate';
@@ -498,4 +498,155 @@ describe('interrupted-step recovery with real Git', () => {
         }
       });
     }
+});
+
+// recovery-3: a completed earlier commit does not block the retry of an
+// unchanged failed invocation that calls no player. A player step commits on
+// a real worktree, then a script step fails; live and JSON-round-tripped
+// restored runtimes advertise and apply the retry of that script alone, with
+// its original context and no player call.
+describe('the retry of a failed script step after a completed commit (recovery-3)', () => {
+  const scriptMachine = createMachine(
+    {
+      id: 'recovery-script-flow',
+      initial: 'ready',
+      context: { task: '', prior: '' },
+      states: {
+        ready: {
+          tags: ['playbook.parked'],
+          meta: metadata('ready', 'Waiting'),
+          on: { START: { target: 'first', actions: assign({ task: ({ event }) => event.text }) } },
+        },
+        first: {
+          tags: ['playbook.busy'],
+          meta: metadata('first', 'Create the first commit', 'worker'),
+          invoke: {
+            src: 'player',
+            input: ({ context }) => ({
+              stateId: 'first',
+              role: 'worker',
+              sourceItem: 'FLOW-1',
+              prompt: `First: ${context.task}`,
+              result: { done: 'The first commit is complete.' },
+            }),
+            onDone: {
+              target: 'check',
+              actions: [
+                assign({ prior: () => 'first-completed' }),
+                { type: 'playbook.acceptedOutcome', params: { source: 'first', target: 'check', acceptedOutcome: 'done' } },
+              ],
+            },
+            onError: 'failed',
+          },
+        },
+        check: {
+          tags: ['playbook.busy'],
+          meta: metadata('check', 'Check the completed commit'),
+          invoke: {
+            src: 'script',
+            input: ({ context }) => ({
+              stateId: 'check',
+              sourceItem: 'FLOW-2',
+              command: `echo ${context.prior} >> ../runs; test -f ../pass`,
+              result: { passed: 'The check passed.', failed: 'The check failed.' },
+            }),
+            onDone: [
+              { guard: ({ event }) => (event.output as { guard: string }).guard === 'passed', target: 'done' },
+              { target: 'failed' },
+            ],
+            onError: 'failed',
+          },
+        },
+        failed: {
+          tags: ['playbook.parked'],
+          meta: metadata('failed', 'The flow needs recovery'),
+          on: { START: 'first' },
+        },
+        done: { type: 'final', meta: metadata('done', 'Finished') },
+      },
+    },
+    { actions: { 'playbook.acceptedOutcome': () => undefined } },
+  );
+
+  for (const restored of [false, true]) {
+    it(`advertises and applies only the failed script step's retry after the commit (${restored ? 'restored' : 'live'})`, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'playbook-step-recovery-script-'));
+      const cwd = join(root, 'repo');
+      execFileSync('mkdir', [cwd]);
+      const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      const createScriptRuntime = createXStatePlaybookRuntime(scriptMachine, {
+        label: 'recovery-script-flow',
+        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        snapshotOptions: () => ({}),
+        entryEvent: { type: 'START', textField: 'text' },
+        scriptCwd: () => cwd,
+        roleStates: { first: { role: 'worker', label: 'Create the first commit' } },
+        outcomeAuthority: {
+          governedPlayerStates: { first: { done: { fields: {}, repositoryDisposition: 'one-descendant-commit' } } },
+        },
+      });
+      let runtime: ReturnType<typeof createScriptRuntime> | undefined;
+      try {
+        git('init', '-q');
+        git('config', 'commit.gpgsign', 'false');
+        git('config', 'user.name', 'Recovery Test');
+        git('config', 'user.email', 'test@example.invalid');
+        await writeFile(join(cwd, 'file.txt'), 'initial\n');
+        git('add', '.');
+        git('commit', '-qm', 'initial');
+        const hostCapabilities = await createWorktreeHostCapabilities({
+          cwd,
+          playbookId: 'recovery-script-flow',
+          requiredRoleIds: ['worker'],
+        });
+        const calls: string[] = [];
+        const ports: PlaybookPorts = {
+          callPlayer: async (_role, prompt) => {
+            calls.push(prompt);
+            await writeFile(join(cwd, 'file.txt'), 'completed\n');
+            git('add', '.');
+            git('commit', '-qm', 'first step');
+            return { status: 'ok', finalText: 'First step committed.' };
+          },
+          callJudge: async () => '{"guard":"done"}',
+          callCaptain: async () => { throw Error('unexpected Captain call'); },
+          callPlaybook: async () => { throw Error('unexpected child'); },
+          emitStatus: async () => {},
+          emitTelemetry: async () => {},
+        };
+        const id = randomUUID();
+        const session: PlaybookSession = { sessionId: id, rootSessionId: id, playbookId: 'recovery-script-flow', depth: 0, ports };
+        runtime = createScriptRuntime({ configuredOptions: {}, hostCapabilities });
+        await runtime.init(session);
+        const first = await runtime.handleBossInput({ text: 'original task', signal: new AbortController().signal });
+        expect(first.state.stateId).toBe('failed');
+        const committed = git('rev-parse', 'HEAD');
+        const [boundary] = hostCapabilities.effectLedger.snapshot().boundaries;
+        expect(hostCapabilities.effectLedger.snapshot().boundaries).toHaveLength(1);
+        expect(boundary!.physicalReceipt?.classification).toBe('one-descendant-commit');
+        if (restored) {
+          const saved = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
+          expect(saved.recoveryCheckpoint?.stateId).toBe('check');
+          await runtime.dispose();
+          runtime = createScriptRuntime({ configuredOptions: {}, hostCapabilities });
+          await runtime.restore!(session, saved);
+        }
+        // The completed commit does not block the script step's retry.
+        expect(runtime.describe!().actions).toEqual([
+          { id: 'retry:step', label: 'Retry: Check the completed commit', standing: 'ready' },
+        ]);
+        await writeFile(join(root, 'pass'), '');
+        const receipt = await runtime.apply!({ actionId: 'retry:step', key: 'retry-check', signal: new AbortController().signal });
+        expect(receipt).toMatchObject({ disposition: 'executed', run: { outcome: 'terminal', state: { stateId: 'done' } } });
+        // Only the script reran, with its original context; no player call.
+        expect(calls).toHaveLength(1);
+        expect(await readFile(join(root, 'runs'), 'utf8')).toBe('first-completed\nfirst-completed\n');
+        expect(git('rev-parse', 'HEAD')).toBe(committed);
+        expect(hostCapabilities.effectLedger.snapshot().boundaries).toHaveLength(1);
+      } finally {
+        await runtime?.dispose();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  }
 });
