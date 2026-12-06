@@ -989,6 +989,13 @@ function isCaptainSessionHostCleanupIncomplete(error) {
   );
 }
 
+// A saved actor result carries its string `guard`; the result of a player
+// exchange that delivered no output (`{ exchange, account? }`) never does, so
+// it is never injected as the step's result (recovery-27).
+function isActorResult(result) {
+  return result !== null && typeof result === 'object' && !Array.isArray(result) && typeof result.guard === 'string';
+}
+
 export function restoreInterruptedProgress(record, ledger) {
   const base = record.snapshot;
   const progress = record.uncertain.progress;
@@ -1009,6 +1016,16 @@ export function restoreInterruptedProgress(record, ledger) {
     if (step.kind === 'preparation') return step.result === undefined
       ? `Captain started preparation for ${name}; it may have used tools. No result was saved.`
       : `Captain preparation for ${name}: ${step.result.summary}`;
+    // recovery-27 / call-continuation-16: an exchange of a player's call is
+    // reported in its place; one started without its result is unfinished.
+    if (step.exchange !== undefined) {
+      const exchange = `${name} player call: exchange ${step.exchange.ordinal}`;
+      return step.result === undefined
+        ? `${exchange} started; no result was saved.`
+        : isActorResult(step.result)
+          ? `${exchange} result saved.`
+          : `${exchange} ended without an outcome (${step.result.exchange}).`;
+    }
     return `${name} ${step.kind} call: ${step.result === undefined ? 'started; no result was saved' : step.result?.status === undefined ? 'result saved' : `returned ${step.result.status}`}.`;
   });
   const workerReports = changedBoundaries.flatMap((boundary) => {
@@ -1047,7 +1064,7 @@ export function restoreInterruptedProgress(record, ledger) {
         : { boundaryPrefix: priorAttempt.boundaryPrefix, attemptId: attempts.values().next().value ?? null };
       return { ...frame, runtime: { ...runtime, effectLedger: current,
         ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }),
-        ...(typeof step?.result?.guard !== 'string' || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
+        ...(!isActorResult(step?.result) || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
       } };
     });
     return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...(frames ? { frames } : {}) }), report };
