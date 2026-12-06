@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-05).
+Accepted (2026-12-05); revised (2026-12-06).
 Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
 
 ## Context
@@ -75,7 +75,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 ### 3. The outline
 
 - Every decision call's digest carries a bounded outline of the engaged run, drawn from that record: the steps taken in order, each with its role, its player, and its declared result or failure cause code, the commits it made, and each script step's command and exit status [[troubleshooting-5](../packages/troubleshooting.md#troubleshooting-5)].
-- It names a step by its published description, and holds no player prose, no command output, and no internal identifier.
+- It names a step by its published description, which each session's start records in the trace for its machine's states, and holds no player prose, no command output, and no internal identifier.
 
 ### 4. An investigation
 
@@ -178,7 +178,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   - the preparation's instruction and what it is given;
   - the compiler instructions that describe that control surface.
 - `recover`, every compiled working playbook, and the six ports are unchanged.
-- The adoption's trace record and the progress journal gain optional members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
+- The adoption's trace record, every session's start record, and the progress journal gain optional members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
 - Cligent needs no new surface: an investigation ends at its deadline as a preparation does, and a Captain call that can be cancelled alone, decided there [[3]], keeps that turn's report.
 - A read-only investigation is as strong as each adapter's permission and tool mapping.
 - An embedding host adopts the coordinated store upgrade, one more published control, and command output that an agent may now read, which Spex today states is handed to none [[2]].
