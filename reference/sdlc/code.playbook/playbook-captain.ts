@@ -7257,7 +7257,18 @@ export function createPlaybookCaptainShell(
       );
     }
     const unresolvedEffects = freezeTurnUnresolvedEffects();
-    if (unresolvedEffects.length === 0) throw new Error('unresolved-effect abandonment requires nonempty effect evidence');
+    if (unresolvedEffects.length === 0) {
+      // CAPTAIN-58: empty evidence records no unresolved settlement — the
+      // stack is disposed and its root cleared, with neither `begin` nor
+      // `complete`, and the turn settles as an ordinary safe settlement.
+      await runEffect(() => disposeStack('unresolved-effect'));
+      pendingRetentionUpdates.set(root.entry.id, {
+        kind: 'clear',
+        rootPlaybookId: root.entry.id,
+      });
+      abandonmentSettlementUnsafe = false;
+      return;
+    }
     if (unresolvedEffectSettlement === undefined) {
       throw new Error(
         'unresolved-effect abandonment requires durable host settlement',

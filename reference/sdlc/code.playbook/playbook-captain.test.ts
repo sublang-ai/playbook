@@ -5095,6 +5095,153 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
       });
       await live.dispose?.();
     });
+
+    // playbook-captain-43 (verifying playbook-captain-41): a `reportedEvidence`
+    // that repeats an identity, names a boundary without a complete receipt,
+    // an operation without a complete `logicalReceipt`, or under `named` a
+    // boundary without `namedCommit` rejects through restore before a module
+    // import, runtime construction, or host operation.
+    it('rejects reported evidence of a repeated, incomplete, or unnamed identity before any import', async () => {
+      const rootSessionId = '21000000-0000-4000-8000-000000000113';
+      const { settled, state, registry, capabilities } = harness(rootSessionId);
+      const boundary = settled.boundaries[0]!;
+      const operationId = 'c3000000-0000-4000-8000-000000000003';
+      const {
+        after: _after,
+        physicalReceipt: _receipt,
+        check: _check,
+        ...incomplete
+      } = boundary as typeof boundary & Record<string, unknown>;
+      const steps = stepCommitTestLedger('code', rootSessionId);
+      const [first, namedId] = steps.boundaries.map(({ boundaryId }) => boundaryId);
+      const open = assertPlaybookEffectLedger({
+        ...settled,
+        boundaries: [{ ...boundary, logicalOperationId: operationId }],
+        logicalOperations: [{
+          sequence: 1,
+          operationId,
+          playbookId: 'code',
+          runtimeSessionId: rootSessionId,
+          boundaryIds: [boundary.boundaryId],
+          originalBaseline: boundary.baseline,
+          checkpointRestorationEligible: false,
+        }],
+      });
+      const unfinished = assertPlaybookEffectLedger({ ...settled, boundaries: [incomplete] });
+      const live = makeShell(registry, {
+        sessionIds: [rootSessionId],
+        hostCapabilities: { code: capabilities },
+      });
+      await live.init!(stubSession().session);
+      await live.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      const exportOver = (ledger: typeof settled): Record<string, unknown> => {
+        state.current = ledger;
+        return JSON.parse(JSON.stringify(live.exportSnapshot())) as Record<string, unknown>;
+      };
+      const rows: readonly [string, typeof settled, unknown, unknown][] = [
+        ['a repeated boundary', steps, { ...EMPTY, boundaries: [first, first] }, { ...EMPTY, boundaries: [first] }],
+        ['a repeated named boundary', steps, { ...EMPTY, named: [namedId, namedId] }, { ...EMPTY, named: [namedId] }],
+        ['a boundary without a complete receipt', unfinished, { ...EMPTY, boundaries: [boundary.boundaryId] }, EMPTY],
+        ['an operation without a complete logical receipt', open, { ...EMPTY, operations: [operationId] }, { ...EMPTY, boundaries: [boundary.boundaryId] }],
+        ['a named boundary without a named commit', steps, { ...EMPTY, named: [first] }, { ...EMPTY, named: [namedId] }],
+      ];
+      for (const [name, ledger, invalid, valid] of rows) {
+        const exported = exportOver(ledger);
+        const loadModule = vi.fn(async () => {
+          throw new Error('intrinsic validation must precede import');
+        });
+        const statuses = stubSession();
+        const target = makeShell(registry, {
+          restoredSession: true,
+          hostCapabilities: { code: capabilities },
+          loadModule,
+        });
+        const created = registry.createRuntime.mock.calls.length;
+        await expect(
+          target.restore(statuses.session, { ...exported, reportedEvidence: invalid } as unknown as PlaybookCaptainShellSnapshot),
+          name,
+        ).rejects.toThrow(/reported evidence|reportedEvidence/);
+        expect(loadModule, name).not.toHaveBeenCalled();
+        expect(registry.createRuntime.mock.calls.length, name).toBe(created);
+        expect(statuses.statuses, name).toEqual([]);
+        expect(statuses.telemetry, name).toEqual([]);
+        // The same snapshot naming lawful evidence of that ledger restores.
+        const accepted = makeShell(registry, {
+          restoredSession: true,
+          hostCapabilities: { code: capabilities },
+        });
+        await expect(
+          accepted.restore(stubSession().session, { ...exported, reportedEvidence: valid } as unknown as PlaybookCaptainShellSnapshot),
+          name,
+        ).resolves.toBeUndefined();
+        await accepted.dispose?.();
+        await target.dispose?.();
+      }
+      await live.dispose?.();
+    });
+
+    // playbook-captain-48 (verifying playbook-captain-46): a fresh shell given
+    // `reported` at installation takes it as its own; an invalid one rejects,
+    // and a restored shell rejects any.
+    it('takes the reported evidence given at installation as its own, and only in a fresh shell', async () => {
+      const rootSessionId = '21000000-0000-4000-8000-000000000114';
+      const { settled, state, shell } = harness(rootSessionId);
+      // The transferred ledger already holds the boundary a source reply told.
+      state.current = settled;
+      const named = { ...EMPTY, boundaries: [settled.boundaries[0]!.boundaryId] };
+
+      // Without `reported`, the fresh shell owes the ledger's evidence.
+      const owed = shell();
+      await owed.init!(stubSession().session);
+      await owed.installRetainedGenerations({});
+      const owedReply = stubContext([captainJson({ action: 'respond', text: 'Hello.' })]);
+      await owed.handleBossTurn(turn('hello'), owedReply.context);
+      carriesBoth(owedReply.replies.at(-1));
+      await owed.dispose?.();
+
+      const fresh = shell();
+      await fresh.init!(stubSession().session);
+      await fresh.installRetainedGenerations({}, named);
+      const first = stubContext([captainJson({ action: 'respond', text: 'Hello.' })]);
+      await fresh.handleBossTurn(turn('hello'), first.context);
+      expect(first.replies).toHaveLength(1);
+      carriesNeither(first.replies[0]);
+      expect(fresh.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
+      await fresh.dispose?.();
+
+      for (const invalid of [
+        { ...EMPTY, boundaries: ['91000000-0000-4000-8000-000000000001'] },
+        { ...EMPTY, named: [settled.boundaries[0]!.boundaryId] },
+        { boundaries: [], operations: [] },
+      ]) {
+        const rejected = shell();
+        await rejected.init!(stubSession().session);
+        await expect(
+          rejected.installRetainedGenerations({}, invalid as typeof named),
+        ).rejects.toThrow(/reported evidence/);
+        await rejected.dispose?.();
+      }
+
+      const source = shell();
+      await source.init!(stubSession().session);
+      await source.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      const snapshot = source.exportSettlement()!.snapshot;
+      for (const any of [named, EMPTY]) {
+        const restored = shell(true);
+        await restored.restore(stubSession().session, snapshot);
+        await expect(
+          restored.installRetainedGenerations({}, any),
+        ).rejects.toThrow(/restored Captain shell keeps its own reported evidence/);
+        await restored.dispose?.();
+      }
+      await source.dispose?.();
+    });
   });
 
   it.each(

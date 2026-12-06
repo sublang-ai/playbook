@@ -278,6 +278,32 @@ describe('host-selected give-up over a real session host', () => {
     60_000,
   );
 
+  // playbook-cli-72: a give-up over empty evidence passes as one ordinary
+  // safe settlement with an empty list, its root cleared, and neither marker.
+  it(
+    'settles a give-up over empty evidence as an ordinary settlement with an empty list and no marker',
+    withFixture('playbook-host-giveup-empty-', async (dir) => {
+      const { controller } = await openParkedSession(dir);
+      try {
+        const parked = await controller.handleBossTurn('/code rename the widget module');
+        expect(parked.unresolvedEffects).toEqual([]);
+        expect(parked.retainedGenerations?.code).toBeDefined();
+        const stopped = await controller.submitShellAction('give-up');
+        expect(stopped.state).toBe('settled');
+        expect(stopped.unresolvedEffects).toEqual([]);
+        expect(stopped).not.toHaveProperty('uncertain');
+        expect(stopped).not.toHaveProperty('abandonment');
+        expect(stopped).not.toHaveProperty('settledAbandonment');
+        expect(stopped.snapshot.mode).toBe('chat');
+        expect(stopped.retainedGenerations?.code).toBeUndefined();
+        expect(await controller.read()).toEqual(stopped);
+      } finally {
+        await controller.dispose();
+      }
+    }),
+    60_000,
+  );
+
   it(
     'ends the parked run with no model call of any kind and offers no resumption',
     withFixture('playbook-host-giveup-', async (dir) => {

@@ -15,6 +15,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { readFixtureManifest, writeFixtureFile } from './test-support/session-persistence.js';
+import { createSessionStore } from './session-store.js';
 import {
   commitLine,
   commits,
@@ -543,6 +545,319 @@ describe('commits a boundary completed in recovery proves (playbook-captain-84)'
         const statement = `The repository gained one new commit, ${commit} on branch main, after the step started; its record does not show who made it.`;
         expect(h.closingPrompts.at(-1)).toContain(statement);
         expect(h.closingPrompts.at(-1)).not.toContain('The step made');
+        expect(marked(await laterReply(h))).toEqual([]);
+      },
+    );
+  }, T);
+});
+
+// playbook-captain-68: a leaf behind an unresolved effect whose receipts are
+// complete and to which no call can return reads its reconciliation as a
+// no-op on the closing reply's control lines.
+describe('the controls of a leaf behind a complete unresolved receipt (playbook-captain-68)', () => {
+  it('marks the reconciliation a no-op on the closing reply, beside the ready abandonment and give-up', async () => {
+    await afterProcessLoss(
+      'lost-before-commit',
+      async (git, cwd) => {
+        await writeFile(join(cwd, 'late.txt'), 'late\n');
+        git('add', 'late.txt');
+        git('commit', '-qm', 'made after the player stopped');
+      },
+      async (h) => {
+        const controls = [
+          '▹ Retry unresolved effect reconciliation · no-op · receipt-complete',
+          '▸ Abandon unresolved workflow attempt',
+          '▸ Stop /flow',
+          '▸ Investigate /flow',
+        ];
+        const controlLines = (reply: string) => reply.split('\n').filter((line) => /^[▸▹] /.test(line));
+        await h.controller.recover();
+        expect(h.replies).toHaveLength(1);
+        expect(h.controller.listRuntimeActions()).toEqual([
+          { id: 'reconcile:unresolved-effect', label: 'Retry unresolved effect reconciliation', standing: 'no-op', reason: 'receipt-complete' },
+          { id: 'abandon:unresolved-effect', label: 'Abandon unresolved workflow attempt', standing: 'ready' },
+        ]);
+        expect(h.replies[0]).toContain('Repository-effect evidence:');
+        expect(h.replies[0]!.split('\n').filter((line) => line.startsWith('✕ '))).toHaveLength(1);
+        expect(controlLines(h.replies[0]!)).toEqual(controls);
+        // Running it changes nothing: the next closing reply reads it alike.
+        await h.controller.submitRuntimeAction('reconcile:unresolved-effect');
+        expect(h.replies).toHaveLength(2);
+        expect(controlLines(h.replies[1]!)).toEqual(controls);
+      },
+    );
+  }, T);
+});
+
+// playbook-captain-59: the unresolved list of a settlement over a call whose
+// `deferred` question was asked before any change, by what its evidence
+// establishes; and (playbook-cli-72) a leaf abandonment over empty evidence
+// passes as one ordinary safe settlement.
+describe('unresolved settlements of a call that asked before any change (playbook-captain-59)', () => {
+  const settledWithout = (record: any) => {
+    expect(record.state).toBe('settled');
+    expect(record).not.toHaveProperty('uncertain');
+    expect(record).not.toHaveProperty('abandonment');
+    expect(record).not.toHaveProperty('settledAbandonment');
+  };
+
+  it('settles empty a call held after a branch switched at the same commit, and abandons it with neither begin nor complete, settling empty and executed (playbook-cli-72)', async () => {
+    await withLedgerReports({ steps: [{ id: 'work', question: 'deferred' }] }, async (h) => {
+      h.players.push(() => QUESTION);
+      h.judges.push(guard('needsBossReply'));
+      const asked = await h.turn('/flow make the file');
+      expect(asked.unresolvedEffects).toEqual([]);
+      const head = h.git('rev-parse', 'HEAD');
+      h.git('switch', '-q', '-c', 'elsewhere');
+      expect(h.git('rev-parse', 'HEAD')).toBe(head);
+      // The answer is refused over the switched branch: the call is held,
+      // and its latest after observation holds the original HEAD and
+      // projection, so nothing changed.
+      const held = await h.turn('Name it a.txt.');
+      expect(h.playerPrompts).toHaveLength(1);
+      settledWithout(held);
+      expect(held.snapshot.frames.at(-1).runtime.state.stateId).toBe('awaitBossReply');
+      expect(held.unresolvedEffects).toEqual([]);
+      expect(held.retainedGenerations?.flow).toBeDefined();
+      expect(h.replies.at(-1)).not.toContain('Repository-effect evidence:');
+      expect(h.controller.listRuntimeActions().map(({ id }) => id)).toContain('abandon:unresolved-effect');
+
+      const replies = h.replies.length;
+      const abandoned = await h.controller.submitRuntimeAction('abandon:unresolved-effect');
+      // No durable abandonment: neither `begin` nor `complete` was called.
+      expect(h.abandonmentCalls).toEqual([]);
+      settledWithout(abandoned);
+      expect(abandoned.unresolvedEffects).toEqual([]);
+      // The root stack is disposed and the root's prior generation cleared.
+      expect(abandoned.snapshot.mode).toBe('chat');
+      expect(abandoned.snapshot.frames ?? []).toHaveLength(0);
+      expect(abandoned.retainedGenerations?.flow).toBeUndefined();
+      expect(await h.controller.read()).toEqual(abandoned);
+      // No unresolved-effect report, and the action returned `ok` with `executed`.
+      expect(h.replies).toHaveLength(replies + 1);
+      expect(h.replies.at(-1)).not.toContain('Repository-effect evidence:');
+      const prompt = h.closingPrompts.at(-1)!;
+      expect(prompt).toContain('Settlement status: ok');
+      expect(prompt).toContain('- Applied "abandon:unresolved-effect" on /flow.');
+      expect(prompt).toContain('Runtime action receipt: executed');
+      expect(prompt).not.toContain('Possible repository effect');
+      expect(prompt).not.toContain('Observed repository change');
+    });
+  }, T);
+
+  it('settles empty when a fresh directive exits the wait of a call that changed nothing', async () => {
+    await withLedgerReports({ steps: [{ id: 'work', question: 'deferred' }] }, async (h) => {
+      h.players.push(() => QUESTION);
+      h.judges.push(guard('needsBossReply'));
+      await h.turn('/flow make the file');
+      h.classify = () => JSON.stringify({ type: 'START' });
+      const exited = await h.turn('Start over: make c.txt instead.');
+      expect(h.playerPrompts).toHaveLength(1);
+      settledWithout(exited);
+      // The exit entered unresolved reconciliation, its evidence establishing
+      // that nothing changed.
+      expect(h.controller.listRuntimeActions().map(({ id }) => id)).toEqual([
+        'reconcile:unresolved-effect',
+        'abandon:unresolved-effect',
+      ]);
+      expect(exited.unresolvedEffects).toEqual([]);
+      expect(h.replies.at(-1)).not.toContain('Repository-effect evidence:');
+    });
+  }, T);
+
+  it('settles nonempty an answered exchange whose receipt is observation-ambiguous with no after observation', async () => {
+    await withLedgerReports({ steps: [{ id: 'work', question: 'deferred' }] }, async (h) => {
+      h.players.push(() => QUESTION, async ({ cwd }) => {
+        // A path Git cannot report losslessly: the after observation fails.
+        await writeFile(Buffer.concat([Buffer.from(`${cwd}/b`), Buffer.from([0xff]), Buffer.from('.txt')]), 'b\n');
+        return 'Committed the change.';
+      });
+      h.judges.push(guard('needsBossReply'));
+      await h.turn('/flow make the file');
+      const base = h.git('rev-parse', 'HEAD');
+      const answered = await h.turn('Name it b.txt.');
+      expect(h.playerPrompts).toHaveLength(2);
+      const latest = answered.effectLedger.boundaries.at(-1);
+      expect(latest.physicalReceipt.classification).toBe('observation-ambiguous');
+      expect(latest.physicalReceipt).not.toHaveProperty('after');
+      expect(answered.unresolvedEffects).toEqual([
+        { classification: 'observation-ambiguous', baselineHead: base },
+      ]);
+      expect(h.replies.at(-1)).toContain(
+        `- 1. Possible repository effect, which could not be excluded: the repository could not be observed after the step; the repository stood at ${base} before it; no HEAD was available after it.`,
+      );
+    });
+  }, T);
+});
+
+// playbook-cli-54: a fresh session that takes a predecessor's ledger takes the
+// evidence a reply of that predecessor reported, so its first reply repeats
+// none of it and its first settlement keeps it.
+describe('a predecessor’s reported evidence across sessions (playbook-cli-54)', () => {
+  it('carries no line in the target’s first reply for a commit a source reply told, and keeps the source’s reportedEvidence', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'playbook-ledger-transfer-'));
+    try {
+      let reported: unknown;
+      let commit = '';
+      let sourceId = '';
+      await withLedgerReports({ root, steps: [{ id: 'work' }, { id: 'ask', committed: 'unchanged' }] }, async (h) => {
+        h.players.push(commits('a.txt'), () => QUESTION);
+        h.judges.push(guard('committed'), guard('needsBossReply'));
+        const asked = await h.turn('/flow make the file');
+        commit = h.git('rev-parse', 'HEAD');
+        expect(marked(h.replies.at(-1)!)).toEqual([commitLine([commit])]);
+        expect(asked.retainedGenerations?.flow).toBeDefined();
+        reported = asked.snapshot.reportedEvidence;
+        expect(reported).toEqual({
+          boundaries: [asked.effectLedger.boundaries[0].boundaryId],
+          operations: [],
+          named: [],
+        });
+        sourceId = h.controller.sessionId;
+      });
+      await withLedgerReports({ root, steps: [{ id: 'work' }, { id: 'ask', committed: 'unchanged' }], mode: 'new' }, async (h) => {
+        expect(h.controller.sessionId).not.toBe(sourceId);
+        const target = await h.controller.read();
+        // The predecessor's map and ledger moved whole into the target.
+        expect(target?.retainedGenerations?.flow).toBeDefined();
+        expect(JSON.stringify(target?.effectLedger)).toContain(commit);
+        expect(target?.snapshot.reportedEvidence).toEqual(reported);
+        h.decide = respond;
+        await h.turn('Where does it stand?');
+        expect(h.replies).toHaveLength(1);
+        expect(h.replies[0]).not.toContain(commit);
+        expect(marked(h.replies[0]!)).toEqual([]);
+        const settled = await h.controller.read();
+        expect(settled?.snapshot.reportedEvidence).toEqual(reported);
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, T);
+});
+
+// playbook-cli-64: records an earlier release wrote, before `reportedEvidence`,
+// carried through the real store and session host to the first reply after
+// recovery. The release's record is the current one with the newer members
+// taken out of its manifest.
+describe('records written before reported evidence (playbook-cli-64)', () => {
+  const EMPTY = { boundaries: [], operations: [], named: [] };
+
+  async function legacyAfterLoss(
+    scenario: string,
+    steps: readonly { id: string }[],
+    rewrite: (manifest: any) => void,
+    between: (git: (...args: string[]) => string, cwd: string) => Promise<void> | void,
+    mode: 'continue' | 'retry',
+    body: (h: LedgerReportHarness) => Promise<void>,
+  ): Promise<void> {
+    const root = await mkdtemp(join(tmpdir(), 'playbook-ledger-legacy-'));
+    const sessionId = randomUUID();
+    try {
+      await expect(promisify(execFile)(process.execPath, [LOSS, root, sessionId, scenario])).rejects.toMatchObject({ signal: 'SIGKILL' });
+      const path = join(root, 'sessions', `${sessionId}.json`);
+      const manifest = await readFixtureManifest(path);
+      rewrite(manifest);
+      await writeFixtureFile(path, JSON.stringify(manifest));
+      expect((await createSessionStore({ sessionsDir: join(root, 'sessions') }).validate(sessionId)).integrityValid).toBe(true);
+      const cwd = join(root, 'repo');
+      await between((...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), cwd);
+      await withLedgerReports({ root, sessionId, mode, steps }, body);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  const commitLate = async (git: (...args: string[]) => string, cwd: string) => {
+    await writeFile(join(cwd, 'late.txt'), 'late\n');
+    git('add', 'late.txt');
+    git('commit', '-qm', 'made after the player stopped');
+  };
+
+  it('gives a settled chat record whose prefix passed an incomplete boundary reported evidence omitting it, so the first reply after recovery carries its line', async () => {
+    let boundaryId = '';
+    await legacyAfterLoss(
+      'lost-before-commit',
+      [{ id: 'work' }],
+      (manifest) => {
+        // A settled chat record whose ledger holds one started boundary, its
+        // prefix passing that boundary while it was incomplete.
+        boundaryId = manifest.effectLedger.boundaries[0].boundaryId;
+        expect(manifest.effectLedger.boundaries[0]).not.toHaveProperty('physicalReceipt');
+        expect(manifest.snapshot.mode).toBe('chat');
+        manifest.state = 'settled';
+        manifest.snapshot.effectLedger = manifest.effectLedger;
+        // The run it left stays retained, so the chat record is a recovery
+        // boundary the store completes.
+        const progress = manifest.uncertain.progress.snapshot;
+        manifest.retainedGenerations = {
+          flow: { effectLedger: progress.frames[0].runtime.effectLedger, frames: progress.frames },
+        };
+        delete manifest.uncertain;
+        delete manifest.snapshot.reportedEvidence;
+        manifest.snapshot.presentedEffectPrefix = 1;
+      },
+      commitLate,
+      'continue',
+      async (h) => {
+        const commit = h.git('rev-parse', 'HEAD');
+        // The recovery batch completed the boundary and gave the record
+        // reported evidence that omits it.
+        const recovered = await h.controller.read();
+        expect(recovered?.effectLedger.boundaries[0].boundaryId).toBe(boundaryId);
+        expect(recovered?.effectLedger.boundaries[0].physicalReceipt).toMatchObject({ classification: 'one-descendant-commit', commitOid: commit });
+        expect(recovered?.snapshot.reportedEvidence).toEqual(EMPTY);
+        expect(recovered?.snapshot).not.toHaveProperty('presentedEffectPrefix');
+        h.decide = respond;
+        await h.turn('Where does it stand?');
+        expect(h.replies).toHaveLength(1);
+        expect(marked(h.replies[0]!)).toEqual([commitLine([commit], 'main', '~')]);
+        expect((await h.controller.read())?.snapshot.reportedEvidence).toEqual({ ...EMPTY, boundaries: [boundaryId] });
+        expect(marked(await laterReply(h))).toEqual([]);
+      },
+    );
+  }, T);
+
+  // The record without an incomplete boundary is the comparison the clause
+  // names: its one boundary's line and identity, as the other's two.
+  it.each([
+    ['one boundary complete and one incomplete', 'lost-after-commit', [{ id: 'work' }, { id: 'next' }]],
+    ['only that complete boundary', 'lost-at-closing', [{ id: 'work' }]],
+  ] as const)('carries in the retried report of an uncertain record holding %s the lines of each and names each in the settled reportedEvidence', async (_label, scenario, steps) => {
+    const incomplete = scenario === 'lost-after-commit';
+    let ids: string[] = [];
+    await legacyAfterLoss(
+      scenario,
+      steps,
+      (manifest) => {
+        ids = manifest.effectLedger.boundaries.map(({ boundaryId }: any) => boundaryId);
+        expect(manifest.effectLedger.boundaries.map(({ physicalReceipt }: any) => physicalReceipt?.classification))
+          .toEqual(incomplete ? ['one-descendant-commit', undefined] : ['one-descendant-commit']);
+        // The progress snapshot was saved after the first boundary completed.
+        const progress = manifest.uncertain.progress.snapshot;
+        expect(progress.effectLedger.boundaries.map(({ boundaryId }: any) => boundaryId)).toEqual([ids[0]]);
+        expect(progress.effectLedger.boundaries[0].physicalReceipt).toBeDefined();
+        // That release wrote neither member in either snapshot.
+        for (const snapshot of [manifest.snapshot, progress]) {
+          delete snapshot.reportedEvidence;
+          expect(snapshot).not.toHaveProperty('presentedEffectPrefix');
+        }
+      },
+      incomplete ? commitLate : () => undefined,
+      'retry',
+      async (h) => {
+        await h.controller.recover();
+        expect(h.replies).toHaveLength(1);
+        const report = h.replies[0]!;
+        expect(report).toContain('no work was repeated');
+        const late = h.git('rev-parse', 'HEAD');
+        const first = incomplete ? h.git('rev-parse', 'HEAD~1') : late;
+        expect(marked(report)).toEqual(
+          incomplete ? [commitLine([first]), commitLine([late], 'main', '~')] : [commitLine([first])],
+        );
+        const settled = await h.controller.read();
+        expect(settled?.state).toBe('settled');
+        expect(settled?.snapshot.reportedEvidence).toEqual({ ...EMPTY, boundaries: ids });
         expect(marked(await laterReply(h))).toEqual([]);
       },
     );

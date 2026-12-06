@@ -232,6 +232,8 @@ export interface LedgerReportHarness {
   readonly playerPrompts: string[];
   /** Every closing-reply prompt, in order. */
   readonly closingPrompts: string[];
+  /** Each durable unresolved-effect abandonment `begin` or `complete`, in order. */
+  readonly abandonmentCalls: string[];
   /** Every reply presented to Boss, in order. */
   readonly replies: string[];
   /** Called after each progress write the session store accepts. */
@@ -275,6 +277,7 @@ export async function withLedgerReports(
     prepare: () => JSON.stringify({ status: 'blocked', summary: 'Waiting for Boss.' }),
     playerPrompts: [] as string[],
     closingPrompts: [] as string[],
+    abandonmentCalls: [] as string[],
     replies: [] as string[],
     crashed: false,
     cancelNextReply: false,
@@ -354,6 +357,16 @@ export async function withLedgerReports(
           async settle(point: any) {
             if (lost(mine)) throw new Error('process lost before settlement');
             return lease.settle(h.stored?.(point) ?? point);
+          },
+          // The durable unresolved-effect abandonment operations, each call
+          // recorded by its name.
+          async beginUnresolvedEffectAbandonment(input: any) {
+            h.abandonmentCalls.push('begin');
+            return lease.beginUnresolvedEffectAbandonment(input);
+          },
+          async completeUnresolvedEffectAbandonment(input: any) {
+            h.abandonmentCalls.push('complete');
+            return lease.completeUnresolvedEffectAbandonment(input);
           },
         };
       },
