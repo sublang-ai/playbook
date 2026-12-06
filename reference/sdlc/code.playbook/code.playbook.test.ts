@@ -694,6 +694,81 @@ describe('linked CODE runtime', () => {
     }
   });
 
+  // playbook-33 (verifying playbook-32): a required current-task question
+  // asked after a partial commit waits with its call open and its baseline
+  // kept, reaching no later phase or REVIEW until the answer's continuation
+  // finishes the phase, which the cumulative receipt from that baseline proves.
+  it('finishes a later IR task after its partial commit only through the answer\'s continuation, proven by the cumulative receipt from the kept baseline', async () => {
+    const question = 'Task 2 needs Boss to decide the retention period before it can be complete. I committed the schema so far.';
+    const host = await harness({
+      players: [
+        { status: 'ok', finalText: 'Created IR-009 and implemented task 1; task 2 is next.', resumeToken: 'coder-1' },
+        { status: 'ok', finalText: question, resumeToken: 'coder-2' },
+        { status: 'ok', finalText: 'Task 2 is complete with the 30-day retention; it was the final IR task.', resumeToken: 'coder-3' },
+      ],
+      judges: [
+        { guard: 'moreTasks', irNumber: '009', irTask: '1' },
+        { guard: 'needsBossReply' },
+        { type: 'BOSS_REPLY' },
+        { guard: 'finalTask', irNumber: '009', irTask: '2' },
+      ],
+      children: [approvedChild(1)],
+    });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    try {
+      const waiting = await runtime.handleBossInput({ text: 'Implement IR-009.', signal: new AbortController().signal });
+      expect(waiting).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      const [, partial] = host.effectLedger.snapshot().boundaries;
+      expect(partial).toMatchObject({
+        sourceStateId: 'irTaskPhase',
+        check: 'passed',
+        physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[1] },
+      });
+      // The call waits open, its baseline kept from before the partial commit.
+      const open = host.effectLedger.snapshot().logicalOperations;
+      expect(open).toHaveLength(1);
+      expect(open[0]).toMatchObject({
+        boundaryIds: [partial!.boundaryId],
+        originalBaseline: { head: host.commitOids[0] },
+        checkpoint: partial!.after,
+        pendingQuestion: { question },
+      });
+      expect(open[0]!.logicalReceipt).toBeUndefined();
+      expect(host.childRequests).toEqual([]);
+      expect(acceptedOutcomes(host).map(({ acceptedOutcome }) => acceptedOutcome)).toEqual(['moreTasks', 'needsBossReply']);
+
+      const finished = await runtime.handleBossInput({ text: 'Keep it for 30 days.', signal: new AbortController().signal });
+      expect(finished.outcome).toBe('terminal');
+      // The continuation is the same call's next exchange on its session.
+      expect(host.playerCalls).toHaveLength(3);
+      expect(host.playerCalls[2]?.resume).toBe('coder-2');
+      expect(host.playerCalls[2]?.prompt).toContain('Boss ⟶\nKeep it for 30 days.');
+      const ledger = host.effectLedger.snapshot();
+      const continuation = ledger.boundaries[2]!;
+      expect(ledger.logicalOperations).toHaveLength(1);
+      expect(ledger.logicalOperations[0]).toMatchObject({
+        operationId: open[0]!.operationId,
+        boundaryIds: [partial!.boundaryId, continuation.boundaryId],
+        originalBaseline: open[0]!.originalBaseline,
+        logicalReceipt: {
+          baseline: { head: host.commitOids[0] },
+          after: { head: host.commitOids[2] },
+          commitOid: host.commitOids[2],
+          commits: [host.commitOids[1], host.commitOids[2]],
+        },
+      });
+      // Only then the phase ends and the one REVIEW runs, naming each phase's
+      // commit, the second phase's taken from its cumulative receipt (DR-088 §1).
+      expect(acceptedOutcomes(host).map(({ acceptedOutcome }) => acceptedOutcome)).toEqual(['moreTasks', 'needsBossReply', 'finalTask']);
+      expect(host.childRequests).toHaveLength(1);
+      expect(host.childRequests[0]?.text).toContain(`namely ${host.commitOids[0]}, ${host.commitOids[2]}, and its resulting repository state.`);
+      expect(finished).toMatchObject({ output: { lastCodeCommit: host.commitOids[2] } });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('rejects a semantic attempt to supply effect-owned latestCommit', async () => {
     const forged = { guard: 'directCommit', latestCommit: 'f'.repeat(40) };
     const host = await harness({

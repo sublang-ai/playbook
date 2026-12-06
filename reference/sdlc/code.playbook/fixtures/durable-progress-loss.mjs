@@ -345,6 +345,22 @@ const recovered = await host.recover();
 assert.equal(recovered.state, 'settled');
 if (!script && !preparation && !['waiting-question', 'reserved-question', 'player-before-change'].includes(scenario)) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(git('rev-parse', 'HEAD')));
 if (scenario.startsWith('carried')) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(CARRIED));
+if (scenario === 'carried') {
+  // recovery-27: the retried report carries the commit that carried Boss's
+  // file and that file once each, in the lines the shell adds (the commit
+  // fact, then the carried-change fact), and nowhere in its own text.
+  const reply = recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload;
+  const head = git('rev-parse', 'HEAD');
+  const lines = reply.split('\n');
+  const commitLine = lines.findIndex((line) => line === `✓ ${head} ⎇ ${git('rev-parse', '--abbrev-ref', 'HEAD')}`);
+  assert.equal(lines.filter((line) => line.startsWith(`✓ ${head}`)).length, 1, reply);
+  assert.notEqual(commitLine, -1, reply);
+  assert.equal(lines[commitLine + 1], `The commit ${head} ${CARRIED}, which were uncommitted in the worktree before it: absorbed as found boss.txt.`, reply);
+  assert.equal(reply.split(CARRIED).length, 2, reply);
+  assert.equal(reply.split('boss.txt').length, 2, reply);
+  const ownText = lines.slice(0, commitLine).join('\n');
+  assert(ownText.length > 0 && !ownText.includes(head) && !ownText.includes('boss.txt') && !ownText.includes(CARRIED), reply);
+}
 if (recovered.unresolvedEffects.length || recovered.effectLedger.boundaries.some((b) => b.physicalReceipt?.classification !== 'unchanged')) assert(recovered.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes('This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.'));
 assert.equal(await readFile(join(dir, 'calls'), 'utf8'), beforeCalls, 'reporting must start no work');
 if (['player-result', 'nested-player'].includes(scenario)) {

@@ -8827,8 +8827,19 @@ export function createXStatePlaybookRuntime<
       ) {
         return checkpoint;
       }
+      // A deferred answer's exchange starts its boundary before the step
+      // start captures the prefix, so the invocation also owns the boundary
+      // just before it where that boundary is still its open operation's last.
+      const before = ledger.boundaries[checkpoint.boundaryPrefix - 1];
+      const owned = before !== undefined &&
+        ledger.logicalOperations.some(
+          ({ boundaryIds, logicalReceipt }) =>
+            logicalReceipt === undefined && boundaryIds.at(-1) === before.boundaryId,
+        )
+        ? checkpoint.boundaryPrefix - 1
+        : checkpoint.boundaryPrefix;
       const operation = ledger.boundaries
-        .slice(checkpoint.boundaryPrefix)
+        .slice(owned)
         .filter(
           (boundary) =>
             runtimeBoundaryIsOwned(boundary) &&

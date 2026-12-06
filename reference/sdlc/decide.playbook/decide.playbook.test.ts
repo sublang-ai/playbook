@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
@@ -24,6 +28,11 @@ import createLinkedPlaybookRuntime, {
   type PlaybookSession,
   type PlaybookTraceEvent,
 } from './decide.playbook.ts';
+import decideRegistry from './decide.registry.js';
+import { createSessionStore } from '../code.playbook/session-store.js';
+import { openSessionHost } from '../code.playbook/session-host.js';
+import { executionConfigFromPlan } from '../code.playbook/bin/run.js';
+import { loadLaunchPlan } from '../code.playbook/bin/launch-config.js';
 
 const signal = (): AbortSignal => new AbortController().signal;
 
@@ -4005,6 +4014,7 @@ describe('DECIDE merge over the commit already at HEAD (DR-088)', () => {
       const statuses: string[] = [];
       const requests: PlaybookCallRequest[] = [];
       let coderCalls = 0;
+      const coderPrompts: string[] = [];
       const runtime = createLinkedPlaybookRuntime({
         configuredOptions: {},
         // The merge's exchange and the follow-up that states the
@@ -4016,11 +4026,12 @@ describe('DECIDE merge over the commit already at HEAD (DR-088)', () => {
       await runtime.init(
         session(
           completePorts({
-            callPlayer: async (roleId) => {
+            callPlayer: async (roleId, prompt) => {
               if (roleId === 'reviewer') {
                 return { status: 'ok', finalText: 'Reviewer proposal' };
               }
               coderCalls += 1;
+              coderPrompts.push(prompt);
               return {
                 status: 'ok',
                 finalText: coderCalls === 1 ? 'Coder proposal' : mergeText,
@@ -4054,6 +4065,14 @@ describe('DECIDE merge over the commit already at HEAD (DR-088)', () => {
         });
         expect(statuses).not.toContain('→ committed');
         expect(requests).toEqual([]);
+        // playbook-37 (verifying playbook-36): before stopping, the merge's
+        // call is told the runtime's finding once as its next exchange, and
+        // stops only when that exchange names no commit again.
+        expect(coderCalls).toBe(3);
+        expect(coderPrompts[2]).toContain(
+          'The repository does not bear out your reply: the step should have left one new commit and the repository shows no change.',
+        );
+        expect(coderPrompts[1]).not.toContain('does not bear out your reply');
       }
       await runtime.dispose();
     },
@@ -4631,5 +4650,98 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
     noContinuation(runtime);
     await runtime.dispose();
+  });
+});
+
+// playbook-29 (verifying playbook-28): through the real shell, its
+// repository-effect host and a real Git worktree, a DECIDE proposal call that
+// leaves a stray file and replies empty fails its repository check, so the
+// fixed request after an empty `ok` reply is not asked, no automatic player
+// call starts, and the evidence is retained. Its flat counterpart, a call's
+// own uncommitted work passing the check, is driven in
+// src/call-continuation.integration.test.ts.
+describe('DECIDE empty reply over a stray file through the real shell (playbook-29)', () => {
+  it("asks no fixed request after an empty reply over the proposal call's stray file", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'decide-empty-stray-'));
+    const cwd = join(root, 'repo');
+    await mkdir(cwd);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    await writeFile(join(cwd, 'source.txt'), 'baseline');
+    git('add', '.');
+    git('commit', '-qm', 'baseline');
+    const calls = { coder: 0, reviewer: 0, judge: 0 };
+    class Adapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string, options?: { model?: string }) {
+        let text: string;
+        if (prompt.includes('Select exactly one action from the closed set')) text = '{"action":"respond","text":"Choose how to continue."}';
+        else if (prompt.includes('An action just settled for the current Boss turn')) text = 'The proposal step stopped.';
+        else if (prompt.includes('This is hidden control work.')) {
+          calls.judge += 1;
+          text = JSON.stringify({ guard: 'proposed' });
+        } else if (options?.model === 'reviewer-model') {
+          calls.reviewer += 1;
+          text = 'Reviewer proposal';
+        } else {
+          calls.coder += 1;
+          await writeFile(join(cwd, 'stray.txt'), 'stray\n');
+          text = '';
+        }
+        yield {
+          type: 'done',
+          agent: this.agent,
+          timestamp: Date.now(),
+          sessionId: 'fixture',
+          payload: { status: 'success', result: text, usage: { toolUses: 0 }, durationMs: 1, resumeToken: 'token' },
+        };
+      }
+      async isAvailable() {
+        return true;
+      }
+    }
+    const configPath = join(root, 'playbook.config.yaml');
+    await writeFile(
+      configPath,
+      'captain: {adapter: claude, model: captain-model}\nplayers:\n  coder: {adapter: claude, model: coder-model}\n  reviewer: {adapter: claude, model: reviewer-model}\nplaybooks:\n  decide:\n    from: mod://decide\n    roles: {coder: coder, reviewer: reviewer}\n',
+    );
+    const loadModule = async () => ({ default: decideRegistry });
+    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+    const store = createSessionStore({ sessionsDir: join(root, 'sessions') });
+    const controller = await openSessionHost({
+      store,
+      mode: 'new',
+      cwd,
+      config,
+      loadModule,
+      adapterImports: { claude: async () => Adapter } as never,
+    });
+    try {
+      const settled = await controller.handleBossTurn('/decide Choose a durable design.');
+      // One proposal exchange each; the Coder's empty reply over its stray
+      // file starts no further exchange — no fixed request, no player call.
+      expect(calls.coder).toBe(1);
+      expect(calls.reviewer).toBe(1);
+      expect(calls.judge).toBe(0);
+      const coder = settled.effectLedger.boundaries.filter(({ roleId }) => roleId === 'coder');
+      expect(coder).toHaveLength(1);
+      // Within the cohort the host cannot attribute the file: the receipt is
+      // complete but changed, and the check fails.
+      expect(coder[0]!.physicalReceipt?.classification).not.toBe('unchanged');
+      expect(Object.keys(coder[0]!.physicalReceipt?.after?.projection ?? {})).toEqual(['stray.txt']);
+      expect(coder[0]!.check).toBe('failed');
+      expect(coder[0]!.finalText).toBe('');
+      // The evidence is retained: the stray file stays and the run stops
+      // short of the merge.
+      expect(git('status', '--porcelain')).toContain('stray.txt');
+      expect(settled.effectLedger.boundaries.map(({ sourceStateId }) => sourceStateId)).not.toContain('decide.synthesizeCommit');
+      expect(settled.snapshot.frames?.[0]?.runtime.state.stateId).not.toBe('awaitBossReply');
+    } finally {
+      await controller.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
