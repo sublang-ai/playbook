@@ -786,6 +786,7 @@ function carriedPreExistingTestLedger(
             lost: [],
           },
         },
+        check: 'passed',
         correctionBudget: { limit: 1, spent: false },
       },
     ],
@@ -850,6 +851,7 @@ function committedBeforeFailureTestLedger(
           commitOid: after.head,
           ...(commits === undefined ? {} : { commits }),
         },
+        check: 'passed',
         finalText: 'Committed the four intent records.',
         semanticCandidate: { guard: 'committed' },
         correctionBudget: { limit: 1, spent: false },
@@ -924,6 +926,8 @@ function stepCommitTestLedger(
       physicalReceipt: unchanged,
       guard: 'committed',
       finalText: `The design was already committed as ${STEP_LAST_COMMIT.slice(0, 7)}.`,
+      // DR-115 §1: the reconciler recorded the commit it resolved by.
+      namedCommit: STEP_LAST_COMMIT,
     },
     {
       dispositions: ['one-descendant-commit', 'unchanged', 'deferred'],
@@ -962,6 +966,8 @@ function stepCommitTestLedger(
       baseline: row.baseline,
       after: row.after,
       physicalReceipt: row.physicalReceipt,
+      check: 'passed',
+      ...('namedCommit' in row ? { namedCommit: row.namedCommit } : {}),
       finalText: row.finalText,
       semanticCandidate: { guard: row.guard },
       correctionBudget: { limit: 1, spent: false },
@@ -4032,32 +4038,28 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
 
     expect(context.replies).toHaveLength(1);
     const reply = context.replies[0]!;
-    const report = [
-      `Pre-existing changes carried by commit ${CARRIED_COMMIT_OID}:`,
-      '- absorbed as found: boss.txt',
-      '- altered before committing: notes/draft.md',
-      'These changes were uncommitted before the step.',
-    ].join('\n');
-    expect(reply).toContain(report);
-    expect(reply.split(report)).toHaveLength(2);
+    // CAPTAIN-65: the carried-change statement is also its line, after the
+    // commit fact of the same boundary (CAPTAIN-97).
+    const fact =
+      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`;
+    expect(reply).toContain(`✓ ${CARRIED_COMMIT_OID}\n${fact}`);
+    expect(reply.split(fact)).toHaveLength(2);
     expect(reply).not.toContain('fresh.txt');
     // The closing-reply prompt reads the same information as a settlement fact.
-    const fact =
-      `The commit ${CARRIED_COMMIT_OID} carries changes that were uncommitted before the step: absorbed as found boss.txt; altered before committing notes/draft.md.`;
     expect(
       context.captainCalls.some(({ prompt }) => prompt.includes(fact)),
     ).toBe(true);
-    // The report supplements the unresolved-effect list and never joins it,
-    // and the settlement the runtime published carries neither it nor the
-    // fact — the journaled reply is its one appearance.
+    // The fact supplements the unresolved-effect list and never joins it;
+    // the journaled reply is its one appearance in the settlement, which
+    // names its boundary as reported.
     const settlement = shell.exportSettlement();
     expect(settlement?.unresolvedEffects).toEqual([]);
-    expect(
-      JSON.stringify(settlement).split('Pre-existing changes carried by commit'),
-    ).toHaveLength(2);
-    expect(JSON.stringify(settlement)).not.toContain(
-      'changes that were uncommitted before the step',
-    );
+    expect(JSON.stringify(settlement).split(fact)).toHaveLength(2);
+    expect(settlement?.snapshot.reportedEvidence).toEqual({
+      boundaries: [settled.boundaries[0]!.boundaryId],
+      operations: [],
+      named: [],
+    });
     await shell.dispose?.();
   });
 
@@ -4117,7 +4119,8 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
   });
 
   // DR-090 §4 (CAPTAIN-87): a step's one new commit reaches the closing
-  // reply's facts with its branch, and the reply carries no line for it.
+  // reply's facts with its branch, and the reply carries its line once
+  // whatever its model wrote (DR-115 §4).
   it('gives the closing reply a one-commit step\'s hash and branch as a fact (DR-090)', async () => {
     const rootSessionId = '21000000-0000-4000-8000-000000000049';
     const settled = stepCommitTestLedger('code', rootSessionId, true);
@@ -4153,8 +4156,9 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     );
     expect(closing?.prompt.split('\n')).toContain(`- ${fact}`);
     expect(context.replies).toHaveLength(1);
-    expect(context.replies[0]).not.toContain(STEP_SINGLE_COMMIT);
-    expect(context.replies[0]).not.toContain('✓');
+    const line = `✓ ${STEP_SINGLE_COMMIT} ⎇ ${STEP_BRANCH}`;
+    expect(context.replies[0]!.split(line)).toHaveLength(2);
+    expect(context.replies[0]!.split('✓')).toHaveLength(2);
     await shell.dispose?.();
   });
 
@@ -4307,7 +4311,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     );
 
     expect(context.replies).toHaveLength(1);
-    expect(context.replies[0]).not.toContain('Pre-existing changes carried');
+    expect(context.replies[0]).not.toContain('carried changes the player did not make');
     await shell.dispose?.();
   });
 
@@ -4354,9 +4358,10 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
         'I could not finish reporting that turn, but the reported action completed — please do not send it again.',
         'Here is what happened:',
         '- Started /code with the selected request.',
-        `- The commit ${CARRIED_COMMIT_OID} carries changes that were uncommitted before the step: absorbed as found boss.txt; altered before committing notes/draft.md.`,
-        // DR-090 §4: the step's one new commit is a fact the reply lists.
+        // CAPTAIN-97: a boundary's commit fact, then its carried-change
+        // fact, each listed in place of its line.
         `- The step made one new commit, ${CARRIED_COMMIT_OID}.`,
+        `- The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`,
         'Ask me where things stand and I will report the current state.',
       ].join('\n'),
     ]);
@@ -4442,13 +4447,372 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     await shell.init!(stubSession().session);
     const first = stubContext();
     await shell.handleBossTurn(turn('/code carry the dirt'), first.context);
-    expect(first.replies[0]).toContain('Pre-existing changes carried by commit');
+    expect(first.replies[0]).toContain('carried changes the player did not make');
+    // CAPTAIN-97: the turn's settlement names what its reply carried.
+    shell.exportSettlement();
 
     const second = stubContext();
     await shell.handleBossTurn(turn('/code keep going'), second.context);
     expect(second.replies).toHaveLength(1);
-    expect(second.replies[0]).not.toContain('Pre-existing changes carried');
+    expect(second.replies[0]).not.toContain('carried changes the player did not make');
+    expect(second.replies[0]).not.toContain(CARRIED_COMMIT_OID);
     await shell.dispose?.();
+  });
+
+  describe('Boss is told what the ledger proves (CAPTAIN-97, CAPTAIN-98)', () => {
+    const CARRIED_FACT =
+      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`;
+    const COMMIT_LINE = `✓ ${CARRIED_COMMIT_OID}`;
+    const EMPTY = { boundaries: [], operations: [], named: [] };
+    const count = (text: string | undefined, part: string): number =>
+      (text ?? '').split(part).length - 1;
+    // The turn's whole reply carries each line exactly once.
+    const carriesBoth = (reply: string | undefined): void => {
+      expect(count(reply, `${COMMIT_LINE}\n`)).toBe(1);
+      expect(count(reply, CARRIED_FACT)).toBe(1);
+      expect(reply!.indexOf(COMMIT_LINE)).toBeLessThan(reply!.indexOf(CARRIED_FACT));
+    };
+    const carriesNeither = (reply: string | undefined): void => {
+      expect(reply ?? '').not.toContain(CARRIED_COMMIT_OID);
+      expect(reply ?? '').not.toContain('carried changes the player did not make');
+    };
+
+    // One CODE leaf whose `/code` turn completes the carried-change boundary;
+    // a turn whose text asks parks it on a Boss question.
+    function harness(rootSessionId: string, finish: 'parked' | 'terminal' = 'parked') {
+      const settled = carriedPreExistingTestLedger('code', rootSessionId);
+      const state: { current: ReturnType<typeof assertPlaybookEffectLedger> } = {
+        current: emptyPlaybookEffectLedger(),
+      };
+      const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
+        if (runtimeTurn.text.includes('commit')) state.current = settled;
+        runtime.snapshot = runtimeSnapshot('code', playbookState('editing'), {
+          turn: 1,
+          effectLedger: state.current,
+        });
+        if (runtimeTurn.text.includes('ask')) {
+          await runtime.ports!.emitTelemetry(
+            stateTelemetry('awaitBossReply', {
+              pendingBossQuestions: [{
+                resumeStateId: 'review',
+                sourceItem: 'CODE-7',
+                player: 'Coder',
+                question: 'Which branch should I use?',
+              }],
+            }),
+          );
+          return undefined;
+        }
+        return finish === 'terminal' ? terminalResult() : quiescentResult('editing');
+      });
+      const capabilities: PlaybookHostConstructionCapabilities = {
+        ...fakeHostCapabilities(registry.entry, `reported-${rootSessionId}`),
+        effectLedger: {
+          snapshot: vi.fn(() => state.current),
+          writeAhead: vi.fn(async () => state.current),
+        },
+      };
+      const shell = (restoredSession = false) =>
+        makeShell(registry, {
+          ...(restoredSession ? { restoredSession } : { sessionIds: [rootSessionId] }),
+          hostCapabilities: { code: capabilities },
+        });
+      return { settled, state, registry, capabilities, shell };
+    }
+
+    it('starts a fresh shell with nothing reported', async () => {
+      const { shell } = harness('21000000-0000-4000-8000-000000000101');
+      const fresh = shell();
+      await fresh.init!(stubSession().session);
+      const first = stubContext([
+        captainJson({ action: 'respond', text: 'Nothing is running yet.' }),
+      ]);
+      await fresh.handleBossTurn(turn('hello'), first.context);
+      expect(fresh.exportSettlement()?.snapshot.reportedEvidence).toEqual(EMPTY);
+      await fresh.dispose?.();
+    });
+
+    it('names a settled reply\'s evidence and never carries it again, here or restored', async () => {
+      const { settled, shell } = harness('21000000-0000-4000-8000-000000000102');
+      const source = shell();
+      await source.init!(stubSession().session);
+      const first = stubContext();
+      await source.handleBossTurn(turn('/code commit the dirt'), first.context);
+      carriesBoth(first.replies.at(-1));
+      const settlement = source.exportSettlement()!;
+      expect(settlement.snapshot.reportedEvidence).toEqual({
+        ...EMPTY,
+        boundaries: [settled.boundaries[0]!.boundaryId],
+      });
+      const later = stubContext();
+      await source.handleBossTurn(turn('keep going', 2), later.context);
+      carriesNeither(later.replies.at(-1));
+
+      const target = shell(true);
+      await target.restore(stubSession().session, settlement.snapshot);
+      const restored = stubContext([
+        captainJson({ action: 'respond', text: 'Still parked.' }),
+      ]);
+      await target.handleBossTurn(turn('where are we?', 3), restored.context);
+      expect(restored.replies).toHaveLength(1);
+      carriesNeither(restored.replies[0]);
+      await source.dispose?.();
+      await target.dispose?.();
+    });
+
+    const disruptions = [
+      'closing reply cancelled',
+      'reply threw',
+      'cancelled after the reply',
+      'cancelled after it returned',
+    ] as const;
+    const nextReplies = ['bare command reply', 'direct answer', 'failed decision call', 'twice-malformed decision', 'question relay'] as const;
+    it.each(disruptions.flatMap((disruption) => nextReplies.map((next) => [disruption, next] as const)))(
+      'keeps the evidence of a turn whose %s owed, and the next %s carries it once',
+      async (disruption, next) => {
+        const { shell } = harness(
+          '21000000-0000-4000-8000-000000000103',
+          next === 'question relay' ? 'parked' : 'terminal',
+        );
+        const live = shell();
+        await live.init!(stubSession().session);
+        let first: StubContext;
+        first = stubContext([], (prompt) => {
+          if (disruption === 'closing reply cancelled' && isClosingReplyPrompt(prompt)) {
+            first.controller.abort();
+          }
+        });
+        if (disruption === 'reply threw' || disruption === 'cancelled after the reply') {
+          const emit = first.context.emitReply;
+          first.context.emitReply = async (text) => {
+            await emit(text);
+            if (disruption === 'reply threw') throw new Error('the host lost the reply');
+            first.controller.abort();
+          };
+        }
+        await live
+          .handleBossTurn(turn('/code commit the dirt'), first.context)
+          .catch(() => undefined);
+        // Settled without the reply: the signal aborts before its export.
+        if (disruption === 'cancelled after it returned') {
+          carriesBoth(first.replies.at(-1));
+          first.controller.abort();
+        }
+        expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(EMPTY);
+
+        const scripted: CaptainReply[] = {
+          'bare command reply': [],
+          'direct answer': [captainJson({ action: 'respond', text: 'Here is the answer.' })],
+          'failed decision call': [{ status: 'error', turnId: 1, error: 'decision unavailable' }],
+          'twice-malformed decision': [
+            { status: 'ok', turnId: 1, finalText: 'not json' },
+            { status: 'ok', turnId: 1, finalText: 'still not json' },
+          ],
+          'question relay': [],
+        }[next];
+        const text = {
+          'bare command reply': '/code',
+          'direct answer': 'what happened?',
+          'failed decision call': 'what happened?',
+          'twice-malformed decision': 'what happened?',
+          'question relay': '/code ask which branch',
+        }[next];
+        const second = stubContext(scripted);
+        await live.handleBossTurn(turn(text, 2), second.context);
+        expect(second.replies).toHaveLength(1);
+        carriesBoth(second.replies[0]);
+        live.exportSettlement();
+        const third = stubContext([
+          captainJson({ action: 'respond', text: 'Nothing more.' }),
+        ]);
+        await live.handleBossTurn(turn('anything else?', 3), third.context);
+        carriesNeither(third.replies.at(-1));
+        await live.dispose?.();
+      },
+    );
+
+    it('adds nothing to a snapshot or progress write before the settlement export', async () => {
+      const progress: unknown[] = [];
+      const { settled, registry, capabilities } = harness('21000000-0000-4000-8000-000000000104');
+      const live = makeShell(registry, {
+        sessionIds: ['21000000-0000-4000-8000-000000000104'],
+        hostCapabilities: { code: capabilities },
+        recordProgress: async (change) => {
+          progress.push(JSON.parse(JSON.stringify(change)));
+        },
+      });
+      await live.init!(stubSession().session);
+      const context = stubContext();
+      await live.handleBossTurn(turn('/code commit the dirt'), context.context);
+      carriesBoth(context.replies.at(-1));
+      const boundaryId = settled.boundaries[0]!.boundaryId;
+      expect(live.exportSnapshot()?.reportedEvidence).toEqual(EMPTY);
+      expect(progress.length).toBeGreaterThan(0);
+      expect(JSON.stringify(progress)).not.toContain(`"boundaries":["${boundaryId}"]`);
+      const named = { ...EMPTY, boundaries: [boundaryId] };
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
+      expect(live.exportSnapshot()?.reportedEvidence).toEqual(named);
+      await live.dispose?.();
+    });
+
+    it('holds the reply\'s evidence in both settlement exports when the signal aborts between them', async () => {
+      const { settled, shell } = harness('21000000-0000-4000-8000-000000000105');
+      const live = shell();
+      await live.init!(stubSession().session);
+      const context = stubContext();
+      await live.handleBossTurn(turn('/code commit the dirt'), context.context);
+      const named = { ...EMPTY, boundaries: [settled.boundaries[0]!.boundaryId] };
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
+      context.controller.abort();
+      const again = live.exportSettlement()!;
+      expect(again.snapshot.reportedEvidence).toEqual(named);
+      const next = stubContext([captainJson({ action: 'respond', text: 'Done.' })]);
+      await live.handleBossTurn(turn('and now?', 2), next.context);
+      carriesNeither(next.replies.at(-1));
+
+      const target = shell(true);
+      await target.restore(stubSession().session, again.snapshot);
+      const restored = stubContext([captainJson({ action: 'respond', text: 'Done.' })]);
+      await target.handleBossTurn(turn('and now?', 3), restored.context);
+      carriesNeither(restored.replies.at(-1));
+      await live.dispose?.();
+      await target.dispose?.();
+    });
+
+    it('carries the lines once after a failed settlement write and never after a failed write that reported success', async () => {
+      const { shell } = harness('21000000-0000-4000-8000-000000000106');
+      const live = shell();
+      await live.init!(stubSession().session);
+      await live.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      // The record the failed write left: the settlement before the turn.
+      const earlier = live.exportSettlement()!.snapshot;
+      const context = stubContext();
+      await live.handleBossTurn(turn('/code commit the dirt', 2), context.context);
+      carriesBoth(context.replies.at(-1));
+      // The record a write left that reported failure after it landed.
+      const later = live.exportSettlement()!.snapshot;
+
+      // The store recovers the record against the durable ledger it reads.
+      const fromEarlier = shell(true);
+      await fromEarlier.restore(stubSession().session, {
+        ...earlier,
+        effectLedger: later.effectLedger,
+      });
+      const first = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
+      await fromEarlier.handleBossTurn(turn('where are we?', 3), first.context);
+      carriesBoth(first.replies.at(-1));
+
+      const fromLater = shell(true);
+      await fromLater.restore(stubSession().session, later);
+      const second = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
+      await fromLater.handleBossTurn(turn('where are we?', 3), second.context);
+      carriesNeither(second.replies.at(-1));
+      await live.dispose?.();
+      await fromEarlier.dispose?.();
+      await fromLater.dispose?.();
+    });
+
+    it('carries in a successor\'s first reply a receipt saved by a process that ended before any reply', async () => {
+      const { settled, state, shell } = harness('21000000-0000-4000-8000-000000000107');
+      const ended = shell();
+      await ended.init!(stubSession().session);
+      await ended.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      const record = ended.exportSettlement()!.snapshot;
+      // The process saved the receipt to the durable ledger, then ended.
+      state.current = settled;
+      await ended.dispose?.();
+
+      // The store recovers the record against the durable ledger it reads.
+      const successor = shell(true);
+      await successor.restore(stubSession().session, {
+        ...record,
+        effectLedger: settled,
+      });
+      const first = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
+      await successor.handleBossTurn(turn('where are we?', 2), first.context);
+      carriesBoth(first.replies.at(-1));
+      await successor.dispose?.();
+    });
+
+    it('carries a boundary completed in place by recovery after a settled reply left it incomplete', async () => {
+      const { settled, state, shell } = harness('21000000-0000-4000-8000-000000000108');
+      const {
+        after: _after,
+        physicalReceipt: _receipt,
+        check: _check,
+        ...incomplete
+      } = settled.boundaries[0]! as typeof settled.boundaries[0] & Record<string, unknown>;
+      state.current = assertPlaybookEffectLedger({
+        ...settled,
+        boundaries: [incomplete],
+      });
+      const live = shell();
+      await live.init!(stubSession().session);
+      const first = stubContext([captainJson({ action: 'respond', text: 'Waiting.' })]);
+      await live.handleBossTurn(turn('hello'), first.context);
+      carriesNeither(first.replies.at(-1));
+      live.exportSettlement();
+      // Recovery completes the same boundary in place.
+      state.current = settled;
+      const second = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
+      await live.handleBossTurn(turn('where are we?', 2), second.context);
+      carriesBoth(second.replies.at(-1));
+      await live.dispose?.();
+    });
+
+    it.each([
+      ['presentedEffectPrefix alone', 4, false],
+      ['presentedEffectPrefix of zero', 0, true],
+      ['neither member', undefined, false],
+    ] as const)(
+      'restores a snapshot holding %s by the legacy reading',
+      async (_label, prefix, carried) => {
+        const rootSessionId = '21000000-0000-4000-8000-000000000109';
+        const { state, shell } = harness(rootSessionId);
+        const live = shell();
+        await live.init!(stubSession().session);
+        await live.handleBossTurn(
+          turn('hello'),
+          stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+        );
+        // Four boundaries an earlier release ran, the second naming the commit
+        // already at HEAD that its outcome resolved by.
+        state.current = stepCommitTestLedger('code', rootSessionId);
+        const exported = JSON.parse(
+          JSON.stringify(live.exportSnapshot()),
+        ) as Record<string, unknown>;
+        delete exported.reportedEvidence;
+        if (prefix !== undefined) exported.presentedEffectPrefix = prefix;
+        const target = shell(true);
+        await target.restore(
+          stubSession().session,
+          exported as unknown as PlaybookCaptainShellSnapshot,
+        );
+        const restored = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
+        await target.handleBossTurn(turn('where are we?', 2), restored.context);
+        const reply = restored.replies.at(-1);
+        const twoCommits = `✓ ${STEP_FIRST_COMMIT} · ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`;
+        const alreadyAt = `✓ = ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`;
+        // A `namedCommit` is its own evidence: a boundary the legacy reading
+        // takes as reported still owes its already-at line.
+        expect(count(reply, alreadyAt)).toBe(1);
+        expect(count(reply, twoCommits)).toBe(carried ? 1 : 0);
+        const ids = state.current.boundaries.map(({ boundaryId }) => boundaryId);
+        expect(target.exportSettlement()?.snapshot.reportedEvidence).toEqual({
+          boundaries: carried ? [ids[0]] : ids,
+          operations: [],
+          named: [ids[1]],
+        });
+        await live.dispose?.();
+        await target.dispose?.();
+      },
+    );
   });
 
   it.each(
@@ -11197,7 +11561,26 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
     const mutations: readonly [string, () => unknown][] = [
       ['schema version', () => Object.assign(clone(), { schemaVersion: 9 })],
-      ...[-1, 1.5, null, 999].map((presentedEffectPrefix): [string, () => any] => ['presented prefix', () => Object.assign(clone(), { presentedEffectPrefix })]),
+      ...[-1, 1.5, null, 999].map((presentedEffectPrefix): [string, () => any] => ['presented prefix', () => {
+        const value = Object.assign(clone(), { presentedEffectPrefix });
+        delete value.reportedEvidence;
+        return value;
+      }]),
+      // CAPTAIN-41: `reportedEvidence` and the legacy prefix never together,
+      // three lists of unique identities its ledger holds, kinds apart.
+      ['presented prefix beside reported evidence', () => Object.assign(clone(), { presentedEffectPrefix: 0 })],
+      ...([
+        null,
+        [],
+        'reported',
+        { boundaries: [], operations: [] },
+        { boundaries: [], operations: [], named: [], extra: [] },
+        { boundaries: {}, operations: [], named: [] },
+        { boundaries: [7], operations: [], named: [] },
+        { boundaries: ['91000000-0000-4000-8000-000000000001'], operations: [], named: [] },
+        { boundaries: [], operations: ['91000000-0000-4000-8000-000000000001'], named: [] },
+        { boundaries: [], operations: [], named: ['91000000-0000-4000-8000-000000000001'] },
+      ] as const).map((reportedEvidence): [string, () => any] => ['reported evidence', () => Object.assign(clone(), { reportedEvidence })]),
       ['unknown field', () => Object.assign(clone(), { ledger: {} })],
       ['chat with engagement members', () => Object.assign(clone(), { mode: 'chat' })],
       ['conversation/history mismatch', () => {
@@ -14582,29 +14965,21 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   });
 
   it.each([
-    [
-      'one commit',
-      undefined,
-      false,
-      'made one new commit',
-    ],
+    ['one commit', undefined, false],
     [
       'two commits, listed oldest first (DR-088)',
       [COMMITTED_BEFORE_FAILURE_FIRST_OID, COMMITTED_BEFORE_FAILURE_OID],
       false,
-      `made 2 new commits, oldest first: ${COMMITTED_BEFORE_FAILURE_FIRST_OID}, ${COMMITTED_BEFORE_FAILURE_OID}`,
     ],
     [
-      'two commits an unresolved entry already names (DR-088)',
+      'two commits an unresolved entry also names (DR-088)',
       [COMMITTED_BEFORE_FAILURE_FIRST_OID, COMMITTED_BEFORE_FAILURE_OID],
       true,
-      undefined,
     ],
   ] as const)('states as fact the commits a turn proved before its leaf parked: %s (DR-089)', async (
     _label,
     commits,
     unresolved,
-    made,
   ) => {
     // W-23: the step committed, the run then failed, and the closing reply
     // told the Boss nothing was written. The receipt's commits now join the
@@ -14680,44 +15055,129 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     );
 
     const reply = context.replies.at(-1)!;
-    const heads = `HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${COMMITTED_BEFORE_FAILURE_OID} on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}.`;
-    if (made === undefined) {
-      // The unresolved entry already names the commits, so the report does
-      // not state them again.
-      expect(reply).toMatch(/^✕ /m);
-      expect(reply).toContain(
-        `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
-      );
-      expect(reply).not.toContain(`✓ ${UNRESOLVED_EFFECT_BASELINE_HEAD} ⟶`);
-      expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-        {
-          classification: 'multiple-commits',
-          baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-          afterHead: COMMITTED_BEFORE_FAILURE_OID,
-        },
-      ]);
-      await shell.dispose?.();
-      return;
-    }
-    // DR-090 §5: one marked line per receipt, before the failure line.
-    const report = `✓ ${UNRESOLVED_EFFECT_BASELINE_HEAD} ⟶ ${(commits ?? [COMMITTED_BEFORE_FAILURE_OID]).join(' · ')} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`;
+    // CAPTAIN-85: one marked line per receipt, before every unresolved
+    // entry and the failure line, whether or not an entry names its commit.
+    const report = `✓ ${(commits ?? [COMMITTED_BEFORE_FAILURE_OID]).join(' · ')} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`;
     expect(reply).toContain(report);
     expect(reply.split(report)).toHaveLength(2);
     expect(reply.indexOf(report)).toBeLessThan(reply.indexOf('✕ '));
-    expect(reply).not.toContain('Repository changes made before the failure');
-    // The closing-reply prompt reads the commits as a settlement fact, and
-    // the step's one-commit statement does not say them twice (DR-090 §4).
-    const fact = `Before the failure, a step ${made}; ${heads}`;
-    expect(
-      context.captainCalls.some(({ prompt }) => prompt.includes(fact)),
-    ).toBe(true);
-    expect(
-      context.captainCalls.some(({ prompt }) =>
-        prompt.includes('The step made one new commit'),
-      ),
-    ).toBe(false);
-    // The commits are reported beside the failure, never as an unresolved effect.
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([]);
+    if (unresolved) {
+      expect(reply).toContain(
+        `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
+      );
+      expect(reply.indexOf(report)).toBeLessThan(
+        reply.indexOf('Repository-effect evidence:'),
+      );
+    }
+    // The closing-reply prompt reads the commits as one settlement fact.
+    const fact =
+      commits === undefined
+        ? `The step made one new commit, ${COMMITTED_BEFORE_FAILURE_OID}, on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}.`
+        : `The step made 2 new commits on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}, oldest first: ${commits.join(', ')}.`;
+    const closing = context.captainCalls.filter(({ prompt }) => prompt.includes(fact));
+    expect(closing.length).toBeGreaterThan(0);
+    for (const { prompt } of closing) expect(prompt.split(fact)).toHaveLength(2);
+    // The commits are reported beside the failure, never as an unresolved
+    // effect of their own.
+    expect(shell.exportSettlement()?.unresolvedEffects).toEqual(
+      unresolved
+        ? [
+            {
+              classification: 'multiple-commits',
+              baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
+              afterHead: COMMITTED_BEFORE_FAILURE_OID,
+            },
+          ]
+        : [],
+    );
+    // CAPTAIN-98: a later reply states the failure line and any entry naming
+    // the reported commits again as state, and none carries their line.
+    for (const id of [2, 3]) {
+      const later = stubContext([
+        captainJson({ action: 'respond', text: 'It is still parked.' }),
+      ]);
+      await shell.handleBossTurn(turn('where does it stand?', id), later.context);
+      const again = later.replies.at(-1)!;
+      expect(again.split('✕ ')).toHaveLength(2);
+      if (unresolved) {
+        expect(again).toContain(
+          `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
+        );
+      }
+      expect(again).not.toContain(report);
+      shell.exportSettlement();
+    }
+    await shell.dispose?.();
+  });
+
+  it('orders two boundaries\' facts before the unresolved-effect entries (CAPTAIN-98)', async () => {
+    const rootSessionId = '21000000-0000-4000-8000-0000000000a9';
+    const carried = carriedPreExistingTestLedger('code', rootSessionId);
+    const committed = committedBeforeFailureTestLedger('code', rootSessionId);
+    const ledger = assertPlaybookEffectLedger({
+      ...committed,
+      boundaries: [
+        { ...carried.boundaries[0]!, sequence: 1 },
+        { ...committed.boundaries[0]!, sequence: 2 },
+      ],
+    });
+    let current = emptyPlaybookEffectLedger();
+    let parked = false;
+    const malformed = {
+      name: 'MalformedActorOutput',
+      message: 'The acting player returned an unrecognized or incomplete result.',
+    };
+    const code = fakeCodeEntry(async (runtime) => {
+      current = ledger;
+      parked = true;
+      runtime.snapshot = runtimeSnapshot('code', playbookState('failed'), {
+        turn: 1,
+        effectLedger: ledger,
+      });
+      return { outcome: 'failed', state: playbookState('failed'), error: malformed };
+    });
+    delete code.entry.summaryPolicy;
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (options, hostCapabilities) => {
+      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+      runtime.describe = () => ({
+        state: playbookState(parked ? 'failed' : 'ready'),
+        stateDescription: 'The step is waiting for Boss.',
+        pendingQuestions: [],
+        actions: parked ? [RETRY] : [],
+        ...(parked ? { lastError: malformed } : {}),
+      });
+      runtime.unresolvedEffectEnvelopes = () =>
+        parked ? [{ kind: 'boundary', boundaryId: committed.boundaries[0]!.boundaryId }] : [];
+      return runtime;
+    };
+    const capabilities: PlaybookHostConstructionCapabilities = {
+      ...fakeHostCapabilities(code.entry, 'two-boundaries-lease'),
+      effectLedger: {
+        snapshot: vi.fn(() => current),
+        writeAhead: vi.fn(async () => current),
+      },
+    };
+    const shell = makeShell(code, {
+      sessionIds: [rootSessionId],
+      hostCapabilities: { code: capabilities },
+    });
+    await shell.init!(stubSession().session);
+    const context = stubContext();
+    await shell.handleBossTurn(turn('/code commit both'), context.context);
+
+    const reply = context.replies.at(-1)!;
+    const lines = [
+      `✓ ${CARRIED_COMMIT_OID}\n`,
+      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make`,
+      `✓ ${COMMITTED_BEFORE_FAILURE_OID} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`,
+      'Repository-effect evidence:',
+    ];
+    const at = lines.map((line) => {
+      expect(reply.split(line)).toHaveLength(2);
+      return reply.indexOf(line);
+    });
+    expect(at).toEqual([...at].sort((a, b) => a - b));
     await shell.dispose?.();
   });
 

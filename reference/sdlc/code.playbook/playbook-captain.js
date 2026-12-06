@@ -14,6 +14,7 @@ import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, emptyPlayboo
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
+import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, } from './ledger-facts.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
     if (checkpoint.boundaries.some(({ physicalReceipt }) => physicalReceipt === undefined)) {
         return false;
@@ -753,23 +754,13 @@ function unresolvedEffectBossReport(lines) {
         'This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.',
     ].join('\n');
 }
-// DR-062 §5: a settled turn whose accepted commit absorbed or altered the
-// Boss's own uncommitted changes says so, bounded to paths.
+// CAPTAIN-67: a failure mark lists at most 24 paths.
 const CARRIED_CHANGE_PATH_LIMIT = 24;
-function boundedPathList(paths) {
-    const printed = paths.slice(0, CARRIED_CHANGE_PATH_LIMIT);
-    const omitted = paths.length - printed.length;
-    return omitted > 0
-        ? `${printed.join(', ')}, … and ${omitted} more`
-        : printed.join(', ');
-}
 // DR-090 §5: the report lines the shell appends to a reply carry marks and
 // identifiers, never an English sentence, so a reply in any language reads
 // them as structure. The settlement facts a model reads keep their words.
-const MARK_DONE = '✓';
 const MARK_FAILED = '✕';
 const MARK_TO = '⟶';
-const MARK_BRANCH = '⎇';
 const MARK_SEP = '·';
 const MARK_READY = '▸';
 const MARK_NOT_READY = '▹';
@@ -782,206 +773,6 @@ function markedList(items, separator = ', ', more = 0) {
     return omitted > 0
         ? `${printed.join(separator)}${separator}+${omitted}`
         : printed.join(separator);
-}
-function markedBranch(branch) {
-    return branch === undefined ? '' : ` ${MARK_BRANCH} ${branch}`;
-}
-/**
- * The carried pre-existing changes of the boundaries completed after
- * `boundaryPrefixCount`, one entry per commit OID in boundary sequence order.
- */
-function carriedPreExistingChanges(ledger, boundaryPrefixCount) {
-    const byCommit = new Map();
-    for (const boundary of ledger.boundaries) {
-        if (boundary.sequence <= boundaryPrefixCount)
-            continue;
-        const receipt = boundary.physicalReceipt;
-        if (receipt?.classification !== 'one-descendant-commit' ||
-            receipt.commitOid === undefined ||
-            receipt.preExisting === undefined) {
-            continue;
-        }
-        const { absorbed, altered } = receipt.preExisting;
-        if (absorbed.length === 0 && altered.length === 0)
-            continue;
-        const carried = byCommit.get(receipt.commitOid) ?? {
-            absorbed: [],
-            altered: [],
-        };
-        carried.absorbed.push(...absorbed);
-        carried.altered.push(...altered);
-        byCommit.set(receipt.commitOid, carried);
-    }
-    return [...byCommit].map(([commitOid, { absorbed, altered }]) => ({
-        commitOid,
-        absorbed: [...new Set(absorbed)].sort(),
-        altered: [...new Set(altered)].sort(),
-    }));
-}
-function carriedPreExistingReport(carried) {
-    if (carried.length === 0)
-        return undefined;
-    return carried
-        .map(({ commitOid, absorbed, altered }) => [
-        `Pre-existing changes carried by commit ${commitOid}:`,
-        ...(absorbed.length === 0
-            ? []
-            : [`- absorbed as found: ${boundedPathList(absorbed)}`]),
-        ...(altered.length === 0
-            ? []
-            : [`- altered before committing: ${boundedPathList(altered)}`]),
-        'These changes were uncommitted before the step.',
-    ].join('\n'))
-        .join('\n\n');
-}
-/**
- * The carried-changes report as settlement facts, one per commit, saying all
- * the report says so a reply that lists them need not repeat it.
- */
-function carriedPreExistingFacts(carried) {
-    return carried.map(({ commitOid, absorbed, altered }) => {
-        const lists = [
-            ...(absorbed.length === 0
-                ? []
-                : [`absorbed as found ${boundedPathList(absorbed)}`]),
-            ...(altered.length === 0
-                ? []
-                : [`altered before committing ${boundedPathList(altered)}`]),
-        ];
-        return `The commit ${commitOid} carries changes that were uncommitted before the step: ${lists.join('; ')}.`;
-    });
-}
-/** DR-090 §4: where a step's commits landed, as its receipt names it. */
-function onBranch(receipt) {
-    const branch = receipt.after?.branch;
-    return branch === undefined ? '' : ` on branch ${branch}`;
-}
-function commitsBeforeFailure(ledger, boundaryPrefixCount, unresolvedEffects) {
-    // An entry names a commit by its proven OID, or — for a receipt listing
-    // several commits, which projects as `multiple-commits` (DR-088 §3) — by
-    // its after HEAD, the last of them.
-    const named = new Set(unresolvedEffects.flatMap(({ classification, afterHead, commitOid }) => commitOid !== undefined
-        ? [commitOid]
-        : classification === 'multiple-commits' && afterHead !== undefined
-            ? [afterHead]
-            : []));
-    const commits = [];
-    for (const boundary of ledger.boundaries) {
-        if (boundary.sequence <= boundaryPrefixCount)
-            continue;
-        const receipt = boundary.physicalReceipt;
-        if (receipt?.classification !== 'one-descendant-commit' ||
-            receipt.commitOid === undefined ||
-            named.has(receipt.commitOid)) {
-            continue;
-        }
-        named.add(receipt.commitOid);
-        commits.push({
-            baselineHead: receipt.baseline.head,
-            commitOid: receipt.commitOid,
-            ...(receipt.commits === undefined ? {} : { commits: receipt.commits }),
-            ...(receipt.after?.branch === undefined
-                ? {}
-                : { branch: receipt.after.branch }),
-        });
-    }
-    return commits;
-}
-/** What one step committed, with every commit where it made several (DR-088). */
-function commitBeforeFailureClause({ baselineHead, commitOid, commits, branch, }) {
-    const made = commits === undefined
-        ? 'made one new commit'
-        : `made ${commits.length} new commits, oldest first: ${boundedPathList(commits)}`;
-    const landed = branch === undefined ? '' : ` on branch ${branch}`;
-    return `${made}; HEAD moved from ${baselineHead} to the proven commit ${commitOid}${landed}.`;
-}
-function commitBeforeFailureFact(commit) {
-    return `Before the failure, a step ${commitBeforeFailureClause(commit)}`;
-}
-// DR-090 §5: one marked line per receipt, `✓ <baselineHead> ⟶ <commits>`
-// and the branch they landed on.
-function commitsBeforeFailureReport(commits) {
-    if (commits.length === 0)
-        return undefined;
-    return commits
-        .map(({ baselineHead, commitOid, commits: listed, branch }) => `${MARK_DONE} ${baselineHead} ${MARK_TO} ${markedList(listed ?? [commitOid], ` ${MARK_SEP} `)}${markedBranch(branch)}`)
-        .join('\n');
-}
-/**
- * DR-088 §2: whether a final text names one commit as a word, by its full OID
- * or by an abbreviation of at least seven leading hex digits — the
- * reconciler's own designation rule, read here to say what it accepted.
- */
-function finalTextNamesCommit(finalText, oid) {
-    for (const [word] of finalText.matchAll(/(?<![0-9A-Za-z_])[0-9A-Fa-f]{7,64}(?![0-9A-Za-z_])/g)) {
-        if (oid.startsWith(word.toLowerCase()))
-            return true;
-    }
-    return false;
-}
-/**
- * DR-088 §3, DR-090 §4: what the steps completed after `boundaryPrefixCount`
- * committed, one statement each, in boundary sequence order, naming the
- * branch where the receipt names one: every new commit where a receipt
- * proves more than one, the commit already at HEAD where a step whose
- * outcomes all commit or ask named it over an `unchanged` receipt, and —
- * as a fact for the closing reply only, and only where `oneCommit` asks —
- * the one new commit of a step that made one. A step in a deferred chain
- * reads the chain's cumulative receipt at its last boundary.
- */
-function stepCommitStatements(ledger, boundaryPrefixCount, oneCommit = true) {
-    const statements = [];
-    for (const boundary of ledger.boundaries) {
-        if (boundary.sequence <= boundaryPrefixCount)
-            continue;
-        let receipt = boundary.physicalReceipt;
-        if (boundary.logicalOperationId !== undefined) {
-            const operation = ledger.logicalOperations.find(({ operationId }) => operationId === boundary.logicalOperationId);
-            if (operation?.boundaryIds.at(-1) !== boundary.boundaryId)
-                continue;
-            receipt = operation.logicalReceipt;
-        }
-        if (receipt === undefined)
-            continue;
-        if (receipt.classification === 'one-descendant-commit' &&
-            receipt.commits !== undefined) {
-            statements.push({
-                text: `The step made ${receipt.commits.length} new commits${onBranch(receipt)}, oldest first: ${boundedPathList(receipt.commits)}.`,
-                shown: `${MARK_DONE} ${markedList(receipt.commits, ` ${MARK_SEP} `)}${markedBranch(receipt.after?.branch)}`,
-            });
-            continue;
-        }
-        if (receipt.classification === 'one-descendant-commit' &&
-            receipt.commitOid !== undefined) {
-            if (oneCommit) {
-                statements.push({
-                    text: `The step made one new commit, ${receipt.commitOid}${receipt.after?.branch === undefined ? '' : `,${onBranch(receipt)}`}.`,
-                });
-            }
-            continue;
-        }
-        const candidate = boundary.semanticCandidate;
-        const guard = candidate !== null &&
-            typeof candidate === 'object' &&
-            !Array.isArray(candidate)
-            ? candidate.guard
-            : undefined;
-        const head = receipt.after?.head;
-        if (receipt.classification === 'unchanged' &&
-            head !== undefined &&
-            !/^0+$/.test(head) &&
-            boundary.dispositions.includes('one-descendant-commit') &&
-            !boundary.dispositions.includes('unchanged') &&
-            typeof guard === 'string' &&
-            guard !== BOSS_QUESTION_OUTCOME &&
-            finalTextNamesCommit(boundary.finalText?.trim() ?? '', head)) {
-            statements.push({
-                text: `The step made no new commit; it named ${head}, already at HEAD${onBranch(receipt)}, as its work.`,
-                shown: `${MARK_DONE} = ${head}${markedBranch(receipt.after?.branch)}`,
-            });
-        }
-    }
-    return statements;
 }
 // DR-063 §4: the Boss-visible failure report. Every host sees the same
 // sentences because the shell composes them from the structured cause instead
@@ -1525,8 +1316,14 @@ function bossReport(statements, reasons = []) {
  * unresolved-effect report carries every entry as guarded, and the failure
  * report's `Controls:` list always stays.
  */
-function presentationSuffix(turn, assembled) {
-    const parts = turn.presentationReports.flatMap((report) => {
+function presentationSuffix(turn, assembled, facts = []) {
+    // CAPTAIN-97: each fact owed, in ledger order and before every other
+    // report, as its marked line, unless the reply lists its statement.
+    const lines = facts
+        .filter(({ statement }) => !assembled.facts.some((listed) => alreadyStates(listed, statement)))
+        .map(({ line }) => line);
+    const parts = lines.length === 0 ? [] : [lines.join('\n')];
+    parts.push(...turn.presentationReports.flatMap((report) => {
         if (report.kind === 'stated') {
             return report.facts.length > 0 &&
                 report.facts.every((fact) => assembled.facts.some((listed) => alreadyStates(listed, fact)))
@@ -1536,7 +1333,7 @@ function presentationSuffix(turn, assembled) {
         return assembled.effects.length === 0
             ? []
             : [unresolvedEffectBossReport(assembled.effects)];
-    });
+    }));
     const failure = turn.failureReport;
     if (failure !== undefined) {
         const lines = [
@@ -2117,6 +1914,7 @@ export function assertPlaybookCaptainShellSnapshot(value) {
     const commonKeys = [
         'schemaVersion',
         'effectLedger',
+        'reportedEvidence',
         'presentedEffectPrefix',
         'captain',
         'playerSessions',
@@ -2148,9 +1946,22 @@ export function assertPlaybookCaptainShellSnapshot(value) {
     const captainSessionId = snapshotUuid(captain.sessionId, 'Captain shell snapshot.captain.sessionId');
     const captainRuntime = assertPlaybookRuntimeSnapshot(captain.runtime, INTERNAL_CAPTAIN_ID);
     const effectLedger = assertPlaybookEffectLedger(snapshot.effectLedger);
-    const presentedEffectPrefix = snapshotInteger(snapshot.presentedEffectPrefix === undefined ? effectLedger.boundaries.length : snapshot.presentedEffectPrefix, 'Captain shell snapshot.presentedEffectPrefix');
-    if (presentedEffectPrefix > effectLedger.boundaries.length)
-        throw new TypeError('Captain shell snapshot.presentedEffectPrefix exceeds its ledger');
+    // CAPTAIN-41 (DR-115 §3): `reportedEvidence` names complete evidence of
+    // its own ledger; a release before it wrote `presentedEffectPrefix`, or
+    // neither, read here against the ledger that snapshot's writer left.
+    let reportedEvidence;
+    if (snapshot.reportedEvidence !== undefined) {
+        if (snapshot.presentedEffectPrefix !== undefined) {
+            throw new TypeError('Captain shell snapshot.presentedEffectPrefix is accepted only where reportedEvidence is absent');
+        }
+        reportedEvidence = assertReportedEvidence(snapshot.reportedEvidence, effectLedger, 'Captain shell snapshot.reportedEvidence');
+    }
+    else {
+        const presentedEffectPrefix = snapshotInteger(snapshot.presentedEffectPrefix === undefined ? effectLedger.boundaries.length : snapshot.presentedEffectPrefix, 'Captain shell snapshot.presentedEffectPrefix');
+        if (presentedEffectPrefix > effectLedger.boundaries.length)
+            throw new TypeError('Captain shell snapshot.presentedEffectPrefix exceeds its ledger');
+        reportedEvidence = legacyReportedEvidence(effectLedger, presentedEffectPrefix);
+    }
     let retainedEffectReconciliation;
     if (snapshot.retainedEffectReconciliation !== undefined) {
         const reconciliation = snapshotRecord(snapshot.retainedEffectReconciliation, 'Captain shell snapshot.retainedEffectReconciliation');
@@ -2286,7 +2097,7 @@ export function assertPlaybookCaptainShellSnapshot(value) {
     const common = {
         schemaVersion: 4,
         effectLedger,
-        presentedEffectPrefix,
+        reportedEvidence,
         captain: {
             sessionId: captainSessionId,
             runtime: captainRuntime,
@@ -3070,7 +2881,14 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     // object after its one live capability input has moved to a clearable slot.
     const recordProgress = deps.recordProgress;
     const journalledFrames = new WeakSet();
-    let presentedEffectPrefix = 0;
+    // DR-115 §3: the evidence whose facts a settled reply carried. It changes
+    // only at installation, restore, and a turn's settlement decision.
+    let reportedEvidence = emptyReportedEvidence();
+    // The turn awaiting its settlement decision, which its first
+    // `exportSettlement()` takes once (CAPTAIN-97).
+    // CAPTAIN-46: a restored shell takes no transferred reported evidence.
+    let restoredShell = false;
+    let settlementDecision;
     deps = {};
     const buildCurrentEnablements = async () => {
         const hostCapabilities = pendingHostCapabilities;
@@ -3266,44 +3084,27 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         return frozen;
     };
     /**
-     * DR-062 §5: one deterministic Boss-visible report, once per turn, for the
-     * pre-existing changes not yet presented to Boss, and
-     * the same information as settlement facts the closing-reply prompt reads.
-     * It supplements the unresolved-effect report and enters no run result.
+     * CAPTAIN-97: the facts the ledger proves whose evidence no settled reply
+     * reported, read from the ledger alone; none where it cannot be read.
      */
-    const reportCarriedPreExistingChanges = (turn) => {
-        if (turn.carriedEffectPrefix !== undefined)
-            return;
-        let carried;
-        let commitStatements;
+    const owedLedgerFacts = () => {
         try {
-            const ledger = assertPlaybookEffectLedger(currentEffectLedger());
-            carried = carriedPreExistingChanges(ledger, presentedEffectPrefix);
-            // DR-090 §4: a failed turn states its one-commit steps in the
-            // commits-before-failure report instead (DR-089 §3), never twice.
-            commitStatements = stepCommitStatements(ledger, presentedEffectPrefix, !leafParkedInFailure());
-            turn.carriedEffectPrefix = ledger.boundaries.length;
+            return readLedgerFacts(assertPlaybookEffectLedger(currentEffectLedger())).filter(({ evidence }) => !isReportedEvidence(reportedEvidence, evidence));
         }
         catch {
+            return [];
+        }
+    };
+    /**
+     * CAPTAIN-97: the first read of the facts owed in a turn joins their
+     * statements to its settlement facts, so a result phase reads them.
+     */
+    const reportLedgerFacts = (turn) => {
+        if (turn.ledgerFacts !== undefined)
             return;
-        }
-        const report = carriedPreExistingReport(carried);
-        if (report !== undefined) {
-            const facts = carriedPreExistingFacts(carried);
-            appendMandatoryPresentationSuffix(turn, report, facts);
-            for (const fact of facts) {
-                joinSettlementFact(turn, fact);
-            }
-        }
-        // DR-088 §3, DR-090 §4: the commits each step took, read from the same
-        // boundaries; a step's one new commit reaches the closing reply's facts
-        // only.
-        const shownStatements = commitStatements.filter((statement) => statement.shown !== undefined);
-        if (shownStatements.length > 0) {
-            appendMandatoryPresentationSuffix(turn, shownStatements.map(({ shown }) => shown).join('\n'), shownStatements.map(({ text }) => text));
-        }
-        for (const { text } of commitStatements) {
-            joinSettlementFact(turn, text);
+        turn.ledgerFacts = owedLedgerFacts();
+        for (const { statement } of turn.ledgerFacts) {
+            joinSettlementFact(turn, statement);
         }
     };
     /**
@@ -5715,9 +5516,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             turn.presentationError = error;
             throw error;
         }
+        // CAPTAIN-97: the reply carries every fact owed as it presents, in
+        // ledger order.
+        let facts = [];
         if (turn) {
             turn.presentationAttempted = true;
-            reportCarriedPreExistingChanges(turn);
+            reportLedgerFacts(turn);
+            facts = owedLedgerFacts();
         }
         // A rejected presentation cannot prove whether Boss saw none, some, or
         // all of this prose. Preserve the exact attempt before crossing the
@@ -5725,7 +5530,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // delivery was confirmed while still understanding a Boss follow-up.
         const suffix = turn === undefined
             ? undefined
-            : presentationSuffix(turn, assembleTurnReport(turn, settlement.stated ?? []));
+            : presentationSuffix(turn, assembleTurnReport(turn, settlement.stated ?? []), facts);
         const summary = suffix === undefined || settlement.text.includes(suffix)
             ? settlement.text
             : `${settlement.text.trimEnd()}\n\n${suffix}`;
@@ -5735,9 +5540,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         appendJournal('reply', visibleText);
         try {
             await trackTurnCall(settlement.context.emitReply(visibleText));
-            if (!settlement.context.signal.aborted && turn?.carriedEffectPrefix !== undefined) {
-                presentedEffectPrefix = turn.carriedEffectPrefix;
-            }
+            if (turn)
+                turn.carriedEvidence = facts.map(({ evidence }) => evidence);
         }
         catch (error) {
             conversation = { kind: 'needsSeeding' };
@@ -6746,21 +6550,6 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     // DR-063 §4: appended once, beside the unresolved-effect and pre-existing
     // change reports, whenever the turn settles with the leaf parked in its
     // failure state or behind the retained-effect fence.
-    // The condition under which reportLeafFailure states a failure: the leaf
-    // parked in its failure state, or behind the retained-effect fence.
-    const leafParkedInFailure = () => {
-        if (retainedEffectReconciliation !== undefined)
-            return true;
-        const leaf = leafFrame();
-        if (!leaf || typeof leaf.runtime.describe !== 'function')
-            return false;
-        try {
-            return leaf.runtime.describe().state.stateId === 'failed';
-        }
-        catch {
-            return false;
-        }
-    };
     const reportLeafFailure = (turn, unresolvedEffects) => {
         if (turn.failureReported)
             return;
@@ -6814,26 +6603,6 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             controls: failureControlLines(view, fenced),
         };
         joinSettlementFact(turn, fact, statement?.fact, speak);
-        reportCommitsBeforeFailure(turn, unresolvedEffects);
-    };
-    // DR-089: the commits the turn's receipts proved before its leaf parked,
-    // stated beside the failure report and joined to the settlement facts the
-    // closing-reply prompt reads.
-    const reportCommitsBeforeFailure = (turn, unresolvedEffects) => {
-        let commits;
-        try {
-            commits = commitsBeforeFailure(assertPlaybookEffectLedger(currentEffectLedger()), presentedEffectPrefix, unresolvedEffects);
-        }
-        catch {
-            return;
-        }
-        const report = commitsBeforeFailureReport(commits);
-        if (report === undefined)
-            return;
-        const facts = commits.map(commitBeforeFailureFact);
-        appendMandatoryPresentationSuffix(turn, report, facts);
-        for (const fact of facts)
-            joinSettlementFact(turn, fact);
     };
     // The runtimes own each frame's position. The shell only joins their stack.
     const saveProgress = async (starting, step, required = true) => {
@@ -6892,7 +6661,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 appendUnresolvedEffectReport(turn, turn.interruptedReport?.effects ?? frozenUnresolvedEffects);
             }
             if (turn !== undefined)
-                reportCarriedPreExistingChanges(turn);
+                reportLedgerFacts(turn);
             if (turn !== undefined) {
                 reportLeafFailure(turn, frozenUnresolvedEffects);
             }
@@ -8141,7 +7910,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             const common = {
                 schemaVersion: 4,
                 effectLedger,
-                presentedEffectPrefix,
+                reportedEvidence,
                 captain: {
                     sessionId: captainSessionId,
                     runtime: captainSnapshot,
@@ -8224,6 +7993,18 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     const exportSettlement = () => {
         if (!retentionSettlementReady || abandonmentSettlementUnsafe) {
             return undefined;
+        }
+        // CAPTAIN-97: decided once, at the turn's first settlement export — the
+        // reply's evidence where the turn returned it and its signal is not
+        // aborted now, else the evidence the turn started with; every later read
+        // agrees, and the shell goes on from it.
+        const decision = settlementDecision;
+        settlementDecision = undefined;
+        if (decision !== undefined &&
+            decision.returned &&
+            !decision.signal.aborted &&
+            decision.evidence.length > 0) {
+            reportedEvidence = addReportedEvidence(reportedEvidence, decision.evidence);
         }
         const snapshot = exportShellSnapshot();
         if (snapshot === undefined)
@@ -8337,6 +8118,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         turnSequence = 0;
         lastAction = undefined;
         lastSettlementStatus = undefined;
+        reportedEvidence = emptyReportedEvidence();
         shuttingDown = false;
         if (cleanupFailures.length > 0) {
             terminallyDisposed = true;
@@ -8357,7 +8139,6 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         lifecycle = 'restoring';
         try {
             const snapshot = assertPlaybookCaptainShellSnapshot(untrusted);
-            presentedEffectPrefix = snapshot.presentedEffectPrefix ?? snapshot.effectLedger.boundaries.length;
             const built = await buildCurrentEnablements();
             const builtHostCapabilities = new Map(built.hostCapabilitiesById);
             const readEffectLedger = () => effectLedgerMirrorFromCapabilities(builtHostCapabilities);
@@ -8454,6 +8235,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             captainSessionId = snapshot.captain.sessionId;
             lastAction = snapshot.lastAction;
             lastSettlementStatus = snapshot.lastSettlementStatus;
+            reportedEvidence = snapshot.reportedEvidence;
+            restoredShell = true;
             mode = snapshot.mode;
             if (snapshot.mode === 'engaged.parked') {
                 retainedEffectReconciliation =
@@ -8473,7 +8256,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw error;
         }
     };
-    const installRetainedGenerations = async (generations) => {
+    const installRetainedGenerations = async (generations, reported) => {
         if (lifecycle !== 'ready' || terminallyDisposed) {
             throw new Error('retained generations require an initialized or restored Captain shell');
         }
@@ -8484,6 +8267,15 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw new Error('retained generations may be installed exactly once before the first nonempty Boss turn');
         }
         const normalized = normalizeInstalledRetainedGenerations(generations);
+        // CAPTAIN-46: a fresh shell takes the reported evidence of the session
+        // its ledger was transferred from, validated against the host mirror.
+        let installedReported;
+        if (reported !== undefined) {
+            if (restoredShell) {
+                throw new Error('a restored Captain shell keeps its own reported evidence');
+            }
+            installedReported = assertReportedEvidence(snapshotJsonValue(reported, 'reported evidence'), assertPlaybookEffectLedger(currentEffectLedger()), 'reported evidence');
+        }
         retainedGenerationInstallationInProgress = true;
         try {
             retainedGenerations.clear();
@@ -8495,6 +8287,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             }
             await prepareRetainedGenerationOffers();
             retainedGenerationsInstalled = true;
+            if (installedReported !== undefined)
+                reportedEvidence = installedReported;
         }
         catch (error) {
             const preparationCleanupFailed = error instanceof RetainedRuntimeCleanupError;
@@ -8620,6 +8414,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             // telemetry (CAPTAIN-7).
             retentionSettlementReady = false;
             abandonmentSettlementUnsafe = false;
+            settlementDecision = undefined;
             const attachments = nextTurnAttachments;
             nextTurnAttachments = [];
             if (turn.prompt.trim().length === 0 && attachments.length === 0)
@@ -8690,17 +8485,22 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             decisionCall = undefined;
             appendJournal('boss', attachments.length ? { text: turn.prompt, attachments } : turn.prompt);
             pendingAttachments = mergeAttachments(pendingAttachments, attachments);
+            const settlingTurn = activeTurn;
+            // CAPTAIN-97: whether this turn returned rather than threw.
+            let returned = false;
             try {
                 await drainRetiredRetainedRuntimes();
                 await prepareRetainedGenerationOffers();
                 if (activeTurn.interruptedReport) {
                     markConversationCatchUp();
                     await settleSelection({ action: 'respond', text: activeTurn.interruptedReport.text }, context.signal);
+                    returned = true;
                     return;
                 }
                 if (!turn.prompt.trim() && attachments.length) {
                     markConversationCatchUp();
                     await settleSelection({ action: 'respond', text: 'What would you like me to do with the attached material?' }, context.signal);
+                    returned = true;
                     return;
                 }
                 const result = await captainRuntime.handleBossInput({
@@ -8733,6 +8533,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     // that ended before it called the presentation seam.
                     await settleTurnFailure(context, new Error('the session Captain turn settled without an action or a reply'));
                 }
+                returned = true;
             }
             catch (error) {
                 if (context.signal.aborted) {
@@ -8748,6 +8549,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 // the CAPTAIN-34 reply, with the diagnostic left on trace telemetry.
                 if (!controlFailure)
                     throw error;
+                returned = true;
             }
             finally {
                 if (context.signal.aborted) {
@@ -8779,6 +8581,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     activeTurnHostCalls = undefined;
                 }
                 activeContext = undefined;
+                settlementDecision = {
+                    signal: context.signal,
+                    returned,
+                    evidence: settlingTurn.carriedEvidence ?? [],
+                };
                 retentionSettlementReady = true;
             }
         },
