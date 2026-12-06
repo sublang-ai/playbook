@@ -1416,14 +1416,21 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
         // call-continuation-12: whether the next exchange is one the Captain's
         // side starts by itself, spending the allowance.
         let allowanceSpent = opened?.automatic === true;
+        // call-continuation-10: only the continued call's first exchange here
+        // follows the exchange that returned no reply.
+        let replyLost = opened?.replyLost === true;
         let previous;
         const callPlayer = () => {
             if (boundary) {
-                return boundary.callPlayer(input, roleId, prompt, activeSignal, bossWords !== undefined
-                    ? { call, bossWords }
-                    : followUp === undefined
-                        ? { call }
-                        : { call, followUp });
+                return boundary.callPlayer(input, roleId, prompt, activeSignal, {
+                    call,
+                    ...(bossWords !== undefined
+                        ? { bossWords }
+                        : followUp === undefined
+                            ? {}
+                            : { followUp }),
+                    ...(replyLost ? { replyLost } : {}),
+                });
             }
             if (followUp === undefined && bossWords !== undefined) {
                 const token = previous?.resumeToken;
@@ -1514,6 +1521,7 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
                     call.allowance -= 1;
                     followUp = text;
                     bossWords = undefined;
+                    replyLost = false;
                     allowanceSpent = true;
                     return true;
                 };
@@ -6379,7 +6387,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             ...(notice === undefined ? [] : [notice]),
                             followUpBlock,
                         ].join('\n\n');
-                    const callPrompt = resume === false
+                    // call-continuation-10: after an exchange that returned no reply the
+                    // step's prompt is given again, even on the player's own session.
+                    const callPrompt = resume === false || exchange?.replyLost === true
                         ? callFreshPrompt
                         : followUpBlock === undefined
                             ? withPreExisting(notice === undefined
@@ -6783,12 +6793,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     heldCall = call;
                     invocationCalls.set(input, call);
+                    const replyLost = pending.replyLost ? { replyLost: true } : {};
                     return pending.bossWords !== undefined
-                        ? { call, bossWords: pending.bossWords, automatic: false }
+                        ? { call, bossWords: pending.bossWords, automatic: false, ...replyLost }
                         : {
                             call,
                             followUp: pending.followUp,
                             automatic: pending.automatic,
+                            ...replyLost,
                         };
                 }
                 // call-continuation-1: the call Boss's answer continues keeps the
@@ -8163,6 +8175,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 automatic,
                 instruction: checkpoint.prompt,
                 ...(account === undefined ? {} : { account }),
+                // call-continuation-6 / -10: an exchange that ended in error or
+                // aborted parks under `player-failed` or `aborted` with nothing read;
+                // every exchange that returned a reply parks or is held under another
+                // cause, so the parked cause alone tells whether its session may
+                // never have received the step's prompt.
+                replyLost: cause?.code === 'player-failed' || cause?.code === 'aborted',
             };
         }
         /**

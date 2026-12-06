@@ -62,6 +62,12 @@ export interface RuntimeBoundaryCalls {
         readonly call: OpenPlayerCall;
         readonly followUp?: string;
         readonly bossWords?: string;
+        /**
+         * call-continuation-10: the call's exchange before this one ended in
+         * error or aborted and returned no reply, so this one gives the step's
+         * prompt again whichever session it runs on.
+         */
+        readonly replyLost?: boolean;
     }): Promise<PlayerResult>;
     /**
      * Return the host-acknowledged adjudication performed while a governed
@@ -100,6 +106,8 @@ export interface RuntimeBoundaryCalls {
         /** call-continuation-11: Boss's words in place of the follow-up. */
         readonly bossWords?: string;
         readonly automatic?: boolean;
+        /** call-continuation-10: the parked exchange returned no reply. */
+        readonly replyLost?: boolean;
     };
     /**
      * call-continuation-16: before each exchange starts, keep the call on the

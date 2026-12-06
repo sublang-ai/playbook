@@ -1340,6 +1340,128 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       );
     });
 
+    // call-continuation-10: a player that keeps its session across the steps
+    // of a run holds a token from an earlier call when this call starts, so
+    // an exchange that returned no reply leaves nothing to show that session
+    // received the step's prompt.
+    describe('after an exchange that returned no reply (call-continuation-10)', () => {
+      const asks = (): PlayerResult => ({
+        status: 'ok',
+        finalText: 'Should the file keep its name?',
+        resumeToken: 'session-1',
+      });
+      const lost = {
+        errored: { status: 'error' as const, error: 'The adapter failed before the provider answered.' },
+        aborted: { status: 'aborted' as const },
+      };
+      /** An earlier call leaves the player its session; this call's first exchange returns no reply. */
+      const parkWithoutReply = async (h: Harness): Promise<string> => {
+        expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+        expect((await h.turn('Keep it.')).outcome).toBe('failed');
+        expect(h.playerCalls).toHaveLength(2);
+        expect(h.playerCalls[1]!.options.resume).toBe('session-1');
+        return exchangeSteps(h).filter(({ step }) => step.result === undefined).at(-1)!.step.exchange!.operationId;
+      };
+      const STEP = 'Make the commit: change the file';
+
+      for (const [label, result] of Object.entries(lost)) {
+        for (const restart of [false, true]) {
+          it(`gives the step's prompt again on the resumed session when the retry continues a call whose exchange ${label} (${restart ? 'restored' : 'live'})`, async () => {
+            let harness: Harness | undefined;
+            await withHarness(
+              [asks, () => result, commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+              [guard('needsBossReply'), guard('committed')],
+              async (h) => {
+                harness = h;
+                const operationId = await parkWithoutReply(h);
+                if (restart) await h.restart();
+                expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+                const from = h.traces.length;
+                expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
+                  .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+                expect(h.playerCalls).toHaveLength(3);
+                const continued = h.playerCalls[2]!;
+                // The call's next exchange, on the player's own session.
+                expect(exchangeSteps(h).filter(({ step }) => step.result === undefined).at(-1)!.step.exchange)
+                  .toEqual({ operationId, ordinal: 2, allowance: false });
+                expect(continued.options.resume).toBe('session-1');
+                // As on a new session: the step's composed prompt, the
+                // receipt's account, then the go-on request.
+                expect(continued.prompt).toContain(STEP);
+                expect(continued.prompt.endsWith(
+                  [playerReceiptAccount(1, [], false), `${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`].join('\n\n'),
+                )).toBe(true);
+                expect(continued.prompt.indexOf(STEP)).toBeLessThan(
+                  continued.prompt.indexOf(CAPTAIN_FOLLOW_UP_MARK),
+                );
+                // The trace records the prompt sent.
+                const started = h.traces.slice(from).filter(({ type }) => type === 'player.call.started');
+                expect(started.map(({ payload }) => (payload as { prompt?: string }).prompt)).toEqual([continued.prompt]);
+              },
+            );
+          });
+        }
+      }
+
+      it("gives the step's prompt before Boss's words routed to such a call, on the resumed session (call-continuation-11)", async () => {
+        let harness: Harness | undefined;
+        const WORDS = 'Commit the change as it is.';
+        await withHarness(
+          [asks, () => lost.errored, commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+          [guard('needsBossReply'), guard('committed')],
+          async (h) => {
+            harness = h;
+            await parkWithoutReply(h);
+            h.classify = () => '{"type":"CONTINUE_CALL"}';
+            expect((await h.turn(WORDS)).outcome).toBe('terminal');
+            const continued = h.playerCalls[2]!;
+            expect(continued.options.resume).toBe('session-1');
+            expect(continued.prompt).toContain(STEP);
+            expect(continued.prompt.endsWith(
+              [playerReceiptAccount(1, [], false), `Boss ⟶\n${WORDS}`].join('\n\n'),
+            )).toBe(true);
+            expect(continued.prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
+          },
+        );
+      });
+
+      // The other row: an exchange that returned a reply, empty or read as one
+      // no outcome can fit, is followed on the player's own session without
+      // the step's prompt again.
+      it.each([
+        {
+          reply: 'empty',
+          players: [
+            (): PlayerResult => ({ status: 'ok', finalText: ' ', resumeToken: 'session-1' }),
+            (): PlayerResult => ({ status: 'ok', finalText: ' ', resumeToken: 'session-1' }),
+          ],
+          judges: [] as JudgeScript[],
+          followUp: PLAYER_GO_ON_REQUEST,
+        },
+        {
+          reply: 'none-can-fit',
+          players: [(): PlayerResult => ({ status: 'ok', finalText: 'I cannot tell which outcome this is.', resumeToken: 'session-1' })],
+          judges: [() => JSON.stringify({ reading: 'none-can-fit', account: 'No declared outcome fits this step.' })],
+          followUp: 'No declared outcome fits this step.',
+        },
+      ])('gives no second copy of the step\'s prompt after an exchange whose reply was $reply', async ({ players, judges, followUp }) => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [...players, commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+          [...judges, guard('committed')],
+          async (h) => {
+            harness = h;
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
+              .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+            const continued = h.playerCalls.at(-1)!;
+            expect(continued.options.resume).toBe('session-1');
+            expect(continued.prompt).toBe(`${ROLE_BLOCK}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${followUp}`);
+          },
+        );
+      });
+    });
+
     it('refuses automatic recovery for a call no outcome can fit and accepts Boss\'s selection (call-continuation-13)', async () => {
       let harness: Harness | undefined;
       await withHarness(
