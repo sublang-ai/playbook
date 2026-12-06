@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-05).
+Accepted (2026-12-05); revised (2026-12-06).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
 Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
@@ -115,6 +115,7 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 - In one turn of Boss the Captain's side starts at most two exchanges of a call by itself: a follow-up, the runtime's fixed words, and a continuation that automatic recovery starts each count as one [[call-continuation-12](../packages/call-continuation.md#call-continuation-12)].
 - An exchange that Boss's message starts, or his or a host's selection of an action, is his and opens a turn.
+- The shell marks the continuation that automatic recovery starts when it applies it, since only the shell knows a turn of Boss; the runtime counts it against the allowance and refuses it where the allowance is spent or no outcome can fit.
 - A call that stops with allowance left is automatic recovery's to take on as [DR-069](069-captain-prepares-step-recovery.md) decides, and its continuation is the call's next exchange [[call-continuation-13](../packages/call-continuation.md#call-continuation-13)].
 - A call parks open when its allowance is spent, when no declared outcome can fit, when an exchange ended aborted, when it stopped and automatic recovery did not continue it, or when it returns from a hold waiting on no question (§3) [[call-continuation-14](../packages/call-continuation.md#call-continuation-14)]:
   - the machine parks in its failure state, as a failed step leaves it today, and the call stays open, unless its invocation has no checkpoint to return to or its state publishes no description to label a retry, where the failure ends it as today and no further exchange of it is offered [[call-continuation-26](../packages/call-continuation.md#call-continuation-26)];
