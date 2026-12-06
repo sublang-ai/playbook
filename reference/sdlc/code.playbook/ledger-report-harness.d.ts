@@ -79,6 +79,8 @@ export interface LedgerReportHarness {
     readonly playerPrompts: string[];
     /** Every closing-reply prompt, in order. */
     readonly closingPrompts: string[];
+    /** Each durable unresolved-effect abandonment `begin` or `complete`, in order. */
+    readonly abandonmentCalls: string[];
     /** Every reply presented to Boss, in order. */
     readonly replies: string[];
     /** Called after each progress write the session store accepts. */

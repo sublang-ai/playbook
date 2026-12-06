@@ -181,6 +181,7 @@ export async function withLedgerReports(options, body) {
         prepare: () => JSON.stringify({ status: 'blocked', summary: 'Waiting for Boss.' }),
         playerPrompts: [],
         closingPrompts: [],
+        abandonmentCalls: [],
         replies: [],
         crashed: false,
         cancelNextReply: false,
@@ -269,6 +270,16 @@ export async function withLedgerReports(options, body) {
                         if (lost(mine))
                             throw new Error('process lost before settlement');
                         return lease.settle(h.stored?.(point) ?? point);
+                    },
+                    // The durable unresolved-effect abandonment operations, each call
+                    // recorded by its name.
+                    async beginUnresolvedEffectAbandonment(input) {
+                        h.abandonmentCalls.push('begin');
+                        return lease.beginUnresolvedEffectAbandonment(input);
+                    },
+                    async completeUnresolvedEffectAbandonment(input) {
+                        h.abandonmentCalls.push('complete');
+                        return lease.completeUnresolvedEffectAbandonment(input);
                     },
                 };
             },
