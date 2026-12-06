@@ -1167,6 +1167,10 @@ export async function createCaptainSessionHost({
     ...(typeof sessionLease.recordProgress === 'function' ? {
       recordProgress: (change) => sessionLease.recordProgress(change),
     } : {}),
+    // troubleshooting-1: the replay record, read-only, where the lease has it.
+    ...(typeof sessionLease.readStream === 'function' ? {
+      readRunRecord: (options) => sessionLease.readStream(options),
+    } : {}),
     continuity: {
       async beforeCall(participantId) { sessionLease.clearHint?.(participantId); await sessionLease.assertOwner(); },
       acknowledged(participantId, token) { sessionLease.acknowledgeHint?.(participantId, token); },

@@ -1792,13 +1792,27 @@ function snapshotAdoptionContext(
     'sourceSessionId',
     ...(hasSuspendedCall ? ['targetChildSessionId'] : []),
   ].sort();
-  const actualKeys = Object.keys(fields).sort();
+  // troubleshooting-2: the optional capture point beside the closed set.
+  const actualKeys = Object.keys(fields)
+    .filter((key) => key !== 'sourceSequence')
+    .sort();
   if (
     actualKeys.length !== expectedKeys.length ||
     actualKeys.some((key, index) => key !== expectedKeys[index])
   ) {
     throw new TypeError(
       `playbook adoption context must contain exactly ${expectedKeys.join(', ')}`,
+    );
+  }
+  const sourceSequence = fields.sourceSequence;
+  if (
+    Object.hasOwn(fields, 'sourceSequence') &&
+    (typeof sourceSequence !== 'number' ||
+      !Number.isSafeInteger(sourceSequence) ||
+      sourceSequence < 1)
+  ) {
+    throw new TypeError(
+      'playbook adoption context sourceSequence must be a positive safe integer',
     );
   }
 
@@ -1858,6 +1872,7 @@ function snapshotAdoptionContext(
     sourceSessionId,
     sourceGenerationId,
     ...(targetChildSessionId === undefined ? {} : { targetChildSessionId }),
+    ...(sourceSequence === undefined ? {} : { sourceSequence: sourceSequence as number }),
   });
 }
 
@@ -6547,6 +6562,14 @@ export function createXStatePlaybookRuntime<
       return normalizePlaybookSnapshot(actor.getSnapshot(), {
         pendingCall: nestedBridge.getPendingCall(),
       });
+    }
+
+    // playbook-runtime-37: the machine's declared state descriptions by
+    // state id on `session.started`, omitted where none is declared.
+    function publishedStateDescriptions(): { stateDescriptions?: Record<string, string> } {
+      return stateDescriptions.size === 0
+        ? {}
+        : { stateDescriptions: Object.fromEntries(stateDescriptions) };
     }
 
     function stateTracePayload(
@@ -11674,7 +11697,11 @@ export function createXStatePlaybookRuntime<
                       targetCallId: suspendedCall.callId,
                       targetChildSessionId: suspendedCall.childSessionId,
                     }),
+                ...(adoptionContext.sourceSequence === undefined
+                  ? {}
+                  : { sourceSequence: adoptionContext.sourceSequence }),
               },
+              ...publishedStateDescriptions(),
             },
             suspendedCall === undefined
               ? {}
@@ -12212,7 +12239,10 @@ export function createXStatePlaybookRuntime<
           runtimePorts = createRuntimePorts(boundSession.ports);
           suppressInspectionEmissions = false;
           actor = buildActor(runtimePorts);
-          await emitTrace('session.started', stateTracePayload());
+          await emitTrace('session.started', {
+            ...stateTracePayload(),
+            ...publishedStateDescriptions(),
+          });
           actor.start();
           await drainEmissions();
         })();

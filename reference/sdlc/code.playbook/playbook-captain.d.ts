@@ -7,6 +7,7 @@ import type { PlaybookSummaryPolicy } from './code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import type { SessionAssetRef } from './session-assets.js';
 import { type ReportedEvidence } from './ledger-facts.js';
+import { type RunRecordRead } from './run-record.js';
 interface SessionAgent {
     /** Mutable next-turn execution capability; never structural identity. */
     readonly browser?: boolean;
@@ -76,6 +77,13 @@ export interface PlaybookCaptainDeps {
     /** Stop the host's active turn, including admitted tool calls, on preparation expiry or a required save failure. */
     abortPreparation?: (reason?: string) => void;
     recordProgress?: (change: ProgressChange) => Promise<void>;
+    /**
+     * troubleshooting-1: the session's replay record, read-only, from just after
+     * `afterSeq`. Absent, the shell composes no run outline.
+     */
+    readRunRecord?: (options?: {
+        afterSeq?: number;
+    }) => Promise<RunRecordRead>;
     continuity?: {
         beforeCall(participantId: string): Promise<void>;
         acknowledged(participantId: string, token: string): void;
