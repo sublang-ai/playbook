@@ -1256,11 +1256,10 @@ describe('linked REVIEW runtime', () => {
           resumeToken: 'reviewer-restarted',
         },
       ],
-      // PBRT-1: the failure state is a deterministic entry, so the restart
-      // makes no classifier call — the only judge reply the turn consumes
-      // is the restarted reviewer's adjudication. A classifier call here
-      // would shift this queue and fail loudly on the missing guard.
-      judgeReplies: ['{"guard":"noFindings"}'],
+      // PBRT-2: the stopped reviewer call is parked open, so the failure
+      // state takes no deterministic entry: the classifier selects the fresh
+      // entry past it, then the restarted reviewer's adjudication follows.
+      judgeReplies: ['{"type":"START_REVIEW"}', '{"guard":"noFindings"}'],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(session(host.ports));
@@ -1278,6 +1277,7 @@ describe('linked REVIEW runtime', () => {
       text: 'Review the replacement commit.',
       signal: new AbortController().signal,
     });
+    expect(host.judgePrompts.at(-2)).toContain('{ "type": "CONTINUE_CALL" }');
     expect(completed.outcome).toBe('terminal');
     assertWorkflowTerminal('review', completed);
     expect(playerCalls[1]?.prompt).toContain('> Original request: Review the replacement commit.');

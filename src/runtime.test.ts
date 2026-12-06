@@ -380,9 +380,10 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     ).toBe(
       normalizeType(interfaceBody(linkSpec, 'PlaybookRuntimeSnapshot')),
     );
-    // DR-090 §1: the run's Boss exchanges the snapshot carries.
+    // DR-090 §1: the run's Boss exchanges the snapshot carries; Boss's words
+    // routed to a call that asked nothing hold no question (call-continuation-11).
     expect(interfaceProperties(runtimeDts, 'PlaybookBossExchange')).toEqual([
-      'question:string',
+      'question?:string',
       'reply:string',
     ]);
     expect(interfaceProperties(runtimeDts, 'PlaybookBossExchange')).toEqual(

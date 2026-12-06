@@ -55,11 +55,13 @@ export interface RuntimeBoundaryCalls {
     callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal, 
     /**
      * call-continuation-1: the open call this exchange belongs to, and, for a
-     * later exchange, the follow-up it carries.
+     * later exchange, the follow-up it carries, or Boss's own words routed to
+     * it in place of a follow-up (call-continuation-11).
      */
     exchange?: {
         readonly call: OpenPlayerCall;
         readonly followUp?: string;
+        readonly bossWords?: string;
     }): Promise<PlayerResult>;
     /**
      * Return the host-acknowledged adjudication performed while a governed
@@ -89,6 +91,8 @@ export interface RuntimeBoundaryCalls {
     openCall?(input: PlaybookPlayerInput): {
         readonly call: OpenPlayerCall;
         readonly followUp?: string;
+        /** call-continuation-11: Boss's words in place of the follow-up. */
+        readonly bossWords?: string;
         readonly automatic?: boolean;
     };
     /**
