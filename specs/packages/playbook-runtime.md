@@ -1118,7 +1118,7 @@ The runtime shall decide one failure cause `{ code, evidence }` where each failu
 | `pre-existing-lost` | the receipt names a lost baseline entry | `required`, `observed`, `baselineHead`, `afterHead?`, `paths.lost` |
 | `commits-more-than-one` | the receipt proves more than one new commit: `multiple-commits`, or a `one-descendant-commit` receipt listing its `commits`, whose `observed` then reads `multiple-commits` ([DR-088](../decisions/088-a-commit-outcome-takes-every-new-commit.md)) | `required`, `observed`, `baselineHead`, `afterHead` |
 | `history-rewritten` | the receipt proves `rewritten-or-non-descendant` | `required`, `observed`, `baselineHead`, `afterHead` |
-| `foreign-change` | the receipt proves `concurrent-or-foreign-change` | `required`, `observed`, `baselineHead`, `afterHead`, `paths.changed` |
+| `foreign-change` | the receipt proves `concurrent-or-foreign-change`, or the check before an exchange of a call that keeps a baseline finds the repository not as the call last observed it [[call-continuation-3](call-continuation.md#call-continuation-3)], read then from that observation and the one the check made, with the step's required disposition and `observed` as `concurrent-or-foreign-change` | `required`, `observed`, `baselineHead`, `afterHead`, `paths.changed` |
 | `observation-unstable` | an ambiguous receipt carries no after observation | `required`, `observed`, `baselineHead` |
 | `attribution-ambiguous` | any other mismatching receipt | `required`, `observed`, `baselineHead`, `afterHead?` |
 | `receipt-missing` | a boundary holds no complete receipt | `baselineHead` |

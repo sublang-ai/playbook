@@ -33,7 +33,7 @@ Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-113](113-the-captain-
    | `pre-existing-lost` | a pre-existing change vanished without being committed | `required`, `observed`, `baselineHead`, `afterHead?`, `paths.lost` |
    | `commits-more-than-one` | more than one descendant commit | `required`, `observed`, `baselineHead`, `afterHead` |
    | `history-rewritten` | ancestry lost or HEAD names no commit | `required`, `observed`, `baselineHead`, `afterHead` |
-   | `foreign-change` | a call declared `unchanged` saw the repository change | `required`, `observed`, `baselineHead`, `afterHead`, `paths.changed` |
+   | `foreign-change` | a call declared `unchanged` saw the repository change, or a call that keeps a baseline found it changed before its next exchange | `required`, `observed`, `baselineHead`, `afterHead`, `paths.changed` |
    | `observation-unstable` | the observation itself failed closed | `required`, `observed`, `baselineHead` |
    | `attribution-ambiguous` | any other ambiguous receipt | `required`, `observed`, `baselineHead`, `afterHead?` |
    | `receipt-missing` | a boundary holds no complete receipt | `baselineHead` |

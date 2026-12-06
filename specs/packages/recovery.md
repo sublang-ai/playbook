@@ -20,7 +20,7 @@ A non-JSON context or invocation inside a parallel region shall remain executabl
 After a parallel group joins, ordinary sequential invocations shall capture checkpoints under the same rule.
 The checkpoint shall be replaced by the next invocation and omitted in other states.
 When the invocation's output returns to the machine — a fresh actor result, with or without a step record, or a consumed saved result — the runtime shall retain the start checkpoint without its result and with `delivered: true`, preserved through export and restore, so a later authored failure or question keeps its ordinary controls while that output is never offered for assessment again [[recovery-10](#recovery-10)].
-Before each exchange of a player invocation's call starts, the runtime shall retain the start checkpoint with `call` naming that call's stable UUID and the count of its exchanges started [[call-continuation-16](call-continuation.md#call-continuation-16)], preserved through export and restore and carried into the checkpoint the retry that continues the call captures.
+Before each exchange of a player invocation's call starts, the runtime shall retain the start checkpoint with `call` naming that call's stable UUID and the count of its exchanges started [[call-continuation-16](call-continuation.md#call-continuation-16)], and as optional `held` the cause under which the check before its next exchange holds it [[call-continuation-3](call-continuation.md#call-continuation-3)], preserved through export and restore and carried into the checkpoint the retry that continues the call captures.
 Only the internal step-start capture shall synthesize an interrupted position; public `exportSnapshot({child?})` shall export the actual position.
 
 ### recovery-2
