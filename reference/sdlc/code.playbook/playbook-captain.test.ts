@@ -17672,6 +17672,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   const FINAL = 'The tool is missing at stImplement; I stopped.';
   const OUTPUT = 'npm ERR! planted script output: lint tool not found';
   const JUDGE_REPLY = 'planted judge reply naming no outcome';
+  const JUDGE_NO_REPLY = 'planted judge transport failure at stImplement';
   const HIDDEN = 'planted hidden controller text';
   const JUDGE_CAUSE: PlaybookFailureCause = {
     code: 'judge-failed',
@@ -17703,7 +17704,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     }
     // One stopped run: Boss's words, a player step, a failed script step, a
     // judge's failed adjudication, hidden controller traffic, and its failure.
-    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object): void {
+    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object, judgeReply = true): void {
       const t = (type: string, payload: object, callId?: string) => this.trace(sessionId, 'code', type, payload, callId);
       t('session.started', {
         state: { stateId: 'ready' },
@@ -17721,7 +17722,9 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT }, 'player-2');
       t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL }, 'player-2');
       t('judge.call.started', { purpose: 'player-output-adjudication', stateId: 'stImplement', prompt: 'judge prompt' }, 'judge-1');
-      t('judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'ok', reply: JUDGE_REPLY }, 'judge-1');
+      t('judge.call.finished', judgeReply
+        ? { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'ok', reply: JUDGE_REPLY }
+        : { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'error', error: { name: 'Error', message: JUDGE_NO_REPLY } }, 'judge-1');
       t('captain.call.started', { stateId: 'stImplement', sourceItem: 'code-5', visibility: 'hidden', prompt: 'hidden prompt' }, 'captain-1');
       t('captain.call.finished', { stateId: 'stImplement', sourceItem: 'code-5', visibility: 'hidden', status: 'ok', finalText: HIDDEN }, 'captain-1');
       t('fsm.transition', {
@@ -17744,7 +17747,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
 
   // One engaged CODE leaf parked on the judge's failure, optionally waiting on
   // a question; `apply` is recorded and never expected.
-  function stoppedCode(options: { pending?: boolean; recovery?: boolean } = {}) {
+  function stoppedCode(options: { pending?: boolean; recovery?: boolean; cause?: PlaybookFailureCause } = {}) {
     const applied: string[] = [];
     const code = fakeCodeEntry();
     delete code.entry.summaryPolicy;
@@ -17758,7 +17761,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
           ? [{ questionId: 'q-1', asker: { kind: 'role', roleId: 'coder' }, question: 'Which lint tool should I install?' }]
           : [],
         actions: [{ ...RETRY }],
-        lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: JUDGE_CAUSE },
+        lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: options.cause ?? JUDGE_CAUSE },
         ...(options.recovery ? { recovery: { prompt: PROMPT, continuation: { kind: 'runtime' as const, actionId: RETRY.id } } } : {}),
       });
       runtime.apply = async ({ actionId }) => {
@@ -17793,12 +17796,12 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   }
 
   async function engaged(
-    options: { readRunRecord?: boolean | PlaybookCaptainDeps['readRunRecord']; abortPreparation?: PlaybookCaptainDeps['abortPreparation'] | false; pending?: boolean; captainAdapter?: string; recordProgress?: PlaybookCaptainDeps['recordProgress']; recovery?: boolean } = {},
+    options: { readRunRecord?: boolean | PlaybookCaptainDeps['readRunRecord']; abortPreparation?: PlaybookCaptainDeps['abortPreparation'] | false; pending?: boolean; captainAdapter?: string; recordProgress?: PlaybookCaptainDeps['recordProgress']; recovery?: boolean; cause?: PlaybookFailureCause; judgeReply?: boolean; resolveAttachments?: PlaybookCaptainDeps['resolveAttachments']; attachments?: Parameters<NonNullable<PlaybookCaptainDeps['resolveAttachments']>>[0] } = {},
   ) {
     const record = new Rec();
     record.captain();
-    record.run(RUN);
-    const { code, applied } = stoppedCode({ pending: options.pending, recovery: options.recovery });
+    record.run(RUN, undefined, undefined, options.judgeReply ?? true);
+    const { code, applied } = stoppedCode({ pending: options.pending, recovery: options.recovery, ...(options.cause === undefined ? {} : { cause: options.cause }) });
     // A preparation holds the worktree's claim (recovery-7).
     const caps = fakeHostCapabilities(code.entry, 'default-code-lease');
     const hostCapabilities = options.recovery
@@ -17818,8 +17821,10 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
         : { abortPreparation: options.abortPreparation ?? ((reason) => { aborts.push(reason); }) }),
       ...(options.captainAdapter === undefined ? {} : { captainAdapter: options.captainAdapter }),
       ...(options.recordProgress === undefined ? {} : { recordProgress: options.recordProgress }),
+      ...(options.resolveAttachments === undefined ? {} : { resolveAttachments: options.resolveAttachments }),
     });
     await shell.init!(stubSession().session);
+    if (options.attachments !== undefined) shell.setTurnAttachments(options.attachments);
     const started = stubContext();
     await shell.handleBossTurn(turn('/code first task'), started.context);
     return { shell, code, applied, record, aborts, started };
@@ -18160,6 +18165,158 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     await shell.handleBossTurn(turn('anything to look at?', 1), chat.context);
     expect(chat.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt).not.toContain('investigate:');
     expect(chat.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-19: what an adapter cannot enforce rests on the authored
+  // prompt alone — for an adapter enforcing neither a tool list nor a policy
+  // (kimi), the whole restriction; for the others, what they cannot.
+  it('gives every adapter kind the whole authored restriction ahead of the evidence, the only one where the adapter enforces nothing', async () => {
+    for (const adapter of ['claude', 'codex', 'gemini', 'kimi', 'opencode']) {
+      const { shell } = await engaged({ captainAdapter: adapter });
+      const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      const { prompt, options } = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))! as {
+        prompt: string;
+        options: { allowedTools?: unknown; settings: { permissions?: unknown } };
+      };
+      expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
+      expect(INVESTIGATION_INSTRUCTION[1]).toBe(
+        'Change nothing: write, create, move, or delete no file; run no command that changes the repository, the machine, or any service; start no work and delegate to no subagent; use only tools that read. The run stays exactly as it stands, and a pending question stays pending.',
+      );
+      if (adapter === 'kimi') {
+        expect(options.allowedTools).toBeUndefined();
+        expect(options.settings.permissions).toBeUndefined();
+      }
+      await shell.dispose?.();
+    }
+  });
+
+  // troubleshooting-20 (-10): the diagnoses of a failed script step, a failed
+  // adjudication, and a run with no correct transition each reach Boss beside
+  // the unchanged failure line and controls, and the next investigation.
+  it.each([
+    ['a failed script step', { code: 'runtime-defect', evidence: { reason: 'The script for the check could not be started: spawn npm ENOENT' } }],
+    ['a failed adjudication', { code: 'judge-failed', evidence: { reason: 'the judge reply named no outcome' } }],
+    ['a run with no correct transition', { code: 'runtime-defect', evidence: { reason: 'No transition of the check accepts exit status 1.' } }],
+  ] as const)('relays the diagnosis of %s beside the unchanged failure line and controls, into the next investigation', async (_name, value) => {
+    const cause = value as unknown as PlaybookFailureCause;
+    const { shell, applied, code } = await engaged({ cause });
+    const chat = routed(() => ({ action: 'respond', text: 'It stopped.' }));
+    await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
+    const parked = markedLines(chat.replies.at(-1)!);
+    expect(parked[0]).toBe(`✕ ${cause.code}`);
+
+    const first = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 3), first.context);
+    const prompt = first.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(`Evidence (quoted): ${JSON.stringify(cause.evidence)}`);
+    expect(prompt).toContain('▸ Retry: run the failing step again\n▸ Stop /code');
+    const closing = first.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+    expect(closing).toContain(`[Investigation diagnosis]\nThis is the investigation's diagnosis of the run. Relay it to Boss as it stands, attributed to the investigation, and say so where it is marked truncated. It carried out nothing.\n${JSON.stringify(DIAGNOSIS)}`);
+    expect(markedLines(first.replies.at(-1)!)).toEqual(parked);
+
+    const again = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: 'Still the same stop.' }),
+    );
+    await shell.handleBossTurn(turn('look again', 4), again.context);
+    expect(again.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt).toContain(
+      `[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`,
+    );
+    expect(markedLines(again.replies.at(-1)!)).toEqual(parked);
+    const journal = shell.exportSnapshot()!.journal;
+    expect(journal.filter(({ kind }) => kind === 'outcome').map(({ payload }) => (payload as { investigation?: unknown }).investigation).filter(Boolean)).toEqual([
+      { investigatedRoot: RUN, diagnosis: DIAGNOSIS },
+      { investigatedRoot: RUN, diagnosis: 'Still the same stop.' },
+    ]);
+    // Nothing of the run changed.
+    expect(applied).toEqual([]);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task']);
+    expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-11): a judge's call that returned no reply under a
+  // judge's failure gives the diagnosis nothing to quote.
+  it('admits no quote from a judge call that returned no reply, behind the judge\'s failure', async () => {
+    const steps: { result?: unknown }[] = [];
+    const { shell } = await engaged({
+      judgeReply: false,
+      recordProgress: async (change) => {
+        if (change.step?.kind === 'investigation') steps.push(change.step);
+      },
+    });
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: `The judge said "${JUDGE_NO_REPLY}".` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(JUDGE_NO_REPLY);
+    expect(prompt).not.toContain(JUDGE_REPLY);
+    // The error text holds a state id: admitted, it would stand; it is not.
+    expect(steps.at(-1)?.result).toEqual({ failure: "the investigation's diagnosis named internal identifiers and was withheld" });
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-12): a diagnosis carries out nothing; Boss's next
+  // word to the stopped step's player is delivered as his.
+  it('carries out nothing a diagnosis recommends until Boss\'s next word addresses the player, then delivers it as his', async () => {
+    const { shell, applied, code } = await engaged();
+    const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    expect(applied).toEqual([]);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task']);
+    expect(asked.playerCalls).toHaveLength(0);
+    const words = 'Install the lint tool with npm first, then run the check again.';
+    const told = routed(() => ({ action: 'deliver' }));
+    await shell.handleBossTurn(turn(words, 3), told.context);
+    expect(told.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task', words]);
+    expect(applied).toEqual([]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-12): a fresh run requested from a diagnosis is an
+  // ordinary start of the request the Captain composes, adding nothing.
+  it('starts a fresh run Boss asks for after the diagnosis of an ended run, with only the request', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    const code = fakeCodeEntry();
+    const shell = makeShell(code, { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
+    await shell.handleBossTurn(turn('why did the earlier run end?', 1), asked.context);
+    expect(asked.captainCalls.filter(({ prompt }) => isInvestigationPrompt(prompt))).toHaveLength(1);
+    expect(code.runtimes).toHaveLength(0);
+    const request = 'Install the lint tool, then make the check pass.';
+    const fresh = routed(() => ({ action: 'start', playbookId: 'code', input: request }));
+    await shell.handleBossTurn(turn('Start a fresh run that installs the lint tool and makes the check pass.', 2), fresh.context);
+    expect(fresh.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(code.runtimes).toHaveLength(1);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual([request]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-13): the investigation is given the run's attachment
+  // references and the authored line on what was done, what remains, the
+  // uncommitted work a fresh run meets, and attachments that do not carry over.
+  it('gives the investigation the engaged run\'s attachment references and the line on what a fresh run meets', async () => {
+    const reference = { assetId: `sha256:${'a'.repeat(64)}` as const, byteLength: 4, mimeType: 'image/png' };
+    const { shell } = await engaged({
+      attachments: [reference],
+      resolveAttachments: async (references) => references.map((ref) => ({ path: `/owned/${ref.assetId.slice(7)}`, mimeType: ref.mimeType })),
+    });
+    const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(`[Attachments]\nAttachment references (metadata only; their bytes are not supplied): ${JSON.stringify([reference])}`);
+    expect(prompt).toContain(INVESTIGATION_INSTRUCTION[8]!);
+    expect(INVESTIGATION_INSTRUCTION[8]).toBe(
+      'Where the run cannot go on — its playbook holds no correct next step for what happened, or contradicts itself — say that this is a defect of the playbook and recommend ending the run and, where work remains, a fresh one. Say what the record shows was done and what remains. Where the run left uncommitted work, say that an ending leaves it in place and that a fresh run meets it as existing changes it may build on or commit but not discard; where you find that work wrong, say so and leave removing it to Boss. Where the run held attachments and you recommend a fresh run, say that they do not carry over.',
+    );
     await shell.dispose?.();
   });
 
