@@ -6060,6 +6060,9 @@ describe('a parked failure explains itself (DR-063)', () => {
       ResidualCommitAdapter.calls.filter(
         (prompt) =>
           !prompt.includes('This is hidden control work.') &&
+          // troubleshooting-14: a preparation quotes the run's record, this
+          // exchange included; it is no exchange of the call.
+          !prompt.startsWith('You are Captain preparing an interrupted playbook') &&
           prompt.includes('The repository does not bear out your reply'),
       ),
     ).toHaveLength(1);

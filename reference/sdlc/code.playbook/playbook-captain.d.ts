@@ -362,5 +362,6 @@ export declare const _internal: {
     RUNTIME_REASON_PHRASES: Readonly<Record<string, string>>;
     LABELLED_RUNTIME_REASONS: readonly (readonly [RegExp, string])[];
     INVESTIGATION_INSTRUCTION: readonly string[];
+    PREPARATION_RECORD_LINE: string;
 };
 export default createPlaybookCaptainShell;
