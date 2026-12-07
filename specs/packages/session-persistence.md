@@ -71,6 +71,7 @@ When opening, validating or exporting a session, the store shall read and verify
 
 A segment other than the last ending inside a line, or a reference line whose parts are missing or corrupt, shall be damage at that point; an unfinished final line of the last segment waits for its completion [[session-storage-3](session-storage.md#session-storage-3)].
 Each file the store opens shall be admitted once by the private-entry rules — on Windows, one owner and descriptor read [[session-storage-26](session-storage.md#session-storage-26)] — with its opened handle required to be that entry, and a read shall restart rather than combine generations when the entry is replaced or truncated below the length read.
+An entry its path reports with no link — what a replacement or a removal has just unlinked — shall count as replaced, not as breaking the single-link rule [[session-storage-1](session-storage.md#session-storage-1)].
 
 ## Internal Behavior
 
@@ -95,7 +96,7 @@ When a sealed-segment list alone exceeds the per-file bound, the persistence sui
 
 ### session-persistence-9
 
-When integration tests interrupt publication and appends and damage the representation, they shall verify a reader concurrent with replacement reading a whole manifest, the previous manifest file kept when publication stops before its rename and the new one after it, a briefly held manifest replaced after retries and a persistently held one kept [[session-persistence-4](#session-persistence-4)], unpublished temporary residue ignored, preparation completing an interrupted no-replace publication while refusing an unrelated hard link, refusal of a damaged bound prefix without changing its bytes, a segment corrupted during the writer's lease refused at the next open while the writer's checkpoint keeps the digest of the bytes it wrote, and a replaced open segment latching replay at the next checkpoint [[session-persistence-11](#session-persistence-11)] [[session-persistence-12](#session-persistence-12)].
+When integration tests interrupt publication and appends and damage the representation, they shall verify a reader concurrent with replacement reading a whole manifest, the previous manifest file kept when publication stops before its rename and the new one after it, a briefly held manifest replaced after retries and a persistently held one kept [[session-persistence-4](#session-persistence-4)], a reader that finds the manifest file or a spilled part just unlinked by a replacement reading the new manifest [[session-persistence-11](#session-persistence-11)], unpublished temporary residue ignored, preparation completing an interrupted no-replace publication while refusing an unrelated hard link, refusal of a damaged bound prefix without changing its bytes, a segment corrupted during the writer's lease refused at the next open while the writer's checkpoint keeps the digest of the bytes it wrote, and a replaced open segment latching replay at the next checkpoint [[session-persistence-11](#session-persistence-11)] [[session-persistence-12](#session-persistence-12)].
 
 ### session-persistence-10
 

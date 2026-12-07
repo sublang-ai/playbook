@@ -6165,6 +6165,9 @@ async function assertPrivateRegularPath(path, mode, fs, label) {
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`${label} path is not a real regular file`);
   }
+  // A path stat that races a replacement can report the file just unlinked.
+  // No name links it, so it is a change to read again, never an extra link.
+  if (label === 'record' && stat.nlink === 0) throw privateFileChanged(label, 'stat');
   if (label === 'record' && (stat.nlink !== 1 || (process.getuid !== undefined && stat.uid !== process.getuid()))) {
     throw new Error('session manifest must be a current-owner, single-link regular file');
   }
