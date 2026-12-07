@@ -4488,7 +4488,7 @@ describe('host-owned player continuation (DR-032)', () => {
     await second.dispose();
   });
 
-  it('rejects a store selection failure before allocating or tracing a call', async () => {
+  it('rejects a store selection failure before tracing a call, its reserved call id never issued again', async () => {
     const storeError = new Error('continuation selection unavailable');
     const tokens = new Map<string, string>([['coder', 'prior-token']]);
     let selections = 0;
@@ -4546,9 +4546,10 @@ describe('host-owned player continuation (DR-032)', () => {
     const recovered = await runtime.handleBossInput(turn('try again'));
     expect(recovered.outcome).toBe('terminal');
     expect(resumes).toEqual(['prior-token']);
+    // call-continuation-16: the refused exchange's id stays reserved.
     expect(
       traces.find(({ type }) => type === 'player.call.started')?.callId,
-    ).toBe('player-1');
+    ).toBe('player-2');
     await runtime.dispose();
   });
 

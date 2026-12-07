@@ -17,6 +17,7 @@ import {
   RUN_OUTLINE_LIMIT,
   RUN_RECORD_LIMIT,
   RUN_RECORD_TEXT_LIMIT,
+  runReceipts,
   scopeRun,
   type RunRecordEntry,
 } from './run-record.js';
@@ -618,6 +619,117 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     expect(unnamed.after).not.toContain('waiting on Boss');
   });
 
+  // The order a real DECIDE run records: both members ask, each question's
+  // transition traced before its `needsBossReply` outcome; Boss answers the
+  // Coder alone, and its resumed exchange starts with the Reviewer's question
+  // still pending, the Reviewer no longer among the steps under way.
+  const bothAskedCoderResumed = () => {
+    const record = new Record();
+    const r = root(ROOT);
+    const asking = (active: string[], ...questions: string[]) =>
+      record.trace(r, 'fsm.transition', {
+        event: null,
+        previousState: null,
+        state: { stateId: active[0], activeStateIds: active },
+        pendingBossQuestions: questions.map((questionId) => ({ questionId, question: 'Which store?' })),
+      });
+    record.start(r, { askCoder: 'Coder proposes', askReviewer: 'Reviewer proposes' });
+    record.trace(r, 'fsm.transition', { event: null, previousState: null, state: GROUP });
+    record.trace(r, 'player.call.started', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', prompt: PROMPT }, 'player-1');
+    record.trace(r, 'player.call.started', { stateId: 'askReviewer', roleId: 'reviewer', playerId: 'dev.reviewer', prompt: PROMPT }, 'player-2');
+    record.trace(r, 'player.call.finished', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', status: 'ok', finalText: FINAL }, 'player-1');
+    record.trace(r, 'player.call.finished', { stateId: 'askReviewer', roleId: 'reviewer', playerId: 'dev.reviewer', status: 'ok', finalText: FINAL }, 'player-2');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'askCoder', prompt: 'JUDGE PROMPT' }, 'judge-1');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'askCoder', status: 'ok', reply: '{"guard":"needsBossReply"}' }, 'judge-1');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'askReviewer', prompt: 'JUDGE PROMPT' }, 'judge-2');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'askReviewer', status: 'ok', reply: '{"guard":"needsBossReply"}' }, 'judge-2');
+    asking(['askReviewer', 'awaitCoder', 'proposals'], 'askCoder');
+    record.trace(r, 'outcome.accepted', { source: 'askCoder', target: 'awaitCoder', acceptedOutcome: 'needsBossReply' });
+    asking(['awaitCoder', 'awaitReviewer', 'proposals'], 'askCoder', 'askReviewer');
+    record.trace(r, 'outcome.accepted', { source: 'askReviewer', target: 'awaitReviewer', acceptedOutcome: 'needsBossReply' });
+    // Boss answers the Coder alone.
+    record.trace(r, 'judge.call.started', { purpose: 'boss-input-classification', prompt: 'CLASSIFY' }, 'judge-3');
+    record.trace(r, 'judge.call.finished', { purpose: 'boss-input-classification', status: 'ok', reply: '{"type":"BOSS_REPLY"}' }, 'judge-3');
+    asking(['askCoder', 'awaitReviewer', 'proposals'], 'askReviewer');
+    record.trace(r, 'player.call.started', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', prompt: PROMPT }, 'player-3');
+    record.trace(r, 'player.call.finished', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', status: 'error' }, 'player-3');
+    return { record, r, asking };
+  };
+
+  it('troubleshooting-5: keeps a step waiting on Boss while the latest transition\'s pending questions name its state, though another step began since, and no longer once a failed transition stops the run', () => {
+    const { record, r } = bothAskedCoderResumed();
+    expect(outline(record, ROOT)).toBe(
+      [
+        '- Coder proposes — role coder, player dev.coder; result needsBossReply',
+        '- Reviewer proposes — role reviewer, player dev.reviewer; waiting on Boss',
+        '- Coder proposes — role coder, player dev.coder; no result recorded',
+      ].join('\n'),
+    );
+    record.trace(r, 'fsm.transition', {
+      event: null,
+      previousState: null,
+      state: { stateId: 'failed', activeStateIds: ['failed'] },
+      lastError: { name: 'Error', message: 'boom', cause: { code: 'player-failed', evidence: { roleId: 'coder' } } },
+    });
+    const text = outline(record, ROOT)!;
+    expect(text).not.toContain('waiting on Boss');
+    expect(text).toBe(
+      [
+        '- Coder proposes — role coder, player dev.coder; result needsBossReply',
+        '- Reviewer proposes — role reviewer, player dev.reviewer; result needsBossReply',
+        '- Coder proposes — role coder, player dev.coder; failed: player-failed',
+      ].join('\n'),
+    );
+  });
+
+  it('troubleshooting-5: takes waiting on Boss from a step no longer under way once a later transition\'s pending questions no longer name its state', () => {
+    const { record, asking } = bothAskedCoderResumed();
+    // The Coder's resumed exchange asks again; the Reviewer's question is gone.
+    asking(['awaitCoder', 'reviewerStaged', 'proposals'], 'askCoder');
+    expect(outline(record, ROOT)).toBe(
+      [
+        '- Coder proposes — role coder, player dev.coder; result needsBossReply',
+        '- Reviewer proposes — role reviewer, player dev.reviewer; result needsBossReply',
+        '- Coder proposes — role coder, player dev.coder; waiting on Boss',
+      ].join('\n'),
+    );
+  });
+
+  it('troubleshooting-5: keeps waiting on Boss on a step whose `needsBossReply` outcome is traced after the transition that names its question', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, { askCoder: 'Coder proposes', askReviewer: 'Reviewer proposes' });
+    record.trace(r, 'fsm.transition', { event: null, previousState: null, state: GROUP });
+    record.trace(r, 'player.call.started', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', prompt: PROMPT }, 'player-1');
+    record.trace(r, 'player.call.started', { stateId: 'askReviewer', roleId: 'reviewer', playerId: 'dev.reviewer', prompt: PROMPT }, 'player-2');
+    record.trace(r, 'player.call.finished', { stateId: 'askCoder', roleId: 'coder', playerId: 'dev.coder', status: 'ok', finalText: FINAL }, 'player-1');
+    record.trace(r, 'player.call.finished', { stateId: 'askReviewer', roleId: 'reviewer', playerId: 'dev.reviewer', status: 'ok', finalText: FINAL }, 'player-2');
+    // The real order: each question's transition, then its accepted outcome.
+    record.trace(r, 'fsm.transition', {
+      event: null,
+      previousState: null,
+      state: { stateId: 'askReviewer', activeStateIds: ['askReviewer', 'awaitCoder', 'proposals'] },
+      pendingBossQuestions: [{ questionId: 'askCoder', question: 'Which store?' }],
+    });
+    record.trace(r, 'outcome.accepted', { source: 'askCoder', target: 'awaitCoder', acceptedOutcome: 'needsBossReply' });
+    record.trace(r, 'fsm.transition', {
+      event: null,
+      previousState: null,
+      state: { stateId: 'awaitCoder', activeStateIds: ['awaitCoder', 'awaitReviewer', 'proposals'] },
+      pendingBossQuestions: [
+        { questionId: 'askCoder', question: 'Which store?' },
+        { questionId: 'askReviewer', question: 'Which queue?' },
+      ],
+    });
+    record.trace(r, 'outcome.accepted', { source: 'askReviewer', target: 'awaitReviewer', acceptedOutcome: 'needsBossReply' });
+    expect(outline(record, ROOT)).toBe(
+      [
+        '- Coder proposes — role coder, player dev.coder; waiting on Boss',
+        '- Reviewer proposes — role reviewer, player dev.reviewer; waiting on Boss',
+      ].join('\n'),
+    );
+  });
+
   it('troubleshooting-5: gives the failure to the member the trace names over the role its cause names', () => {
     const record = new Record();
     const r = root(ROOT);
@@ -698,6 +810,171 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
         '- Coder proposes — role coder, player dev.coder; its group failed: aborted',
         '- Reviewer proposes — role reviewer, player dev.reviewer; its group failed: aborted',
       ].join('\n'),
+    );
+  });
+
+  // troubleshooting-2: a nested frame adopted with no capture point leaves
+  // the receipt paired with its source's call unplaced — counted, its commit
+  // listed nowhere — while the frame's own call keeps its commit.
+  it('troubleshooting-2: counts the receipt paired with the source of a nested frame adopted with no capture point, and lists the frame\'s own commit', () => {
+    const record = new Record();
+    const s = root(SOURCE);
+    const c1 = child(uuid(10), s, 'playbook-1');
+    record.start(s, DESCRIPTIONS);
+    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder');
+    record.accept(s, 'intent', 'committed', 'review');
+    const capture = s.sequence;
+    // After the capture point, the source calls a nested run: its frame C1.
+    record.nested(s, 'playbook-1', 'review', 'review', c1, () => {
+      record.start(c1, { assess: 'Assess the change' });
+      record.player(c1, 'player-1', 'assess', 'reviewer', 'dev.reviewer');
+    });
+    const t = root(TARGET);
+    const c2 = child(uuid(11), t, 'playbook-1');
+    record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
+    // The adopter's nested frame C2 adopts C1 with no capture point.
+    record.nested(t, 'playbook-1', 'review', 'review', c2, () => {
+      record.start(c2, { fix: 'Fix the finding' }, { sourceSessionId: c1.id, sourceGenerationId: c1.id });
+      record.player(c2, 'player-1', 'fix', 'reviewer', 'dev.reviewer');
+    });
+    const SOURCE_COMMIT = 'e1'.repeat(20);
+    const OWN = 'e2'.repeat(20);
+    // Both receipts keep C1 as effect owner; each identity matches one start.
+    const ledger = ledgerOf(
+      boundary(c1.id, 'player-1', 'assess', 'reviewer', 1, SOURCE_COMMIT),
+      boundary(c1.id, 'player-1', 'fix', 'reviewer', 2, OWN),
+    );
+    const index = createRunRecordIndex();
+    index.add({ entries: record.entries });
+    const scoped = scopeRun(index, TARGET);
+    const receipts = runReceipts(scoped, ledger);
+    expect(receipts.unplaced).toBe(1);
+    expect(receipts.facts.map(({ fact }) => fact.line)).toEqual([`✓ ${OWN} ⎇ main`]);
+    const text = renderRunOutline(scoped, { ledger, quote })!;
+    expect(text).toBe(
+      [
+        '- Implement the intent — role coder, player dev.coder; result committed',
+        '- Review the change — nested run of review, returned ok',
+        `  - Fix the finding — role reviewer, player dev.reviewer; no result recorded; commits ✓ ${OWN} ⎇ main`,
+        'The steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
+        "1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
+      ].join('\n'),
+    );
+    expect(text).not.toContain(SOURCE_COMMIT);
+    expect(text).not.toContain('Assess the change');
+  });
+
+  // troubleshooting-2: a retry after a restore from a saved position can
+  // record a second start under the trace sequence of the first; each start
+  // keeps its own place in the record, so the step lists the commit once.
+  it('troubleshooting-2: lists once the commit of one of two exchanges whose starts share a trace sequence', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    const saved = r.sequence;
+    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
+    // Restored to the saved position: the retry's trace sequences repeat.
+    r.sequence = saved;
+    record.player(r, 'player-2', 'intent', 'coder', 'dev.coder');
+    const starts = record.entries.flatMap(({ record: entry }) => {
+      const payload = (entry as { topic?: string; payload?: { type?: string; sequence?: number } }).payload;
+      return payload?.type === 'player.call.started' ? [payload.sequence] : [];
+    });
+    expect(starts).toEqual([saved + 1, saved + 1]);
+    const unchanged = {
+      ...boundary(ROOT, 'player-1', 'intent', 'coder', 1),
+      dispositions: ['unchanged'],
+      after: { head: 'a'.repeat(40), branch: 'main' },
+      physicalReceipt: { classification: 'unchanged' },
+    } as unknown as PlaybookEffectBoundary;
+    const ledger = ledgerOf(unchanged, boundary(ROOT, 'player-2', 'intent', 'coder', 2));
+    const text = outline(record, ROOT, ledger)!;
+    expect(text).toBe(
+      `- Implement the intent — role coder, player dev.coder, 2 exchanges; no result recorded; commits ✓ ${COMMIT} ⎇ main`,
+    );
+    expect(text.split(COMMIT)).toHaveLength(2);
+  });
+
+  // troubleshooting-5: a source captured while its step waited on Boss goes on
+  // as its adopter; the step waits exactly while the adopter's latest
+  // transition leaves that question pending.
+  it.each([
+    ['the adopter traced no transition yet', 'none'],
+    ['the adopter\'s latest transition still names the question', 'pending'],
+    ['the adopter answered and started a call of its own', 'answered'],
+    ['the adopter\'s latest transition failed', 'failed'],
+  ] as const)('troubleshooting-5: reads a source step captured while it waited on Boss where %s', (_name, variant) => {
+    const record = new Record();
+    const s = root(SOURCE);
+    record.start(s, DESCRIPTIONS);
+    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder');
+    const ask = (session: Session) =>
+      record.trace(session, 'fsm.transition', {
+        from: 'intent',
+        to: 'awaitBossReply',
+        event: null,
+        previousState: { stateId: 'intent' },
+        state: { stateId: 'awaitBossReply' },
+        pendingBossQuestions: [{ questionId: 'intent', question: 'Which store?' }],
+      });
+    ask(s);
+    const capture = s.sequence;
+    const t = root(TARGET);
+    record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
+    if (variant === 'pending') ask(t);
+    if (variant === 'answered') {
+      record.trace(t, 'fsm.transition', { from: 'awaitBossReply', to: 'intent', event: null, previousState: { stateId: 'awaitBossReply' }, state: { stateId: 'intent' } });
+      record.player(t, 'player-1', 'intent', 'coder', 'dev.coder');
+      record.accept(t, 'intent', 'committed', 'review');
+    }
+    if (variant === 'failed') {
+      ask(t);
+      record.fail(t, 'awaitBossReply', 'judge-failed');
+    }
+    const text = outline(record, TARGET)!;
+    const sourceStep = '- Implement the intent — role coder, player dev.coder';
+    expect(text).toBe(
+      {
+        none: `${sourceStep}; waiting on Boss`,
+        pending: `${sourceStep}; waiting on Boss`,
+        answered: [`${sourceStep}; no result recorded`, `${sourceStep}; result committed`].join('\n'),
+        failed: `${sourceStep}; no result recorded`,
+      }[variant],
+    );
+    if (variant === 'answered' || variant === 'failed') expect(text).not.toContain('waiting on Boss');
+  });
+
+  // troubleshooting-5: a scalar question names no state; it is the question
+  // of the latest step, so a source captured while waiting on one goes on
+  // waiting under an adopter whose latest transition still waits on one.
+  it.each([
+    ['still waits on an unnamed question, waits on Boss', true],
+    ['no longer waits, no longer waits on Boss', false],
+  ] as const)('troubleshooting-5: reads a source step captured while it waited on a scalar question, where the adopter\'s latest transition %s', (_name, waiting) => {
+    const record = new Record();
+    const s = root(SOURCE);
+    record.start(s, DESCRIPTIONS);
+    record.player(s, 'player-1', 'intent', 'coder', 'dev.coder');
+    const ask = (session: Session) =>
+      record.trace(session, 'fsm.transition', {
+        from: 'intent',
+        to: 'awaitBossReply',
+        event: null,
+        previousState: { stateId: 'intent' },
+        state: { stateId: 'awaitBossReply' },
+        pendingBossQuestion: { question: 'Which store?' },
+      });
+    ask(s);
+    const capture = s.sequence;
+    const t = root(TARGET);
+    record.start(t, DESCRIPTIONS, { sourceSessionId: SOURCE, sourceGenerationId: SOURCE, sourceSequence: capture });
+    // Before any step of its own, the adopter traces the question still pending.
+    ask(t);
+    if (!waiting) {
+      record.trace(t, 'fsm.transition', { from: 'awaitBossReply', to: 'intent', event: null, previousState: { stateId: 'awaitBossReply' }, state: { stateId: 'intent' } });
+    }
+    expect(outline(record, TARGET)).toBe(
+      `- Implement the intent — role coder, player dev.coder; ${waiting ? 'waiting on Boss' : 'no result recorded'}`,
     );
   });
 
@@ -906,6 +1183,95 @@ describe('the run record rendering and the roots within reach (troubleshooting-2
     expect(group.text).toContain('  Judge judging the player\'s reply (hidden, not quotable) reply: "CODER JUDGE REPLY"');
     expect(group.text).toContain('  Judge judging the player\'s reply (hidden, not quotable) reply: "REVIEWER JUDGE REPLY"');
     expect(group.text).not.toContain("behind the step's judge failure");
+  });
+
+  it('troubleshooting-11: quotes no judge reply of an earlier visit\'s named judge failure once the group entered again failed with no member named', () => {
+    const JUDGED = { purpose: 'player-output-adjudication' };
+    const judge = (record: Record, r: Session, callId: string, stateId: string, reply: string) => {
+      record.trace(r, 'judge.call.started', { ...JUDGED, stateId, prompt: 'JUDGE PROMPT' }, callId);
+      record.trace(r, 'judge.call.finished', { ...JUDGED, stateId, status: 'ok', reply }, callId);
+    };
+    const failed = (record: Record, r: Session, failedStateId?: string) =>
+      record.trace(r, 'fsm.transition', {
+        event: null,
+        previousState: null,
+        state: { stateId: 'failed', activeStateIds: ['failed'] },
+        lastError: { name: 'Error', message: 'boom', cause: { code: 'judge-failed', evidence: {} } },
+        ...(failedStateId === undefined ? {} : { failedStateId }),
+      });
+    const call = (record: Record, r: Session, callId: string, stateId: string, roleId: string) => {
+      record.trace(r, 'player.call.started', { stateId, roleId, playerId: `dev.${roleId}`, prompt: PROMPT }, callId);
+      record.trace(r, 'player.call.finished', { stateId, roleId, playerId: `dev.${roleId}`, status: 'ok', finalText: FINAL }, callId);
+    };
+    const visits = (second: false | { failedStateId?: string }) => {
+      const record = new Record();
+      const r = root(ROOT);
+      record.start(r, { askCoder: 'Coder proposes', askReviewer: 'Reviewer proposes' });
+      // Visit 1: the trace names the Coder's judge failure.
+      record.trace(r, 'fsm.transition', { event: null, previousState: null, state: GROUP });
+      call(record, r, 'player-1', 'askCoder', 'coder');
+      call(record, r, 'player-2', 'askReviewer', 'reviewer');
+      judge(record, r, 'judge-1', 'askCoder', 'OLD-JUDGE-REPLY');
+      failed(record, r, 'askCoder');
+      if (second !== false) {
+        // Visit 2: the group entered again, both members called again.
+        record.trace(r, 'fsm.transition', { event: null, previousState: null, state: GROUP });
+        call(record, r, 'player-3', 'askCoder', 'coder');
+        call(record, r, 'player-4', 'askReviewer', 'reviewer');
+        judge(record, r, 'judge-2', 'askCoder', 'NEW-CODER-JUDGE-REPLY');
+        judge(record, r, 'judge-3', 'askReviewer', 'NEW-JUDGE-REPLY');
+        failed(record, r, second.failedStateId);
+      }
+      return render(record, ROOT, { judgeFailure: true });
+    };
+    const label = (quotable: boolean, reply: string) =>
+      `  Judge judging the player's reply (${quotable ? "behind the step's judge failure, quotable" : 'hidden, not quotable'}) reply: "${reply}"`;
+
+    // The current stop is the group's, naming no member: no judge quote.
+    const unnamed = visits({});
+    for (const reply of ['OLD-JUDGE-REPLY', 'NEW-CODER-JUDGE-REPLY', 'NEW-JUDGE-REPLY']) {
+      expect(unnamed.quotable).not.toContain(reply);
+      expect(unnamed.text).toContain(label(false, reply));
+    }
+    expect(unnamed.text).not.toContain("behind the step's judge failure");
+
+    // Control: visit 1 alone stopped on the Coder's named judge failure.
+    const first = visits(false);
+    expect(first.quotable).toContain('OLD-JUDGE-REPLY');
+    expect(first.text).toContain(label(true, 'OLD-JUDGE-REPLY'));
+
+    // Control: visit 2 names the Reviewer; only its judge reply of that visit.
+    const reviewer = visits({ failedStateId: 'askReviewer' });
+    expect(reviewer.quotable).toContain('NEW-JUDGE-REPLY');
+    expect(reviewer.text).toContain(label(true, 'NEW-JUDGE-REPLY'));
+    for (const reply of ['OLD-JUDGE-REPLY', 'NEW-CODER-JUDGE-REPLY']) {
+      expect(reviewer.quotable).not.toContain(reply);
+      expect(reviewer.text).toContain(label(false, reply));
+    }
+  });
+
+  it('troubleshooting-11: quotes only the judge reply after the latest own call of a step retried after its judge failure and failed again', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    const at = (stateId: string) => ({ event: null, previousState: null, state: { stateId, activeStateIds: [stateId] } });
+    record.trace(r, 'fsm.transition', at('intent'));
+    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'intent', prompt: 'JUDGE PROMPT' }, 'judge-1');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'intent', status: 'ok', reply: 'FIRST-JUDGE-REPLY' }, 'judge-1');
+    record.fail(r, 'intent', 'judge-failed');
+    // Retried: out of `failed` into the same state, a new call of its own.
+    record.trace(r, 'fsm.transition', at('intent'));
+    record.player(r, 'player-2', 'intent', 'coder', 'dev.coder');
+    record.trace(r, 'judge.call.started', { purpose: 'player-output-adjudication', stateId: 'intent', prompt: 'JUDGE PROMPT' }, 'judge-2');
+    record.trace(r, 'judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'intent', status: 'ok', reply: 'SECOND-JUDGE-REPLY' }, 'judge-2');
+    record.fail(r, 'intent', 'judge-failed');
+    const judged = render(record, ROOT, { judgeFailure: true });
+    expect(judged.text).toContain('- Implement the intent — role coder, player dev.coder, 2 exchanges; failed: judge-failed');
+    expect(judged.quotable).toContain('SECOND-JUDGE-REPLY');
+    expect(judged.quotable).not.toContain('FIRST-JUDGE-REPLY');
+    expect(judged.text).toContain('  Judge judging the player\'s reply (behind the step\'s judge failure, quotable) reply: "SECOND-JUDGE-REPLY"');
+    expect(judged.text).toContain('  Judge judging the player\'s reply (hidden, not quotable) reply: "FIRST-JUDGE-REPLY"');
   });
 
   it('troubleshooting-8: leads a failed group with the member the run stopped in, and keeps that member under a tight bound', () => {

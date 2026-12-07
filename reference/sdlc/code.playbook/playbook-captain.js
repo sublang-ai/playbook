@@ -15,7 +15,7 @@ import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
 import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, } from './ledger-facts.js';
-import { adoptionLineage, boundedRecordText, createRunRecordIndex, endedRunWithinReach, lastRecordedFailure, recordRoots, renderRunOutline, renderRunRecord, runBoundaryIds, scopeRun, unplacedReceiptsStatement, } from './run-record.js';
+import { adoptionLineage, boundedRecordText, createRunRecordIndex, endedRunWithinReach, lastRecordedFailure, recordRoots, renderRunOutline, renderRunRecord, runReceipts, scopeRun, unplacedReceiptsStatement, } from './run-record.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
     if (checkpoint.boundaries.some(({ physicalReceipt }) => physicalReceipt === undefined)) {
         return false;
@@ -7155,23 +7155,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ? [diagnosis]
             : [];
     });
-    // troubleshooting-8: the ledger's facts for one run, by the run's own
-    // boundaries that prove them [troubleshooting-2], as the report states
-    // them: a fact of a call's exchanges by the last of them, which proves it.
+    // troubleshooting-8: the ledger's facts for one run as the report states
+    // them, by the one decision of which are the run's [troubleshooting-2].
     const runLedgerStatements = (scoped) => {
         try {
-            const ledger = assertPlaybookEffectLedger(currentEffectLedger());
-            const { own, unplaced } = runBoundaryIds(scoped, ledger);
-            const operationById = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
+            const { facts, unplaced } = runReceipts(scoped, assertPlaybookEffectLedger(currentEffectLedger()));
             return [
-                ...readLedgerFacts(ledger)
-                    .filter(({ evidence }) => {
-                    const proving = evidence.kind === 'operations'
-                        ? operationById.get(evidence.id)?.boundaryIds.at(-1)
-                        : evidence.id;
-                    return proving !== undefined && own.has(proving);
-                })
-                    .map(({ statement }) => statement),
+                ...facts.map(({ fact }) => fact.statement),
                 ...(unplaced === 0 ? [] : [unplacedReceiptsStatement(unplaced)]),
             ];
         }
