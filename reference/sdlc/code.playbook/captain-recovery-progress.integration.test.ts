@@ -16,6 +16,8 @@ import {
   PLAYER_FOLLOW_UP_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 import { runPlaybookCli } from './bin/playbook.js';
+import code from './code.registry.js';
+import review from '../review.playbook/review.registry.js';
 import { createSessionStore, isUncertainTurnDiscardable } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { executionConfigFromPlan } from './bin/run.js';
@@ -1566,3 +1568,208 @@ describe('the answer to a deferred question lost with the process', () => {
     } finally { await h.dispose(); }
   }, 30_000);
 });
+
+// playbook-runtime-73, recovery-18: the host's ledger starts the continuation
+// of Boss's answer to a `deferred` question before the answer's exchange saves
+// its own position. Where that save fails no player is called, and the turn
+// ends as a failure instead of waiting on the call.
+it('ends the turn where the answer to a deferred question cannot save its exchange\'s position, and a retry continues the call', async () => {
+  const ASK = 'Boss question: Which synthetic local destination should this task use?';
+  const ANSWER = 'Use the exact approved synthetic destination.';
+  const dir = await mkdtemp(join(tmpdir(), 'captain-deferred-save-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const coder: string[] = [];
+  let failSave = false;
+  class Adapter {
+    readonly agent = 'claude-code';
+    async *run(prompt: string, options?: { model?: string }) {
+      let result: string;
+      if (prompt.includes('Check whether existing instructions already answer')) result = '{"instructionIndex":null}';
+      else if (prompt.includes('Select exactly one action from the closed set')) result = '{"action":"deliver"}';
+      else if (prompt.includes('An action just settled')) result = 'The work has stopped.';
+      else if (prompt.includes('Classify the following Boss message')) result = '{"type":"BOSS_REPLY"}';
+      else if (prompt.includes('This is hidden control work.')) result = '{"guard":"needsBossReply"}';
+      else if (options?.model === 'synthetic-coder') { coder.push(prompt); result = ASK; }
+      else throw new Error(`Unexpected scripted call: ${prompt.slice(0, 80)}`);
+      yield createEvent('done', this.agent, {
+        status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+      }, 'test-session');
+    }
+  }
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  const configPath = join(dir, 'config.yaml');
+  await writeFile(configPath, 'captain: { adapter: claude, model: synthetic-captain }\nplayers:\n  dev.coder: { adapter: claude, model: synthetic-coder }\n  dev.reviewer: { adapter: claude, model: synthetic-reviewer }\nplaybooks:\n  code: { from: "@sublang/playbook/code/registry", roles: { coder: dev.coder } }\n  review: { from: "@sublang/playbook/review/registry", roles: { coder: dev.coder, reviewer: dev.reviewer } }\n');
+  await writeFile(join(dir, '.gitignore'), 'sessions/\n');
+  git('add', 'config.yaml', '.gitignore');
+  git('commit', '-qm', 'config');
+  const loadModule = async (specifier: string) => ({ default: specifier.includes('/code/') ? code : review });
+  const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
+  const wrappedStore = {
+    ...store,
+    async acquire(id: string) {
+      const lease = await store.acquire(id);
+      return {
+        ...lease,
+        async recordProgress(change: any) {
+          // The exchange's own position save: a position with no step, the
+          // ledger in it already holding the continuation's boundary.
+          if (failSave && !change.step && change.snapshot?.effectLedger.boundaries.length === 2) {
+            failSave = false;
+            throw new Error('progress store failed');
+          }
+          await lease.recordProgress(change);
+        },
+      };
+    },
+  };
+  const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+  const controller = await openSessionHost({
+    store: wrappedStore, config, loadModule, cwd: dir,
+    adapterImports: { claude: async () => Adapter } as never,
+    mode: 'new',
+  });
+  try {
+    const asked = await controller.handleBossTurn('/code inspect the synthetic direct task and ask its owner destination');
+    expect(asked.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+    const [bound] = asked.effectLedger.logicalOperations;
+    expect(bound.pendingQuestion.question).toBe(ASK);
+
+    failSave = true;
+    await expect(controller.handleBossTurn(ANSWER)).rejects.toBe('Progress could not be saved; no further work will start');
+    expect(failSave).toBe(false);
+    expect(coder).toHaveLength(1);
+    const stopped = await controller.read();
+    expect(stopped.state).toBe('settled');
+    expect(stopped.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+    expect(stopped.snapshot.lastError).toMatchObject({ message: 'progress store failed' });
+    // The continuation's boundary has its receipt, and the call is open
+    // under its operation, bound again and waiting on no question.
+    expect(stopped.effectLedger.boundaries.map((boundary: any) => boundary.physicalReceipt?.classification)).toEqual(['unchanged', 'unchanged']);
+    const { pendingQuestion: _answered, ...open } = bound;
+    expect(stopped.effectLedger.logicalOperations).toEqual([
+      { ...open, boundaryIds: stopped.effectLedger.boundaries.map((boundary: any) => boundary.boundaryId) },
+    ]);
+    expect(controller.listRuntimeActions().map(({ id }) => id)).toEqual(['retry:START_CODE']);
+
+    // The retry is the call's next exchange, Boss's answer carried in it.
+    const continued = await controller.submitRuntimeAction('retry:START_CODE');
+    expect(coder).toHaveLength(2);
+    expect(coder[1]).toContain(`Boss ⟶\n${ANSWER}`);
+    expect(continued.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+    expect(continued.effectLedger.logicalOperations).toHaveLength(1);
+    expect(continued.effectLedger.logicalOperations[0]).toMatchObject({
+      operationId: bound.operationId,
+      originalBaseline: bound.originalBaseline,
+      pendingQuestion: bound.pendingQuestion,
+    });
+    expect(continued.effectLedger.logicalOperations[0].boundaryIds).toHaveLength(3);
+  } finally {
+    await controller.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+// playbook-runtime-73, recovery-18: the position Boss's answer to a `deferred`
+// question starts from is saved before the host's ledger takes the
+// continuation's boundary. Where that save fails nothing reaches the host:
+// the question stays bound and Boss can answer it again.
+it('ends the turn where the position saved before the answer to a deferred question reaches its host fails, the question still bound for Boss to answer again', async () => {
+  const ASK = 'Boss question: Which synthetic local destination should this task use?';
+  const ANSWER = 'Use the exact approved synthetic destination.';
+  const dir = await mkdtemp(join(tmpdir(), 'captain-deferred-early-save-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const coder: string[] = [];
+  let failSave = false;
+  class Adapter {
+    readonly agent = 'claude-code';
+    async *run(prompt: string, options?: { model?: string }) {
+      let result: string;
+      if (prompt.includes('Check whether existing instructions already answer')) result = '{"instructionIndex":null}';
+      else if (prompt.includes('Select exactly one action from the closed set')) result = '{"action":"deliver"}';
+      else if (prompt.includes('An action just settled')) result = 'The work has stopped.';
+      else if (prompt.includes('Classify the following Boss message')) result = '{"type":"BOSS_REPLY"}';
+      else if (prompt.includes('This is hidden control work.')) result = '{"guard":"needsBossReply"}';
+      else if (options?.model === 'synthetic-coder') { coder.push(prompt); result = ASK; }
+      else throw new Error(`Unexpected scripted call: ${prompt.slice(0, 80)}`);
+      yield createEvent('done', this.agent, {
+        status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+      }, 'test-session');
+    }
+  }
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  const configPath = join(dir, 'config.yaml');
+  await writeFile(configPath, 'captain: { adapter: claude, model: synthetic-captain }\nplayers:\n  dev.coder: { adapter: claude, model: synthetic-coder }\n  dev.reviewer: { adapter: claude, model: synthetic-reviewer }\nplaybooks:\n  code: { from: "@sublang/playbook/code/registry", roles: { coder: dev.coder } }\n  review: { from: "@sublang/playbook/review/registry", roles: { coder: dev.coder, reviewer: dev.reviewer } }\n');
+  await writeFile(join(dir, '.gitignore'), 'sessions/\n');
+  git('add', 'config.yaml', '.gitignore');
+  git('commit', '-qm', 'config');
+  const loadModule = async (specifier: string) => ({ default: specifier.includes('/code/') ? code : review });
+  const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
+  const wrappedStore = {
+    ...store,
+    async acquire(id: string) {
+      const lease = await store.acquire(id);
+      return {
+        ...lease,
+        async recordProgress(change: any) {
+          // The position saved before the host is asked to continue: one
+          // with no step, its ledger holding only the asking exchange's
+          // boundary.
+          if (failSave && !change.step && change.snapshot?.effectLedger.boundaries.length === 1) {
+            failSave = false;
+            throw new Error('progress store failed');
+          }
+          await lease.recordProgress(change);
+        },
+      };
+    },
+  };
+  const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+  const controller = await openSessionHost({
+    store: wrappedStore, config, loadModule, cwd: dir,
+    adapterImports: { claude: async () => Adapter } as never,
+    mode: 'new',
+  });
+  try {
+    const asked = await controller.handleBossTurn('/code inspect the synthetic direct task and ask its owner destination');
+    expect(asked.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+    const ledgerAsked = asked.effectLedger;
+    expect(ledgerAsked.logicalOperations[0].pendingQuestion.question).toBe(ASK);
+
+    failSave = true;
+    // Observed: the store's own error reaches Boss, not the host's
+    // "Progress could not be saved" notice the exchange's own save gives.
+    await expect(controller.handleBossTurn(ANSWER)).rejects.toThrow('progress store failed');
+    expect(failSave).toBe(false);
+    expect(coder).toHaveLength(1);
+    const stopped = await controller.read();
+    expect(stopped.state).toBe('settled');
+    // Nothing reached the host: the frame still waits on the question, its
+    // operation bound to it with the asking exchange's boundary alone.
+    expect(stopped.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+    expect(stopped.snapshot.lastError).toBeUndefined();
+    expect(stopped.effectLedger).toEqual(ledgerAsked);
+    expect(controller.listRuntimeActions().map(({ id }) => id)).toEqual(['jump:firstPhase']);
+
+    // Boss answers again: the call's next exchange carries the answer.
+    const again = await controller.handleBossTurn(ANSWER);
+    expect(coder).toHaveLength(2);
+    expect(coder[1]).toContain(`Boss ⟶\n${ANSWER}`);
+    // The scripted coder asks again, on the same operation.
+    expect(again.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+    expect(again.effectLedger.logicalOperations).toHaveLength(1);
+    expect(again.effectLedger.logicalOperations[0]).toMatchObject({
+      operationId: ledgerAsked.logicalOperations[0].operationId,
+      pendingQuestion: ledgerAsked.logicalOperations[0].pendingQuestion,
+    });
+    expect(again.effectLedger.logicalOperations[0].boundaryIds).toHaveLength(2);
+  } finally {
+    await controller.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);

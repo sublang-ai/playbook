@@ -95,6 +95,8 @@ export function createRunRecordIndex() {
                 const sourceSessionId = text(adoption?.sourceSessionId);
                 if (sourceSessionId !== undefined) {
                     const sourceSequence = adoption?.sourceSequence;
+                    const sourceCallId = text(adoption?.sourceCallId);
+                    const targetCallId = text(adoption?.targetCallId);
                     session.adoption = {
                         sourceSessionId,
                         ...(typeof sourceSequence === 'number' &&
@@ -102,6 +104,9 @@ export function createRunRecordIndex() {
                             sourceSequence > 0
                             ? { sourceSequence }
                             : {}),
+                        ...(sourceCallId === undefined || targetCallId === undefined
+                            ? {}
+                            : { sourceCallId, targetCallId }),
                     };
                 }
                 return;
@@ -111,6 +116,7 @@ export function createRunRecordIndex() {
                 const roleId = text(payload.roleId);
                 const playerId = text(payload.playerId);
                 const call = text(payload.call);
+                const boundary = text(payload.boundary);
                 push({
                     kind: 'player',
                     seq,
@@ -121,6 +127,7 @@ export function createRunRecordIndex() {
                     ...(roleId === undefined ? {} : { roleId }),
                     ...(playerId === undefined ? {} : { playerId }),
                     ...(call === undefined ? {} : { call }),
+                    ...(boundary === undefined ? {} : { boundary }),
                 });
                 return;
             }
@@ -459,9 +466,33 @@ function stepsOf(machine) {
     let asking = [];
     /** The step that asked, where the latest transition's question names no state. */
     let asker;
-    /** Each call id's latest start that has no finish yet, by kind. */
+    /** Each call id's latest start that has no finish yet, by session and kind. */
     const unfinished = new Map();
-    const callKey = (kind, callId) => `${kind}\u0000${callId}`;
+    // A call starts and finishes in one session, and an adopter's ids start afresh.
+    const callKey = (session, kind, callId) => `${session.sessionId}\u0000${kind}\u0000${callId}`;
+    /**
+     * The step of a nested call a session finishes: the call it started under
+     * that id, or the one its source was suspended in, which the adoption
+     * names under both sessions' ids.
+     */
+    const nestedStep = (session, callId, seen = new Set()) => {
+        const own = [...steps]
+            .reverse()
+            .find((candidate) => candidate.kind === 'nested' &&
+            candidate.session === session &&
+            candidate.calls[0] === callId);
+        if (own !== undefined)
+            return own;
+        const adoption = session.adoption;
+        if (adoption?.targetCallId !== callId ||
+            adoption.sourceCallId === undefined ||
+            seen.has(session.sessionId)) {
+            return undefined;
+        }
+        seen.add(session.sessionId);
+        const source = machine.find((member) => member.session.sessionId === adoption.sourceSessionId)?.session;
+        return source === undefined ? undefined : nestedStep(source, adoption.sourceCallId, seen);
+    };
     /** A call's finish is its latest start's that has none: a call id may start again. */
     const finish = (key, seq) => {
         const call = unfinished.get(key);
@@ -522,7 +553,7 @@ function stepsOf(machine) {
     for (const { session, event } of events) {
         switch (event.kind) {
             case 'judge': {
-                const key = callKey('judge', event.callId);
+                const key = callKey(session, 'judge', event.callId);
                 if (event.phase === 'finished') {
                     finish(key, event.seq);
                     continue;
@@ -538,12 +569,18 @@ function stepsOf(machine) {
                 continue;
             }
             case 'player': {
-                const key = callKey('player', event.callId);
+                const key = callKey(session, 'player', event.callId);
                 if (event.phase === 'finished') {
                     finish(key, event.seq);
                     continue;
                 }
-                const call = { kind: 'player', callId: event.callId, seq: event.seq };
+                const call = {
+                    kind: 'player',
+                    callId: event.callId,
+                    seq: event.seq,
+                    ...(event.roleId === undefined ? {} : { roleId: event.roleId }),
+                    ...(event.playerId === undefined ? {} : { playerId: event.playerId }),
+                };
                 unfinished.set(key, call);
                 const step = (event.call === undefined
                     ? undefined
@@ -557,6 +594,12 @@ function stepsOf(machine) {
                     step.calls.push(event.callId);
                     step.starts?.push(event.seq);
                     step.traffic.push(call);
+                    // A step begun by an exchange that named no call is the call's that
+                    // a later exchange of it names; an adopter may bind the role to
+                    // another player.
+                    step.call ??= event.call;
+                    if (event.playerId !== undefined)
+                        step.playerId = event.playerId;
                     // The call goes on: what its earlier exchange ended with is no
                     // longer the step's result.
                     step.result = undefined;
@@ -581,7 +624,7 @@ function stepsOf(machine) {
                 continue;
             }
             case 'captain': {
-                const key = callKey('captain', event.callId);
+                const key = callKey(session, 'captain', event.callId);
                 if (event.phase !== 'started') {
                     finish(key, event.seq);
                     continue;
@@ -623,11 +666,7 @@ function stepsOf(machine) {
                     });
                 }
                 else {
-                    // The latest call of that id: an adopter's ids start afresh, and
-                    // it may finish a call its source started.
-                    const step = [...steps]
-                        .reverse()
-                        .find((candidate) => candidate.kind === 'nested' && candidate.calls[0] === event.callId);
+                    const step = nestedStep(session, event.callId);
                     if (step !== undefined) {
                         step.status = event.status ?? 'not recorded';
                         if (event.terminalKind !== undefined)
@@ -721,25 +760,20 @@ export const unplacedReceiptsStatement = (count) => `${count === 1 ? '1 receipt'
 /**
  * troubleshooting-2: the one decision of which ledger facts are a run's.
  *
- * A session only one run records calls under gives its receipts to that run
- * by the session alone. A session an adopted run shares with its source —
- * the source is the effect owner of both, and the adopter's call ids start
- * afresh — gives each receipt to the call of the same owner, call id, state
- * and role, in order, and only where the record holds exactly one start for
- * each receipt of that identity: one start or receipt too many could hand a
- * receipt to the other run's call, so none of that identity is placed. A
- * placed receipt is the run's where its call started within the run's
- * bounds; one whose call started in a source the run adopted with no capture
- * point cannot be placed either.
+ * A receipt is that of the exchange whose start names its boundary, and the
+ * run's where that start is within the run's bounds; one whose start is in a
+ * source the run adopted with no capture point cannot be placed.
  *
- * The effect owner of an adopted run is the first source of its adoptions. A
- * source the record does not hold is that owner where the ledger holds
- * receipts under it; where it holds none, the owner is a source of that
- * source, which the record cannot name. Any owner on the ledger may then be
- * that run's, so a receipt is paired with the starts of its call id, state
- * and role in any session, one to one. A run whose owner is named places or
- * counts only the receipts under that owner; one whose owner cannot be named,
- * those under every owner on the ledger.
+ * A receipt no start names is read by its owner alone, and stated for the
+ * run, with no call. An adopted run's receipts are recorded under the first
+ * source of its adoptions, so an owner a source and its adopter share does
+ * not tell which of them a receipt is: it is placed with neither. A source
+ * the record does not hold is that owner where the ledger holds receipts
+ * under it; where it holds none, the owner is a source of that source, which
+ * the record cannot name, and any owner of that playbook on the ledger may
+ * be it: no such receipt of that playbook is placed, with that run or with
+ * the run its owner names. Nothing is inferred from the order or the count
+ * of calls and receipts.
  *
  * A fact is the run's where the receipt that states it is. A receipt of a
  * call's later exchange also carries what the call proved up to it, and the
@@ -761,97 +795,69 @@ export function runReceipts(scoped, ledger) {
             return ledgerOwners.has(source) ? source : undefined;
         return ownerOf(source, seen);
     };
-    /** A session's owner is one the record cannot name. */
-    const unnamedOwner = [...index.sessions.keys()].some((sessionId) => ownerOf(sessionId) === undefined);
-    const key = (owner, callId, stateId, roleId) => [unnamedOwner ? '' : owner, callId, stateId ?? '', roleId ?? ''].join('\u0000');
-    const starts = [];
-    /** The owners whose receipts an adopted run's calls share. */
+    /** The start that names each boundary. */
+    const links = new Map();
+    /** The owners a source and its adopters record under. */
     const shared = new Set();
+    /** The playbooks of the sessions whose owner the record cannot name. */
+    const unnamed = new Set();
     for (const session of index.sessions.values()) {
         const owner = ownerOf(session.sessionId);
-        if (owner !== undefined && owner !== session.sessionId)
+        if (owner === undefined)
+            unnamed.add(session.playbookId);
+        else if (owner !== session.sessionId)
             shared.add(owner);
         for (const event of session.events) {
-            if (event.kind !== 'player' || event.phase !== 'started')
+            if (event.kind !== 'player' || event.phase !== 'started' || event.boundary === undefined) {
                 continue;
-            starts.push({
+            }
+            links.set(event.boundary, {
+                sessionId: session.sessionId,
+                callId: event.callId,
+                sequence: event.sequence,
                 seq: event.seq,
-                key: key(owner, event.callId, event.stateId, event.roleId),
-                start: {
-                    sessionId: session.sessionId,
-                    callId: event.callId,
-                    sequence: event.sequence,
-                    seq: event.seq,
-                },
             });
         }
     }
-    if (unnamedOwner)
-        for (const owner of ledgerOwners)
-            shared.add(owner);
-    starts.sort((a, b) => a.seq - b.seq);
-    const calls = new Map();
-    for (const { key: startKey, start } of starts) {
-        const list = calls.get(startKey) ?? [];
-        list.push(start);
-        calls.set(startKey, list);
-    }
-    const keyOf = (boundary) => key(boundary.runtimeSessionId, boundary.callId, boundary.sourceStateId, boundary.roleId);
-    const count = new Map();
-    for (const boundary of ledger.boundaries) {
-        count.set(keyOf(boundary), (count.get(keyOf(boundary)) ?? 0) + 1);
-    }
-    /** The owners of the run's sessions: any on the ledger where the record cannot name one. */
+    /** The owners the run's sessions record under, and its playbooks whose owner has no name. */
     const owners = new Set();
+    const ownerless = new Set();
     for (const sessionId of bounds.keys()) {
         const owner = ownerOf(sessionId);
         if (owner !== undefined)
             owners.add(owner);
         else
-            for (const candidate of ledgerOwners)
-                owners.add(candidate);
+            ownerless.add(index.sessions.get(sessionId)?.playbookId ?? '');
     }
-    /** The run's sessions and the sources each adopted, in turn. */
+    /** The sources the run's sessions were adopted from, at every remove. */
     const lineage = new Set();
     for (const sessionId of bounds.keys()) {
-        for (const id of adoptionLineage(index, sessionId))
-            lineage.add(id);
+        for (const member of adoptionLineage(index, sessionId))
+            lineage.add(member);
     }
     const placed = new Map();
     const unplaced = new Set();
-    const taken = new Map();
-    for (const boundary of [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence)) {
+    for (const boundary of ledger.boundaries) {
+        const start = links.get(boundary.boundaryId);
+        if (start !== undefined) {
+            const bound = bounds.get(start.sessionId);
+            if (bound !== undefined) {
+                placed.set(boundary.boundaryId, { own: start.sequence <= bound, start });
+            }
+            else if (lineage.has(start.sessionId)) {
+                unplaced.add(boundary.boundaryId);
+            }
+            continue;
+        }
         const owner = boundary.runtimeSessionId;
-        const boundaryKey = keyOf(boundary);
-        const recorded = calls.get(boundaryKey) ?? [];
-        if (!shared.has(owner)) {
-            const position = taken.get(boundaryKey) ?? 0;
-            taken.set(boundaryKey, position + 1);
-            const start = recorded[position];
-            placed.set(boundary.boundaryId, {
-                own: bounds.has(owner),
-                ...(start === undefined ? {} : { start }),
-            });
+        if (!owners.has(owner) && !ownerless.has(boundary.playbookId))
             continue;
-        }
-        const position = taken.get(boundaryKey) ?? 0;
-        taken.set(boundaryKey, position + 1);
-        if (!owners.has(owner))
-            continue;
-        if (recorded.length !== count.get(boundaryKey)) {
+        if (shared.has(owner) || unnamed.has(boundary.playbookId)) {
             unplaced.add(boundary.boundaryId);
-            continue;
         }
-        const start = recorded[position];
-        const bound = bounds.get(start.sessionId);
-        if (bound === undefined && lineage.has(start.sessionId)) {
-            unplaced.add(boundary.boundaryId);
-            continue;
+        else {
+            placed.set(boundary.boundaryId, { own: true });
         }
-        placed.set(boundary.boundaryId, {
-            own: bound !== undefined && start.sequence <= bound,
-            start,
-        });
     }
     const operations = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
     const facts = [];
@@ -921,9 +927,8 @@ function outlineOf(scoped, options) {
             last.result = `failed: ${live.code}`;
     }
     // troubleshooting-2: the commits a step shows are the run's own facts, each
-    // on the step that holds the call start the record pairs with the receipt
-    // that proves it: a call id started again names more than one step. One
-    // whose call the record does not hold is stated after the steps.
+    // on the step that holds the start naming the boundary of the receipt that
+    // proves it. One whose receipt no start names is stated after the steps.
     const receipts = runReceipts(scoped, options.ledger);
     const commits = new Map();
     /** The run's commit facts whose calls the record does not hold. */
@@ -985,13 +990,14 @@ function outlineOf(scoped, options) {
         closing.push('The steps before this run was resumed or adopted are missing from the record.');
     }
     if (stepless.length > 0) {
-        // The latest eight commits, counted by commit: one receipt may prove many.
+        // The latest eight commits, counted by commit: one receipt may prove
+        // many, and a movement of HEAD names none, so it takes no place.
         const shown = [];
         let room = STEPLESS_COMMITS;
         let earlier = 0;
         for (const fact of [...stepless].reverse()) {
-            const count = fact.commits?.length ?? 1;
-            if (room > 0)
+            const count = fact.commits?.length ?? 0;
+            if (count === 0 || room > 0)
                 shown.unshift(latestCommitsLine(fact, room));
             earlier += Math.max(0, count - room);
             room = Math.max(0, room - count);
@@ -1189,7 +1195,7 @@ export function renderRunRecord(read, scoped, options) {
             switch (call.kind) {
                 case 'player': {
                     exchange += 1;
-                    const who = `Player ${quote(step.roleId ?? 'role not recorded')} (${quote(step.playerId ?? 'player not recorded')})${step.traffic.filter(({ kind }) => kind === 'player').length > 1 ? `, exchange ${exchange}` : ''}`;
+                    const who = `Player ${quote(call.roleId ?? step.roleId ?? 'role not recorded')} (${quote(call.playerId ?? 'player not recorded')})${step.traffic.filter(({ kind }) => kind === 'player').length > 1 ? `, exchange ${exchange}` : ''}`;
                     lines.push(textLine(`${who} prompt`, started?.prompt));
                     if (typeof started?.prompt === 'string')
                         quotable.push(started.prompt);
