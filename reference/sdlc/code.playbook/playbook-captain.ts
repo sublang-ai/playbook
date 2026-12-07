@@ -96,6 +96,7 @@ import {
   renderRunRecord,
   runBoundaryIds,
   scopeRun,
+  unplacedReceiptsStatement,
   type RecordRoot,
   type RunRecordRead,
   type ScopedRun,
@@ -6365,6 +6366,11 @@ export function createPlaybookCaptainShell(
       await saveProgress(step.result === undefined ? { frame, position } : undefined,
         { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, ...(workerEvidence === undefined ? {} : { workerEvidence }) });
     } }),
+    // recovery-18: the position a player exchange starts from, saved before
+    // its host admits it.
+    ...(recordProgress === undefined ? {} : { recordPosition: async (position: PlaybookRuntimeSnapshot) => {
+      await saveProgress({ frame, position });
+    } }),
     callPlayer: async (roleId, prompt, signal, options) => {
       admitHostBoundary();
       if (!activeContext || !activeTurn || !frame.playerCallScope) {
@@ -10088,7 +10094,9 @@ export function createPlaybookCaptainShell(
         offer.continuation.actionId === SAVED_RESULT_ASSESSMENT_ACTION_ID) return undefined;
     let checkpoint: PlaybookRuntimeSnapshot['recoveryCheckpoint'];
     try { checkpoint = leaf.runtime.exportSnapshot?.()?.recoveryCheckpoint; } catch { return undefined; }
-    return checkpoint?.result === undefined && checkpoint?.delivered !== true ? checkpoint?.call : undefined;
+    // call-continuation-16: a call none of whose exchanges its host admitted is not open.
+    return checkpoint?.result === undefined && checkpoint?.delivered !== true &&
+      checkpoint?.call !== undefined && checkpoint.call.exchanges > 0 ? checkpoint.call : undefined;
   };
 
   // troubleshooting-9: what an investigation's deadline does — the one place
@@ -10115,19 +10123,24 @@ export function createPlaybookCaptainShell(
     });
 
   // troubleshooting-8: the ledger's facts for one run, by the run's own
-  // boundaries that prove them [troubleshooting-2], as the report states them.
+  // boundaries that prove them [troubleshooting-2], as the report states
+  // them: a fact of a call's exchanges by the last of them, which proves it.
   const runLedgerStatements = (scoped: ScopedRun): string[] => {
     try {
       const ledger = assertPlaybookEffectLedger(currentEffectLedger());
-      const own = runBoundaryIds(scoped, ledger);
+      const { own, unplaced } = runBoundaryIds(scoped, ledger);
       const operationById = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
-      return readLedgerFacts(ledger)
-        .filter(({ evidence }) =>
-          (evidence.kind === 'operations'
-            ? operationById.get(evidence.id)?.boundaryIds ?? []
-            : [evidence.id]
-          ).some((boundaryId) => own.has(boundaryId)))
-        .map(({ statement }) => statement);
+      return [
+        ...readLedgerFacts(ledger)
+          .filter(({ evidence }) => {
+            const proving = evidence.kind === 'operations'
+              ? operationById.get(evidence.id)?.boundaryIds.at(-1)
+              : evidence.id;
+            return proving !== undefined && own.has(proving);
+          })
+          .map(({ statement }) => statement),
+        ...(unplaced === 0 ? [] : [unplacedReceiptsStatement(unplaced)]),
+      ];
     } catch {
       return [];
     }

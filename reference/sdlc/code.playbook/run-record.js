@@ -208,6 +208,9 @@ export function createRunRecordIndex() {
                     waiting,
                     ...(asking.length === 0 ? {} : { asking }),
                     active,
+                    ...(failed && text(payload.failedStateId) !== undefined
+                        ? { failedStateId: text(payload.failedStateId) }
+                        : {}),
                 });
                 return;
             }
@@ -407,6 +410,8 @@ export function lastRecordedFailure(scoped) {
 /** The outline's bound in rendered characters (troubleshooting-5). */
 export const RUN_OUTLINE_LIMIT = 8192;
 export const NO_PUBLISHED_DESCRIPTION = 'a step with no published description';
+/** The result of each step of a failed group the record ties to no member. */
+const GROUP_FAILED = 'its group failed';
 /**
  * A session's steps within `bound`; hidden controller and judge calls before
  * its first step are gathered on an `outside` step, returned only where any.
@@ -428,14 +433,20 @@ function stepsOf(session, bound) {
     /** The states the latest transition left active. */
     let active = new Set();
     const begin = (step) => {
-        // The steps a player step runs together with: those of the other states
-        // active with its own.
+        // The steps a player step runs together with: those under way of the
+        // other states active with its own. A step that has ended — its outcome
+        // accepted, or its group failed — belongs to an earlier visit.
         const together = step.kind === 'player' && step.stateId !== undefined && active.has(step.stateId)
             ? open.filter((other) => other.kind === 'player' &&
+                other.closed !== true &&
                 other.stateId !== undefined &&
                 other.stateId !== step.stateId &&
                 active.has(other.stateId))
             : [];
+        if (together.length > 0) {
+            step.group = together[0].group ?? together[0].seq;
+            together[0].group = step.group;
+        }
         steps.push(step);
         open = [...together, step];
         current = step;
@@ -572,21 +583,38 @@ function stepsOf(session, bound) {
                 if (current === undefined)
                     continue;
                 if (event.failed) {
-                    // The step that failed: the role a cause names among the steps
-                    // under way, and otherwise the step of the latest call.
+                    // The step that failed: among the steps under way, the member the
+                    // runtime names, else the role the cause names. Steps that run
+                    // together and that neither names fail as their group; a step
+                    // under way alone is the step of the latest call.
                     const roleId = text(recordOf(recordOf(event.cause)?.evidence)?.roleId);
-                    const step = (roleId === undefined
+                    const under = (matches) => latestOpen((candidate) => candidate.closed !== true && matches(candidate));
+                    const named = (event.failedStateId === undefined
                         ? undefined
-                        : latestOpen((candidate) => candidate.closed !== true && candidate.roleId === roleId)) ?? current;
-                    step.result =
-                        event.causeCode === undefined
-                            ? 'failed: no cause code recorded'
-                            : `failed: ${event.causeCode}`;
-                    step.settled = step.result;
-                    step.latest = event.seq;
-                    if (open.length > 1)
-                        for (const member of open)
-                            member.closed = true;
+                        : under((candidate) => candidate.stateId === event.failedStateId)) ??
+                        (roleId === undefined
+                            ? undefined
+                            : under((candidate) => candidate.roleId === roleId));
+                    const members = open.filter((candidate) => candidate.closed !== true);
+                    // Where every member has ended, the failure is the latest call's step's.
+                    const together = named === undefined && open.length > 1 && members.length > 0;
+                    const failed = named !== undefined ? [named] : together ? members : [current];
+                    const code = event.causeCode ?? 'no cause code recorded';
+                    for (const step of failed) {
+                        step.result = `${together ? GROUP_FAILED : 'failed'}: ${code}`;
+                        step.settled = step.result;
+                        step.latest = event.seq;
+                        if (together)
+                            step.groupFailed = true;
+                    }
+                    // A failed run waits on no question, and a group's failure ends
+                    // every member's call.
+                    for (const step of open) {
+                        if (step.result === 'waiting on Boss')
+                            step.result = step.settled;
+                        if (open.length > 1)
+                            step.closed = true;
+                    }
                     continue;
                 }
                 // Each question names the state that asks; one that names none is
@@ -606,7 +634,12 @@ function stepsOf(session, bound) {
     }
     return steps;
 }
-/** By boundary id, the call start the record holds for that boundary. */
+/**
+ * By boundary id, the call start the record holds for that boundary; and the
+ * boundaries it cannot place: those of a session more than one run's calls
+ * are recorded under, where the record does not hold exactly one start for
+ * each boundary of the call's identity.
+ */
 function boundaryStarts(index, ledger) {
     // An adopted runtime's boundaries name its original source session as their
     // effect owner, while its call ids start afresh; so a boundary is matched to
@@ -620,8 +653,12 @@ function boundaryStarts(index, ledger) {
     };
     const key = (owner, callId, stateId, roleId) => [owner, callId, stateId ?? '', roleId ?? ''].join('\u0000');
     const starts = [];
+    /** The owners whose boundaries an adopted run's calls share. */
+    const shared = new Set();
     for (const session of index.sessions.values()) {
         const owner = ownerOf(session.sessionId);
+        if (owner !== session.sessionId)
+            shared.add(owner);
         for (const event of session.events) {
             if (event.kind !== 'player' || event.phase !== 'started')
                 continue;
@@ -643,42 +680,69 @@ function boundaryStarts(index, ledger) {
         list.push(start);
         calls.set(startKey, list);
     }
+    const keyOf = (boundary) => key(boundary.runtimeSessionId, boundary.callId, boundary.sourceStateId, boundary.roleId);
+    const count = new Map();
+    for (const boundary of ledger.boundaries) {
+        count.set(keyOf(boundary), (count.get(keyOf(boundary)) ?? 0) + 1);
+    }
     const matched = new Map();
+    const unplaced = new Set();
     const taken = new Map();
     const ordered = [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence);
     for (const boundary of ordered) {
-        const boundaryKey = key(boundary.runtimeSessionId, boundary.callId, boundary.sourceStateId, boundary.roleId);
+        const boundaryKey = keyOf(boundary);
+        // Order pairs a boundary with its call only where each has the other:
+        // under a session two runs share, one start or boundary too many could
+        // hand a boundary to the other run's call.
+        if (shared.has(boundary.runtimeSessionId) &&
+            (calls.get(boundaryKey)?.length ?? 0) !== count.get(boundaryKey)) {
+            unplaced.add(boundary.boundaryId);
+            continue;
+        }
         const position = taken.get(boundaryKey) ?? 0;
         taken.set(boundaryKey, position + 1);
         const start = calls.get(boundaryKey)?.[position];
         if (start !== undefined)
             matched.set(boundary.boundaryId, start);
     }
-    return matched;
+    return { matched, unplaced };
 }
 /**
  * troubleshooting-2: the ledger's boundaries that are one run's — those whose
  * call the record holds within the run's bounds, so none a source made after
- * its capture point, and those of the run's sessions whose call the record
- * does not hold.
+ * its capture point, and those of the run's own session alone whose call the
+ * record does not hold — and the count of those under the run's sessions that
+ * the record cannot place in this run or the other that shares the session.
  */
 export function runBoundaryIds(scoped, ledger) {
-    const starts = boundaryStarts(scoped.index, ledger);
-    const ids = new Set();
+    const { matched, unplaced } = boundaryStarts(scoped.index, ledger);
+    const own = new Set();
+    let uncertain = 0;
     for (const boundary of ledger.boundaries) {
-        const start = starts.get(boundary.boundaryId);
+        if (unplaced.has(boundary.boundaryId)) {
+            if (scoped.bounds.has(boundary.runtimeSessionId))
+                uncertain += 1;
+            continue;
+        }
+        const start = matched.get(boundary.boundaryId);
         const bound = start === undefined
             ? scoped.bounds.get(boundary.runtimeSessionId)
             : scoped.bounds.get(start.sessionId);
         if (bound !== undefined && (start === undefined || start.sequence <= bound)) {
-            ids.add(boundary.boundaryId);
+            own.add(boundary.boundaryId);
         }
     }
-    return ids;
+    return { own, unplaced: uncertain };
 }
+/**
+ * troubleshooting-2: receipts the record cannot place in this run or in the
+ * other run that shares its session are counted, and what they prove is not
+ * stated as this run's.
+ */
+export const unplacedReceiptsStatement = (count) => `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
 /** By `${sessionId}\u0000${callId}`, the commit lines the ledger proves for that call. */
 function commitsByCall(index, ledger) {
-    const boundaryCall = new Map([...boundaryStarts(index, ledger)].map(([boundaryId, { sessionId, callId }]) => [
+    const boundaryCall = new Map([...boundaryStarts(index, ledger).matched].map(([boundaryId, { sessionId, callId }]) => [
         boundaryId,
         `${sessionId}\u0000${callId}`,
     ]));
@@ -720,7 +784,17 @@ function outlineOf(scoped, options) {
         const latest = (candidates) => candidates.reduce((last, step) => (last === undefined || step.latest >= last.latest ? step : last), undefined);
         const last = latest(steps.filter((step) => lineage.has(step.session.sessionId))) ??
             latest(steps);
-        last.result = `failed: ${live.code}`;
+        // Among steps that run together the live cause goes to the member the
+        // record names, and to the group where it names none.
+        const group = last.group === undefined || last.result?.startsWith('failed: ') === true
+            ? []
+            : steps.filter((member) => member.group === last.group && member.session === last.session);
+        const recorded = group.filter((member) => member.groupFailed === true);
+        const members = recorded.length > 0 ? recorded : group.filter((member) => member.closed !== true);
+        for (const step of members)
+            step.result = `${GROUP_FAILED}: ${live.code}`;
+        if (members.length === 0)
+            last.result = `failed: ${live.code}`;
     }
     const commits = commitsByCall(index, options.ledger);
     const quote = options.quote;
@@ -770,6 +844,9 @@ function outlineOf(scoped, options) {
     if (scoped.missingSource) {
         closing.push('The steps before this run was resumed or adopted are missing from the record.');
     }
+    const { unplaced } = runBoundaryIds(scoped, options.ledger);
+    if (unplaced > 0)
+        closing.push(unplacedReceiptsStatement(unplaced));
     if (index.unattributed > 0) {
         closing.push(index.unattributed === 1
             ? '1 record entry could not be attributed to a run.'
@@ -930,7 +1007,23 @@ export function renderRunRecord(read, scoped, options) {
         return message === undefined ? name : name === undefined ? message : `${name}: ${message}`;
     };
     const blocks = [];
-    for (const { step, line } of [...outline.steps].reverse()) {
+    // Latest first; among steps that run together, the one whose call or
+    // failure is latest first, so the step the run stopped in leads its group.
+    const latestFirst = [...outline.steps].reverse();
+    for (let at = 0; at < latestFirst.length;) {
+        const { group, session } = latestFirst[at].step;
+        let end = at + 1;
+        if (group !== undefined) {
+            while (end < latestFirst.length &&
+                latestFirst[end].step.group === group &&
+                latestFirst[end].step.session === session) {
+                end += 1;
+            }
+            latestFirst.splice(at, end - at, ...latestFirst.slice(at, end).sort((a, b) => b.step.latest - a.step.latest));
+        }
+        at = end;
+    }
+    for (const { step, line } of latestFirst) {
         const sessionId = step.session.sessionId;
         const lines = [line ?? '- Calls outside any step'];
         const lastOwnCall = step.traffic.reduce((last, call, at) => call.kind === 'judge' || (call.kind === 'captain' && call.visible !== true) ? last : at, -1);
