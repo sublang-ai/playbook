@@ -110,18 +110,24 @@ export interface RuntimeBoundaryCalls {
         readonly replyLost?: boolean;
     };
     /**
-     * call-continuation-16: before each exchange starts, keep the call on the
-     * invocation checkpoint and record the exchange with the allowance it spends.
+     * call-continuation-16: give the call's next exchange its place. The
+     * exchange starts only where its host admits it, in `callPlayer`: there
+     * the call is kept on the invocation checkpoint, the exchange is recorded
+     * with the allowance it spends, and Boss's words it carries are accepted.
      */
-    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
+    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): void;
     /**
-     * call-continuation-3 / -16: the check before a further exchange of the
-     * turn, made before that exchange is recorded as started. It rejects with
-     * the hold's failure, the call held, where a call that keeps a baseline
-     * finds the repository not as it last observed.
+     * call-continuation-3: the check before a further exchange of the turn.
+     * It rejects with the hold's failure, the call held, where a call that
+     * keeps a baseline finds the repository not as it last observed.
      */
     checkBeforeFurtherExchange?(call: OpenPlayerCall, signal: AbortSignal): Promise<void>;
-    /** call-continuation-16: record an exchange that delivered no output. */
+    /**
+     * call-continuation-16: record an exchange that delivered no output. An
+     * exchange refused before its host admitted it has not started: its place
+     * and the allowance it would have spent are given back and nothing is
+     * recorded.
+     */
     settleExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
     /**
      * call-continuation-17: the cancellation of the cohort a member's call

@@ -327,7 +327,16 @@ if (scenario === 'validation-matrix') {
   await assert.rejects(host.lease.recordProgress({ snapshot: wrong }), /current effect ledger/);
   check((v) => { v.uncertain.progress.snapshot.effectLedger = { ...v.effectLedger, revision: v.effectLedger.revision + 1 }; for (const f of v.uncertain.progress.snapshot.frames) { f.runtime.effectLedger = v.uncertain.progress.snapshot.effectLedger; if (f.runtime.failedEffectAttempt) f.runtime.failedEffectAttempt.attemptId = v.effectLedger.boundaries.find((b) => b.sequence > f.runtime.failedEffectAttempt.boundaryPrefix)?.attemptId ?? null; } }, /retain the settled controller and current work/);
   const lost = structuredClone(record); lost.uncertain.progress.snapshot = null; lost.uncertain.progress.positionStepId = null;
-  const current = record.uncertain.progress.snapshot.frames[0];
+  // The progress snapshot was saved with its exchange's start, so its ledger
+  // holds that exchange's started boundary without a receipt. A generation is
+  // retained only between boundaries: it holds the ledger before that start.
+  const saved = record.uncertain.progress.snapshot.frames[0];
+  const startedIds = new Set(saved.runtime.effectLedger.boundaries.filter((b) => b.physicalReceipt === undefined).map((b) => b.boundaryId));
+  const boundaries = saved.runtime.effectLedger.boundaries.filter((b) => !startedIds.has(b.boundaryId));
+  const logicalOperations = saved.runtime.effectLedger.logicalOperations.map((o) => ({ ...o, boundaryIds: o.boundaryIds.filter((id) => !startedIds.has(id)) })).filter((o) => o.boundaryIds.length > 0);
+  const retainedLedger = { ...saved.runtime.effectLedger, revision: boundaries.length + logicalOperations.length === 0 ? 0 : Math.max(1, saved.runtime.effectLedger.revision - startedIds.size), boundaries, logicalOperations };
+  const { failedEffectAttempt: savedAttempt, ...savedRuntime } = saved.runtime;
+  const current = { ...saved, runtime: { ...savedRuntime, effectLedger: retainedLedger, ...(savedAttempt === undefined ? {} : { failedEffectAttempt: boundaries.some(({ sequence }) => sequence > savedAttempt.boundaryPrefix) ? savedAttempt : { ...savedAttempt, attemptId: null } }) } };
   for (const projection of [lost.structuralProjection, lost.lastAppliedExecutionProjection, lost.uncertain.attemptedExecutionProjection]) projection.catalog.other = { ...projection.catalog.flow, id: 'other', command: 'other' };
   const generation = (playbookId, id, source) => ({ effectLedger: current.runtime.effectLedger, frames: [{ ...current, playbookId, sessionId: id, rootSessionId: id, runtime: { ...current.runtime, playbookId, ...(source ? { retainedEffectSourceSessionId: source } : {}) } }] });
   lost.retainedGenerations = {

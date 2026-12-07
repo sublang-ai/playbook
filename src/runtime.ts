@@ -636,8 +636,8 @@ export interface PlaybookRepositoryObservation {
   readonly head: string;
   /**
    * The branch HEAD names, absent where HEAD is detached or the worktree is
-   * not a repository yet (DR-090 §4). Evidence for the Boss only: no
-   * comparison of two observations reads it.
+   * not a repository yet (DR-090 §4). No receipt and no ledger validation
+   * reads it; the repository check of a call that keeps a baseline does.
    */
   readonly branch?: string;
   readonly projection: Readonly<Record<string, JsonValue>>;

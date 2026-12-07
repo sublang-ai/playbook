@@ -54,6 +54,33 @@ const QUESTION = 'Which name should the file take?';
 const respond = () => JSON.stringify({ action: 'respond', text: 'It stands as reported.' });
 /** Every marked commit line (`✓`/`~`) in `reply`. */
 const marked = (reply: string) => reply.split('\n').filter((line) => /^[✓~] /.test(line));
+/**
+ * The generation a settled record retains of the run `progress` saved. That
+ * snapshot was saved with its exchange's start, so its ledger holds that
+ * exchange's started boundary without a receipt; a generation is retained
+ * only between boundaries, so it holds the ledger before that start.
+ */
+function retainedBeforeStart(progress: any): { effectLedger: any; frames: any[] } {
+  const saved = progress.effectLedger;
+  const started = new Set(saved.boundaries.filter((b: any) => b.physicalReceipt === undefined).map((b: any) => b.boundaryId));
+  const boundaries = saved.boundaries.filter((b: any) => !started.has(b.boundaryId));
+  const logicalOperations = saved.logicalOperations
+    .map((o: any) => ({ ...o, boundaryIds: o.boundaryIds.filter((id: string) => !started.has(id)) }))
+    .filter((o: any) => o.boundaryIds.length > 0);
+  const effectLedger = {
+    ...saved,
+    revision: boundaries.length + logicalOperations.length === 0 ? 0 : Math.max(1, saved.revision - started.size),
+    boundaries,
+    logicalOperations,
+  };
+  const frames = progress.frames.map((frame: any) => {
+    const { failedEffectAttempt: attempt, ...runtime } = frame.runtime;
+    const failedEffectAttempt = attempt === undefined ? undefined
+      : boundaries.some(({ sequence }: any) => sequence > attempt.boundaryPrefix) ? attempt : { ...attempt, attemptId: null };
+    return { ...frame, runtime: { ...runtime, effectLedger, ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }) } };
+  });
+  return { effectLedger, frames };
+}
 /** One later turn of talk, whose reply carries what is still owed. */
 async function laterReply(h: LedgerReportHarness): Promise<string> {
   const from = h.replies.length;
@@ -460,6 +487,39 @@ describe('a commit and a question in one turn (playbook-captain-87)', () => {
       expect(marked(await laterReply(h))).toEqual([]);
     });
   }, T);
+
+  // playbook-captain-97 / -69: the report block is the shell's own; text the
+  // model wrote never stands in for it.
+  it('appends after the model\'s words the commit\'s line and then its own failure and control lines where the model\'s reply holds the whole report block', async () => {
+    const DEFAULT = 'The turn has settled.';
+    /** A step that commits and whose call then parks open on a lost player. */
+    const parked = async (close?: (prompt: string) => string) => {
+      let out = { reply: '', line: '' };
+      await withLedgerReports({}, async (h) => {
+        if (close) h.close = close;
+        h.players.push(commits('a.txt', 'Committed; checking the result.'), () => { throw new Error('the player process stopped'); });
+        h.judges.push(notYet('The result is not checked.', 'Check the result and report.'));
+        expect((await h.turn('/flow make the file')).snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+        expect(h.replies).toHaveLength(1);
+        out = { reply: h.replies[0]!, line: commitLine([h.git('rev-parse', 'HEAD')]) };
+      });
+      return out;
+    };
+    const plain = await parked();
+    expect(plain.reply.startsWith(DEFAULT)).toBe(true);
+    // What the shell appends: the commit's line, then the failure line and
+    // the control lines.
+    const appended = plain.reply.slice(DEFAULT.length);
+    const block = plain.reply.slice(plain.reply.indexOf('✕ '));
+    expect(appended.indexOf(plain.line)).toBeGreaterThan(-1);
+    expect(appended.indexOf(plain.line)).toBeLessThan(appended.indexOf(block));
+    expect(block).not.toContain(plain.line);
+    const words = `The step stopped.\n\n${block}`;
+    const echoed = await parked(() => words);
+    // The model's words stand unchanged, and the shell's block follows them
+    // whole, its commit's line first.
+    expect(echoed.reply).toBe(words + appended.replace(plain.line, echoed.line));
+  }, 3 * T);
 });
 
 // playbook-captain-86: what a failure's closing reply and its prompt state
@@ -677,10 +737,7 @@ describe('a settled record whose incomplete boundary takes a call receipt (playb
       // A settled chat record that keeps the run it left retained.
       manifest.state = 'settled';
       manifest.snapshot.effectLedger = manifest.effectLedger;
-      const progress = manifest.uncertain.progress.snapshot;
-      manifest.retainedGenerations = {
-        flow: { effectLedger: progress.frames[0].runtime.effectLedger, frames: progress.frames },
-      };
+      manifest.retainedGenerations = { flow: retainedBeforeStart(manifest.uncertain.progress.snapshot) };
       delete manifest.uncertain;
       await writeFixtureFile(path, JSON.stringify(manifest));
       expect((await createSessionStore({ sessionsDir: join(root, 'sessions') }).validate(sessionId)).integrityValid).toBe(true);
@@ -937,10 +994,7 @@ describe('records written before reported evidence (playbook-cli-64)', () => {
         manifest.snapshot.effectLedger = manifest.effectLedger;
         // The run it left stays retained, so the chat record is a recovery
         // boundary the store completes.
-        const progress = manifest.uncertain.progress.snapshot;
-        manifest.retainedGenerations = {
-          flow: { effectLedger: progress.frames[0].runtime.effectLedger, frames: progress.frames },
-        };
+        manifest.retainedGenerations = { flow: retainedBeforeStart(manifest.uncertain.progress.snapshot) };
         delete manifest.uncertain;
         delete manifest.snapshot.reportedEvidence;
         manifest.snapshot.presentedEffectPrefix = 1;
@@ -981,10 +1035,13 @@ describe('records written before reported evidence (playbook-cli-64)', () => {
         ids = manifest.effectLedger.boundaries.map(({ boundaryId }: any) => boundaryId);
         expect(manifest.effectLedger.boundaries.map(({ physicalReceipt }: any) => physicalReceipt?.classification))
           .toEqual(incomplete ? ['one-descendant-commit', undefined] : ['one-descendant-commit']);
-        // The progress snapshot was saved after the first boundary completed.
+        // The progress snapshot was saved after the first boundary completed;
+        // where it was saved with the start of the exchange the loss cut
+        // short, it holds that exchange's boundary started, without a receipt.
         const progress = manifest.uncertain.progress.snapshot;
-        expect(progress.effectLedger.boundaries.map(({ boundaryId }: any) => boundaryId)).toEqual([ids[0]]);
-        expect(progress.effectLedger.boundaries[0].physicalReceipt).toBeDefined();
+        expect(progress.effectLedger.boundaries.map(({ boundaryId }: any) => boundaryId)).toEqual(ids);
+        expect(progress.effectLedger.boundaries.map(({ physicalReceipt }: any) => physicalReceipt?.classification))
+          .toEqual(incomplete ? ['one-descendant-commit', undefined] : ['one-descendant-commit']);
         // That release wrote neither member in either snapshot.
         for (const snapshot of [manifest.snapshot, progress]) {
           delete snapshot.reportedEvidence;

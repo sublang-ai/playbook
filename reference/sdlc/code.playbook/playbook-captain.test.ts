@@ -3669,6 +3669,32 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     await shell.dispose?.();
   });
 
+  // playbook-runtime-34 / call-continuation-16: the runtime's onAccepted is
+  // what makes Boss's words delivered; a runtime that accepts them and then
+  // fails the call settles `failed`, and the words stand as delivered.
+  it('reports delivery and records the input for words a runtime accepts before its call fails', async () => {
+    let run = 0;
+    const registry = fakePlaybookEntry('notes', 'notes', async (runtime, input) => {
+      run += 1;
+      if (run === 2) (input as { onAccepted?: () => void }).onAccepted?.();
+      const result: PlaybookRunResult = run === 2
+        ? { outcome: 'failed', state: playbookState('failed') }
+        : quiescentResult();
+      runtime.snapshot = runtimeSnapshot('notes', result.state, { turn: run });
+      return result;
+    });
+    const shell = makeShell(registry);
+    const context = stubContext();
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/notes begin'), context.context);
+    await shell.handleBossTurn(turn('commit it', 2), context.context);
+    const summary = turnSummaryCalls(context)[1]!.prompt;
+    expect(summary).toContain('Delivered the Boss text to /notes.');
+    expect(summary).not.toContain('The playbook did not accept the Boss text');
+    expect(shell.exportSnapshot()!.frames[0]!.inputs).toEqual(['commit it']);
+    await shell.dispose?.();
+  });
+
   it('exports the restored unresolved-effect projection after a safe no-action turn', async () => {
     const rootSessionId = '21000000-0000-4000-8000-000000000011';
     const authoritativeLedger = unresolvedEffectTestLedger(
@@ -18529,7 +18555,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
     expect(prompt).toContain('No action on this run remains but a fresh run.');
     expect(prompt).toContain('None: the run has ended.');
-    expect(prompt).toContain('The shell holds no attachment references for this ended run.');
+    expect(prompt).toContain('This run has ended, and the shell keeps no attachment references of an ended run: what it held is no longer known here.');
     expect(prompt).toContain('judge-failed');
     expect(asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('[Investigation diagnosis]');
 
@@ -18548,6 +18574,74 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(late.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
     // The adoption's source went on under its adopter: the adopter is within reach.
     expect(shell.describeShellActions!()).toEqual([{ id: 'investigate:3', label: 'Investigate the ended /code run', standing: 'ready' }]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-2 / troubleshooting-17: an adopted run's receipts are its
+  // own boundaries' — the source's up to the capture point and the adopter's —
+  // never the commit the source made after that point; a boundary whose call
+  // start the record does not hold counts by its session alone.
+  it('leaves out of an adopted run\'s receipts the commit its source made after the capture point', async () => {
+    const record = new Rec();
+    record.captain();
+    // EARLIER: player-1 starts at sequence 3, its outcome is accepted at 6, player-2 starts at 9.
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const baseline = {
+      worktree: '/current/worktree', gitDir: '/current/worktree/.git', head: 'a'.repeat(40), projection: {},
+      projectionDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+    };
+    const committed = (n: number, callId: string, head: string) => ({
+      sequence: n,
+      boundaryId: `9${n}000000-0000-4000-8000-00000000000${n}`,
+      attemptId: `8${n}000000-0000-4000-8000-00000000000${n}`,
+      attemptNumber: 1,
+      playbookId: 'code',
+      runtimeSessionId: EARLIER, // an adopted runtime's boundaries keep the source as effect owner
+      turnId: 1,
+      callId,
+      roleId: 'coder',
+      sourceStateId: 'stImplement',
+      sourceOutcomeSchema: { committed: {} },
+      dispositions: ['one-descendant-commit'],
+      canonicalWorktree: { worktree: baseline.worktree, gitDir: baseline.gitDir },
+      baseline,
+      after: { ...baseline, head, branch: 'main' },
+      physicalReceipt: { classification: 'one-descendant-commit', baseline, after: { ...baseline, head, branch: 'main' }, commitOid: head },
+      check: 'passed',
+      correctionBudget: { limit: 1, spent: false },
+    });
+    const PRE = '1'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const ledger = assertPlaybookEffectLedger({
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        committed(1, 'player-1', PRE), // the source's, started before the capture point
+        committed(2, 'player-2', POST), // the source's, started after it
+        committed(3, 'player-1', OWN), // the adopter's own first call
+        committed(4, 'player-7', UNSTARTED), // a call whose start the record does not hold
+      ],
+      logicalOperations: [],
+    });
+    const code = fakeCodeEntry();
+    const caps = fakeHostCapabilities(code.entry, 'tok');
+    const shell = makeShell(code, {
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:2' }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    const receipts = prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
+    expect(receipts).not.toContain(POST);
+    expect(receipts).toContain(PRE);
+    expect(receipts).toContain(OWN);
+    expect(receipts).toContain(UNSTARTED);
     await shell.dispose?.();
   });
 
@@ -18712,7 +18806,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(prompt).toContain(`[Attachments]\nAttachment references (metadata only; their bytes are not supplied): ${JSON.stringify([reference])}`);
     expect(prompt).toContain(INVESTIGATION_INSTRUCTION[8]!);
     expect(INVESTIGATION_INSTRUCTION[8]).toBe(
-      'Where the run cannot go on — its playbook holds no correct next step for what happened, or contradicts itself — say that this is a defect of the playbook and recommend ending the run and, where work remains, a fresh one. Say what the record shows was done and what remains. Where the run left uncommitted work, say that an ending leaves it in place and that a fresh run meets it as existing changes it may build on or commit but not discard; where you find that work wrong, say so and leave removing it to Boss. Where the run held attachments and you recommend a fresh run, say that they do not carry over.',
+      'Where the run cannot go on — its playbook holds no correct next step for what happened, or contradicts itself — say that this is a defect of the playbook and recommend ending the run and, where work remains, a fresh one. Say what the record shows was done and what remains. Where the run left uncommitted work, say that an ending leaves it in place and that a fresh run meets it as existing changes it may build on or commit but not discard; where you find that work wrong, say so and leave removing it to Boss. Where you recommend a fresh run and the run held attachments, or the attachments block says the shell no longer holds them, say that attachments do not carry over.',
     );
     await shell.dispose?.();
   });

@@ -65,6 +65,12 @@ export interface ProgressChange {
 }
 export interface InterruptedReport {
     text: string;
+    /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
+    investigation?: {
+        readonly rootSessionId: string;
+        readonly diagnosis?: string;
+        readonly failure?: string;
+    };
     effects: readonly PlaybookCaptainUnresolvedEffect[];
     retentionUpdates?: readonly PlaybookCaptainRetentionUpdate[];
     unresolvedEffects?: readonly PlaybookCaptainUnresolvedEffect[];

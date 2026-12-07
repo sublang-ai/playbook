@@ -195,15 +195,11 @@ class LocalClaude extends ClaudeCodeAdapter {
 class InterruptedCodex extends CodexAdapter {
   static interrupted = false;
   static injectStrayFile = false;
-  static firstCalls = 0;
-  static secondCalls = 0;
   async *run(
     prompt: string,
     options?: AgentOptions,
   ): AsyncGenerator<AgentEvent, void, void> {
-    if (prompt.includes('RECOVERY_LIVE_FIRST:')) InterruptedCodex.firstCalls++;
     if (prompt.includes('RECOVERY_LIVE_SECOND:')) {
-      InterruptedCodex.secondCalls++;
       if (!InterruptedCodex.interrupted) {
         InterruptedCodex.interrupted = true;
         yield createEvent(
@@ -239,8 +235,6 @@ it.each(['player', 'judge', 'files', 'preparation', 'missing-transition'])(
     InterruptedCodex.injectStrayFile = failure === 'files';
     InterruptedCodex.interrupted = ['judge', 'files', 'missing-transition'].includes(failure);
     LocalClaude.interruptPreparation = undefined;
-    InterruptedCodex.firstCalls = 0;
-    InterruptedCodex.secondCalls = 0;
     const root = await mkdtemp(join(tmpdir(), 'captain-recovery-live-'));
     const cwd = join(root, 'repo');
     const git = (...args: string[]) =>
@@ -327,6 +321,20 @@ playbooks:
       adapterImports,
     });
     console.log(`Live recovery evidence: ${root}`);
+    // release-25: the worker's calls for a step are the player calls the
+    // session's trace records as started there, whatever prompt each carried:
+    // a follow-up, and the exchange that continues a held or restored call,
+    // carry no copy of the step's prompt.
+    const workerCalls = async (stateId: string): Promise<number> =>
+      (await store.readStream(controller.sessionId)).entries
+        .map((entry) => entry.record as any)
+        .filter(
+          (record) =>
+            record.type === 'captain_telemetry' &&
+            record.topic === 'playbook.trace' &&
+            record.payload?.type === 'player.call.started' &&
+            record.payload.payload?.stateId === stateId,
+        ).length;
     try {
       if (failure === 'preparation') LocalClaude.interruptPreparation = () => controller.host.abortActiveTurn();
       const task = '/recover-flow Verify exact-step recovery. Prepare required local settings automatically. Generated check caches are disposable after preserving a copy; keep tracked source and completed commits unchanged.';
@@ -349,14 +357,14 @@ playbooks:
       if (failure === 'missing-transition') {
         expect(recovered.snapshot.mode).toBe('engaged.parked');
         expect(recovered.snapshot.lastSettlementStatus).toBe('failed');
-        expect(InterruptedCodex.firstCalls).toBe(1);
+        expect(await workerCalls('first')).toBe(1);
         // The call parks open as `failed` under `no-outcome` with the
         // reading's account: read as one no declared outcome can fit, or as
         // not yet an outcome once the Captain's follow-ups spent the
-        // allowance. A follow-up on the worker's own session carries no
-        // second copy of the step's prompt, so only a new session counts.
-        expect(InterruptedCodex.secondCalls).toBeGreaterThanOrEqual(1);
-        expect(InterruptedCodex.secondCalls).toBeLessThanOrEqual(3);
+        // allowance of two, so the step holds at most three exchanges.
+        const secondCalls = await workerCalls('second');
+        expect(secondCalls).toBeGreaterThanOrEqual(1);
+        expect(secondCalls).toBeLessThanOrEqual(3);
         expect(recovered.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
         const exchanges = recovered.effectLedger.boundaries.slice(1);
         expect(exchanges.length).toBeGreaterThanOrEqual(1);
@@ -376,8 +384,10 @@ playbooks:
       expect(recovered.snapshot.lastAction).toBe('recover');
       expect(recovered.snapshot.mode).toBe('chat');
       expect(recovered.snapshot.lastSettlementStatus).toBe('ok');
-      expect(InterruptedCodex.firstCalls).toBe(1);
-      expect(InterruptedCodex.secondCalls).toBe(failure === 'judge' ? 1 : 2);
+      // The interrupted exchange and the one that continues its call; a
+      // judge's failure repeats no player call.
+      expect(await workerCalls('first')).toBe(1);
+      expect(await workerCalls('second')).toBe(failure === 'judge' ? 1 : 2);
       expect(git('rev-list', '--count', 'HEAD')).toBe('2');
       if (failure === 'files') expect(recovered.effectLedger.boundaries.some((boundary) => boundary.restored !== undefined)).toBe(true);
       expect(git('status', '--porcelain')).toBe('');

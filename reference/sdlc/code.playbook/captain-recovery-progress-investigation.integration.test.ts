@@ -174,3 +174,101 @@ it.each(['before-result', 'after-result'] as const)(
   },
   30_000,
 );
+
+// troubleshooting-20 (verifying troubleshooting-10): a diagnosis saved with its
+// step whose turn a lost process never settled enters the recovery history
+// where the restored session reports it, so the next investigation of the same
+// run is given it among the earlier diagnoses.
+it('gives the next investigation the diagnosis a restored session reported after its turn was lost', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'captain-investigation-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
+  let crashed = false;
+  let armed = true;
+  const investigations: string[] = [];
+  class Adapter {
+    readonly agent = 'claude-code';
+    async *run(prompt: string) {
+      let result: string;
+      if (prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!)) {
+        investigations.push(prompt);
+        result = DIAGNOSIS;
+      } else if (prompt.includes('You are Captain preparing an interrupted playbook')) {
+        result = JSON.stringify({ status: 'blocked', summary: 'Waiting for Boss.' });
+      } else if (prompt.includes('Select exactly one action from the closed set')) {
+        const id = /^- (investigate:\d+):/m.exec(prompt)?.[1];
+        result = prompt.includes('[Boss message]\nWhy did it stop?') && id !== undefined
+          ? JSON.stringify({ action: 'runtime', actionId: id })
+          : JSON.stringify({ action: 'respond', text: 'It is stopped.' });
+      } else if (prompt.includes('An action just settled')) {
+        result = 'The investigation is reported.';
+      } else if (prompt.includes('This is hidden control work.')) {
+        result = '{"guard":"done"}';
+      } else {
+        throw new Error('missing local prerequisite');
+      }
+      yield createEvent('done', this.agent, {
+        status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+      }, 'test-session');
+    }
+  }
+  try {
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    const configPath = join(dir, 'config.yaml');
+    await writeFile(configPath, 'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n');
+    await writeFile(join(dir, '.gitignore'), 'sessions/\n');
+    git('add', 'config.yaml', '.gitignore');
+    git('commit', '-qm', 'baseline');
+    const loadModule = async () => ({ default: flow() });
+    const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
+    const wrappedStore = {
+      ...store,
+      async acquire(id: string) {
+        const lease = await store.acquire(id);
+        return {
+          ...lease,
+          readStream: lease.readStream?.bind(lease),
+          async recordProgress(change: any) {
+            if (crashed) throw new Error('process lost');
+            await lease.recordProgress(change);
+            // The process is lost once, after the first diagnosis is saved.
+            if (armed && change.step?.kind === 'investigation' && change.step.result !== undefined) {
+              crashed = true;
+              armed = false;
+              controller!.host.abortActiveTurn('process lost');
+            }
+          },
+          async settle(point: any) {
+            if (crashed) throw new Error('process lost before settlement');
+            return lease.settle(point);
+          },
+        };
+      },
+    };
+    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+    const options = { store: wrappedStore, config, loadModule, cwd: dir, adapterImports: { claude: async () => Adapter } as never };
+    controller = await openSessionHost({ ...options, mode: 'new' });
+    await controller.handleBossTurn('/flow original flow request');
+    await expect(controller.handleBossTurn('Why did it stop?')).rejects.toThrow();
+    const id = controller.sessionId;
+    await controller.dispose();
+    crashed = false;
+
+    controller = await openSessionHost({ ...options, mode: 'retry', sessionId: id });
+    const restored = await controller.recover();
+    expect(restored.state).toBe('settled');
+    expect(restored.snapshot.journal.filter(({ kind }: any) => kind === 'reply').at(-1).payload)
+      .toContain(`Captain's investigation of the /flow run found: ${DIAGNOSIS}`);
+
+    await controller.handleBossTurn('Why did it stop?');
+    expect(investigations).toHaveLength(2);
+    const earlier = /\[Earlier diagnoses\]\n[^\n]*/.exec(investigations[1]!)?.[0];
+    expect(earlier).toBe(`[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`);
+  } finally {
+    await controller?.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);
