@@ -417,6 +417,32 @@ const refusingHost =
       },
     };
   };
+// playbook-runtime-37: the call a player-call trace pair names.
+const callOf = (event: PlaybookTraceEvent): unknown =>
+  (event.payload as { call?: unknown }).call;
+const playerPairs = (traces: readonly PlaybookTraceEvent[]) => ({
+  started: traces.filter(({ type }) => type === 'player.call.started'),
+  finished: traces.filter(({ type }) => type === 'player.call.finished'),
+});
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// troubleshooting-5: the run outline as a decision digest carries it, read
+// from the harness's own trace and ledger.
+const outlineOf = (h: Harness): string | undefined => {
+  const index = createRunRecordIndex();
+  index.add({
+    entries: h.traces.map((payload, i) => ({
+      seq: i + 1,
+      record: { type: 'captain_telemetry', topic: 'playbook.trace', payload },
+    })),
+  });
+  return renderRunOutline(scopeRun(index, h.traces[0]!.rootSessionId), {
+    ledger: h.hostCapabilities.effectLedger.snapshot(),
+    quote: (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(),
+  });
+};
+const stepLines = (outline: string | undefined): string[] =>
+  (outline ?? '').split('\n').filter((line) => line.includes('Make the step commit'));
+
 // The second omits the optional observe and acquire, so the runtime makes no
 // check of its own and the host's admission is the only one.
 const withoutOwnCheck = (
@@ -918,6 +944,43 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         );
       });
     }
+
+    it("names one call on every trace pair of the asking exchange, Boss's answer and the follow-up, which the outline lists as one step (call-continuation-16; playbook-runtime-37; troubleshooting-5)", async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          () => ({ status: 'ok', finalText: 'Which file should I change?', resumeToken: 'session-1' }),
+          () => ({ status: 'ok', finalText: 'Still working; subagents running.', resumeToken: 'session-1' }),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed.'),
+        ],
+        [guard('needsBossReply'), notYet('Not finished.', FOLLOW_UP), guard('committed')],
+        async (h) => {
+          harness = h;
+          expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+          expect((await h.turn('file.txt')).outcome).toBe('terminal');
+          // playbook-runtime-37: three exchanges, each pair naming one call.
+          const { started, finished } = playerPairs(h.traces);
+          expect(started).toHaveLength(3);
+          expect(finished).toHaveLength(3);
+          const call = callOf(started[0]!);
+          expect(call).toMatch(UUID);
+          expect([...started, ...finished].map(callOf)).toEqual(Array(6).fill(call));
+          // Its exchanges' call ids differ; the call they are of does not.
+          expect(new Set(started.map(({ callId }) => callId)).size).toBe(3);
+          // The call is the one the progress journal names.
+          const [asking] = h.steps
+            .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
+            .map(({ step }) => step.exchange!);
+          expect(call).toBe(asking!.operationId);
+          // troubleshooting-5: one step of three exchanges, not one before
+          // the question and another after Boss's answer.
+          const outline = outlineOf(h);
+          const lines = stepLines(outline);
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toContain('3 exchanges');
+        },
+      );
+    });
   });
 
   it('corrects a structurally invalid reading once through the existing correction path', async () => {
@@ -1730,6 +1793,233 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       );
     });
 
+    // call-continuation-16: hosts that note what was saved when the runtime
+    // asks them to continue a call bound on a `deferred` question.
+    const watchingContinue =
+      (seen: (options: { mode: string }) => void) =>
+      (capabilities: Harness['hostCapabilities']): Harness['hostCapabilities'] => {
+        const { repository } = capabilities;
+        const runDeferred = repository.runDeferred as unknown as (options: { mode: string }) => Promise<unknown>;
+        return {
+          ...capabilities,
+          repository: {
+            ...repository,
+            runDeferred: (async (options: { mode: string }) => {
+              seen(options);
+              return await runDeferred.call(repository, options);
+            }) as unknown as typeof repository.runDeferred,
+          },
+        };
+      };
+    const askAfterEdit = (cwd: () => string): PlayerScript => async () => {
+      await writeFile(join(cwd(), 'file.txt'), 'edited\n');
+      return { status: 'ok', finalText: 'Should I commit the edit?', resumeToken: 'session-1' };
+    };
+
+    it("saves the position the exchange of Boss's answer to a deferred question starts from before its host's ledger takes that exchange's boundary, its call id already counted (call-continuation-16; recovery-18)", async () => {
+      let harness: Harness | undefined;
+      const atContinue: Array<{ positions: number; boundaries: number; bound: boolean }> = [];
+      await withHarness(
+        [
+          askAfterEdit(() => harness!.cwd),
+          () => ({ status: 'ok', finalText: 'Still verifying before the commit.', resumeToken: 'session-1' }),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edit.'),
+        ],
+        [guard('needsBossReply'), notYet('Not committed.', FOLLOW_UP), guard('committed')],
+        async (h) => {
+          harness = h;
+          expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+          const [bound] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+          expect(bound!.pendingQuestion?.question).toBe('Should I commit the edit?');
+          const atAnswer = h.positions.length;
+          expect((await h.turn('Yes, commit it.')).outcome).toBe('terminal');
+          // The host is asked to continue the call twice: for the exchange
+          // Boss's answer starts, and for the Captain's follow-up of that
+          // call, kept on its baseline.
+          expect(atContinue).toHaveLength(2);
+          // One position was saved after Boss's answer was submitted and
+          // before the host was asked to continue: its ledger then still held
+          // the question bound and no boundary of the answer's exchange.
+          expect(atContinue[0]).toEqual({ positions: atAnswer + 1, boundaries: 1, bound: true });
+          const early = h.positions[atAnswer]!;
+          expect(early.boundaries).toBe(1);
+          expect(early.position.effectLedger.boundaries).toHaveLength(1);
+          expect(early.position.effectLedger.logicalOperations[0]!.pendingQuestion?.question)
+            .toBe('Should I commit the edit?');
+          // No start record of the answer's exchange before it, one after.
+          const isAnswerStart = ({ step }: Harness['steps'][number]) =>
+            step.exchange?.ordinal === 2 && step.result === undefined;
+          expect(h.steps.slice(0, early.steps).some(isAnswerStart)).toBe(false);
+          expect(h.steps.slice(early.steps).some(isAnswerStart)).toBe(true);
+          // Its checkpoint names the open call, at the asking exchange.
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          const [operation] = ledger.logicalOperations;
+          expect(operation!.operationId).toBe(bound!.operationId);
+          expect(operation!.pendingQuestion).toBeUndefined();
+          expect(early.position.recoveryCheckpoint?.call).toEqual({
+            operationId: bound!.operationId,
+            exchanges: 1,
+          });
+          // The id the answer's boundary takes is already counted in it.
+          expect(ledger.boundaries).toHaveLength(3);
+          expect(ledger.boundaries[1]!.logicalOperationId).toBe(bound!.operationId);
+          expect(ledger.boundaries[1]!.callId).toBe(`player-${early.position.sequences.playerCall}`);
+          // A later boundary takes a higher id; none is issued twice.
+          const numbers = ledger.boundaries.map(({ callId }) => Number(/^player-(\d+)$/.exec(callId)![1]));
+          expect(numbers).toEqual([1, 2, 3]);
+          expect(numbers[2]!).toBeGreaterThan(early.position.sequences.playerCall);
+          // Every position, in order: before the first exchange, before the
+          // host's write for the answer's exchange, after it, and before the
+          // follow-up's.
+          expect(h.positions.map(({ boundaries }) => boundaries)).toEqual([0, 1, 2, 2]);
+          expect(h.positions.map(({ position }) => position.sequences.playerCall)).toEqual([1, 2, 2, 3]);
+          expect(atContinue[1]).toEqual({ positions: 4, boundaries: 2, bound: false });
+        },
+        createDeferredRuntime,
+        undefined,
+        watchingContinue((options) => {
+          if (options.mode !== 'continue') return;
+          const ledger = harness!.hostCapabilities.effectLedger.snapshot();
+          atContinue.push({
+            positions: harness!.positions.length,
+            boundaries: ledger.boundaries.length,
+            bound: ledger.logicalOperations.some(({ pendingQuestion }) => pendingQuestion !== undefined),
+          });
+        }),
+        true,
+      );
+    });
+
+    // call-continuation-16; recovery-18, -27: the process is lost after the
+    // host's ledger took the boundary of the exchange Boss's answer to a
+    // `deferred` question starts and consumed the bound question, at that
+    // exchange's start record. A reopened host restores a saved position bound
+    // to the ledger as it stands, as bin/run.js binds it.
+    for (const which of ['before', 'after'] as const) {
+      it(`restores the position saved ${which} the host's write for Boss's answer to a deferred question, after a loss at that exchange's start record (call-continuation-16; recovery-18)`, async () => {
+        let harness: Harness | undefined;
+        let lost = false;
+        await withHarness(
+          [
+            askAfterEdit(() => harness!.cwd),
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edit.'),
+          ],
+          [guard('needsBossReply'), guard('committed')],
+          async (h) => {
+            harness = h;
+            expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+            const atAnswer = h.positions.length;
+            h.onStep = (step) => {
+              if (!lost && step.exchange?.ordinal === 2 && step.result === undefined) {
+                lost = true;
+                throw new Error('process lost');
+              }
+            };
+            const failed = await h.turn('Yes, commit it.');
+            expect(failed.outcome).toBe('failed');
+            expect(h.playerCalls).toHaveLength(1);
+            // The answer's boundary is on the ledger and the question's
+            // binding consumed; the host completed the boundary unchanged.
+            const ledgerNow = h.hostCapabilities.effectLedger.snapshot();
+            expect(ledgerNow.boundaries.map(({ callId }) => callId)).toEqual(['player-1', 'player-2']);
+            expect(ledgerNow.boundaries[1]!.physicalReceipt?.classification).toBe('unchanged');
+            expect(ledgerNow.boundaries[1]).not.toHaveProperty('semanticCandidate');
+            const [operation] = ledgerNow.logicalOperations;
+            expect(operation!.boundaryIds).toHaveLength(2);
+            expect(operation!.pendingQuestion).toBeUndefined();
+            expect(h.positions).toHaveLength(atAnswer + 2);
+            const saved = h.positions[atAnswer + (which === 'before' ? 0 : 1)]!;
+            expect(saved.boundaries).toBe(which === 'before' ? 1 : 2);
+            expect(ledgerNow.boundaries[1]!.callId).toBe(`player-${saved.position.sequences.playerCall}`);
+            expect(saved.position.recoveryCheckpoint?.call).toEqual({
+              operationId: operation!.operationId,
+              exchanges: 1,
+            });
+            const prefix = saved.position.failedEffectAttempt!.boundaryPrefix;
+            expect(prefix).toBe(1);
+            const position = JSON.parse(JSON.stringify({
+              ...saved.position,
+              effectLedger: ledgerNow,
+              failedEffectAttempt: {
+                boundaryPrefix: prefix,
+                attemptId: ledgerNow.boundaries.find(({ sequence }) => sequence > prefix)!.attemptId,
+              },
+            })) as PlaybookRuntimeSnapshot;
+            h.steps.splice(saved.steps);
+            await h.restart(JSON.parse(JSON.stringify(position)));
+            expect(JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()))).toEqual(position);
+            const restored = h.runtime.describe!();
+            // At the failure state on the step that asked, as a step the
+            // process stopped in.
+            expect(restored.state.stateId).toBe('failed');
+            expect(restored.lastError).toMatchObject({ name: 'InterruptedStep' });
+            expect(position.recoveryCheckpoint?.stateId).toBe('work');
+            expect(position.pendingBossQuestions).toEqual([]);
+            if (which === 'before') {
+              // Saved before Boss's answer was accepted: the checkpoint is the
+              // asking exchange's and holds no Boss exchange. The consumed
+              // binding leaves the call's operation unresolved, with no retry.
+              expect(position.recoveryCheckpoint?.prompt).not.toContain('Boss ⟶');
+              expect(position).not.toHaveProperty('bossExchanges');
+              expect(restored.actions).toEqual([
+                {
+                  id: 'reconcile:unresolved-effect',
+                  label: 'Retry unresolved effect reconciliation',
+                  standing: 'no-op',
+                  reason: 'receipt-complete',
+                },
+                { id: 'abandon:unresolved-effect', label: 'Abandon unresolved workflow attempt', standing: 'ready' },
+              ]);
+              expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([
+                { kind: 'logical-operation', operationId: operation!.operationId },
+              ]);
+              expect(await h.runtime.apply!({ actionId: 'reconcile:unresolved-effect', key: 'reconcile', signal: new AbortController().signal }))
+                .toMatchObject({ disposition: 'executed', run: { outcome: 'no-action' } });
+              expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
+                'reconcile:unresolved-effect',
+                'abandon:unresolved-effect',
+              ]);
+              expect(h.playerCalls).toHaveLength(1);
+              return;
+            }
+            // Saved after Boss's answer was accepted: the checkpoint carries
+            // the answer, and the retry continues the call.
+            expect(position.bossExchanges).toEqual([
+              { question: 'Should I commit the edit?', reply: 'Yes, commit it.' },
+            ]);
+            expect(restored.actions.map(({ id }) => id)).toEqual(['retry:START']);
+            expect(h.runtime.unresolvedEffectEnvelopes?.() ?? []).toEqual([]);
+            expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
+              .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+            expect(h.playerCalls).toHaveLength(2);
+            const retried = h.playerCalls[1]!;
+            expect(retried.options.resume).toBe('session-1');
+            expect(retried.prompt).toContain('Boss ⟶\nYes, commit it.');
+            expect(retried.prompt).toContain(PLAYER_GO_ON_REQUEST);
+            // The retry is the call's next exchange under its identity, its
+            // boundary under an id never issued before.
+            const ledger = h.hostCapabilities.effectLedger.snapshot();
+            expect(ledger.boundaries.map(({ callId }) => callId)).toEqual(['player-1', 'player-2', 'player-3']);
+            const { started } = playerPairs(h.traces);
+            expect(started.map(({ callId }) => callId)).toEqual(['player-1', 'player-3']);
+            expect(started.map(callOf)).toEqual([operation!.operationId, operation!.operationId]);
+            expect(
+              h.steps
+                .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
+                .map(({ step }) => step.exchange),
+            ).toEqual([
+              { operationId: operation!.operationId, ordinal: 1, allowance: false },
+              { operationId: operation!.operationId, ordinal: 2, allowance: false },
+            ]);
+          },
+          createDeferredRuntime,
+          undefined,
+          undefined,
+          true,
+        );
+      });
+    }
+
     it('parks the call open, its operation never closed, when a follow-up exchange of a kept call fails (call-continuation-14)', async () => {
       let harness: Harness | undefined;
       await withHarness(
@@ -2410,6 +2700,45 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const fresh = exchangeStarts(h).at(-1)!;
           expect(fresh.operationId).not.toBe(callId);
           expect(fresh).toMatchObject({ ordinal: 1, allowance: false });
+        },
+      );
+    });
+
+    it('names the fresh call another identity on its trace pair than the ended call, and the outline lists two steps (call-continuation-16; playbook-runtime-37; troubleshooting-5)', async () => {
+      let harness: Harness | undefined;
+      await withHarness(
+        [
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          nothing('Still thinking.'),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.'),
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          h.classify = () => '{"type":"START"}';
+          expect((await h.turn('Do something else instead.')).outcome).toBe('terminal');
+          const { started, finished } = playerPairs(h.traces);
+          expect(started).toHaveLength(4);
+          expect(finished).toHaveLength(4);
+          const ended = callOf(started[0]!);
+          const fresh = callOf(started[3]!);
+          expect(ended).toMatch(UUID);
+          expect(fresh).toMatch(UUID);
+          expect(fresh).not.toBe(ended);
+          // Each pair keeps its start's call on its finish.
+          expect(started.map(callOf)).toEqual([ended, ended, ended, fresh]);
+          expect(started.map(({ callId }) => finished.find((event) => event.callId === callId)).map((event) => callOf(event!)))
+            .toEqual([ended, ended, ended, fresh]);
+          // The calls the progress journal names.
+          expect(exchangeStarts(h).map(({ operationId }) => operationId)).toEqual([ended, ended, ended, fresh]);
+          // troubleshooting-5: the ended call and the fresh one are two steps.
+          const lines = stepLines(outlineOf(h));
+          expect(lines).toHaveLength(2);
+          expect(lines[0]).toContain('3 exchanges');
+          expect(lines[1]).not.toContain('exchanges');
+          expect(lines[1]).toContain('result committed');
         },
       );
     });

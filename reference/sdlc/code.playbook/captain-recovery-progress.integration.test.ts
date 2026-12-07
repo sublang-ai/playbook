@@ -1163,3 +1163,406 @@ describe('a stopped player call continued by recovery', () => {
     } finally { await h.dispose(); }
   }, 30_000);
 });
+
+// call-continuation-16; recovery-18, -27: the exchange that Boss's answer to a
+// `deferred` question starts saves its position before the host's ledger
+// takes its boundary and consumes the bound question, so a process lost
+// between that write and the exchange's start record is restored to the step.
+describe('the answer to a deferred question lost with the process', () => {
+  const ASKED = 'Should the draft keep its name?';
+  const ANSWER = 'Rename it to final.txt.';
+  const deferredFlow = createXStatePlaybookRuntime(
+    createMachine(
+      {
+        initial: 'ready',
+        context: { task: '', pendingBossQuestion: undefined, bossReply: undefined, lastError: undefined } as any,
+        states: {
+          ready: {
+            meta: meta('ready'),
+            tags: ['playbook.parked'],
+            on: { START: { target: 'work', actions: assign({ task: ({ event }: any) => event.text }) } },
+          },
+          work: {
+            meta: { playbook: { stateId: 'work', description: 'Do the work', role: 'worker' } },
+            tags: ['playbook.busy'],
+            invoke: {
+              src: 'player',
+              input: ({ context }: any) => ({
+                stateId: 'work',
+                sourceItem: 'FLOW-1',
+                role: 'worker',
+                prompt: `flow work: ${context.task}`,
+                ...(context.pendingBossQuestion !== undefined && context.bossReply !== undefined
+                  ? { pendingBossQuestion: context.pendingBossQuestion, bossReply: context.bossReply }
+                  : {}),
+                result: {
+                  committed: "The step's work is committed.",
+                  needsBossReply: 'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
+                },
+              }),
+              onDone: [
+                {
+                  guard: ({ event }: any) => event.output.guard === 'needsBossReply',
+                  target: 'awaitBossReply',
+                  actions: [
+                    { type: 'playbook.acceptedOutcome', params: { source: 'work', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' } },
+                    assign({
+                      pendingBossQuestion: ({ event }: any) => ({
+                        questionId: 'work', resumeStateId: 'work', sourceItem: 'FLOW-1',
+                        asker: { kind: 'role' as const, roleId: 'worker' },
+                        question: event.output.question,
+                      }),
+                    }),
+                  ],
+                },
+                {
+                  target: 'done',
+                  actions: [
+                    { type: 'playbook.acceptedOutcome', params: { source: 'work', target: 'done', acceptedOutcome: 'committed' } },
+                    assign({ pendingBossQuestion: () => undefined, bossReply: () => undefined }),
+                  ],
+                },
+              ],
+              onError: {
+                target: 'failed',
+                actions: assign({
+                  lastError: ({ event }: any) => ({ name: event.error?.name ?? 'Error', message: String(event.error?.message ?? event.error) }),
+                }) as any,
+              },
+            },
+          },
+          awaitBossReply: {
+            meta: meta('awaitBossReply'),
+            tags: ['playbook.parked'],
+            on: { BOSS_REPLY: { target: 'work', actions: assign({ bossReply: ({ event }: any) => event.answer }) } },
+          },
+          failed: { meta: meta('failed'), tags: ['playbook.parked'], on: { START: 'work' } },
+          done: { meta: meta('done'), type: 'final' },
+        },
+      } as any,
+      { actions: { 'playbook.acceptedOutcome': () => {} } },
+    ),
+    {
+      label: 'flow',
+      compat: { artifactSchema: 3, runtimeAbi: 1 },
+      snapshotOptions: () => ({}),
+      unfinishedFinalStateIds: new Set<string>(),
+      entryEvent: { type: 'START', textField: 'text' },
+      roleStates: { work: { role: 'worker', label: 'Do the work' } },
+      outcomeAuthority: {
+        governedPlayerStates: {
+          work: {
+            committed: { fields: {}, repositoryDisposition: 'one-descendant-commit' },
+            needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'deferred' },
+          },
+        },
+      },
+    } as any,
+  );
+  const flowEntry = {
+    id: 'flow',
+    command: 'flow',
+    intent: 'flow task',
+    artifactSchema: 3,
+    runtimeProfile: { kind: 'shared-factory', compat: deferredFlow.compat },
+    requiredRoleIds: ['worker'],
+    concurrentRoleSets: [],
+    validateOptions: (options: unknown) => options ?? {},
+    createRuntime: (configuredOptions: unknown, hostCapabilities: any) =>
+      deferredFlow({ configuredOptions, hostCapabilities }),
+  };
+  // `after`: lost once the host's ledger took the answer exchange's boundary,
+  // before anything else; `before`: lost once the answer's position was saved,
+  // before the host's ledger write.
+  async function deferredScenario(loss: 'after' | 'before') {
+    const dir = await mkdtemp(join(tmpdir(), 'captain-deferred-loss-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    const order: string[] = [];
+    const players: string[] = [];
+    const preparations: string[] = [];
+    // Every progress write that landed while the loss is armed, in order.
+    const writes: any[] = [];
+    let armed = false;
+    let crashed = false;
+    let decision = '{"action":"deliver"}';
+    let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
+    class Adapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string) {
+        let result: string;
+        if (prompt.includes('Check whether existing instructions already answer')) {
+          order.push('question-check');
+          result = '{"instructionIndex":null}';
+        } else if (prompt.includes('You are Captain preparing an interrupted playbook')) {
+          order.push('prepare');
+          preparations.push(prompt);
+          result = JSON.stringify({ status: 'ready', summary: 'Checked the repository.' });
+        } else if (prompt.includes('Classify the following Boss message')) {
+          order.push('classify');
+          result = '{"type":"BOSS_REPLY","questionId":"work"}';
+        } else if (prompt.includes('Select exactly one action from the closed set')) {
+          order.push('decision');
+          result = decision;
+        } else if (prompt.includes('An action just settled')) {
+          order.push('closing');
+          result = 'The work has stopped.';
+        } else if (prompt.includes('This is hidden control work.')) {
+          order.push('judge');
+          result = JSON.stringify({ guard: players.length === 1 ? 'needsBossReply' : 'committed' });
+        } else {
+          order.push('player');
+          players.push(prompt);
+          if (players.length === 1) {
+            // The player changes the repository and asks Boss.
+            await writeFile(join(dir, 'draft.txt'), 'draft\n');
+            result = ASKED;
+          } else {
+            await writeFile(join(dir, 'final.txt'), 'final\n');
+            await rm(join(dir, 'draft.txt'), { force: true });
+            git('add', '-A', '.');
+            git('commit', '-qm', 'the step');
+            result = 'Committed the renamed file.';
+          }
+        }
+        yield createEvent('done', this.agent, {
+          status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+        }, 'test-session');
+      }
+    }
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    git('commit', '--allow-empty', '-qm', 'baseline');
+    const configPath = join(dir, 'config.yaml');
+    await writeFile(configPath, 'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n');
+    await writeFile(join(dir, '.gitignore'), 'sessions/\n');
+    git('add', 'config.yaml', '.gitignore');
+    git('commit', '-qm', 'config');
+    const loadModule = async () => ({ default: flowEntry });
+    const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
+    const lose = (): never => {
+      crashed = true;
+      armed = false;
+      controller!.host.abortActiveTurn('process lost');
+      throw new Error('process lost');
+    };
+    const wrappedStore = {
+      ...store,
+      async acquire(id: string) {
+        const lease = await store.acquire(id);
+        return {
+          ...lease,
+          async recordProgress(change: any) {
+            if (crashed) throw new Error('process lost');
+            await lease.recordProgress(change);
+            if (armed) writes.push(structuredClone(change));
+            // Lost after the answer's position was saved, before the host's
+            // ledger write.
+            if (armed && loss === 'before' && !change.step) lose();
+          },
+          // A lost process writes nothing more, its ledger included.
+          async writeEffectLedger(authority: any, commands: any) {
+            if (crashed) throw new Error('process lost');
+            const written = await lease.writeEffectLedger(authority, commands);
+            // recovery-18: lost once the host's ledger took the answer
+            // exchange's boundary and consumed the bound question.
+            if (armed && loss === 'after') lose();
+            return written;
+          },
+          async settle(point: any) {
+            if (crashed) throw new Error('process lost before settlement');
+            return lease.settle(point);
+          },
+        };
+      },
+    };
+    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+    const options = {
+      store: wrappedStore, config, loadModule, cwd: dir,
+      adapterImports: { claude: async () => Adapter } as never,
+    };
+    controller = await openSessionHost({ ...options, mode: 'new' });
+    return {
+      dir, order, players, preparations, writes, options, git,
+      arm() { armed = true; },
+      decide(next: string) { decision = next; },
+      get controller() { return controller!; },
+      set controller(next) { controller = next; },
+      revive() { crashed = false; },
+      async dispose() { await controller?.dispose(); await rm(dir, { recursive: true, force: true }); },
+    };
+  }
+
+  const replyOf = (turn: any) =>
+    turn.snapshot.journal.filter(({ kind }: any) => kind === 'reply').at(-1)?.payload as string;
+
+  it('restores the asking step when the process was lost after the host took the answer exchange\'s boundary, fences its continuation on the unresolved effect, and abandoning it ends the run (call-continuation-16; recovery-18, -27)', async () => {
+    const h = await deferredScenario('after');
+    try {
+      const asked = await h.controller.handleBossTurn('/flow original flow request');
+      expect(asked.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      expect(asked.snapshot.pendingBossQuestions.map(({ question }: any) => question)).toEqual([ASKED]);
+      // The player changed the repository and asked: the question is bound
+      // to the call's logical operation.
+      const [operation] = asked.effectLedger.logicalOperations;
+      expect(operation.pendingQuestion.question).toBe(ASKED);
+      expect(h.players).toHaveLength(1);
+      h.arm();
+      await expect(h.controller.handleBossTurn(ANSWER)).rejects.toThrow();
+      // The answer's exchange never started: its player was not called.
+      expect(h.players).toHaveLength(1);
+      const saved = await h.controller.read();
+      expect(saved.state).toBe('uncertain');
+      const progress = saved.uncertain.progress;
+      // No step recorded; the position saved alone before the host's ledger
+      // write is the turn's only progress write.
+      expect(progress.steps).toEqual([]);
+      expect(progress.positionStepId).toBeNull();
+      // (The store keeps the position without the players' resume tokens.)
+      expect(h.writes.map((write) => Object.keys(write))).toEqual([['snapshot']]);
+      // Saved before the host's ledger took the answer exchange's boundary
+      // and consumed the bound question.
+      expect(progress.snapshot.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1']);
+      expect(progress.snapshot.effectLedger.logicalOperations[0].pendingQuestion.question).toBe(ASKED);
+      expect(saved.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1', 'player-2']);
+      expect(saved.effectLedger.boundaries[1]).toMatchObject({ playbookId: 'flow', sourceStateId: 'work', logicalOperationId: operation.operationId });
+      expect(saved.effectLedger.boundaries[1].after).toBeUndefined();
+      expect(saved.effectLedger.logicalOperations[0].pendingQuestion).toBeUndefined();
+      // The asking step's checkpoint names the open call at its one exchange,
+      // the answer's call id already counted.
+      const frame = progress.snapshot.frames[0];
+      expect(progress.snapshot.frames.map((f: any) => f.playbookId)).toEqual(['flow']);
+      expect(frame.runtime.state.stateId).toBe('failed');
+      const checkpoint = frame.runtime.recoveryCheckpoint;
+      expect(checkpoint.stateId).toBe('work');
+      expect(checkpoint.call).toEqual({ operationId: operation.operationId, exchanges: 1 });
+      expect(frame.runtime.sequences.playerCall).toBe(2);
+      // The position carries neither Boss's answer nor the pending question.
+      expect(checkpoint.prompt).not.toContain(ANSWER);
+      expect(checkpoint.machine.context.bossReply).toBeUndefined();
+      expect(frame.runtime.pendingBossQuestions).toEqual([]);
+      expect(progress.snapshot.pendingBossQuestions).toBeUndefined();
+
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      // recovery-27: restored to the step and reported, never repeated.
+      expect(restored.snapshot.mode).toBe('engaged.parked');
+      expect(restored.snapshot.frames.map((f: any) => f.playbookId)).toEqual(['flow']);
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(h.order.filter((call) => call !== 'closing')).toEqual([]);
+      expect(h.players).toHaveLength(1);
+      const report = JSON.stringify(restored.snapshot.journal);
+      expect(report).toContain('Its saved position is restored');
+      expect(report).not.toContain('The exact stopping point was not saved');
+      // Reopening completed the started boundary from the repository; the
+      // answer's question is no longer pending anywhere.
+      expect(restored.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1', 'player-2']);
+      expect(restored.effectLedger.boundaries[1].after).toBeDefined();
+      expect(restored.effectLedger.boundaries[1].callReceipt).toBeDefined();
+      expect(restored.effectLedger.logicalOperations[0].pendingQuestion).toBeUndefined();
+      expect(restored.snapshot.pendingBossQuestions ?? []).toEqual([]);
+      // What Boss is offered: the unresolved effect's reconciliation, a
+      // no-op, and its abandonment; no retry of the step.
+      const offered = [
+        { id: 'reconcile:unresolved-effect', label: 'Retry unresolved effect reconciliation', standing: 'no-op', reason: 'receipt-complete' },
+        { id: 'abandon:unresolved-effect', label: 'Abandon unresolved workflow attempt', standing: 'ready' },
+      ];
+      expect(h.controller.listRuntimeActions()).toEqual(offered);
+      const fence = '✕ runtime-defect\n▹ Retry unresolved effect reconciliation · no-op · receipt-complete\n▸ Abandon unresolved workflow attempt\n▸ Stop /flow\n▸ Investigate /flow';
+      expect(replyOf(restored).endsWith(`\n\n${fence}`)).toBe(true);
+      // Continuing is fenced: the reconciliation changes nothing and Boss's
+      // recover is refused, no player called.
+      const reconciled = await h.controller.submitRuntimeAction('reconcile:unresolved-effect');
+      expect(reconciled.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(h.controller.listRuntimeActions()).toEqual(offered);
+      h.decide('{"action":"recover"}');
+      const refused = await h.controller.recover('Continue the work.');
+      expect(refused.snapshot.journal.filter(({ kind }: any) => kind === 'outcome').at(-1).payload)
+        .toEqual(['Rejected: /flow offers no recovery preparation.']);
+      expect(refused.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(replyOf(refused).endsWith(`\n\n${fence}`)).toBe(true);
+      expect(h.players).toHaveLength(1);
+      expect(h.preparations).toHaveLength(0);
+      // Boss's remaining door: abandoning the attempt ends the run. No
+      // retry of the step follows, and the player's uncommitted change stays
+      // in the working tree, reported as evidence.
+      const before = (await h.controller.read()).effectLedger;
+      h.order.length = 0;
+      const abandoned = await h.controller.submitRuntimeAction('abandon:unresolved-effect');
+      expect(abandoned.state).toBe('settled');
+      expect(abandoned.snapshot.journal.filter(({ kind }: any) => kind === 'outcome').at(-1).payload).toEqual({
+        status: 'ok', facts: ['Applied "abandon:unresolved-effect" on /flow.'], receipt: { disposition: 'executed' },
+      });
+      expect(abandoned.snapshot.mode).toBe('chat');
+      expect(abandoned.snapshot.frames ?? []).toEqual([]);
+      expect(abandoned.retainedGenerations?.flow).toBeUndefined();
+      expect(h.controller.listRuntimeActions()).toEqual([]);
+      expect(h.order).toEqual(['closing']);
+      expect(h.players).toHaveLength(1);
+      expect(abandoned.unresolvedEffects).toEqual([{
+        classification: 'worktree-only-change', baselineHead: expect.any(String), afterHead: expect.any(String),
+      }]);
+      expect(replyOf(abandoned)).toContain('- 1. Observed repository change: changes were left uncommitted; HEAD stayed at ');
+      expect(replyOf(abandoned)).not.toContain('✕');
+      expect(replyOf(abandoned)).not.toContain('▸');
+      // The ledger is as the restoration left it: both boundaries, the
+      // operation's question consumed.
+      expect(abandoned.effectLedger).toEqual(before);
+      expect(abandoned.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1', 'player-2']);
+      expect(abandoned.effectLedger.logicalOperations[0].pendingQuestion).toBeUndefined();
+      expect(h.git('status', '--porcelain=v1')).toBe('?? draft.txt');
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('restores the pending question when the process was lost after the answer\'s position was saved and before the host\'s ledger write, and Boss answers again (call-continuation-16; recovery-18, -27)', async () => {
+    const h = await deferredScenario('before');
+    try {
+      await h.controller.handleBossTurn('/flow original flow request');
+      h.arm();
+      await expect(h.controller.handleBossTurn(ANSWER)).rejects.toThrow();
+      expect(h.players).toHaveLength(1);
+      const saved = await h.controller.read();
+      expect(saved.state).toBe('uncertain');
+      const progress = saved.uncertain.progress;
+      expect(progress.steps).toEqual([]);
+      // (The store keeps the position without the players' resume tokens.)
+      expect(h.writes.map((write) => Object.keys(write))).toEqual([['snapshot']]);
+      // The position is saved; the ledger is unchanged, its question bound.
+      expect(saved.effectLedger).toEqual(saved.snapshot.effectLedger);
+      expect(saved.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1']);
+      expect(saved.effectLedger.logicalOperations[0].pendingQuestion.question).toBe(ASKED);
+      expect(isUncertainTurnDiscardable(saved)).toBe(true);
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      expect(h.order.filter((call) => call !== 'closing')).toEqual([]);
+      expect(replyOf(restored)).toContain('The last message was not processed. Your previous position and pending questions are restored; no work was repeated.');
+      expect(replyOf(restored)).toContain(`> ${ASKED}`);
+      expect(restored.snapshot.mode).toBe('engaged.parked');
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      expect(restored.snapshot.pendingBossQuestions.map(({ question }: any) => question)).toEqual([ASKED]);
+      expect(h.controller.listRuntimeActions()).toEqual([]);
+      // Boss answers again: the same call's next exchange carries the
+      // question and his answer, and the run ends.
+      const done = await h.controller.handleBossTurn(ANSWER);
+      expect(done.snapshot.mode).toBe('chat');
+      expect(h.players).toHaveLength(2);
+      expect(h.players[1]).toContain(`? ⟶\n${ASKED}`);
+      expect(h.players[1]).toContain(`Boss ⟶\n${ANSWER}`);
+      const callIds = done.effectLedger.boundaries.map(({ callId }: any) => callId);
+      expect(callIds).toEqual(['player-1', 'player-2']);
+      expect(new Set(done.effectLedger.boundaries.map(({ logicalOperationId }: any) => logicalOperationId)).size).toBe(1);
+      expect(h.git('rev-list', '--count', 'HEAD')).toBe('3');
+    } finally { await h.dispose(); }
+  }, 30_000);
+});
