@@ -6444,6 +6444,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         ? composeBoundPlayerPrompt(input, true)
                         : resumedPrompt();
                 const callId = deferredContinuation?.effectBoundary.callId ??
+                    (exchange === undefined
+                        ? undefined
+                        : placedExchanges.get(exchange.call)?.callId) ??
                     `player-${++playerCallSequence}`;
                 const callIdentity = (resume) => ({
                     ...stateIdentity(stateId),
@@ -6959,8 +6962,17 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         call: { operationId: call.id, exchanges: ordinal - 1 },
                     };
                 }
+                // call-continuation-16: the id the exchange's player call takes is
+                // reserved before its position is saved, so a position restored
+                // after the host's ledger took the exchange's boundary never issues
+                // that id again. The exchange that completes a deferred boundary
+                // keeps that boundary's.
+                const callId = activeDeferredContinuation === undefined
+                    ? `player-${++playerCallSequence}`
+                    : undefined;
                 placedExchanges.set(call, {
                     allowance,
+                    ...(callId === undefined ? {} : { callId }),
                     // call-continuation-16 / recovery-1: the call's identity and the
                     // count of its exchanges started are on the invocation checkpoint
                     // before the player is called.

@@ -18698,6 +18698,31 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     await shell.dispose?.();
     return prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
   }
+  // The run outline and the `[Receipts]` block of one investigation prompt,
+  // so a test asserts the two surfaces agree [troubleshooting-2].
+  async function evidenceOf(record: Rec, ledgerValue: object): Promise<{ outline: string; receipts: string }> {
+    const ledger = assertPlaybookEffectLedger(ledgerValue);
+    const code = fakeCodeEntry();
+    const caps = fakeHostCapabilities(code.entry, 'tok');
+    const shell = makeShell(code, {
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    const [action] = shell.describeShellActions!();
+    expect(action).toBeDefined();
+    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    await shell.dispose?.();
+    return {
+      outline: prompt.slice(prompt.indexOf('[Run outline]'), prompt.indexOf('[Run record]')),
+      receipts: prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]')),
+    };
+  }
+  const unplacedStatement = (count: number) =>
+    `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
 
   // troubleshooting-2: a fact a call's exchanges prove together counts by the
   // start of its last exchange — so an adopted run does not inherit the
@@ -18720,7 +18745,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, 'player-1', OP_COMMIT);
       return { ...rest, logicalOperationId: OPERATION };
     };
-    const receipts = await receiptsOf(record, {
+    const { outline, receipts } = await evidenceOf(record, {
       schemaVersion: 1,
       revision: 3,
       boundaries: [
@@ -18745,6 +18770,527 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     else expect(receipts).not.toContain(OP_COMMIT);
     expect(receipts).toContain(OWN);
     expect(receipts).not.toMatch(UNPLACED_LINE);
+    // The outline agrees: the operation's commit stands on the step of its
+    // last exchange (the source's `player-1` started at 9) only where that
+    // exchange is within the run's bounds.
+    // The same call id started at 3 names an earlier step, which shows nothing
+    // of the operation: only the step of the start at 9 does.
+    const implement = '- Implement the intent — role coder, player code-coder';
+    const check = '- Check the change — script `npm run lint` exited 1';
+    expect(outline.trimEnd()).toBe((listed
+      ? [
+          '[Run outline]',
+          `${implement}; result committed`,
+          check,
+          `${implement}; no result recorded; commits ~ ${OP_COMMIT} ⎇ main`,
+          `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+          check,
+          `${implement}; failed: judge-failed`,
+        ]
+      : [
+          '[Run outline]',
+          `${implement}; result committed`,
+          `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+          check,
+          `${implement}; failed: judge-failed`,
+        ]).join('\n'));
+    expect(outline.split(OP_COMMIT)).toHaveLength(listed ? 2 : 1);
+  });
+
+  // troubleshooting-2: in a session no adoption shares, a call id started
+  // twice names two steps; each receipt is paired with its own start in
+  // order, so a commit only the second exchange proves — alone or as the
+  // logical operation both exchanges make — stands on the second step only.
+  it.each([
+    ['its own receipt', false],
+    ['a logical operation spanning both exchanges', true],
+  ] as const)('lists a commit a call id\'s second start proves, by %s, on that step alone in a run that adopted nothing', async (_name, operation) => {
+    const record = new Rec();
+    record.captain();
+    // RUN: `player-1` starts at 3 (a step), the script runs, then `player-1` starts again at 9.
+    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-1');
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const SECOND = '5'.repeat(40);
+    const secondAfter = { ...scopeBaseline, head: SECOND, branch: 'main' };
+    const exchange = (n: number) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, RUN, 'player-1', SECOND);
+      return operation ? { ...rest, logicalOperationId: OPERATION } : rest;
+    };
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: operation ? 3 : 2,
+      boundaries: [
+        // The first start's exchange proved nothing new.
+        { ...exchange(1), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
+        // The second start's exchange proved the commit (or, in an operation, saw it).
+        operation
+          ? { ...exchange(2), after: secondAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: secondAfter } }
+          : scopeCommitted(2, RUN, 'player-1', SECOND),
+      ],
+      logicalOperations: operation
+        ? [{
+            sequence: 1,
+            operationId: OPERATION,
+            playbookId: 'code',
+            runtimeSessionId: RUN,
+            boundaryIds: [scopeId(1), scopeId(2)],
+            originalBaseline: scopeBaseline,
+            checkpointRestorationEligible: false,
+            logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: secondAfter, commitOid: SECOND },
+          }]
+        : [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed; commits ${operation ? '~' : '✓'} ${SECOND} ⎇ main`,
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      operation
+        ? `- The repository gained one new commit, ${SECOND} on branch main, after the step started; its record does not show who made it.`
+        : `- The step made one new commit, ${SECOND}, on branch main.`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: what the exchanges of one logical operation prove
+  // together is no run's while any of its receipts cannot be placed — even
+  // where its last exchange, under a fresh call id, is placed in the adopter —
+  // and the outline and `[Receipts]` say so alike.
+  it.each([
+    ['one of its receipts cannot be placed, is listed on neither surface', true],
+    ['every receipt is placed, is listed on both', false],
+  ] as const)('treats an operation continued under a fresh call id whose first exchange, where %s', async (_name, extra) => {
+    const record = new Rec();
+    record.captain();
+    // Each run starts `player-1` at 3 and `player-2` at 9; the adopter captures the source at 6.
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const OP_COMMIT = '5'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const EXTRA = '6'.repeat(40);
+    const opAfter = { ...scopeBaseline, head: OP_COMMIT, branch: 'main' };
+    const exchange = (n: number, callId: string) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, OP_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: extra ? 5 : 4,
+      boundaries: [
+        // The operation's first exchange: the source's `player-1`, which changed nothing it can prove.
+        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        // The operation's last exchange: the adopter's `player-2`.
+        { ...exchange(4, 'player-2'), after: opAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: opAfter } },
+        // One `player-1` receipt more than the record holds starts: none of that identity is placed.
+        ...(extra ? [scopeCommitted(5, EARLIER, 'player-1', EXTRA)] : []),
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(4)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: opAfter, commitOid: OP_COMMIT },
+      }],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    if (extra) {
+      // Three `player-1` receipts, two starts: none placed, the operation's commit nowhere.
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed`,
+        unplacedStatement(3),
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe(['[Receipts]', `- ${unplacedStatement(3)}`].join('\n'));
+    } else {
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed; commits ~ ${OP_COMMIT} ⎇ main`,
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        `- The step made one new commit, ${OWN}, on branch main.`,
+        `- The repository gained one new commit, ${OP_COMMIT} on branch main, after the step started; its record does not show who made it.`,
+      ].join('\n'));
+    }
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(POST);
+      expect(surface).not.toContain(EXTRA);
+    }
+  });
+
+  // troubleshooting-2: a later exchange's receipt carries what its call proved
+  // from the operation's original baseline, so the fact it states rests on
+  // every earlier exchange of the call: where the first cannot be placed, the
+  // commit is listed on neither surface though the last exchange is placed.
+  it.each([
+    ['its first exchange cannot be placed, is listed on neither surface', true],
+    ['every receipt is placed, is listed on both, on the last exchange\'s step', false],
+  ] as const)('treats the cumulative commit a later exchange\'s own receipt carries, where %s', async (_name, extra) => {
+    const record = new Rec();
+    record.captain();
+    // Each run starts `player-1` at 3 and `player-2` at 9; the adopter captures the source at 6.
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const CALL_COMMIT = '5'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const POST = '2'.repeat(40);
+    const EXTRA = '6'.repeat(40);
+    const callAfter = { ...scopeBaseline, head: CALL_COMMIT, branch: 'main' };
+    const exchange = (n: number, callId: string) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, CALL_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const ledgerValue = {
+      schemaVersion: 1,
+      revision: extra ? 5 : 4,
+      boundaries: [
+        // The call's first exchange: the source's `player-1`, no commit of its own.
+        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline }, check: 'passed' },
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        // The call's last exchange: the adopter's `player-2`, checked, its call
+        // receipt proving the commit from the original baseline.
+        {
+          ...exchange(4, 'player-2'),
+          after: callAfter,
+          physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter },
+          check: 'passed',
+          callReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
+        },
+        // One `player-1` receipt more than the record holds starts: none of that identity is placed.
+        ...(extra ? [scopeCommitted(5, EARLIER, 'player-1', EXTRA)] : []),
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(4)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
+      }],
+    };
+    // The commit is the last boundary's own fact, not only the operation's.
+    const { readLedgerFacts } = await import('./ledger-facts.js');
+    const carrying = readLedgerFacts(assertPlaybookEffectLedger(ledgerValue)).filter(({ line }) => line.includes(CALL_COMMIT));
+    expect(carrying.map(({ evidence }) => evidence)).toEqual([{ kind: 'boundaries', id: scopeId(4) }]);
+    const { outline, receipts } = await evidenceOf(record, ledgerValue);
+    const implement = '- Implement the intent — role coder, player code-coder';
+    if (extra) {
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed`,
+        unplacedStatement(3),
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe(['[Receipts]', `- ${unplacedStatement(3)}`].join('\n'));
+    } else {
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed; commits ✓ ${CALL_COMMIT} ⎇ main`,
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        `- The step made one new commit, ${OWN}, on branch main.`,
+        `- The step made one new commit, ${CALL_COMMIT}, on branch main.`,
+      ].join('\n'));
+    }
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(POST);
+      expect(surface).not.toContain(EXTRA);
+    }
+  });
+
+  // troubleshooting-2: a run that adopted nothing gives it every receipt under
+  // its session; a commit whose call the record does not hold is stated in
+  // the outline's closing words, and listed in `[Receipts]` beside the others.
+  it('states in the outline\'s closing words a commit of the run whose call the record does not hold, and lists it in its receipts', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    // A script record no run event places, so the closing words' order shows.
+    record.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'orphan', sourceItem: 'code-9', command: 'make orphan', exitStatus: 2, durationMs: 3, output: OUTPUT, outputTruncated: false } });
+    const FIRST = '1'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        scopeCommitted(1, RUN, 'player-1', FIRST),
+        scopeCommitted(2, RUN, 'player-7', UNSTARTED), // a call whose start the record does not hold
+      ],
+      logicalOperations: [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed; commits ✓ ${FIRST} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      `Commits of this run whose calls the record does not hold: ✓ ${UNSTARTED} ⎇ main`,
+      '1 record entry could not be attributed to a run.',
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${FIRST}, on branch main.`,
+      `- The step made one new commit, ${UNSTARTED}, on branch main.`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: a named commit is its boundary's own fact, so it stands
+  // where that boundary is placed even while an earlier exchange of its call
+  // cannot be; the commit the call proved cumulatively is listed nowhere.
+  it('lists the named commit of a placed later exchange whose earlier exchange cannot be placed, and not the call\'s cumulative commit', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const CALL_COMMIT = '5'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const POST = '2'.repeat(40);
+    const EXTRA = '6'.repeat(40);
+    const callAfter = { ...scopeBaseline, head: CALL_COMMIT, branch: 'main' };
+    const exchange = (n: number, callId: string) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, CALL_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const ledgerValue = {
+      schemaVersion: 1,
+      revision: 5,
+      boundaries: [
+        // The call's first exchange: the source's `player-1`, no commit of its own.
+        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline }, check: 'passed' },
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        // The call's last exchange: the adopter's `player-2`, naming the commit at HEAD.
+        {
+          ...exchange(4, 'player-2'),
+          after: callAfter,
+          physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter },
+          check: 'passed',
+          callReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
+          namedCommit: CALL_COMMIT,
+        },
+        // One `player-1` receipt more than the record holds starts: none of that identity is placed.
+        scopeCommitted(5, EARLIER, 'player-1', EXTRA),
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(4)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
+      }],
+    };
+    // The last boundary states both a cumulative commit and the named one.
+    const { readLedgerFacts } = await import('./ledger-facts.js');
+    expect(readLedgerFacts(assertPlaybookEffectLedger(ledgerValue)).filter(({ line }) => line.includes(CALL_COMMIT)).map(({ evidence, line }) => [evidence, line])).toEqual([
+      [{ kind: 'boundaries', id: scopeId(4) }, `✓ ${CALL_COMMIT} ⎇ main`],
+      [{ kind: 'named', id: scopeId(4) }, `✓ = ${CALL_COMMIT} ⎇ main`],
+    ]);
+    const { outline, receipts } = await evidenceOf(record, ledgerValue);
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      `${implement}; result committed`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed; commits ✓ = ${CALL_COMMIT} ⎇ main`,
+      unplacedStatement(3),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made no new commit; it named ${CALL_COMMIT}, already at HEAD on branch main, as its work.`,
+      `- ${unplacedStatement(3)}`,
+    ].join('\n'));
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(POST);
+      expect(surface).not.toContain(EXTRA);
+      expect(surface).not.toContain(OWN);
+    }
+  });
+
+  // troubleshooting-2: under a session one run alone records calls under, a
+  // receipt is paired with the start of its identity in order, with no
+  // fallback: a second receipt of a call started once has no call the record holds.
+  it('pairs a second receipt of a call started once with no step, and states its commit in the closing words', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    const FIRST = '1'.repeat(40);
+    const SECOND = '2'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        scopeCommitted(1, RUN, 'player-1', FIRST),
+        scopeCommitted(2, RUN, 'player-1', SECOND), // one `player-1` start in the record
+      ],
+      logicalOperations: [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed; commits ✓ ${FIRST} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      `Commits of this run whose calls the record does not hold: ✓ ${SECOND} ⎇ main`,
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${FIRST}, on branch main.`,
+      `- The step made one new commit, ${SECOND}, on branch main.`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: the closing words state at most the latest eight
+  // commits whose calls the record does not hold, and how many they leave out.
+  it.each([
+    [10, 2],
+    [8, 0],
+  ] as const)('states at most the latest eight of %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    const oid = (n: number) => `${'c'.repeat(38)}${n.toString(16).padStart(2, '0')}`;
+    const unstarted = Array.from({ length: total }, (_, at) => {
+      const n = at + 1;
+      return {
+        ...scopeCommitted(1, RUN, `player-${20 + n}`, oid(n)),
+        sequence: n,
+        boundaryId: `b${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        attemptId: `a${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      };
+    });
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: total,
+      boundaries: unstarted,
+      logicalOperations: [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    const shown = Array.from({ length: total }, (_, at) => `✓ ${oid(at + 1)} ⎇ main`).slice(-8);
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      `Commits of this run whose calls the record does not hold: ${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      ...Array.from({ length: total }, (_, at) => `- The step made one new commit, ${oid(at + 1)}, on branch main.`),
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: an adopted run whose source the record does not hold
+  // places a receipt under the source's session only where its own starts
+  // account for that identity one for one; the rest are counted on both surfaces.
+  it('counts on both surfaces the receipts an adopted run cannot place where its source is missing from the record', async () => {
+    const record = new Rec();
+    record.captain();
+    // Only the adopter: `player-1` at 3 and `player-2` at 9; no entry of EARLIER.
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const FIRST = '1'.repeat(40);
+    const SECOND = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 3,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', FIRST), // two `player-1` receipts, one start
+        scopeCommitted(2, EARLIER, 'player-1', SECOND),
+        scopeCommitted(3, EARLIER, 'player-2', OWN), // matched one for one by the adopter's `player-2`
+      ],
+      logicalOperations: [],
+    });
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      '- Implement the intent — role coder, player code-coder; result committed',
+      '- Check the change — script `npm run lint` exited 1',
+      `- Implement the intent — role coder, player code-coder; failed: judge-failed; commits ✓ ${OWN} ⎇ main`,
+      'The steps before this run was resumed or adopted are missing from the record.',
+      unplacedStatement(2),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${OWN}, on branch main.`,
+      `- ${unplacedStatement(2)}`,
+    ].join('\n'));
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(FIRST);
+      expect(surface).not.toContain(SECOND);
+    }
+  });
+
+  // troubleshooting-2: an adoption with no capture point leaves the receipts
+  // paired with its source's calls unplaced, on both surfaces; the adopter's
+  // own calls keep theirs.
+  it('counts on both surfaces the receipts of a source adopted with no capture point', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER });
+    const PRE = '1'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const OWN_SECOND = '6'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE), // the source's `player-1`
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        scopeCommitted(4, EARLIER, 'player-2', OWN_SECOND), // the adopter's `player-2`
+      ],
+      logicalOperations: [],
+    });
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `- Implement the intent — role coder, player code-coder; result committed; commits ✓ ${OWN} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `- Implement the intent — role coder, player code-coder; failed: judge-failed; commits ✓ ${OWN_SECOND} ⎇ main`,
+      'The steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
+      unplacedStatement(2),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${OWN}, on branch main.`,
+      `- The step made one new commit, ${OWN_SECOND}, on branch main.`,
+      `- ${unplacedStatement(2)}`,
+    ].join('\n'));
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(PRE);
+      expect(surface).not.toContain(POST);
+    }
   });
 
   it('states one receipt it cannot place in an adopted run in the singular', async () => {

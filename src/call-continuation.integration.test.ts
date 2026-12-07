@@ -22,6 +22,11 @@ import {
 } from './xstate-runtime.js';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import { readLedgerFacts } from '../reference/sdlc/code.playbook/ledger-facts.js';
+import {
+  createRunRecordIndex,
+  renderRunOutline,
+  scopeRun,
+} from '../reference/sdlc/code.playbook/run-record.js';
 import type {
   PlaybookPorts,
   PlaybookRuntimeSnapshot,
@@ -1532,6 +1537,15 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             expect(h.steps.slice(steps).some(isStart)).toBe(true);
           });
           expect(ledger.boundaries).toHaveLength(2);
+          // Each saved position already counts the id its exchange's
+          // boundary then takes, so a position restored after that write
+          // never issues the id again.
+          h.positions.forEach(({ position, boundaries }) => {
+            expect(ledger.boundaries[boundaries]!.callId).toBe(
+              `player-${position.sequences.playerCall}`,
+            );
+          });
+          expect(ledger.boundaries.map(({ callId }) => callId)).toEqual(['player-1', 'player-2']);
         },
         createRuntime,
         undefined,
@@ -1612,6 +1626,106 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             },
           };
         },
+        true,
+      );
+    });
+
+    it("never issues again the call id of a boundary written before a lost exchange's start record, when its step is retried from the position saved before it (call-continuation-16; recovery-18)", async () => {
+      let harness: Harness | undefined;
+      let lost = false;
+      await withHarness(
+        [commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+        [guard('committed')],
+        async (h) => {
+          harness = h;
+          // The process is lost after the host's ledger took the exchange's
+          // boundary and before the exchange's start record.
+          h.onStep = (step) => {
+            if (!lost && step.exchange !== undefined && step.result === undefined) {
+              lost = true;
+              throw new Error('process lost');
+            }
+          };
+          await expect(h.turn('change the file')).rejects.toThrow('process lost');
+          expect(h.playerCalls).toHaveLength(0);
+          // The exchange's boundary is on the ledger; its call never started.
+          const abandoned = h.hostCapabilities.effectLedger.snapshot().boundaries;
+          expect(abandoned).toHaveLength(1);
+          const abandonedCallId = abandoned[0]!.callId;
+          expect(h.traces.filter(({ type }) => type === 'player.call.started')).toEqual([]);
+          // The position saved before the host's ledger took that boundary
+          // already counts the id the boundary took.
+          expect(h.positions).toHaveLength(1);
+          const [saved] = h.positions;
+          expect(saved!.boundaries).toBe(0);
+          expect(abandonedCallId).toBe(`player-${saved!.position.sequences.playerCall}`);
+          expect(saved!.position.recoveryCheckpoint?.call).toEqual({
+            operationId: expect.any(String),
+            exchanges: 0,
+          });
+          // A reopened host restores that saved position, bound as the shell
+          // binds it to the ledger as it stands: the ledger itself, and the
+          // attempt that wrote the boundaries after the position's prefix
+          // (bin/run.js, recovery-27). Nothing the lost process journaled
+          // after the position landed.
+          const ledgerNow = h.hostCapabilities.effectLedger.snapshot();
+          const position = JSON.parse(JSON.stringify({
+            ...saved!.position,
+            effectLedger: ledgerNow,
+            failedEffectAttempt: { boundaryPrefix: 0, attemptId: abandoned[0]!.attemptId },
+          })) as PlaybookRuntimeSnapshot;
+          h.steps.splice(saved!.steps);
+          await h.restart(JSON.parse(JSON.stringify(position)));
+          const exported = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
+          expect(exported).toEqual(position);
+          // Beyond those ledger-bound fields, the saved position exactly.
+          const { effectLedger: _l, failedEffectAttempt: _f, ...kept } = exported;
+          const { effectLedger: _sl, failedEffectAttempt: _sf, ...savedKept } = saved!.position;
+          expect(kept).toEqual(savedKept);
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
+            .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+          // The player is called once, with the step's own prompt.
+          expect(h.playerCalls).toHaveLength(1);
+          const [{ prompt, options }] = h.playerCalls as [Harness['playerCalls'][number]];
+          expect(prompt).toContain('Make the commit: change the file');
+          expect(prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
+          expect(prompt).not.toContain(PLAYER_GO_ON_REQUEST);
+          expect(prompt).not.toContain("This step's call already ran");
+          expect(options.resume).toBe(false);
+          // The retry's boundary takes another call id; none is shared.
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          expect(ledger.boundaries).toHaveLength(2);
+          const retried = ledger.boundaries[1]!;
+          expect(retried.callId).not.toBe(abandonedCallId);
+          const callIds = ledger.boundaries.map(({ callId }) => callId);
+          expect(new Set(callIds).size).toBe(callIds.length);
+          expect(callIds).toEqual(['player-1', 'player-2']);
+          // The retry's only start carries its own boundary's call id.
+          const started = h.traces.filter(({ type }) => type === 'player.call.started');
+          expect(started.map(({ callId }) => callId)).toEqual([retried.callId]);
+          const head = h.git('rev-parse', 'HEAD');
+          expect(retried.physicalReceipt).toMatchObject({ classification: 'one-descendant-commit', commitOid: head });
+          // troubleshooting-4: the run record pairs the retry's start with
+          // its own boundary, so the step's line carries the retry's commit.
+          const index = createRunRecordIndex();
+          index.add({
+            entries: h.traces.map((payload, i) => ({
+              seq: i + 1,
+              record: { type: 'captain_telemetry', topic: 'playbook.trace', payload },
+            })),
+          });
+          const outline = renderRunOutline(scopeRun(index, h.traces[0]!.rootSessionId), {
+            ledger,
+            quote: (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(),
+          });
+          const branch = h.git('rev-parse', '--abbrev-ref', 'HEAD');
+          const line = outline?.split('\n').find((text) => text.includes('Make the step commit'));
+          expect(line).toContain(`commits ✓ ${head} ⎇ ${branch}`);
+        },
+        createRuntime,
+        undefined,
+        undefined,
         true,
       );
     });

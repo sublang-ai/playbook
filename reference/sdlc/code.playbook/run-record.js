@@ -432,6 +432,12 @@ function stepsOf(session, bound) {
     let outside;
     /** The states the latest transition left active. */
     let active = new Set();
+    /** The states whose questions the latest transition left pending. */
+    let asking = [];
+    /** The step that asked, where the latest transition's question names no state. */
+    let asker;
+    let traced = false;
+    let unnamed = false;
     const begin = (step) => {
         // The steps a player step runs together with: those under way of the
         // other states active with its own. A step that has ended — its outcome
@@ -492,9 +498,9 @@ function stepsOf(session, bound) {
                     candidate.roleId === event.roleId);
                 if (step !== undefined) {
                     step.calls.push(event.callId);
+                    step.starts?.push(event.seq);
                     step.traffic.push({ kind: 'player', callId: event.callId });
                     step.result = undefined;
-                    step.settled = undefined;
                     step.latest = event.seq;
                     current = step;
                     continue;
@@ -508,6 +514,7 @@ function stepsOf(session, bound) {
                     ...(event.roleId === undefined ? {} : { roleId: event.roleId }),
                     ...(event.playerId === undefined ? {} : { playerId: event.playerId }),
                     calls: [event.callId],
+                    starts: [event.seq],
                     traffic: [{ kind: 'player', callId: event.callId }],
                 });
                 continue;
@@ -573,13 +580,20 @@ function stepsOf(session, bound) {
                 const step = openAt(event.source);
                 if (step !== undefined) {
                     step.result = `result ${event.acceptedOutcome}`;
-                    step.settled = step.result;
                     step.closed = true;
                 }
                 continue;
             }
             case 'transition': {
                 active = new Set(event.active);
+                // The current stop governs who waits on Boss: the states the latest
+                // transition's pending questions name, and none once the run has
+                // failed. A question that names no state is the question of the
+                // latest call's step.
+                traced = true;
+                asking = event.failed ? [] : (event.asking ?? []);
+                unnamed = !event.failed && event.waiting === true && asking.length === 0;
+                asker = unnamed ? current : undefined;
                 if (current === undefined)
                     continue;
                 if (event.failed) {
@@ -602,48 +616,49 @@ function stepsOf(session, bound) {
                     const code = event.causeCode ?? 'no cause code recorded';
                     for (const step of failed) {
                         step.result = `${together ? GROUP_FAILED : 'failed'}: ${code}`;
-                        step.settled = step.result;
                         step.latest = event.seq;
                         if (together)
                             step.groupFailed = true;
                     }
-                    // A failed run waits on no question, and a group's failure ends
-                    // every member's call.
-                    for (const step of open) {
-                        if (step.result === 'waiting on Boss')
-                            step.result = step.settled;
-                        if (open.length > 1)
+                    // A group's failure ends every member's call.
+                    if (open.length > 1)
+                        for (const step of open)
                             step.closed = true;
-                    }
-                    continue;
-                }
-                // Each question names the state that asks; one that names none is
-                // the question of the latest call's step.
-                const asking = new Set((event.asking ?? []).flatMap((stateId) => openAt(stateId) ?? []));
-                if (event.waiting && asking.size === 0)
-                    asking.add(current);
-                for (const step of open) {
-                    if (asking.has(step))
-                        step.result = 'waiting on Boss';
-                    else if (step.result === 'waiting on Boss')
-                        step.result = step.settled;
                 }
                 continue;
             }
         }
     }
-    return steps;
+    return { steps, traced, asking, unnamed, ...(asker === undefined ? {} : { asker }) };
 }
 /**
- * By boundary id, the call start the record holds for that boundary; and the
- * boundaries it cannot place: those of a session more than one run's calls
- * are recorded under, where the record does not hold exactly one start for
- * each boundary of the call's identity.
+ * troubleshooting-2: receipts the record cannot place in this run or in the
+ * other run that shares its session are counted, and what they prove is not
+ * stated as this run's.
  */
-function boundaryStarts(index, ledger) {
-    // An adopted runtime's boundaries name its original source session as their
-    // effect owner, while its call ids start afresh; so a boundary is matched to
-    // the call of the same owner, call id, state, and role, in order.
+export const unplacedReceiptsStatement = (count) => `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
+/**
+ * troubleshooting-2: the one decision of which ledger facts are a run's.
+ *
+ * A session only one run records calls under gives its receipts to that run
+ * by the session alone. A session an adopted run shares with its source —
+ * the source is the effect owner of both, and the adopter's call ids start
+ * afresh — gives each receipt to the call of the same owner, call id, state
+ * and role, in order, and only where the record holds exactly one start for
+ * each receipt of that identity: one start or receipt too many could hand a
+ * receipt to the other run's call, so none of that identity is placed. A
+ * placed receipt is the run's where its call started within the run's
+ * bounds; one whose call started in a source the run adopted with no capture
+ * point cannot be placed either.
+ *
+ * A fact is the run's where the receipt that states it is. A receipt of a
+ * call's later exchange carries what the call proved up to it, and the call's
+ * own facts what its exchanges proved together: such a fact is the run's that
+ * holds the last of those exchanges, and no run's while any of them cannot be
+ * placed.
+ */
+export function runReceipts(scoped, ledger) {
+    const { index, bounds } = scoped;
     const ownerOf = (sessionId, seen = new Set()) => {
         const source = index.sessions.get(sessionId)?.adoption?.sourceSessionId;
         if (source === undefined || seen.has(source))
@@ -653,7 +668,7 @@ function boundaryStarts(index, ledger) {
     };
     const key = (owner, callId, stateId, roleId) => [owner, callId, stateId ?? '', roleId ?? ''].join('\u0000');
     const starts = [];
-    /** The owners whose boundaries an adopted run's calls share. */
+    /** The owners whose receipts an adopted run's calls share. */
     const shared = new Set();
     for (const session of index.sessions.values()) {
         const owner = ownerOf(session.sessionId);
@@ -669,6 +684,7 @@ function boundaryStarts(index, ledger) {
                     sessionId: session.sessionId,
                     callId: event.callId,
                     sequence: event.sequence,
+                    seq: event.seq,
                 },
             });
         }
@@ -685,92 +701,111 @@ function boundaryStarts(index, ledger) {
     for (const boundary of ledger.boundaries) {
         count.set(keyOf(boundary), (count.get(keyOf(boundary)) ?? 0) + 1);
     }
-    const matched = new Map();
+    /** The owners of the run's sessions. */
+    const owners = new Set([...bounds.keys()].map((sessionId) => ownerOf(sessionId)));
+    /** The run's sessions and the sources each adopted, in turn. */
+    const lineage = new Set();
+    for (const sessionId of bounds.keys()) {
+        for (const id of adoptionLineage(index, sessionId))
+            lineage.add(id);
+    }
+    const placed = new Map();
     const unplaced = new Set();
     const taken = new Map();
-    const ordered = [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence);
-    for (const boundary of ordered) {
+    for (const boundary of [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence)) {
+        const owner = boundary.runtimeSessionId;
         const boundaryKey = keyOf(boundary);
-        // Order pairs a boundary with its call only where each has the other:
-        // under a session two runs share, one start or boundary too many could
-        // hand a boundary to the other run's call.
-        if (shared.has(boundary.runtimeSessionId) &&
-            (calls.get(boundaryKey)?.length ?? 0) !== count.get(boundaryKey)) {
+        const recorded = calls.get(boundaryKey) ?? [];
+        if (!shared.has(owner)) {
+            const position = taken.get(boundaryKey) ?? 0;
+            taken.set(boundaryKey, position + 1);
+            const start = recorded[position];
+            placed.set(boundary.boundaryId, {
+                own: bounds.has(owner),
+                ...(start === undefined ? {} : { start }),
+            });
+            continue;
+        }
+        if (!owners.has(owner))
+            continue;
+        if (recorded.length !== count.get(boundaryKey)) {
             unplaced.add(boundary.boundaryId);
             continue;
         }
         const position = taken.get(boundaryKey) ?? 0;
         taken.set(boundaryKey, position + 1);
-        const start = calls.get(boundaryKey)?.[position];
-        if (start !== undefined)
-            matched.set(boundary.boundaryId, start);
-    }
-    return { matched, unplaced };
-}
-/**
- * troubleshooting-2: the ledger's boundaries that are one run's — those whose
- * call the record holds within the run's bounds, so none a source made after
- * its capture point, and those of the run's own session alone whose call the
- * record does not hold — and the count of those under the run's sessions that
- * the record cannot place in this run or the other that shares the session.
- */
-export function runBoundaryIds(scoped, ledger) {
-    const { matched, unplaced } = boundaryStarts(scoped.index, ledger);
-    const own = new Set();
-    let uncertain = 0;
-    for (const boundary of ledger.boundaries) {
-        if (unplaced.has(boundary.boundaryId)) {
-            if (scoped.bounds.has(boundary.runtimeSessionId))
-                uncertain += 1;
+        const start = recorded[position];
+        const bound = bounds.get(start.sessionId);
+        if (bound === undefined && lineage.has(start.sessionId)) {
+            unplaced.add(boundary.boundaryId);
             continue;
         }
-        const start = matched.get(boundary.boundaryId);
-        const bound = start === undefined
-            ? scoped.bounds.get(boundary.runtimeSessionId)
-            : scoped.bounds.get(start.sessionId);
-        if (bound !== undefined && (start === undefined || start.sequence <= bound)) {
-            own.add(boundary.boundaryId);
-        }
+        placed.set(boundary.boundaryId, {
+            own: bound !== undefined && start.sequence <= bound,
+            start,
+        });
     }
-    return { own, unplaced: uncertain };
-}
-/**
- * troubleshooting-2: receipts the record cannot place in this run or in the
- * other run that shares its session are counted, and what they prove is not
- * stated as this run's.
- */
-export const unplacedReceiptsStatement = (count) => `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
-/** By `${sessionId}\u0000${callId}`, the commit lines the ledger proves for that call. */
-function commitsByCall(index, ledger) {
-    const boundaryCall = new Map([...boundaryStarts(index, ledger).matched].map(([boundaryId, { sessionId, callId }]) => [
-        boundaryId,
-        `${sessionId}\u0000${callId}`,
-    ]));
     const operations = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
-    const lines = new Map();
-    for (const fact of readLedgerFacts(ledger)) {
-        if (fact.kind !== 'commit')
-            continue;
-        const boundaryId = fact.evidence.kind === 'operations'
-            ? operations.get(fact.evidence.id)?.boundaryIds.at(-1)
-            : fact.evidence.id;
-        const call = boundaryId === undefined ? undefined : boundaryCall.get(boundaryId);
-        if (call === undefined)
-            continue;
-        const list = lines.get(call) ?? [];
-        list.push(fact.line);
-        lines.set(call, list);
+    /** A call's exchanges up to and including the one a receipt records. */
+    const through = new Map();
+    for (const { boundaryIds } of ledger.logicalOperations) {
+        boundaryIds.forEach((boundaryId, position) => through.set(boundaryId, boundaryIds.slice(0, position + 1)));
     }
-    return lines;
+    const facts = [];
+    for (const fact of readLedgerFacts(ledger)) {
+        // A later exchange's receipt carries what the call proved up to it, so
+        // its facts rest on every exchange of the call before it as well.
+        const proving = fact.evidence.kind === 'operations'
+            ? (operations.get(fact.evidence.id)?.boundaryIds ?? [])
+            : fact.evidence.kind === 'boundaries'
+                ? (through.get(fact.evidence.id) ?? [fact.evidence.id])
+                : [fact.evidence.id];
+        if (proving.some((boundaryId) => unplaced.has(boundaryId)))
+            continue;
+        const last = proving.length === 0 ? undefined : placed.get(proving.at(-1));
+        if (last?.own !== true)
+            continue;
+        facts.push({ fact, ...(last.start === undefined ? {} : { start: last.start }) });
+    }
+    return { facts, unplaced: unplaced.size };
 }
+/** The most commits the outline states for calls the record does not hold. */
+const STEPLESS_COMMITS = 8;
 function outlineOf(scoped, options) {
     const { index, bounds } = scoped;
-    const all = [];
+    const folded = new Map();
     for (const [sessionId, bound] of bounds) {
         const session = index.sessions.get(sessionId);
         if (session !== undefined)
-            all.push(...stepsOf(session, bound));
+            folded.set(sessionId, stepsOf(session, bound));
     }
+    // troubleshooting-5: waiting on Boss is no result a step keeps. It is read
+    // once, from the latest transition of the step's machine, whatever was
+    // traced after it, so a step waits exactly while its question is pending,
+    // whichever steps are under way. A machine adopted from a source goes on
+    // as its adopter: the adopter's transitions govern the source's steps too.
+    const adopted = new Set([...folded.keys()].flatMap((sessionId) => index.sessions.get(sessionId)?.adoption?.sourceSessionId ?? []));
+    for (const sessionId of folded.keys()) {
+        if (adopted.has(sessionId))
+            continue;
+        const machine = [...adoptionLineage(index, sessionId)].flatMap((id) => folded.get(id) ?? []);
+        const governing = machine.find(({ traced }) => traced);
+        if (governing === undefined)
+            continue;
+        const latestFirst = machine.flatMap(({ steps }) => steps).sort((a, b) => b.seq - a.seq);
+        for (const stateId of governing.asking) {
+            const step = latestFirst.find((candidate) => candidate.stateId === stateId);
+            if (step !== undefined)
+                step.result = 'waiting on Boss';
+        }
+        // A question that names no state is the question of the latest call's
+        // step: the governing session's, else the latest step of its sources.
+        const asker = governing.asker ??
+            (governing.unnamed ? latestFirst.find((step) => step.kind !== 'outside') : undefined);
+        if (asker !== undefined)
+            asker.result = 'waiting on Boss';
+    }
+    const all = [...folded.values()].flatMap(({ steps }) => steps);
     all.sort((a, b) => a.seq - b.seq);
     const steps = all.filter((step) => step.kind !== 'outside');
     // troubleshooting-3: the leaf's own failure cause prevails for its last step.
@@ -796,7 +831,23 @@ function outlineOf(scoped, options) {
         if (members.length === 0)
             last.result = `failed: ${live.code}`;
     }
-    const commits = commitsByCall(index, options.ledger);
+    // troubleshooting-2: the commits a step shows are the run's own facts, each
+    // on the step that holds the call start the record pairs with the receipt
+    // that proves it: a call id started again names more than one step. One
+    // whose call the record does not hold is stated after the steps.
+    const receipts = runReceipts(scoped, options.ledger);
+    const commits = new Map();
+    /** The run's commits whose calls the record does not hold. */
+    const stepless = [];
+    for (const { fact, start } of receipts.facts) {
+        if (fact.kind !== 'commit')
+            continue;
+        if (start === undefined) {
+            stepless.push(fact.line);
+            continue;
+        }
+        commits.set(start.seq, [...(commits.get(start.seq) ?? []), fact.line]);
+    }
     const quote = options.quote;
     const describe = options.describePlaybook ?? ((playbookId) => playbookId);
     const rootDepth = index.sessions.get(scoped.rootSessionId)?.depth ?? 0;
@@ -827,7 +878,7 @@ function outlineOf(scoped, options) {
                     : `returned ${quote(step.status)}${step.terminalKind === 'failure' ? ' at a failure terminal' : ''}`}`;
                 break;
         }
-        const proven = step.calls.flatMap((callId) => commits.get(`${step.session.sessionId}\u0000${callId}`) ?? []);
+        const proven = (step.starts ?? []).flatMap((seq) => commits.get(seq) ?? []);
         // A script's exit status and a nested run's return already say how the
         // step ended; only an agent's step states that no result is on record.
         const result = step.result ??
@@ -844,9 +895,13 @@ function outlineOf(scoped, options) {
     if (scoped.missingSource) {
         closing.push('The steps before this run was resumed or adopted are missing from the record.');
     }
-    const { unplaced } = runBoundaryIds(scoped, options.ledger);
-    if (unplaced > 0)
-        closing.push(unplacedReceiptsStatement(unplaced));
+    if (stepless.length > 0) {
+        const shown = stepless.slice(-STEPLESS_COMMITS);
+        const earlier = stepless.length - shown.length;
+        closing.push(`Commits of this run whose calls the record does not hold: ${shown.join('; ')}${earlier === 0 ? '' : `; ${earlier} earlier left out`}`);
+    }
+    if (receipts.unplaced > 0)
+        closing.push(unplacedReceiptsStatement(receipts.unplaced));
     if (index.unattributed > 0) {
         closing.push(index.unattributed === 1
             ? '1 record entry could not be attributed to a run.'
@@ -988,12 +1043,16 @@ export function renderRunRecord(read, scoped, options) {
         }
     }
     // troubleshooting-11: the stopped step of a judge's failure, whose judge
-    // replies after its last own call are the ones a diagnosis may quote.
+    // replies after its last own call are the ones a diagnosis may quote. The
+    // current stop governs: it is the step the failure names with no step of
+    // the run begun since, so never one an earlier visit stopped in, and none
+    // where the failure is a group's.
     let judgeStep;
     if (options.judgeFailure === true) {
+        const lastBegun = outline.steps.reduce((last, { step }) => (step.kind === 'outside' ? last : Math.max(last, step.seq)), 0);
         judgeStep = [...outline.steps]
             .reverse()
-            .find(({ step }) => step.result === 'failed: judge-failed')?.step;
+            .find(({ step }) => step.result === 'failed: judge-failed' && step.latest >= lastBegun)?.step;
     }
     const textLine = (label, value) => typeof value === 'string'
         ? `  ${label}: ${boundedRecordText(value)}`
