@@ -1714,6 +1714,62 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     );
   });
 
+  // troubleshooting-4: a step's own commits are bounded as the closing list
+  // is — the latest eight, counted by commit — and the latest step is never
+  // left out of the outline.
+  const OID_AT = (n: number) => n.toString(16).padStart(4, '0').repeat(10);
+  /** One step of `exchanges` exchanges of one call, each linked to its own single-commit receipt. */
+  const linkedRun = (exchanges: number) => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    const receipts: PlaybookEffectBoundary[] = [];
+    for (let n = 1; n <= exchanges; n += 1) {
+      record.player(r, `player-${n}`, 'intent', 'coder', 'dev.coder', CALL_A, boundaryIdOf(n));
+      receipts.push(boundary(ROOT, `player-${n}`, 'intent', 'coder', n, OID_AT(n)));
+    }
+    record.accept(r, 'intent', 'committed', 'review');
+    return outline(record, ROOT, ledgerOf(...receipts))!;
+  };
+
+  it('troubleshooting-4: keeps a one-step run whose step is linked to more commits than the bound holds as that step\'s line, its latest eight commits and how many earlier it leaves out', () => {
+    // Two hundred linked receipts: listed whole, the step's line alone would
+    // outrun the outline's bound and the run would read as no step at all.
+    const text = linkedRun(200);
+    expect(text.length).toBeLessThanOrEqual(RUN_OUTLINE_LIMIT);
+    const lines = text.split('\n');
+    expect(lines).toHaveLength(1);
+    const shown = Array.from({ length: 8 }, (_, at) => `✓ ${OID_AT(193 + at)} ⎇ main`);
+    expect(text).toBe(`${STEP}, 200 exchanges; result committed; commits ${shown.join('; ')}; 192 earlier left out`);
+    expect(text).not.toContain(OID_AT(192));
+    expect(text).not.toContain('earlier step');
+    expect(text).not.toContain('No step is recorded.');
+  });
+
+  it.each([
+    [8, ''],
+    [9, '; 1 earlier left out'],
+  ] as const)('troubleshooting-4: lists on a step linked to %i commits its latest eight%s', (count, trailer) => {
+    const shown = Array.from({ length: count }, (_, at) => `✓ ${OID_AT(at + 1)} ⎇ main`).slice(-8);
+    expect(linkedRun(count)).toBe(`${STEP}, ${count} exchanges; result committed; commits ${shown.join('; ')}${trailer}`);
+  });
+
+  it('troubleshooting-4: lists on a step one receipt proving nine commits as its latest eight and one earlier left out', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder', undefined, boundaryIdOf(1));
+    record.accept(r, 'intent', 'committed', 'review');
+    const commits = Array.from({ length: 9 }, (_, at) => OID_AT(at + 1));
+    const receipt = {
+      ...boundary(ROOT, 'player-1', 'intent', 'coder', 1, commits.at(-1)!),
+      physicalReceipt: { classification: 'one-descendant-commit', commitOid: commits.at(-1), commits },
+    } as unknown as PlaybookEffectBoundary;
+    expect(outline(record, ROOT, ledgerOf(receipt))).toBe(
+      `${STEP}; result committed; commits ✓ ${commits.slice(1).join(' · ')} ⎇ main; 1 earlier left out`,
+    );
+  });
+
   it('keeps the latest steps within 8192 characters and states how many earlier ones it leaves out', () => {
     const record = new Record();
     const r = root(ROOT);
