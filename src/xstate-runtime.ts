@@ -606,6 +606,7 @@ export function snapshotPlaybookSession(
     emitStatus: capturedPort(portDescriptors, 'emitStatus'),
     emitTelemetry: capturedPort(portDescriptors, 'emitTelemetry'),
     ...(portDescriptors.recordStep === undefined ? {} : { recordStep: capturedPort(portDescriptors, 'recordStep') }),
+    ...(portDescriptors.recordPosition === undefined ? {} : { recordPosition: capturedPort(portDescriptors, 'recordPosition') }),
   });
   const playerSessions = hasPlayerSessions
     ? capturedSessionStore(sessionDescriptors)
@@ -3327,15 +3328,15 @@ export function assertPlaybookRuntimeSnapshot(
       throw new TypeError('recoveryCheckpoint.delivered must be true');
     }
     // recovery-2: a player invocation's call — its stable UUID and the
-    // positive count of its exchanges started.
+    // count of its exchanges started, zero until its host admits the first.
     let call: NonNullable<NonNullable<PlaybookRuntimeSnapshot['recoveryCheckpoint']>['call']> | undefined;
     if (own(checkpoint, 'call')) {
       const value = checkpoint.call;
       if (!isRecord(value)) throw new TypeError('recoveryCheckpoint.call must be an object');
       rejectUnknownKeys(value, ['operationId', 'exchanges', 'held'], 'recoveryCheckpoint.call');
       const exchanges = value.exchanges;
-      if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 1) {
-        throw new TypeError('recoveryCheckpoint.call.exchanges must be a positive integer');
+      if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 0) {
+        throw new TypeError('recoveryCheckpoint.call.exchanges must be a nonnegative integer');
       }
       const children = (checkpoint.machine as Record<string, unknown>).children;
       if (!isRecord(children) || !Object.values(children).some((child) => isRecord(child) && child.src === 'player')) {

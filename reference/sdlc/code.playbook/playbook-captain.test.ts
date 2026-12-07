@@ -18083,7 +18083,9 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     }
     // One stopped run: Boss's words, a player step, a failed script step, a
     // judge's failed adjudication, hidden controller traffic, and its failure.
-    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object, judgeReply = true): void {
+    // `secondCall` names the second player call: `player-1` again records a
+    // second exchange of the first call.
+    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object, judgeReply = true, secondCall = 'player-2'): void {
       const t = (type: string, payload: object, callId?: string) => this.trace(sessionId, 'code', type, payload, callId);
       t('session.started', {
         state: { stateId: 'ready' },
@@ -18098,8 +18100,8 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       t('status.emitted', { message: 'Executed script for stCheck (exit 1).', state: { stateId: 'stCheck' }, stateId: 'stCheck' });
       this.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'stCheck', sourceItem: 'code-9', command: 'npm run lint', exitStatus: 1, durationMs: 3, output: OUTPUT, outputTruncated: false } });
       t('fsm.transition', { from: 'stCheck', to: 'stImplement', event: null, previousState: { stateId: 'stCheck' }, state: { stateId: 'stImplement' } });
-      t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT }, 'player-2');
-      t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL }, 'player-2');
+      t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT }, secondCall);
+      t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL }, secondCall);
       t('judge.call.started', { purpose: 'player-output-adjudication', stateId: 'stImplement', prompt: 'judge prompt' }, 'judge-1');
       t('judge.call.finished', judgeReply
         ? { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'ok', reply: JUDGE_REPLY }
@@ -18579,8 +18581,9 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
 
   // troubleshooting-2 / troubleshooting-17: an adopted run's receipts are its
   // own boundaries' — the source's up to the capture point and the adopter's —
-  // never the commit the source made after that point; a boundary whose call
-  // start the record does not hold counts by its session alone.
+  // never the commit the source made after that point; under the session the
+  // two runs share, a call whose starts the record does not hold one for one
+  // is placed with neither, and the shell says how many receipts it leaves out.
   it('leaves out of an adopted run\'s receipts the commit its source made after the capture point', async () => {
     const record = new Rec();
     record.captain();
@@ -18620,7 +18623,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       revision: 4,
       boundaries: [
         committed(1, 'player-1', PRE), // the source's, started before the capture point
-        committed(2, 'player-2', POST), // the source's, started after it
+        committed(2, 'player-2', POST), // one receipt where each run's record starts a `player-2`
         committed(3, 'player-1', OWN), // the adopter's own first call
         committed(4, 'player-7', UNSTARTED), // a call whose start the record does not hold
       ],
@@ -18641,8 +18644,181 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     expect(receipts).not.toContain(POST);
     expect(receipts).toContain(PRE);
     expect(receipts).toContain(OWN);
-    expect(receipts).toContain(UNSTARTED);
+    expect(receipts).not.toContain(UNSTARTED);
+    expect(receipts).toContain(
+      "- 2 receipts on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what they prove is not listed here.",
+    );
     await shell.dispose?.();
+  });
+
+  // troubleshooting-2 / troubleshooting-17: shared builders for the receipt
+  // scoping below — a hand-built ledger whose boundaries name `owner` as their
+  // effect owner, and the investigation prompt's `[Receipts]` block.
+  const scopeBaseline = {
+    worktree: '/current/worktree', gitDir: '/current/worktree/.git', head: 'a'.repeat(40), projection: {},
+    projectionDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+  };
+  const scopeId = (n: number) => `9${n}000000-0000-4000-8000-00000000000${n}`;
+  const scopeCommitted = (n: number, owner: string, callId: string, head: string) => ({
+    sequence: n,
+    boundaryId: scopeId(n),
+    attemptId: `8${n}000000-0000-4000-8000-00000000000${n}`,
+    attemptNumber: 1,
+    playbookId: 'code',
+    runtimeSessionId: owner,
+    turnId: 1,
+    callId,
+    roleId: 'coder',
+    sourceStateId: 'stImplement',
+    sourceOutcomeSchema: { committed: {} },
+    dispositions: ['one-descendant-commit'],
+    canonicalWorktree: { worktree: scopeBaseline.worktree, gitDir: scopeBaseline.gitDir },
+    baseline: scopeBaseline,
+    after: { ...scopeBaseline, head, branch: 'main' },
+    physicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: { ...scopeBaseline, head, branch: 'main' }, commitOid: head },
+    check: 'passed',
+    correctionBudget: { limit: 1, spent: false },
+  });
+  const UNPLACED_LINE = /^- \d+ receipts? on the ledger may be this run's/m;
+  async function receiptsOf(record: Rec, ledgerValue: object): Promise<string> {
+    const ledger = assertPlaybookEffectLedger(ledgerValue);
+    const code = fakeCodeEntry();
+    const caps = fakeHostCapabilities(code.entry, 'tok');
+    const shell = makeShell(code, {
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    const [action] = shell.describeShellActions!();
+    expect(action).toBeDefined();
+    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    await shell.dispose?.();
+    return prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
+  }
+
+  // troubleshooting-2: a fact a call's exchanges prove together counts by the
+  // start of its last exchange — so an adopted run does not inherit the
+  // commit an operation of its source proved after the capture point, and
+  // does where that last exchange started within its bounds.
+  it.each([
+    ['after the capture point, is not the adopter\'s', 6, false],
+    ['within the capture point, is the adopter\'s', 10, true],
+  ] as const)('counts a logical operation\'s fact by its last exchange, which, %s', async (_name, sourceSequence, listed) => {
+    const record = new Rec();
+    record.captain();
+    // EARLIER: one call, `player-1`, with exchanges starting at sequences 3 and 9.
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-1');
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const OP_COMMIT = '5'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const opAfter = { ...scopeBaseline, head: OP_COMMIT, branch: 'main' };
+    const exchange = (n: number) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, 'player-1', OP_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 3,
+      boundaries: [
+        // The operation's first exchange changed nothing it can prove.
+        { ...exchange(1), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
+        // Its last exchange's own receipt proves no commit; the operation's does.
+        { ...exchange(2), after: opAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: opAfter } },
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's own first call
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(2)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: opAfter, commitOid: OP_COMMIT },
+      }],
+    });
+    if (listed) expect(receipts).toContain(OP_COMMIT);
+    else expect(receipts).not.toContain(OP_COMMIT);
+    expect(receipts).toContain(OWN);
+    expect(receipts).not.toMatch(UNPLACED_LINE);
+  });
+
+  it('states one receipt it cannot place in an adopted run in the singular', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const PRE = '1'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 3,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE),
+        scopeCommitted(2, EARLIER, 'player-1', OWN),
+        scopeCommitted(3, EARLIER, 'player-7', UNSTARTED), // a call whose start the record does not hold
+      ],
+      logicalOperations: [],
+    });
+    expect(receipts).toContain(PRE);
+    expect(receipts).toContain(OWN);
+    expect(receipts).not.toContain(UNSTARTED);
+    expect(receipts).toContain(
+      "- 1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
+    );
+    expect(receipts.match(new RegExp(UNPLACED_LINE.source, 'gm'))).toHaveLength(1);
+  });
+
+  it('states nothing unplaced where the record holds one start for each of an adopted run\'s boundaries', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 });
+    const PRE = '1'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const OWN_SECOND = '6'.repeat(40);
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE), // the source's, before the capture point
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's, after it
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's first call
+        scopeCommitted(4, EARLIER, 'player-2', OWN_SECOND), // the adopter's second call
+      ],
+      logicalOperations: [],
+    });
+    expect(receipts).toContain(PRE);
+    expect(receipts).not.toContain(POST);
+    expect(receipts).toContain(OWN);
+    expect(receipts).toContain(OWN_SECOND);
+    expect(receipts).not.toMatch(UNPLACED_LINE);
+  });
+
+  it('lists, for a run whose session no adoption shares, a receipt whose call start the record does not hold, and states nothing unplaced', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    const FIRST = '1'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        scopeCommitted(1, RUN, 'player-1', FIRST),
+        scopeCommitted(2, RUN, 'player-7', UNSTARTED), // a call whose start the record does not hold
+      ],
+      logicalOperations: [],
+    });
+    expect(receipts).toContain(FIRST);
+    expect(receipts).toContain(UNSTARTED);
+    expect(receipts).not.toMatch(UNPLACED_LINE);
   });
 
   it('is advertised for no run while idle where every run succeeded, and none starts by itself', async () => {

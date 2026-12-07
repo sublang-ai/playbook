@@ -78,6 +78,8 @@ export type RunRecordEvent = {
     readonly asking?: readonly string[];
     /** The states active after the transition: several where steps run together. */
     readonly active: readonly string[];
+    /** The state of the member whose failure failed its group, where the runtime names it. */
+    readonly failedStateId?: string;
 } | {
     readonly kind: 'script';
     readonly seq: number;
@@ -198,10 +200,20 @@ export declare const NO_PUBLISHED_DESCRIPTION = "a step with no published descri
 /**
  * troubleshooting-2: the ledger's boundaries that are one run's — those whose
  * call the record holds within the run's bounds, so none a source made after
- * its capture point, and those of the run's sessions whose call the record
- * does not hold.
+ * its capture point, and those of the run's own session alone whose call the
+ * record does not hold — and the count of those under the run's sessions that
+ * the record cannot place in this run or the other that shares the session.
  */
-export declare function runBoundaryIds(scoped: ScopedRun, ledger: PlaybookEffectLedger): Set<string>;
+export declare function runBoundaryIds(scoped: ScopedRun, ledger: PlaybookEffectLedger): {
+    readonly own: Set<string>;
+    readonly unplaced: number;
+};
+/**
+ * troubleshooting-2: receipts the record cannot place in this run or in the
+ * other run that shares its session are counted, and what they prove is not
+ * stated as this run's.
+ */
+export declare const unplacedReceiptsStatement: (count: number) => string;
 /**
  * troubleshooting-5: the run's steps in record order, one line each — name,
  * who acted, result or failure cause code, and the commits the effect ledger

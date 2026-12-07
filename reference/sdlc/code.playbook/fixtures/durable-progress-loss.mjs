@@ -131,17 +131,20 @@ const store = createSessionStore({ sessionsDir: join(dir, 'sessions'), fsOps: { 
   await rename(from, to);
   if (savingResult && scenario === 'script-after-rename') kill();
 } } });
+// A step's result is on record: a position saved before the step started is not its stop.
+let resultSaved = false;
 const wrapped = { ...store, async acquire(id) {
   const lease = await store.acquire(id);
   return { ...lease, async recordProgress(change) {
     if (scenario.includes('retention-lost') && change.step?.result === undefined && change.step?.kind === 'player' && await readFile(join(dir, 'answer-sent'), 'utf8').catch(() => '')) change = { ...change, snapshot: null };
     if (phase === 'start' && repeated && !budget && change.step?.result !== undefined && (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n').length === 2) kill();
     await lease.recordProgress(change);
+    if (change.step?.result !== undefined) resultSaved = true;
     if (stopping && !change.step) kill();
     if (phase === 'again') throw new Error('A report must not write progress');
     if (phase === 'start') {
       if (!oldStop && later && change.step?.stateId === 'after' && change.step.result === undefined) kill();
-      if (scenario === 'consumed-result' && !change.step && change.snapshot?.frames?.at(-1).runtime.state.stateId === 'failed') kill();
+      if (scenario === 'consumed-result' && resultSaved && !change.step && change.snapshot?.frames?.at(-1).runtime.state.stateId === 'failed') kill();
       if (scenario.startsWith('completed') && change.step?.kind === 'completion') kill();
       if (['waiting-question', 'reserved-question'].includes(scenario) && change.snapshot?.frames?.at(-1).runtime.state.stateId === 'awaitBossReply') kill();
       if (!repeated && change.step?.result !== undefined && (preparation ? change.step.kind === 'preparation' : !later && scenario !== 'consumed-result' && !scenario.startsWith('completed') && !carriedCancellation && scenario !== 'carried-after-reply' && !liveRetention && (!question || !asking))) kill();

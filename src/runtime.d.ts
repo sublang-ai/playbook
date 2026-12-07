@@ -197,6 +197,12 @@ export type PlaybookRunResult = {
 export interface PlaybookPorts {
     /** Acknowledge the durable start before work and its result before transition. */
     recordStep?(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>;
+    /**
+     * Acknowledge a position alone, no step started: the runtime saves the
+     * position a player exchange starts from before its host admits it, the
+     * exchange's step being recorded only once admitted (call-continuation-16).
+     */
+    recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>;
     callPlayer(roleId: string, prompt: string, signal: AbortSignal, options: PlayerCallOptions): Promise<PlayerResult>;
     callCaptain(prompt: string, signal: AbortSignal, options: CaptainCallOptions): Promise<CaptainResult>;
     callJudge(prompt: string, signal: AbortSignal): Promise<string>;
@@ -466,7 +472,8 @@ export interface PlaybookRecoveryCheckpoint {
     readonly delivered?: true;
     /**
      * call-continuation-16 / recovery-1: a player invocation's call — its
-     * stable UUID and the count of its exchanges started.
+     * stable UUID and the count of its exchanges started, zero until its host
+     * admits the first.
      */
     readonly call?: {
         readonly operationId: string;

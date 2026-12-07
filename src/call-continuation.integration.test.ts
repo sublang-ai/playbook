@@ -205,6 +205,11 @@ interface Harness {
   /** The progress journal: each recorded step with its position. */
   readonly steps: Array<{ step: PlaybookStepRecord; position?: PlaybookRuntimeSnapshot }>;
   onStep?: (step: PlaybookStepRecord) => void;
+  /**
+   * Each position saved alone, where the harness was asked for the port, with
+   * the ledger's boundaries and the journal's length when it was saved.
+   */
+  readonly positions: Array<{ position: PlaybookRuntimeSnapshot; boundaries: number; steps: number }>;
   /** Disposes the runtime and restores a fresh one from `snapshot`, else its own export. */
   restart(snapshot?: PlaybookRuntimeSnapshot): Promise<void>;
   readonly hostCapabilities: Awaited<
@@ -234,6 +239,8 @@ async function withHarness(
   wrap?: (
     capabilities: Harness['hostCapabilities'],
   ) => Harness['hostCapabilities'],
+  /** Whether the runtime is given a `recordPosition` port (call-continuation-16). */
+  recordPositions = false,
 ): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), 'playbook-call-continuation-'));
   const git = (...args: string[]) =>
@@ -259,8 +266,20 @@ async function withHarness(
     const statuses: string[] = [];
     const traces: PlaybookTraceEvent[] = [];
     const steps: Harness['steps'] = [];
+    const positions: Harness['positions'] = [];
     let harness: Harness | undefined;
     const ports: PlaybookPorts = {
+      ...(recordPositions
+        ? {
+            recordPosition: async (position: PlaybookRuntimeSnapshot) => {
+              positions.push({
+                position: JSON.parse(JSON.stringify(position)),
+                boundaries: hostCapabilities.effectLedger.snapshot().boundaries.length,
+                steps: steps.length,
+              });
+            },
+          }
+        : {}),
       recordStep: async (step, position) => {
         steps.push({
           step: JSON.parse(JSON.stringify(step)),
@@ -315,6 +334,7 @@ async function withHarness(
       cwd,
       runtime,
       steps,
+      positions,
       hostCapabilities,
       playerCalls,
       judgePrompts,
@@ -1471,6 +1491,131 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       });
     }
 
+    it('saves the position each exchange starts from before its host admits it, the exchange not yet counted and no step recorded (call-continuation-16; recovery-18)', async () => {
+      let harness: Harness | undefined;
+      const order: string[] = [];
+      await withHarness(
+        [
+          edit(() => harness!.cwd, 'file.txt', 'edited\n', 'Still verifying the edit.', 'session-1'),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edit.'),
+        ],
+        [
+          notYet('Not committed.', 'Commit and report.'),
+          guard('committed'),
+        ],
+        async (h) => {
+          harness = h;
+          h.onStep = (step) => {
+            if (step.exchange !== undefined && step.result === undefined) {
+              order.push(`start ${step.exchange.ordinal}`);
+            }
+          };
+          expect((await h.turn('change the file')).outcome).toBe('terminal');
+          expect(h.playerCalls).toHaveLength(2);
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          const [operation] = ledger.logicalOperations;
+          const { operationId } = operation!;
+          // One position per exchange, each counting the exchanges before it.
+          expect(h.positions.map(({ position }) => position.recoveryCheckpoint?.call)).toEqual([
+            { operationId, exchanges: 0 },
+            { operationId, exchanges: 1 },
+          ]);
+          expect(h.positions.map(({ position }) => position.recoveryCheckpoint?.stateId)).toEqual(['work', 'work']);
+          // Saved before the host's ledger took the exchange's boundary and
+          // before the exchange's start record.
+          expect(h.positions.map(({ boundaries }) => boundaries)).toEqual([0, 1]);
+          h.positions.forEach(({ steps }, index) => {
+            const ordinal = index + 1;
+            const isStart = ({ step }: Harness['steps'][number]) =>
+              step.exchange?.ordinal === ordinal && step.result === undefined;
+            expect(h.steps.slice(0, steps).some(isStart)).toBe(false);
+            expect(h.steps.slice(steps).some(isStart)).toBe(true);
+          });
+          expect(ledger.boundaries).toHaveLength(2);
+        },
+        createRuntime,
+        undefined,
+        undefined,
+        true,
+      );
+    });
+
+    it("retries a step whose first exchange its host refused as a step entered afresh, the checkpoint naming its call at zero exchanges through export and restore (call-continuation-16; recovery-2, -18)", async () => {
+      let harness: Harness | undefined;
+      let refusing = true;
+      await withHarness(
+        [commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
+        [guard('committed')],
+        async (h) => {
+          harness = h;
+          // A host that refuses the claim fails the turn as an error.
+          await expect(h.turn('change the file')).rejects.toThrow('repository claim is held by another process');
+          // The host's refusal fails the turn; the machine parks in its
+          // failure state with the step's retry.
+          expect(h.runtime.describe!().state.stateId).toBe('failed');
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          // Not started: no player, no exchange recorded, no boundary written.
+          expect(h.playerCalls).toHaveLength(0);
+          expect(h.steps.filter(({ step }) => step.exchange !== undefined)).toEqual([]);
+          expect(h.hostCapabilities.effectLedger.snapshot().boundaries).toEqual([]);
+          // The position saved before the refused admission and the
+          // checkpoint after the refusal count no exchange.
+          expect(h.positions).toHaveLength(1);
+          const [saved] = h.positions;
+          const operationId = saved!.position.recoveryCheckpoint!.call!.operationId;
+          expect(operationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+          expect(saved!.position.recoveryCheckpoint?.call).toEqual({ operationId, exchanges: 0 });
+          const snapshot = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
+          expect(snapshot.recoveryCheckpoint.call).toEqual({ operationId, exchanges: 0 });
+          // recovery-2: a call at zero exchanges is valid, and read back as
+          // itself, never as a legacy checkpoint's call.
+          await h.restart(JSON.parse(JSON.stringify(snapshot)));
+          expect(JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()))).toEqual(snapshot);
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+          refusing = false;
+          expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
+            .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+          expect(h.playerCalls).toHaveLength(1);
+          const [{ prompt, options }] = h.playerCalls as [Harness['playerCalls'][number]];
+          // The step's own prompt, no continuation of a call.
+          expect(prompt).toContain('Make the commit: change the file');
+          expect(prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
+          expect(prompt).not.toContain(PLAYER_GO_ON_REQUEST);
+          expect(prompt).not.toContain("This step's call already ran");
+          expect(options.resume).toBe(false);
+          const starts = h.steps
+            .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
+            .map(({ step }) => step.exchange);
+          expect(starts).toEqual([{ operationId: expect.any(String), ordinal: 1, allowance: false }]);
+          // A call of its own, the refused one continued by nothing.
+          expect(starts[0]!.operationId).not.toBe(operationId);
+          expect(h.positions.map(({ position }) => position.recoveryCheckpoint?.call)).toEqual([
+            { operationId, exchanges: 0 },
+            { operationId: starts[0]!.operationId, exchanges: 0 },
+          ]);
+        },
+        createRuntime,
+        undefined,
+        (capabilities) => {
+          const { repository } = capabilities;
+          const runExclusive = repository.runExclusive as unknown as (options: unknown) => Promise<unknown>;
+          return {
+            ...capabilities,
+            repository: {
+              ...repository,
+              // The host refuses the step's first exchange before it writes
+              // the exchange's boundary, as a claim held elsewhere would.
+              runExclusive: (async (options: unknown) => {
+                if (refusing) throw new Error('repository claim is held by another process');
+                return await runExclusive.call(repository, options);
+              }) as unknown as typeof repository.runExclusive,
+            },
+          };
+        },
+        true,
+      );
+    });
+
     it('parks the call open, its operation never closed, when a follow-up exchange of a kept call fails (call-continuation-14)', async () => {
       let harness: Harness | undefined;
       await withHarness(
@@ -1948,7 +2093,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const snapshot = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
           const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
           for (const call of [
-            { operationId: operation!.operationId, exchanges: 0 },
+            { operationId: operation!.operationId, exchanges: -1 },
             { operationId: operation!.operationId, exchanges: 1.5 },
             { operationId: 'not-a-uuid', exchanges: 1 },
             { operationId: operation!.operationId },

@@ -95,7 +95,7 @@ tools. `PlaybookRuntime.init` shall
 accept a `PlaybookSession` whose optional `roleBindings` maps each local role to exact `playerId` and `promptIdentity` strings and whose optional `playerSessions` implements the exact synchronous store contract in [[playbook-runtime-58](#playbook-runtime-58)], and `PlaybookPorts` shall declare exactly
 the members `callPlayer`,
 `callCaptain`, `callJudge`, `callPlaybook`, `emitStatus`, and
-`emitTelemetry`, and optional `recordStep(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>` for durable invocation progress [[recovery-1](recovery.md#recovery-1)].
+`emitTelemetry`, and optional `recordStep(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>` and `recordPosition(position: PlaybookRuntimeSnapshot): Promise<void>` for durable invocation progress [[recovery-1](recovery.md#recovery-1)], the second saving a position that starts no step [[call-continuation-16](call-continuation.md#call-continuation-16)].
 `PlaybookRuntime.handleBossInput` shall accept exactly `{ text, signal, onAccepted? }`, calling the optional `onAccepted` synchronously immediately before sending the accepted event, or, for words the next exchange of a parked call carries, where that exchange is admitted [[call-continuation-16](call-continuation.md#call-continuation-16)], at most once and never on refused input:
 no FSM event, parsed decision, or other host-decided input shall enter a
 runtime through it, so a host's per-turn resolution of a Boss turn reaches a
@@ -737,6 +737,7 @@ When the working leaves of one parallel state of [[playbook-runtime-87](#playboo
 
 - A member's later exchange and a single region resuming after its Boss reply run through the exclusive transaction, as a flat call does.
 - A member failure is a rejected or colliding player call, a call that stops or parks [[call-continuation-17](call-continuation.md#call-continuation-17)], an unresolved governed settlement, or an unacknowledged completion.
+- The failure's `fsm.transition` trace names the state of the member whose failure became the cohort's as `failedStateId`, and carries none where no one member's did.
 
 #### playbook-runtime-91
 
@@ -1636,7 +1637,7 @@ Where the integration suite drives the shared factory over a synthetic two-regio
 - construction accepts that shape and omits `adopt`, and rejects a region without a wait leaf, a wait leaf resuming its sibling region, a reused state id, a missing join, a host repository without `runCohort`, and region roles outside the host's declared concurrent role sets (verifying [[playbook-runtime-61](#playbook-runtime-61)] and [[playbook-runtime-87](#playbook-runtime-87)]);
 - the entered working leaves reach exactly one `runCohort` with every member `unchanged`, both player calls overlap, adjudication never overlaps, the member that finished first completes its region first, each role line is announced once, and no role status trace names a state id while both run (verifying [[playbook-runtime-41](#playbook-runtime-41)], [[playbook-runtime-89](#playbook-runtime-89)], and [[playbook-runtime-90](#playbook-runtime-90)]);
 - one member's correction spend rewrites both members' boundaries in one acknowledged batch the ledger validation accepts (verifying [[playbook-runtime-90](#playbook-runtime-90)]);
-- a member's rejected call or non-`ok` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
+- a member's rejected call or non-`ok` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view and that member's state on the failure's trace (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
 - two branch questions pend together in state telemetry, the exported snapshot, and the control view, a classifier reply naming no question moves nothing, and a reply naming one resumes only its region through the exclusive transaction (verifying [[playbook-runtime-88](#playbook-runtime-88)] and [[playbook-runtime-90](#playbook-runtime-90)]);
 - a parked parallel state exports and restores with every pending question (verifying [[playbook-runtime-88](#playbook-runtime-88)]); and
 - a Boss interrupt restarts both regions as a new cohort (verifying [[playbook-runtime-90](#playbook-runtime-90)]).
