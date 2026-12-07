@@ -29,14 +29,17 @@ const C3 = oid('c3');
 const BRANCH = 'feature/work';
 const uuid = (n: number) => `9a000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-const observation = (head: string, branch?: string) => ({
+/** `projection` holds the worktree's uncommitted entries; none by default. */
+const observation = (head: string, branch?: string, projection: Record<string, unknown> = {}) => ({
   worktree: '/w',
   gitDir: '/w/.git',
   head,
   ...(branch === undefined ? {} : { branch }),
-  projection: {},
+  projection,
   projectionDigest: 'sha256:00',
 });
+/** An after observation's projection holding work left uncommitted. */
+const UNCOMMITTED = { 'notes.txt': { kind: 'file', digest: 'sha256:11' } };
 
 function commitReceipt(
   baseHead: string,
@@ -63,12 +66,13 @@ function otherReceipt(
   baseHead: string,
   afterHead: string,
   branch?: string,
+  afterProjection?: Record<string, unknown>,
 ): PlaybookRepositoryReceipt {
   return {
     classification,
     baseline: observation(baseHead),
-    after: observation(afterHead, branch),
-  };
+    after: observation(afterHead, branch, afterProjection),
+  } as PlaybookRepositoryReceipt;
 }
 
 interface BoundaryInput {
@@ -175,7 +179,7 @@ describe('commit facts (CAPTAIN-83)', () => {
   });
 
   it('states only the movement of a checked boundary that committed beside uncommitted work, and nothing for a refused or unjudged one', () => {
-    const moved = otherReceipt('observation-ambiguous', BASE, C1, BRANCH);
+    const moved = otherReceipt('observation-ambiguous', BASE, C1, BRANCH, UNCOMMITTED);
     expect(view(ledger([{ id: 1, receipt: moved, check: 'passed' }]))).toEqual([
       {
         evidence: `boundaries:${uuid(1)}`,
@@ -189,6 +193,25 @@ describe('commit facts (CAPTAIN-83)', () => {
     expect(view(ledger([{ id: 1, receipt: otherReceipt('rewritten-or-non-descendant', BASE, C3), check: 'failed' }]))).toEqual([]);
     expect(view(ledger([{ id: 1, receipt: otherReceipt('unchanged', BASE, BASE), check: 'passed' }]))).toEqual([]);
     expect(view(ledger([{ id: 1, receipt: otherReceipt('worktree-only-change', BASE, BASE), check: 'passed' }]))).toEqual([]);
+  });
+
+  it('states a movement of HEAD as leaving changes uncommitted only where its after observation holds any, and lists no commit for it', () => {
+    const facts = (projection: Record<string, unknown>, named = true) =>
+      readLedgerFacts(ledger([{ id: 1, receipt: otherReceipt('observation-ambiguous', BASE, C1, named ? BRANCH : undefined, projection), check: 'passed' }]));
+    const [clean] = facts({});
+    expect(clean).toEqual({
+      evidence: { kind: 'boundaries', id: uuid(1) },
+      kind: 'commit',
+      line: `✓ ${BASE} ⟶ ${C1} ⎇ ${BRANCH}`,
+      statement: `The step moved HEAD from ${BASE} to ${C1} on branch ${BRANCH}.`,
+    });
+    expect(clean!.commits).toBeUndefined();
+    expect(facts({}, false)[0]!.statement).toBe(`The step moved HEAD from ${BASE} to ${C1}.`);
+    const [left] = facts(UNCOMMITTED);
+    expect(left!.line).toBe(clean!.line);
+    expect(left!.statement).toBe(`The step moved HEAD from ${BASE} to ${C1} on branch ${BRANCH} and left changes uncommitted.`);
+    expect(left!.commits).toBeUndefined();
+    expect(facts(UNCOMMITTED, false)[0]!.statement).toBe(`The step moved HEAD from ${BASE} to ${C1} and left changes uncommitted.`);
   });
 
   it('names a call\'s commits once, by the earliest exchange whose receipts prove them, its later commits by the first callReceipt that proves them', () => {
@@ -285,6 +308,8 @@ describe('commit facts (CAPTAIN-83)', () => {
         statement: `The step made no new commit; it named ${C1}, already at HEAD on branch ${BRANCH}, as its work.`,
       },
     ]);
+    // It names one commit, as the outline counts it.
+    expect(readLedgerFacts(ledger([{ id: 1, receipt: atHead, check: 'passed', namedCommit: C1 }]))[0]!.commits).toEqual([C1]);
     expect(view(ledger([{ id: 1, receipt: atHead, check: 'passed' }]))).toEqual([]);
   });
 
@@ -418,6 +443,12 @@ describe('boundaries a reader cannot place (troubleshooting-2)', () => {
     expect(lines(call(moved), new Set([uuid(1)]))).toEqual([
       [`boundaries:${uuid(2)}`, `✓ ${C1} ⟶ ${C2} ⎇ ${BRANCH}`],
     ]);
+    // Its after observation is clean: the statement claims the movement alone.
+    const [fact] = readLedgerFacts(call(moved), new Set([uuid(1)]));
+    expect(fact!.statement).toBe(`The step moved HEAD from ${C1} to ${C2} on branch ${BRANCH}.`);
+    expect(fact!.commits).toBeUndefined();
+    const [dirty] = readLedgerFacts(call(otherReceipt('observation-ambiguous', C1, C2, BRANCH, UNCOMMITTED)), new Set([uuid(1)]));
+    expect(dirty!.statement).toBe(`The step moved HEAD from ${C1} to ${C2} on branch ${BRANCH} and left changes uncommitted.`);
     // Placed, its callReceipt names the call's later commit instead.
     expect(lines(call(moved))).toEqual([
       [`boundaries:${uuid(1)}`, `✓ ${C1} ⎇ ${BRANCH}`],

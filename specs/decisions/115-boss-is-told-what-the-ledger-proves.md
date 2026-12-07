@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-06).
+Accepted (2026-12-06); revised (2026-12-07).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
 ## Context
@@ -39,7 +39,7 @@ Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pr
 | Fact | Evidence that proves it |
 | --- | --- |
 | New commits | The earliest of a call's receipts that proves them: a boundary's own receipt, whatever its check found, or its `callReceipt` at a boundary that passed its check or whose own receipt proves commits too |
-| HEAD moved beside work left uncommitted | A boundary that passed its check with HEAD moved and no such proof; only the movement is stated, and no commit is listed or claimed |
+| HEAD moved with no such proof | A boundary that passed its check with HEAD moved and no such proof; only the movement is stated, with work left uncommitted where its after observation holds any, and no commit is listed or claimed |
 | A commit already at HEAD, named as the step's work | The boundary's `namedCommit` |
 | Boss's uncommitted changes carried into commits | The receipt from the baseline in force that proves descendant commits, at a boundary that passed its check or whose own receipt proves them too |
 | What a finished call's exchanges did not prove | The call's cumulative receipt, for the commits and paths that no boundary of the call established |

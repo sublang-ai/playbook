@@ -154,14 +154,19 @@ export function readLedgerFacts(ledger, unplaced = new Set()) {
             boundary.after.head !== boundary.baseline.head &&
             !provesCommits(receipt) &&
             !provesCommits(callReceipt)) {
-            // A commit beside work left uncommitted: only the movement is stated.
+            // HEAD moved and no receipt read here proves its commits: only the
+            // movement is stated, and work left uncommitted only where the
+            // boundary's after observation holds any. It lists no commit.
             const shownBranch = branch === undefined ? '' : ` ${MARK_BRANCH} ${branch}`;
             const on = branch === undefined ? '' : ` on branch ${branch}`;
+            const left = Object.keys(boundary.after.projection ?? {}).length > 0
+                ? ' and left changes uncommitted'
+                : '';
             facts.push({
                 evidence,
                 kind: 'commit',
                 line: `${MARK_DONE} ${boundary.baseline.head} ${MARK_TO} ${boundary.after.head}${shownBranch}`,
-                statement: `The step moved HEAD from ${boundary.baseline.head} to ${boundary.after.head}${on} and left changes uncommitted.`,
+                statement: `The step moved HEAD from ${boundary.baseline.head} to ${boundary.after.head}${on}${left}.`,
             });
         }
         if (boundary.namedCommit !== undefined) {
@@ -172,6 +177,7 @@ export function readLedgerFacts(ledger, unplaced = new Set()) {
                 kind: 'commit',
                 line: `${MARK_DONE} = ${head}${branch === undefined ? '' : ` ${MARK_BRANCH} ${branch}`}`,
                 statement: `The step made no new commit; it named ${head}, already at HEAD${on}, as its work.`,
+                commits: [head],
             });
         }
         const carriedReceipt = operation === undefined || position === 0 ? receipt : callReceipt;

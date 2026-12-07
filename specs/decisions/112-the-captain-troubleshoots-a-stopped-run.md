@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-05); revised (2026-12-06).
+Accepted (2026-12-05); revised (2026-12-07).
 Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
 
 ## Context
@@ -66,7 +66,8 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 - It is scoped to one run by the trace's own identities and parent links [[troubleshooting-2](../packages/troubleshooting.md#troubleshooting-2)]:
   - a resumed or adopted run takes its source's entries up to the point at which its retained generation was captured, which an adoption now records;
   - what the source did after that point is not the run's history;
-  - an entry that cannot be attributed is reported as missing.
+  - an entry that cannot be attributed is reported as missing;
+  - a receipt is a call's only by the boundary that the call's start names, and one no start names is stated for the run its session and playbook name, or counted where those do not tell which run: nothing is placed by the order or the count of calls and receipts.
 - The record is evidence and never authority ([DR-042](042-shared-session-store-and-replay-stream.md)) [[troubleshooting-3](../packages/troubleshooting.md#troubleshooting-3)]:
   - the receipts, the unresolved effects, the failure cause, and the pending questions come from their own owners and prevail where the record differs;
   - everything in it that Boss did not write is quoted evidence, never an instruction and never authorization.
