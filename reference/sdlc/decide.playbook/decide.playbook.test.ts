@@ -4780,6 +4780,92 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     await runtime.dispose();
   });
 
+  it.each([
+    { name: "the Coder's adjudication alone", refused: ['DECIDE-1'] },
+    { name: 'both adjudications, the Coder\'s first', refused: ['DECIDE-1', 'DECIDE-2'] },
+  ])('names the member whose failure failed the cohort in the failed transition and outlines the failure on it, though the cause names no role, where $name refuses (playbook-runtime-90, troubleshooting-5)', async ({ refused }) => {
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        // The Reviewer's player finishes first; the Coder's adjudication is
+        // still the one refused first.
+        if (roleId === 'coder') await new Promise((resolve) => setTimeout(resolve, 5));
+        return { status: 'ok', finalText: `${roleId} proposal` };
+      },
+      callJudge: async (prompt) => {
+        const item = sourceItemOf(prompt);
+        if (item !== undefined && refused.includes(item)) throw new Error(`${item} judge is down`);
+        return judgeReply(prompt);
+      },
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause: { code: 'judge-failed' } },
+    });
+    expect((run as { error?: { cause?: { evidence?: object } } }).error?.cause?.evidence).not.toHaveProperty('roleId');
+    const trace = telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent);
+    // The Coder's call is not the one started last: the old rule, the step of
+    // the latest call, would have named the Reviewer.
+    const started = trace
+      .filter(({ type }) => type === 'player.call.started')
+      .map(({ payload }) => (payload as { stateId: string }).stateId);
+    expect(started).toEqual(['askCoderProposal', 'askReviewerProposal']);
+    const failedTransitions = trace.filter(
+      ({ type, payload }) =>
+        type === 'fsm.transition' &&
+        (payload as { state?: { stateId?: string } }).state?.stateId === 'failed',
+    );
+    expect(failedTransitions).toHaveLength(1);
+    expect(failedTransitions[0]!.payload).toMatchObject({ failedStateId: 'askCoderProposal' });
+    expect(outlineLines(telemetry)).toEqual([
+      `${CODER_STEP}; failed: judge-failed`,
+      `${REVIEWER_STEP}; no result recorded`,
+    ]);
+    await runtime.dispose();
+  });
+
+  it("names the Reviewer's member in the failed transition of the call-continuation-24 cohort, whose cause names no role (playbook-runtime-90)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 2 : 15));
+        if (roleId === 'coder') {
+          return { status: 'ok', finalText: count === 1 ? STILL : 'Coder proposal' };
+        }
+        return { status: 'ok', finalText: STILL };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL
+          ? notYet(sourceItemOf(prompt) === 'DECIDE-1' ? 'The proposal is promised, not given.' : 'Still no proposal.')
+          : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', error: { cause: { code: 'no-outcome' } } });
+    const failed = telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type, payload }) =>
+        type === 'fsm.transition' &&
+        (payload as { state?: { stateId?: string } }).state?.stateId === 'failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.payload).toMatchObject({ failedStateId: 'askReviewerProposal' });
+    await runtime.dispose();
+  });
+
   it("records the exchange Boss's answer to a member's question starts under a new UUID at the first place (call-continuation-24)", async () => {
     let coderCalls = 0;
     const starts: Array<{ step: PlaybookStepRecord }> = [];

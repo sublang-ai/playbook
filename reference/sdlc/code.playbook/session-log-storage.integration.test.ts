@@ -267,10 +267,11 @@ describe('schema-9 publication and crash safety (DR-111)', () => {
   // just unlinked: a regular file no name links. The seam makes that exact
   // observation where the race would: it holds the entry open, lets the
   // writer's turn unlink it, and answers with the stat of what it held.
-  function unlinkedStatOnce(target: () => string, unlinkIt: () => Promise<void>) {
+  function unlinkedStatOnce(target: () => string, unlinkIt: () => Promise<void>, occurrence = 1) {
     let pending = true;
+    let seen = 0;
     const fsOps = { async lstat(path: string, ...rest: unknown[]) {
-      if (!pending || path !== target()) return (fs as any).lstat(path, ...rest);
+      if (!pending || path !== target() || ++seen < occurrence) return (fs as any).lstat(path, ...rest);
       pending = false;
       const handle = await fs.open(path, 'r');
       try {
@@ -308,6 +309,22 @@ describe('schema-9 publication and crash safety (DR-111)', () => {
     expect(validation.integrityValid).toBe(true);
     expect(validation.manifest.snapshot.journal).toHaveLength(5);
     expect((await physical(file)).spills).toBeUndefined();
+    await lease.release();
+  }, 60_000);
+
+  // The path stat that follows the read meets the same race: the part is
+  // read whole from the handle, and the name it had is gone.
+  it('reads the new manifest when the path stat after reading a spilled part reports the one just removed', async () => {
+    const { id, lease, file, blobsDir, sessionsDir } = await fixture();
+    for (let turn = 1; turn <= 4; turn++) await settleTurn(lease, turn, 'repeated observation '.repeat(110_000));
+    // The last part read: no later part is left to be found missing.
+    const part = (await physical(file)).spills.at(-1).parts.at(-1).sha256;
+    const seam = unlinkedStatOnce(() => join(blobsDir, part), () => settleTurn(lease, 5, 'small'), 2);
+    const reader = createSessionStore({ sessionsDir, hostname: 'session-log-reader', fsOps: seam.fsOps });
+    const validation = await reader.validate(id);
+    expect(seam.fired()).toBe(true);
+    expect(validation.integrityValid).toBe(true);
+    expect(validation.manifest.snapshot.journal).toHaveLength(5);
     await lease.release();
   }, 60_000);
 

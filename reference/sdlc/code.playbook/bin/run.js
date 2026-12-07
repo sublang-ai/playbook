@@ -1068,7 +1068,9 @@ export function restoreInterruptedProgress(record, ledger) {
       const step = steps.find((entry) => entry.id === checkpoint?.id && entry.runtimeSessionId === frame.sessionId && entry.playbookId === frame.playbookId && entry.stateId === checkpoint?.stateId);
       const { failedEffectAttempt: priorAttempt, ...runtime } = frame.runtime;
       const interrupted = step !== undefined && checkpoint?.id === progress.positionStepId;
-      const attempts = interrupted && priorAttempt
+      // recovery-27: an attempt saved as none was saved before its boundary,
+      // as an exchange's position is, so it too is read from the ledger.
+      const attempts = priorAttempt && (interrupted || priorAttempt.attemptId === null)
         ? new Set(current.boundaries.filter(({ sequence }) => sequence > priorAttempt.boundaryPrefix).map(({ attemptId }) => attemptId)) : undefined;
       const failedEffectAttempt = attempts === undefined ? priorAttempt : attempts.size > 1 ? undefined
         : { boundaryPrefix: priorAttempt.boundaryPrefix, attemptId: attempts.values().next().value ?? null };

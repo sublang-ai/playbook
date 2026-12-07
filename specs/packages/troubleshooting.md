@@ -28,7 +28,8 @@ When composing an outline, an investigation's evidence, or a preparation's evide
 
 - An adoption records the capture point with the source identities it names; for an adoption that recorded none, the source's entries are reported as not attributable.
 - What the source did after that point is not the run's history, and is read, where it explains a failure, as what happened to the source.
-- A receipt counts as the run's where the start of the call it records does, and by its session alone where the record holds no start for that call.
+- A receipt counts as the run's where the start of the exchange it records does, what the exchanges of one call prove together counting where the start of its last exchange does, and by its session alone where the record holds no start for that exchange.
+- Under a session the run shares with the source it adopted, a call whose exchanges the record does not each hold a start for is placed with neither run: the outline and the investigation each state how many receipts they leave out and list nothing those prove.
 
 ### troubleshooting-3
 
@@ -53,7 +54,8 @@ While a run is engaged and the host supplies its record, every decision call's d
 - it names a step by its published description, the one its session's start records for that step's state [[playbook-runtime-37](playbook-runtime.md#playbook-runtime-37)], and says so where none was published;
 - it holds no player prose, no command output, and no internal identifier;
 - the exchanges of one call are one step, and a state entered again after its result was accepted is another;
-- steps that run together are each a step of their own, each with its own exchanges, its own result, its own waiting question, and the failure whose cause names its role;
+- steps that run together are each a step of their own, each with its own exchanges, its own result, and its own waiting question;
+- a failure of steps that run together is the step's whose state the trace names [[playbook-runtime-90](playbook-runtime.md#playbook-runtime-90)], else the step's whose role the cause names, and else the group's: each of its unfinished steps then reads that its group failed, with the cause code, and no step of a failed group reads as waiting on Boss;
 - where the steps exceed its bound, it keeps the latest and states how many earlier ones it leaves out.
 
 ### troubleshooting-6
@@ -123,7 +125,7 @@ A diagnosis shall state its evidence in the Captain's own words, name a step as 
 | --- | --- |
 | The text of a player call, or of a playbook's own visible Captain step | Yes |
 | A script step's command or its recorded output [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] | Yes |
-| A judge reply | Only where the failure cause of the stopped step is a judge's failure: the excerpt that shows the cause from each judge reply the trace records for that step's failed adjudication, named as the judge's |
+| A judge reply | Only where the failure cause of the stopped step is a judge's failure: the excerpt that shows the cause from each judge reply the trace records for that step's failed adjudication, named as the judge's; none where the failure is a group's with no step named [[troubleshooting-5](#troubleshooting-5)] |
 | Any other hidden controller or judge traffic | No |
 
 - The shell admits a quote in a diagnosis, when the diagnosis is produced, only where the quote's text stands in an entry this table lets a diagnosis quote: a text is not admitted for standing elsewhere in the record, and a quote not admitted is weighed as the Captain's own words [[playbook-captain-9](playbook-captain.md#playbook-captain-9)].
@@ -166,11 +168,11 @@ When a turn stops a run, the shell shall keep this order:
 
 ### troubleshooting-16
 
-When integration tests stop a run after a player step, a script step, and a nested run, each decision digest shall carry an outline listing those steps in order with role, player, result or cause code, commits, and the script's command and exit status, naming steps by description, listing a state entered again after its accepted result as a step of its own and each of two steps that run together with its own exchanges and result, and holding no player prose, command output, or internal identifier [[troubleshooting-5](#troubleshooting-5)], and a host that supplies no record shall yield no outline and no advertised investigation [[troubleshooting-1](#troubleshooting-1)].
+When integration tests stop a run after a player step, a script step, and a nested run, each decision digest shall carry an outline listing those steps in order with role, player, result or cause code, commits, and the script's command and exit status, naming steps by description, listing a state entered again after its accepted result as a step of its own and each of two steps that run together with its own exchanges and result, giving a failure of such steps to the step the trace names, else to the step whose role the cause names, and else to the group with none of its steps left waiting on Boss, and holding no player prose, command output, or internal identifier [[troubleshooting-5](#troubleshooting-5)], and a host that supplies no record shall yield no outline and no advertised investigation [[troubleshooting-1](#troubleshooting-1)].
 
 ### troubleshooting-17
 
-When integration tests build records for a fresh run, a resumed run, an adopted run with and without a recorded capture point, and a record holding another run's entries and entries with no run identity, the scoped record shall hold exactly the entries each row admits and report the rest as missing or not attributable [[troubleshooting-2](#troubleshooting-2)] [[troubleshooting-4](#troubleshooting-4)], an adopted run's receipts shall leave out the commit its source made after the capture point [[troubleshooting-2](#troubleshooting-2)], a receipt that differs from the record shall prevail in the diagnosis [[troubleshooting-3](#troubleshooting-3)], and a record whose latest step alone exceeds the bound shall keep that step's heading and latest entries and state how many of its entries and how many earlier steps it leaves out [[troubleshooting-8](#troubleshooting-8)].
+When integration tests build records for a fresh run, a resumed run, an adopted run with and without a recorded capture point, and a record holding another run's entries and entries with no run identity, the scoped record shall hold exactly the entries each row admits and report the rest as missing or not attributable [[troubleshooting-2](#troubleshooting-2)] [[troubleshooting-4](#troubleshooting-4)], an adopted run's receipts shall leave out the commit its source made after the capture point, count what a call's exchanges prove together by the last of them, and leave out, with their count stated, those of a call the record cannot place in either run [[troubleshooting-2](#troubleshooting-2)], a receipt that differs from the record shall prevail in the diagnosis [[troubleshooting-3](#troubleshooting-3)], and a record whose latest step alone exceeds the bound shall keep that step's heading and latest entries and state how many of its entries and how many earlier steps it leaves out [[troubleshooting-8](#troubleshooting-8)].
 
 ### troubleshooting-18
 

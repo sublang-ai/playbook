@@ -110,12 +110,13 @@ export interface RuntimeBoundaryCalls {
         readonly replyLost?: boolean;
     };
     /**
-     * call-continuation-16: give the call's next exchange its place. The
-     * exchange starts only where its host admits it, in `callPlayer`: there
-     * the call is kept on the invocation checkpoint, the exchange is recorded
-     * with the allowance it spends, and Boss's words it carries are accepted.
+     * call-continuation-16: give the call's next exchange its place, name the
+     * call on the invocation checkpoint at the count it has, and save the
+     * position the exchange starts from. The exchange starts only where its
+     * host admits it, in `callPlayer`: there it is counted and recorded with
+     * the allowance it spends, and Boss's words it carries are accepted.
      */
-    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): void;
+    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
     /**
      * call-continuation-3: the check before a further exchange of the turn.
      * It rejects with the hold's failure, the call held, where a call that

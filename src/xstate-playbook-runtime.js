@@ -1490,9 +1490,9 @@ export function createPlayerBridge(spec, ports, getActiveSignal, boundary, onCon
                 const turn = boundary?.takeCohortTurn?.(call, activeSignal);
                 if (turn !== undefined)
                     cohortTurn = await turn;
-                boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
                 let result;
                 try {
+                    await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
                     // call-continuation-3: the exchange that takes the machine out of
                     // its failure state was checked there.
                     if (further)
@@ -3456,6 +3456,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
         // The call the invocation checkpoint carried before the next invocation
         // of the same step replaced it; a Boss answer continues it.
         let priorCheckpointCall;
+        /**
+         * The open call a checkpoint names: none until an exchange of it has
+         * started, so a step whose first exchange its host never admitted is
+         * retried as a step entered afresh (call-continuation-16).
+         */
+        const startedCall = (checkpoint) => checkpoint?.call !== undefined && checkpoint.call.exchanges > 0
+            ? checkpoint.call
+            : undefined;
         // call-continuation-6: the step whose pending question the Boss reply
         // being delivered answers, where that answer takes the authored path.
         let answeredQuestionStateId;
@@ -3548,6 +3556,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
         // publishes the cause decided for exactly that failure, whatever turn
         // reads it.
         const failureCauses = createFailureCauseRetention();
+        // call-continuation-17: by a failed cohort's error, the state of the
+        // member whose failure became the cohort's, for the transition's trace.
+        const cohortFailureStates = new WeakMap();
         // DR-063 §2 / DR-067 §1: the cause decided for each non-`ok` player
         // result, keyed by the result itself, so concurrent region calls never
         // lend one another the single slot above.
@@ -3662,7 +3673,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
          */
         function parkedOpenCallOperationId(ledger = effectLedgerMirror) {
             const checkpoint = recoveryCheckpoint;
-            const call = checkpoint?.call;
+            const call = startedCall(checkpoint);
             if (checkpoint === undefined ||
                 call === undefined ||
                 checkpoint.delivered === true ||
@@ -5387,7 +5398,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             // call-continuation-16: a new invocation's checkpoint names its call
             // once its first exchange starts; the call the replaced checkpoint
             // named stays known so a Boss answer can continue it.
-            const call = recoveryCheckpoint?.stateId === stateId ? recoveryCheckpoint.call : undefined;
+            const call = recoveryCheckpoint?.stateId === stateId ? startedCall(recoveryCheckpoint) : undefined;
             if (!keepCall)
                 priorCheckpointCall = call;
             recoveryCheckpoint = undefined;
@@ -6211,8 +6222,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
             // The cohort's failure: the failure of the member decided first,
             // whenever it was decided — at the members' first exchanges or at a
             // member's later one (call-continuation-17).
-            const cohortFailure = (fallback) => {
-                const first = [...decided.values()].sort((left, right) => left.sequence - right.sequence)[0];
+            const cohortFailure = (fallback, fallbackMember) => {
+                const [firstMember, first] = [...decided].sort(([, left], [, right]) => left.sequence - right.sequence)[0] ?? [];
                 const failure = first?.error ??
                     fallback ??
                     markFsmResultFailure(new Error(`${label} parallel state ${parallelState.stateId} cohort failed`));
@@ -6220,6 +6231,15 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 if (cause !== undefined) {
                     failureCauses.retain(failure, cause);
                     attachPlaybookFailureCause(failure, cause);
+                }
+                // The member whose failure this is, where one member's is.
+                const failed = first?.error !== undefined && first.error !== null
+                    ? firstMember
+                    : fallback !== undefined && fallback !== null
+                        ? fallbackMember
+                        : undefined;
+                if (failed !== undefined && typeof failure === 'object' && failure !== null) {
+                    cohortFailureStates.set(failure, failed.input.stateId);
                 }
                 return failure;
             };
@@ -6321,7 +6341,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
             for (const result of acknowledged.values()) {
                 governedPlayerSettlements.delete(result);
             }
-            const failure = cohortFailure(failures.get(releaseOrder.find((member) => failures.has(member))));
+            const firstFailed = releaseOrder.find((member) => failures.has(member));
+            const failure = cohortFailure(failures.get(firstFailed), firstFailed);
             for (const member of members)
                 member.settled.reject(failure);
         }
@@ -6923,10 +6944,21 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 if (held !== undefined)
                     throw heldBeforeExchangeFailure(held);
             },
-            startExchange(input, call, allowance, signal) {
+            async startExchange(input, call, allowance, signal) {
                 call.started += 1;
                 const ordinal = call.started;
                 exchangeBoundaryIds.delete(call);
+                // call-continuation-16: the invocation checkpoint names the call at
+                // the count it has, none before its first exchange, until its host
+                // admits this one. A checkpoint of this host so always names its
+                // call, and none is read as one written before the member existed
+                // (recovery-2).
+                if (recoveryCheckpoint?.stateId === input.stateId) {
+                    recoveryCheckpoint = {
+                        ...recoveryCheckpoint,
+                        call: { operationId: call.id, exchanges: ordinal - 1 },
+                    };
+                }
                 placedExchanges.set(call, {
                     allowance,
                     // call-continuation-16 / recovery-1: the call's identity and the
@@ -6957,8 +6989,19 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         signal.throwIfAborted();
                     },
                 });
+                // recovery-18: the position this exchange starts from is saved
+                // before the host's ledger takes its boundary, so a host that stops
+                // between that write and the exchange's own record has the step to
+                // return to. The exchange is not counted in it: its player is called
+                // only after its start record.
+                const savePosition = savedPorts?.recordPosition;
+                const position = savePosition === undefined
+                    ? undefined
+                    : exportRuntimeSnapshot({ interrupted: true });
+                if (position !== undefined)
+                    await savePosition(position);
             },
-            async settleExchange(input, call, settlement, account) {
+            async settleExchange(_input, call, settlement, account) {
                 const placed = placedExchanges.get(call);
                 if (placed !== undefined) {
                     placedExchanges.delete(call);
@@ -6966,18 +7009,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     call.started -= 1;
                     if (placed.allowance)
                         call.allowance += 1;
-                    // call-continuation-16: the call a refused exchange would have
-                    // continued stays on the invocation checkpoint at the count it
-                    // had — an invocation entered to continue it names no call until
-                    // an exchange starts.
-                    if (call.started > 0 &&
-                        recoveryCheckpoint?.stateId === input.stateId &&
-                        recoveryCheckpoint.call === undefined) {
-                        recoveryCheckpoint = {
-                            ...recoveryCheckpoint,
-                            call: { operationId: call.id, exchanges: call.started },
-                        };
-                    }
                     return;
                 }
                 const step = exchangeSteps.get(call);
@@ -7810,6 +7841,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 const lastError = failedStateError(context);
                 if (lastError !== undefined)
                     payload.lastError = lastError;
+                // The member of a parallel cohort whose failure became the cohort's.
+                const failed = actorErrorOf(event);
+                const failedStateId = typeof failed === 'object' && failed !== null
+                    ? cohortFailureStates.get(failed)
+                    : undefined;
+                if (failedStateId !== undefined)
+                    payload.failedStateId = failedStateId;
             }
             return snapshotJsonValue(payload, 'FSM telemetry payload');
         }
@@ -8251,7 +8289,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     cause.evidence.reply === 'none-can-fit') {
                     return 'no declared outcome can fit the call, so automatic recovery cannot continue it';
                 }
-                const call = recoveryCheckpoint?.call;
+                const call = startedCall(recoveryCheckpoint);
                 if (call !== undefined &&
                     heldCall?.id === call.operationId &&
                     heldCall.allowance <= 0) {
@@ -8270,7 +8308,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
         }
         /** call-continuation-12: an automatic continuation spends one. */
         function spendCallAllowance() {
-            const call = recoveryCheckpoint?.call;
+            const call = startedCall(recoveryCheckpoint);
             if (call === undefined)
                 return;
             if (heldCall?.id !== call.operationId) {
@@ -8317,7 +8355,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
          * boundaries show (call-continuation-15).
          */
         function checkpointContinuesCall(checkpoint) {
-            return (checkpoint.call !== undefined &&
+            return (startedCall(checkpoint) !== undefined &&
                 checkpoint.result === undefined &&
                 checkpoint.delivered !== true &&
                 machine.root.states[checkpoint.stateId]?.invoke[0]?.src === 'player');

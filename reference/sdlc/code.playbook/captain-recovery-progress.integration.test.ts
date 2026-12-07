@@ -660,7 +660,7 @@ it.each([
 // `followUp`, and journals each exchange.
 describe('a stopped player call continued by recovery', () => {
   const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
-  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'kept-changed' | 'prerequisite' | 'aborted';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'lost-start' | 'kept-changed' | 'prerequisite' | 'aborted';
   // troubleshooting-21: a fact only the run's record holds — the player's
   // own words — and the preparation's follow-up that quotes it.
   const MISSING = 'the zlint-4.2.1 binary is missing from PATH';
@@ -674,7 +674,10 @@ describe('a stopped player call continued by recovery', () => {
     const closings: string[] = [];
     const applies: any[] = [];
     const steps: any[] = [];
+    // Every progress write that landed, in order.
+    const writes: any[] = [];
     let crashed = false;
+    let lost = false;
     let decision = '{"action":"recover"}';
     let edits = 0;
     let judges = 0;
@@ -731,7 +734,7 @@ describe('a stopped player call continued by recovery', () => {
             // The fact stands in the first exchange alone: the saved result
             // the preparation is also given is the latest reply.
             ? [`Starting the step: I found that ${MISSING}.`, 'I cannot go on without that prerequisite.', 'Still checking.'][players.length - 1] ?? 'Still checking.'
-            : kind === 'follow-up' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
+            : kind === 'follow-up' || kind === 'lost-start' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
         }
         // The provider reports the first exchange interrupted while Boss's
         // own signal stands: the runtime's cause is `aborted`.
@@ -781,7 +784,16 @@ describe('a stopped player call continued by recovery', () => {
           ...lease,
           async recordProgress(change: any) {
             if (crashed) throw new Error('process lost');
+            if (kind === 'lost-start' && change.step?.kind === 'player' && !lost) {
+              // recovery-18: the process is lost after the host's ledger took
+              // the exchange's boundary and before the exchange's start record.
+              crashed = true;
+              lost = true;
+              controller!.host.abortActiveTurn('process lost');
+              throw new Error('process lost');
+            }
             await lease.recordProgress(change);
+            writes.push(structuredClone(change));
             if (change.step) steps.push(structuredClone(change.step));
             if (kind === 'lost-exchange' && change.step?.result?.exchange === 'not-yet') {
               // The process is lost after the exchange's result is saved and
@@ -789,6 +801,11 @@ describe('a stopped player call continued by recovery', () => {
               crashed = true;
               controller!.host.abortActiveTurn('process lost');
             }
+          },
+          // A lost process writes nothing more, its ledger included.
+          async writeEffectLedger(authority: any, commands: any) {
+            if (crashed && kind === 'lost-start') throw new Error('process lost');
+            return lease.writeEffectLedger(authority, commands);
           },
           async settle(point: any) {
             if (crashed) throw new Error('process lost before settlement');
@@ -804,7 +821,7 @@ describe('a stopped player call continued by recovery', () => {
     };
     controller = await openSessionHost({ ...options, mode: 'new' });
     return {
-      dir, order, players, preparations, closings, applies, steps, options, git,
+      dir, order, players, preparations, closings, applies, steps, writes, options, git,
       decide(next: string) { decision = next; },
       get controller() { return controller!; },
       set controller(next) { controller = next; },
@@ -1047,6 +1064,67 @@ describe('a stopped player call continued by recovery', () => {
       } finally { await h.dispose(); }
     }, 60_000);
   }
+
+  it('restores the step whose first exchange the process lost after its boundary was written and before its start record, and Boss continues it (call-continuation-16; recovery-18, -27)', async () => {
+    const h = await scenario('lost-start');
+    try {
+      await expect(h.controller.handleBossTurn('/flow original flow request')).rejects.toThrow();
+      // The exchange never started: its player was not called.
+      expect(h.players).toHaveLength(0);
+      const saved = await h.controller.read();
+      expect(saved.state).toBe('uncertain');
+      const progress = saved.uncertain.progress;
+      // No step recorded; the position saved alone before the host's ledger
+      // write is the attempt's only progress write.
+      expect(progress.steps).toEqual([]);
+      expect(progress.positionStepId).toBeNull();
+      expect(h.writes).toEqual([{ snapshot: progress.snapshot }]);
+      expect(progress.snapshot.mode).toBe('engaged.parked');
+      expect(progress.snapshot.frames.map((frame: any) => frame.playbookId)).toEqual(['flow']);
+      const checkpoint = progress.snapshot.frames[0].runtime.recoveryCheckpoint;
+      expect(checkpoint.stateId).toBe('work');
+      // The exchange is not counted: its player is called only after its start record.
+      expect(checkpoint.call).toEqual({ operationId: expect.any(String), exchanges: 0 });
+      // The host's ledger took the exchange's boundary after the position.
+      expect(progress.snapshot.effectLedger.boundaries).toEqual([]);
+      expect(saved.effectLedger.boundaries).toHaveLength(1);
+      expect(saved.effectLedger.boundaries[0]).toMatchObject({ playbookId: 'flow', sourceStateId: 'work' });
+      // Started and never completed: the lost process wrote nothing after it.
+      expect(saved.effectLedger.boundaries[0].after).toBeUndefined();
+      expect(saved.effectLedger.boundaries[0].check).toBeUndefined();
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      // recovery-27: restored to the step and reported, never repeated.
+      expect(restored.snapshot.mode).toBe('engaged.parked');
+      expect(restored.snapshot.frames.map((frame: any) => frame.playbookId)).toEqual(['flow']);
+      expect(h.order.filter((call) => call !== 'closing')).toEqual([]);
+      expect(h.players).toHaveLength(0);
+      const report = JSON.stringify(restored.snapshot.journal);
+      expect(report).not.toContain('The exact stopping point was not saved');
+      expect(report).toContain('Its saved position is restored');
+      // The step's frame stands at its failure state with the step's retry,
+      // its call at no exchange.
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(restored.snapshot.frames[0].runtime.recoveryCheckpoint.call).toEqual(checkpoint.call);
+      expect(h.controller.listRuntimeActions().map(({ id }) => id)).toEqual(['retry:START']);
+      // Boss continues the run: the step's player is called and the run ends.
+      const done = await h.controller.recover('Continue the work.');
+      expect(done.snapshot.mode).toBe('chat');
+      expect(h.players).toHaveLength(1);
+      expect(h.players[0]).toContain('flow work: original flow request');
+      // Entered afresh: the lost exchange never reached the player, so the
+      // preparation is offered no follow-up of a stopped call and the retry
+      // continues none.
+      expect(h.preparations.at(-1)).not.toContain('The continuation is the next exchange of the stopped player call');
+      expect(h.applies).toEqual([{ actionId: 'retry:START', disposition: 'executed' }]);
+      expect(h.players[0]).not.toContain("This step's call already ran");
+    } finally { await h.dispose(); }
+  }, 30_000);
 
   it('restores and reports an exchange lost with the process without repeating it', async () => {
     const h = await scenario('lost-exchange');

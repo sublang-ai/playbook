@@ -358,13 +358,13 @@ playbooks:
         expect(recovered.snapshot.mode).toBe('engaged.parked');
         expect(recovered.snapshot.lastSettlementStatus).toBe('failed');
         expect(await workerCalls('first')).toBe(1);
-        // The call parks open as `failed` under `no-outcome` with the
-        // reading's account: read as one no declared outcome can fit, or as
-        // not yet an outcome once the Captain's follow-ups spent the
-        // allowance of two, so the step holds at most three exchanges.
+        // The call parks open as `failed` under `no-outcome`. Its last
+        // exchange's reading decides how many exchanges the step may hold:
+        // a follow-up the Captain still had to send means the allowance of
+        // two ran out, so the player was called three times; a reading that
+        // no declared result can fit, or one with nothing to send, stops
+        // the call where it stands.
         const secondCalls = await workerCalls('second');
-        expect(secondCalls).toBeGreaterThanOrEqual(1);
-        expect(secondCalls).toBeLessThanOrEqual(3);
         expect(recovered.snapshot.frames!.at(-1)!.runtime.state.stateId).toBe('failed');
         const exchanges = recovered.effectLedger.boundaries.slice(1);
         expect(exchanges.length).toBeGreaterThanOrEqual(1);
@@ -372,9 +372,33 @@ playbooks:
           expect(exchange.semanticCandidate ?? {}).not.toHaveProperty('blocked');
           expect(exchange.correctionBudget?.spent ?? false).toBe(false);
         }
-        expect(exchanges.at(-1)!.semanticCandidate).toHaveProperty('reading');
-        const facts = recovered.snapshot.journal.filter((entry) => entry.kind === 'outcome');
-        expect(JSON.stringify(facts)).toMatch(/no result the step allows fits the player's reply|the player's reply is not yet a result of the step/);
+        const reading = exchanges.at(-1)!.semanticCandidate as {
+          reading: 'not-yet' | 'none-can-fit';
+          account: string;
+          followUp?: string;
+        };
+        expect(['not-yet', 'none-can-fit']).toContain(reading.reading);
+        if (reading.followUp !== undefined) {
+          expect(reading.reading).toBe('not-yet');
+          expect(secondCalls).toBe(3);
+        } else {
+          expect(secondCalls).toBeGreaterThanOrEqual(1);
+          expect(secondCalls).toBeLessThanOrEqual(3);
+        }
+        // The parked failure saves that last reading and its account, and
+        // Boss is told the statement of that reading, not of the other.
+        expect(recovered.snapshot.lastError?.cause).toEqual({
+          code: 'no-outcome',
+          evidence: { reply: reading.reading, account: reading.account.trim() },
+        });
+        const facts = JSON.stringify(
+          recovered.snapshot.journal.filter((entry) => entry.kind === 'outcome'),
+        );
+        expect(facts).toContain(
+          reading.reading === 'not-yet'
+            ? "the player's reply is not yet a result of the step."
+            : "no result the step allows fits the player's reply.",
+        );
         expect(git('rev-list', '--count', 'HEAD')).toBe('2');
         return;
       }
