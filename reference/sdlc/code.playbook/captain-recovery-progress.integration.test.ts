@@ -1278,8 +1278,10 @@ describe('the answer to a deferred question lost with the process', () => {
   // before the host's ledger write; `answered`: in the asking turn, lost once
   // the position of the answer Captain selected from the run's request was
   // saved, before the host's ledger write; `answered-after`: in the asking
-  // turn, lost once the host's ledger took the automatic answer's exchange.
-  async function deferredScenario(loss: 'after' | 'before' | 'answered' | 'answered-after') {
+  // turn, lost once the host's ledger took the automatic answer's exchange;
+  // `answer-step`: in the asking turn, lost once the answer Captain selected
+  // was saved as a step, before its continuation saved a position.
+  async function deferredScenario(loss: 'after' | 'before' | 'answered' | 'answered-after' | 'answer-step') {
     const dir = await mkdtemp(join(tmpdir(), 'captain-deferred-loss-'));
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     const order: string[] = [];
@@ -1292,6 +1294,8 @@ describe('the answer to a deferred question lost with the process', () => {
     let decision = '{"action":"deliver"}';
     let check = '{"instructionIndex":null}';
     let answerSaved = false;
+    // The player asks Boss in its first `asking` exchanges.
+    let asking = 1;
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
@@ -1315,7 +1319,7 @@ describe('the answer to a deferred question lost with the process', () => {
           result = 'The work has stopped.';
         } else if (prompt.includes('This is hidden control work.')) {
           order.push('judge');
-          result = JSON.stringify({ guard: players.length === 1 ? 'needsBossReply' : 'committed' });
+          result = JSON.stringify({ guard: players.length <= asking ? 'needsBossReply' : 'committed' });
         } else {
           order.push('player');
           players.push(prompt);
@@ -1367,6 +1371,7 @@ describe('the answer to a deferred question lost with the process', () => {
             // Lost after the answer's position was saved, before the host's
             // ledger write.
             if (armed && loss === 'before' && !change.step) lose();
+            if (armed && loss === 'answer-step' && change.step?.kind === 'answer') lose();
             if (armed && loss.startsWith('answered') && change.step?.kind === 'answer') answerSaved = true;
             else if (armed && loss === 'answered' && answerSaved && !change.step) lose();
           },
@@ -1397,6 +1402,7 @@ describe('the answer to a deferred question lost with the process', () => {
       arm() { armed = true; },
       decide(next: string) { decision = next; },
       check(next: string) { check = next; },
+      ask(exchanges: number) { asking = exchanges; },
       get controller() { return controller!; },
       set controller(next) { controller = next; },
       revive() { crashed = false; },
@@ -1617,7 +1623,7 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(reply.split('\n\n').slice(0, 3)).toEqual([
         'The run stopped. Its saved position is restored; no work was repeated. Choose how to continue. Before repeating unfinished work, confirm that the earlier worker has stopped and check any outside actions it may have taken.',
         '/flow player call: exchange 1 result saved.',
-        `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(ASKED)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and this run can no longer take one: stop it and start the work again.`,
+        `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(ASKED)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and the restored run no longer holds its question.`,
       ]);
       expect(reply.endsWith('\n\n✕ runtime-defect\n▸ Stop /flow\n▸ Investigate /flow')).toBe(true);
       expect(h.controller.listRuntimeActions()).toEqual([]);
@@ -1629,6 +1635,122 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(stopped.snapshot.mode).toBe('chat');
       expect(h.order).toEqual(['decision', 'closing']);
       expect(h.players).toHaveLength(1);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  // recovery-27: the earlier window of the automatic answer — the process is
+  // lost once the answer is saved as a step, before its continuation saves a
+  // position, so the saved position is still the wait holding the question.
+  it('restores the wait with the question pending where the process was lost after the automatic answer was saved as a step and before its continuation saved a position, the report stating the question is pending again, and Boss answers (recovery-27; automatic-answer window)', async () => {
+    const h = await deferredScenario('answer-step');
+    try {
+      h.check('{"instructionIndex":0}');
+      h.arm();
+      await expect(h.controller.handleBossTurn('/flow original flow request')).rejects.toThrow();
+      expect(h.order).toEqual(['player', 'judge', 'question-check']);
+      expect(h.players).toHaveLength(1);
+      expect(h.writes.map((write) => write.step?.kind ?? null)).toEqual([null, 'player', 'player', 'answer']);
+      const lost = await h.controller.read();
+      expect(lost.state).toBe('uncertain');
+      const progress = lost.uncertain.progress;
+      expect(progress.steps.map(({ kind }: any) => kind)).toEqual(['player', 'answer']);
+      // The saved position is the wait, its question pending; the ledger
+      // still binds the question to the call's operation.
+      expect(progress.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      expect(progress.snapshot.pendingBossQuestions.map(({ question }: any) => question)).toEqual([ASKED]);
+      expect(lost.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1']);
+      expect(lost.effectLedger.logicalOperations[0].pendingQuestion.question).toBe(ASKED);
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.check('{"instructionIndex":null}');
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      expect(h.order).toEqual([]);
+      expect(h.players).toHaveLength(1);
+      expect(restored.snapshot.mode).toBe('engaged.parked');
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      expect(restored.snapshot.pendingBossQuestions.map(({ question }: any) => question)).toEqual([ASKED]);
+      expect(h.controller.listRuntimeActions()).toEqual([]);
+      const reply = replyOf(restored);
+      expect(reply.split('\n\n')).toContain(
+        `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(ASKED)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player; the question is pending again.`,
+      );
+      expect(reply).not.toContain('no longer holds its question');
+      expect(reply).toContain(`> ${ASKED}`);
+      // Boss answers in words: the same call's next exchange carries the
+      // question and his answer, and the run ends.
+      h.order.length = 0;
+      const done = await h.controller.handleBossTurn(ANSWER);
+      expect(done.state).toBe('settled');
+      expect(done.snapshot.mode).toBe('chat');
+      expect(h.order).toEqual(['decision', 'classify', 'player', 'judge', 'closing']);
+      expect(h.players).toHaveLength(2);
+      expect(h.players[1]).toContain(`? ⟶\n${ASKED}`);
+      expect(h.players[1]).toContain(`Boss ⟶\n${ANSWER}`);
+      expect(done.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1', 'player-2']);
+      expect(new Set(done.effectLedger.boundaries.map(({ logicalOperationId }: any) => logicalOperationId)).size).toBe(1);
+      expect(h.git('rev-list', '--count', 'HEAD')).toBe('3');
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  // recovery-27: an adopted run records its exchanges' boundaries under its
+  // source's session, which owns the run's effects; the automatic answer lost
+  // in its window is reported as not having reached the player all the same.
+  it('states the automatic answer did not reach the player in an adopted run whose bound question\'s boundary is recorded under its source\'s session (recovery-27; automatic-answer window)', async () => {
+    const h = await deferredScenario('answered');
+    try {
+      // The player asks Boss in its first two exchanges.
+      h.ask(2);
+      const asked = await h.controller.handleBossTurn('/flow original flow request');
+      const source = asked.snapshot.frames[0].sessionId;
+      h.decide('{"action":"dismiss"}');
+      await h.controller.handleBossTurn('Stop flow');
+      h.decide('{"action":"resume","playbookId":"flow"}');
+      const adopted = await h.controller.handleBossTurn('Resume flow');
+      const adopter = adopted.snapshot.frames[0].sessionId;
+      expect(adopter).not.toBe(source);
+      expect(adopted.snapshot.frames[0].runtime.retainedEffectSourceSessionId).toBe(source);
+      expect(adopted.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      // Boss's answer reaches the adopted call, whose next exchange asks
+      // again; Captain answers it from the run's request, and the process is
+      // lost once the answer's continuation saved its position.
+      h.decide('{"action":"deliver"}');
+      h.check('{"instructionIndex":0}');
+      h.order.length = 0;
+      h.arm();
+      await expect(h.controller.handleBossTurn(ANSWER)).rejects.toThrow();
+      expect(h.order).toEqual(['decision', 'classify', 'player', 'judge', 'question-check', 'classify']);
+      expect(h.players).toHaveLength(2);
+      const lost = await h.controller.read();
+      expect(lost.state).toBe('uncertain');
+      const steps = lost.uncertain.progress.steps;
+      expect(steps.map(({ kind }: any) => kind)).toEqual(['player', 'answer']);
+      expect(steps.at(-1).runtimeSessionId).toBe(adopter);
+      // Every boundary of the run is recorded under the source's session,
+      // the question still bound to the call's operation.
+      expect(lost.effectLedger.boundaries).toHaveLength(2);
+      expect(lost.effectLedger.boundaries.every(({ runtimeSessionId }: any) => runtimeSessionId === source)).toBe(true);
+      expect(lost.effectLedger.logicalOperations[0].pendingQuestion).toBeDefined();
+      expect(lost.uncertain.progress.snapshot.pendingBossQuestions).toBeUndefined();
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.check('{"instructionIndex":null}');
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      expect(h.order).toEqual([]);
+      expect(h.players).toHaveLength(2);
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(restored.snapshot.pendingBossQuestions).toBeUndefined();
+      const question = lost.effectLedger.logicalOperations[0].pendingQuestion.question;
+      expect(replyOf(restored).split('\n\n')).toContain(
+        `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(question)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and the restored run no longer holds its question.`,
+      );
     } finally { await h.dispose(); }
   }, 30_000);
 

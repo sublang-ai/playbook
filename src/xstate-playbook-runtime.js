@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import PQueue from 'p-queue';
-import { createActor, fromPromise, initialTransition } from 'xstate';
+import { createActor, fromPromise, getNextSnapshot, initialTransition } from 'xstate';
 import { ACCEPTED_OUTCOME_ACTION_TYPE, createAcceptedOutcomeConsumer, } from './accepted-outcome.js';
 import { closeScriptOutputPipe, createScriptOutputTail, openScriptOutputPipe, readSystemCodePage, } from './script-output.js';
 import { assertPlaybookFailureCause } from './runtime.js';
@@ -5759,6 +5759,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
             };
         }
         async function runJournalledStep(kind, input, signal, execute) {
+            // A closed deferred settlement starts no further step.
+            if (deferredSettlementClosure !== undefined)
+                throw deferredSettlementClosure;
             const saved = acceptedStepResult;
             let output;
             if (saved?.stateId === input.stateId && saved.result !== undefined) {
@@ -7677,6 +7680,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
             nextCallId: () => `playbook-${++playbookCallSequence}`,
             getBoundarySignal: () => activeSignal,
             callPlaybook: (request, signal) => {
+                // A closed deferred settlement starts no nested playbook.
+                if (deferredSettlementClosure !== undefined) {
+                    return Promise.reject(deferredSettlementClosure);
+                }
                 const call = requireHostPorts().callPlaybook(request, signal);
                 return parallelProfile === undefined
                     ? call
@@ -9188,6 +9195,15 @@ export function createXStatePlaybookRuntime(machine, spec) {
             if (repositoryCapability === undefined) {
                 throw new Error(`${label} deferred continuation requires repository.runDeferred`);
             }
+            // playbook-runtime-73: a valid reply resumes the working state of the
+            // player that asked, and nothing else. A machine that routes it
+            // elsewhere is refused here, the question and its wait untouched,
+            // before the host consumes the question or any other work starts.
+            const askingStateId = effectLedgerMirror.boundaries.find(({ boundaryId }) => boundaryId === operation.boundaryIds.at(-1))?.sourceStateId;
+            if (askingStateId !== undefined &&
+                !normalizePlaybookSnapshot(getNextSnapshot(machine, actor.getSnapshot(), event)).activeStateIds.includes(askingStateId)) {
+                throw new TypeError(`${label} Boss reply does not resume ${askingStateId}, the state of the player that asked`);
+            }
             const effectBoundary = continuationBoundarySeed(operation, turnId);
             const boundPlayerId = resolvedPlayerId(effectBoundary.roleId);
             const validateBinding = (value) => {
@@ -9258,9 +9274,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         // error reaches XState.
                         // playbook-runtime-73: a machine that comes to rest with the
                         // bound boundary never entered — its exchange's position could
-                        // not be saved, the reply's transition started no player — will
-                        // make no such call, so its rest settles the continuation as a
-                        // call that never began. `input` is set as the boundary is entered.
+                        // not be saved — will make no such call, so its rest settles the
+                        // continuation as a call that never began. `input` is set as the
+                        // boundary is entered.
                         const settleUnentered = () => {
                             if (continuation.input !== undefined)
                                 return;
@@ -9271,18 +9287,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             continuation.delivery.promise.catch(() => undefined);
                             continuation.rawPlayerSettled.resolve();
                         };
-                        // A reply whose transition left the bound player state invokes
-                        // no player there: settle before the work it started instead —
-                        // a nested playbook whose first player needs the claim this
-                        // boundary holds — can wait on it.
-                        if (!normalizePlaybookSnapshot(actor.getSnapshot()).activeStateIds.includes(effectBoundary.sourceStateId)) {
-                            settleUnentered();
-                        }
-                        else {
-                            void waitForPlaybookQuiescence(actor, {
-                                pendingCalls: nestedBridge,
-                            }).then(settleUnentered, settleUnentered);
-                        }
+                        void waitForPlaybookQuiescence(actor, {
+                            pendingCalls: nestedBridge,
+                        }).then(settleUnentered, settleUnentered);
                         await continuation.rawPlayerSettled.promise;
                         return null;
                     },
@@ -9403,9 +9410,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
             catch (error) {
                 let failure = error;
                 // A host that failed to save the completion authorizes no call
-                // either: a player state the rejection's error transition enters
-                // again is never run under this boundary.
+                // either, and may still hold the worktree's claim: close settlement
+                // before the rejection reaches XState, so the error transition it
+                // drives starts no player, script, or nested playbook.
                 activeDeferredContinuation = undefined;
+                if (continuationStarted) {
+                    closeAfterIndeterminateDeferredSettlement(operation.operationId, error);
+                }
                 keptBaselineBoundaryIds.delete(effectBoundary.boundaryId);
                 governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
                 governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
@@ -9420,9 +9431,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     catch (drainError) {
                         failure = new AggregateError([error, drainError], `${label} deferred continuation rejection and actor drain both failed`);
                     }
-                }
-                if (continuationStarted) {
-                    closeAfterIndeterminateDeferredSettlement(operation.operationId, failure);
                 }
                 settleDeferredInspectionBuffer(false);
                 throw failure;

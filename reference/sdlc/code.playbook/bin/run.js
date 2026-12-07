@@ -1009,16 +1009,23 @@ export function restoreInterruptedProgress(record, ledger) {
   const changedOperations = current.logicalOperations.filter((operation, index) => !isDeepStrictEqual(operation, base.effectLedger.logicalOperations[index]));
   const noWork = isUncertainTurnDiscardable(record);
   // recovery-27: the answer Captain selected reached no player where it is
-  // the attempt's last step and the ledger still binds its run's question;
-  // the saved position holds no question, so the report says so.
+  // the attempt's last step and the ledger still binds its run's question,
+  // under the session that owns the run's effects, an adopted source's
+  // included. What Boss is told follows the restored position, which holds
+  // the question again or does not; the controls say what Boss may do.
+  const effectOwner = (step) => saved?.frames?.find((frame) => frame.sessionId === step.runtimeSessionId)
+    ?.runtime.retainedEffectSourceSessionId ?? step.runtimeSessionId;
   const undelivered = (step) => step === steps.at(-1) && current.logicalOperations.some((operation) =>
     operation.pendingQuestion !== undefined && current.boundaries.some((boundary) =>
-      boundary.runtimeSessionId === step.runtimeSessionId && operation.boundaryIds.includes(boundary.boundaryId)));
+      boundary.runtimeSessionId === effectOwner(step) && operation.boundaryIds.includes(boundary.boundaryId)));
+  const undeliveredAnswer = saved?.pendingBossQuestions?.length
+    ? ' The answer did not reach the player; the question is pending again.'
+    : ' The answer did not reach the player, and the restored run no longer holds its question.';
   const completion = steps.findLast((step) => step.kind === 'completion');
   const facts = steps.map((step) => {
     const name = `/${record.structuralProjection.catalog[step.playbookId].command}`;
     if (step.kind === 'completion') return `${name} ${step.result.terminalOutcome?.kind === 'failure' ? 'stopped with a failure' : 'finished'}. ${step.result.description ?? 'No result description was supplied.'}`;
-    if (step.kind === 'answer') return `Captain selected the original task as the answer for ${name}. Questions: ${step.result.questions.map(({ question }) => JSON.stringify(question)).join('; ')}. Answer: ${JSON.stringify(step.result.instruction)}.${undelivered(step) ? ' The answer did not reach the player, and this run can no longer take one: stop it and start the work again.' : ''}`;
+    if (step.kind === 'answer') return `Captain selected the original task as the answer for ${name}. Questions: ${step.result.questions.map(({ question }) => JSON.stringify(question)).join('; ')}. Answer: ${JSON.stringify(step.result.instruction)}.${undelivered(step) ? undeliveredAnswer : ''}`;
     // recovery-18 / troubleshooting-9: an investigation is reported, never repeated.
     if (step.kind === 'investigation') return step.result === undefined
       ? `Captain started an investigation of the ${name} run; no diagnosis was saved, and it was not repeated. Nothing of the run changed.`

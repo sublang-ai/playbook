@@ -1164,6 +1164,25 @@ export function runReceipts(scoped: ScopedRun, ledger: PlaybookEffectLedger): Ru
 /** The most commits the outline states for calls the record does not hold. */
 const STEPLESS_COMMITS = 8;
 
+/**
+ * The latest eight of a step's commit facts, or of the run's that no step
+ * holds, counted by commit: one receipt may prove many, and a movement of
+ * HEAD that names none counts as one, so neither a step's line nor the
+ * closing words can outgrow the outline's bound and crowd the steps out.
+ */
+function latestEight(facts: readonly LedgerFact[]): string {
+  const shown: string[] = [];
+  let room = STEPLESS_COMMITS;
+  let earlier = 0;
+  for (const fact of [...facts].reverse()) {
+    const count = fact.commits?.length ?? 1;
+    if (room > 0) shown.unshift(latestCommitsLine(fact, room));
+    earlier += Math.max(0, count - room);
+    room = Math.max(0, room - count);
+  }
+  return `${shown.join('; ')}${earlier === 0 ? '' : `; ${earlier} earlier left out`}`;
+}
+
 interface Outline {
   /** Every step in record order, an `outside` step included, each with its line. */
   readonly steps: readonly { readonly step: OutlineStep; readonly line?: string }[];
@@ -1237,7 +1256,7 @@ function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
   // on the step that holds the start naming the boundary of the receipt that
   // proves it. One whose receipt no start names is stated after the steps.
   const receipts = runReceipts(scoped, options.ledger);
-  const commits = new Map<number, string[]>();
+  const commits = new Map<number, LedgerFact[]>();
   /** The run's commit facts whose calls the record does not hold. */
   const stepless: LedgerFact[] = [];
   for (const { fact, start } of receipts.facts) {
@@ -1246,7 +1265,7 @@ function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
       stepless.push(fact);
       continue;
     }
-    commits.set(start.seq, [...(commits.get(start.seq) ?? []), fact.line]);
+    commits.set(start.seq, [...(commits.get(start.seq) ?? []), fact]);
   }
   const quote = options.quote;
   const describe = options.describePlaybook ?? ((playbookId: string) => playbookId);
@@ -1293,7 +1312,7 @@ function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
       step.result ??
       (step.kind === 'script' || step.kind === 'nested' ? undefined : 'no result recorded');
     return `${indent}- ${name} — ${actor}${result === undefined ? '' : `; ${result}`}${
-      proven.length === 0 ? '' : `; commits ${proven.join('; ')}`
+      proven.length === 0 ? '' : `; commits ${latestEight(proven)}`
     }`;
   };
 
@@ -1310,22 +1329,8 @@ function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
     closing.push('The steps before this run was resumed or adopted are missing from the record.');
   }
   if (stepless.length > 0) {
-    // The latest eight, counted by commit: one receipt may prove many, and
-    // a movement of HEAD that names none counts as one, so neither can
-    // crowd the run's steps out of the outline's bound.
-    const shown: string[] = [];
-    let room = STEPLESS_COMMITS;
-    let earlier = 0;
-    for (const fact of [...stepless].reverse()) {
-      const count = fact.commits?.length ?? 1;
-      if (room > 0) shown.unshift(latestCommitsLine(fact, room));
-      earlier += Math.max(0, count - room);
-      room = Math.max(0, room - count);
-    }
     closing.push(
-      `Commits of this run whose calls the record does not hold: ${shown.join('; ')}${
-        earlier === 0 ? '' : `; ${earlier} earlier left out`
-      }`,
+      `Commits of this run whose calls the record does not hold: ${latestEight(stepless)}`,
     );
   }
   if (receipts.unplaced > 0) closing.push(unplacedReceiptsStatement(receipts.unplaced));
@@ -1374,7 +1379,8 @@ export function renderRunOutline(
     ].join('\n');
   let omitted = 0;
   let outline = render(lines, 0);
-  while (outline.length > RUN_OUTLINE_LIMIT && omitted < lines.length) {
+  // The latest step is never left out: its line is bounded, as the closing is.
+  while (outline.length > RUN_OUTLINE_LIMIT && omitted < lines.length - 1) {
     omitted += 1;
     outline = render(lines.slice(omitted), omitted);
   }

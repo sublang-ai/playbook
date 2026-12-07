@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CAPTAIN_FOLLOW_UP_MARK,
   createXStatePlaybookRuntime,
+  emptyPlaybookEffectLedger,
   PLAYER_CALL_ALLOWANCE,
   PLAYER_FINISH_INSTRUCTION,
   PLAYER_FOLLOW_UP_INSTRUCTION,
@@ -21,6 +22,8 @@ import {
   RUNTIME_ABI,
 } from './xstate-runtime.js';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
+import { createRepositoryEffectCapabilities } from '../reference/sdlc/code.playbook/bin/repository-effects.js';
+import { applyEffectLedgerCommands } from '../reference/sdlc/code.playbook/bin/session-store.js';
 import { readLedgerFacts } from '../reference/sdlc/code.playbook/ledger-facts.js';
 import {
   createRunRecordIndex,
@@ -250,6 +253,8 @@ async function withHarness(
   ) => Harness['hostCapabilities'],
   /** Whether the runtime is given a `recordPosition` port (call-continuation-16). */
   recordPositions = false,
+  /** Builds the host's capabilities in place of the lease-free worktree host. */
+  createHost?: (cwd: string) => Promise<Harness['hostCapabilities']>,
 ): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), 'playbook-call-continuation-'));
   const git = (...args: string[]) =>
@@ -264,11 +269,13 @@ async function withHarness(
     git('add', '.');
     git('commit', '-qm', 'initial');
     await prepare?.(cwd);
-    const hostCapabilities = await createWorktreeHostCapabilities({
-      cwd,
-      playbookId: 'continuation-flow',
-      requiredRoleIds: ['worker'],
-    });
+    const hostCapabilities =
+      (await createHost?.(cwd)) ??
+      (await createWorktreeHostCapabilities({
+        cwd,
+        playbookId: 'continuation-flow',
+        requiredRoleIds: ['worker'],
+      }));
     const playerCalls: Harness['playerCalls'] = [];
     const judgePrompts: string[] = [];
     const classifierPrompts: string[] = [];
@@ -4557,13 +4564,6 @@ describe("a preparation's own change (call-continuation-4)", () => {
 
 // playbook-runtime-37: the effect boundary every player-call trace pair of a
 // governed exchange names, read against the host's own ledger.
-const deferredOf = <T>() => {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-};
 const boundaryOf = (event: PlaybookTraceEvent): unknown =>
   (event.payload as { boundary?: unknown }).boundary;
 
@@ -4577,6 +4577,8 @@ interface MachineVariant {
   readonly answerTarget?: 'work' | 'failed' | 'other' | 'nested';
   /** Whether an error of `work` after Boss's answer re-enters `work` once. */
   readonly retryOnce?: boolean;
+  /** Whether an error of `work` after Boss's answer calls the nested playbook. */
+  readonly errorCallsNested?: boolean;
 }
 
 function variantMachine(variant: MachineVariant) {
@@ -4649,6 +4651,15 @@ function variantMachine(variant: MachineVariant) {
                 target: 'work',
                 reenter: true,
                 actions: assign({ retried: () => true }),
+              },
+            ]
+          : []),
+        ...(variant.errorCallsNested === true && stateId === 'work'
+          ? [
+              {
+                guard: ({ context }: { context: VariantContext }) => context.bossReply !== undefined,
+                target: 'nested',
+                actions: assign({ lastError: ({ event }: { event: { error: unknown } }) => event.error }),
               },
             ]
           : []),
@@ -4841,21 +4852,56 @@ describe('the effect boundary on each player-call trace pair (playbook-runtime-3
   });
 });
 
+// playbook-runtime-73: the Captain-hosted repository capability over a
+// ledger store whose write of a boundary's completion fails once armed: the
+// host's own continuation then fails while it still holds the claim.
+const failingCompletionHost =
+  (state: { armed: boolean; failed: number }) =>
+  async (cwd: string): Promise<Harness['hostCapabilities']> => {
+    let ledger = emptyPlaybookEffectLedger();
+    const attempt = { attemptId: randomUUID(), attemptNumber: 1 };
+    const sessionId = randomUUID();
+    const capabilities = await createRepositoryEffectCapabilities({
+      cwd,
+      catalog: {
+        'continuation-flow': {
+          id: 'continuation-flow',
+          artifactSchema: 3,
+          requiredRoleIds: ['worker'],
+          concurrentRoleSets: [],
+        },
+      },
+      sessionId,
+      sessionLease: { sessionId, ownerToken: randomUUID(), assertOwner: async () => undefined },
+      createWriteAhead: () => ({
+        snapshot: () => ledger,
+        writeAhead: async (authority: unknown, commands: any[]) => {
+          const completes = commands.some(
+            (command) =>
+              command.kind === 'replace-boundaries' &&
+              command.replacements.some(
+                ({ expected, next }: { expected: { physicalReceipt?: unknown }; next: { physicalReceipt?: unknown } }) =>
+                  expected.physicalReceipt === undefined && next.physicalReceipt !== undefined,
+              ),
+          );
+          if (state.armed && completes) {
+            state.failed += 1;
+            throw new Error('the completion could not be saved');
+          }
+          ledger = applyEffectLedgerCommands(ledger, authority, attempt, commands);
+          return ledger;
+        },
+      }),
+    });
+    return (capabilities as Record<string, unknown>)['continuation-flow'] as Harness['hostCapabilities'];
+  };
+
 describe("Boss's answer to a deferred question whose machine comes to rest before its exchange (playbook-runtime-73)", () => {
   const ANSWER = 'Yes, commit it.';
   const askAfterEdit = (cwd: () => string): PlayerScript => async () => {
     await writeFile(join(cwd(), 'file.txt'), 'edited\n');
     return { status: 'ok', finalText: 'Should I commit the edit?', resumeToken: 'session-1' };
   };
-  const RESOLVED_UNRESOLVED_ACTIONS = [
-    {
-      id: 'reconcile:unresolved-effect',
-      label: 'Retry unresolved effect reconciliation',
-      standing: 'no-op',
-      reason: 'receipt-complete',
-    },
-    { id: 'abandon:unresolved-effect', label: 'Abandon unresolved workflow attempt', standing: 'ready' },
-  ];
   // The ledger after a continuation that began no player call: the
   // continuation's boundary completed unchanged on its own, the call's
   // cumulative receipt the asking exchange's edit, and the operation bound
@@ -4949,59 +4995,57 @@ describe("Boss's answer to a deferred question whose machine comes to rest befor
     );
   }, 20_000);
 
-  it("settles where the answer's transition reaches a parked state that starts no player", async () => {
-    let harness: Harness | undefined;
-    await withHarness(
-      [askAfterEdit(() => harness!.cwd)],
-      [guard('needsBossReply')],
-      async (h) => {
-        harness = h;
-        await ask(h);
-        const result = await h.turn(ANSWER);
-        expect(result.outcome).toBe('no-action');
-        expect(result.state.stateId).toBe('failed');
-        expect(h.playerCalls).toHaveLength(1);
-        expectContinuationUnentered(h);
-        const described = h.runtime.describe!();
-        // The machine recorded no failure.
-        expect(described.lastError).toBeUndefined();
-        // No call is parked open at the failure state, so the bound
-        // operation is left to reconcile or abandon.
-        expect(described.actions).toEqual(RESOLVED_UNRESOLVED_ACTIONS);
-        const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
-        expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([
-          { kind: 'logical-operation', operationId: operation!.operationId },
-        ]);
-      },
-      deferredVariantRuntime({ answerTarget: 'failed' }),
-    );
-  }, 20_000);
-
-  it("settles where the answer's transition invokes a player state other than the one that asked, calling no player", async () => {
-    let harness: Harness | undefined;
-    await withHarness(
-      [askAfterEdit(() => harness!.cwd)],
-      [guard('needsBossReply')],
-      async (h) => {
-        harness = h;
-        await ask(h);
-        const result = await h.turn(ANSWER);
-        // Observed: the step failed with a runtime defect, yet the turn
-        // reports no action.
-        expect(result.outcome).toBe('no-action');
-        expect(result.state.stateId).toBe('failed');
-        expect(h.playerCalls).toHaveLength(1);
-        expectContinuationUnentered(h);
-        const described = h.runtime.describe!();
-        expect(described.lastError).toMatchObject({
-          message: 'continuation-flow deferred continuation did not invoke its bound player boundary',
-          cause: { code: 'runtime-defect' },
-        });
-        expect(described.actions).toEqual(RESOLVED_UNRESOLVED_ACTIONS);
-      },
-      deferredVariantRuntime({ answerTarget: 'other' }),
-    );
-  }, 20_000);
+  // playbook-runtime-73: a valid reply resumes the working state of the
+  // player that asked, and nothing else. A machine whose transition for the
+  // reply goes anywhere else is refused before the host is asked to continue:
+  // the question stays bound and pending, and no player, script or nested
+  // playbook starts.
+  for (const target of ['failed', 'other', 'nested'] as const) {
+    it(`refuses Boss's answer whose transition enters ${target}, not the state of the player that asked, consuming nothing`, async () => {
+      let harness: Harness | undefined;
+      const children: unknown[] = [];
+      await withHarness(
+        [askAfterEdit(() => harness!.cwd)],
+        [guard('needsBossReply')],
+        async (h) => {
+          harness = h;
+          await ask(h);
+          h.callPlaybook = async (request) => {
+            children.push(request);
+            throw new Error('unexpected child');
+          };
+          const before = JSON.parse(JSON.stringify(h.hostCapabilities.effectLedger.snapshot()));
+          await expect(h.turn(ANSWER)).rejects.toThrow(
+            /does not resume work, the state of the player that asked/,
+          );
+          expect(h.playerCalls).toHaveLength(1);
+          expect(children).toEqual([]);
+          expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(before);
+          const [operation] = before.logicalOperations;
+          expect(operation.boundaryIds).toHaveLength(1);
+          expect(operation.pendingQuestion?.question).toBe('Should I commit the edit?');
+          expect(playerPairs(h.traces).started).toHaveLength(1);
+          // The run still waits on the question, with nothing to reconcile.
+          const described = h.runtime.describe!();
+          expect(described.state.stateId).toBe('awaitBossReply');
+          expect(described.pendingQuestions.map(({ question }) => question)).toEqual([
+            'Should I commit the edit?',
+          ]);
+          expect(described.actions).toEqual([]);
+          expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+          // Answering again is refused the same way, still consuming nothing.
+          await expect(h.turn(ANSWER)).rejects.toThrow(
+            /does not resume work, the state of the player that asked/,
+          );
+          expect(h.playerCalls).toHaveLength(1);
+          expect(children).toEqual([]);
+          expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(before);
+          expect(h.runtime.describe!().state.stateId).toBe('awaitBossReply');
+        },
+        deferredVariantRuntime({ answerTarget: target }),
+      );
+    }, 20_000);
+  }
 
   it("settles where the position the answer's exchange starts from cannot be saved, calling no player", async () => {
     let harness: Harness | undefined;
@@ -5133,165 +5177,83 @@ describe("Boss's answer to a deferred question whose machine comes to rest befor
     );
   }, 20_000);
 
-  // playbook-runtime-73: an answer whose transition calls a nested playbook
-  // leaves the bound player state at once. The host holds the repository
-  // claim until its continuation returns, and the child's first player needs
-  // it; this child starts its work only once the host's continuation has
-  // returned, or gives up after a bound wait.
-  it("settles at once where the answer's transition calls a nested playbook, before the child does any work", async () => {
-    let harness: Harness | undefined;
-    const order: string[] = [];
-    const returned = deferredOf<void>();
-    await withHarness(
-      [askAfterEdit(() => harness!.cwd)],
-      [guard('needsBossReply')],
-      async (h) => {
-        harness = h;
-        await ask(h);
-        h.callPlaybook = async (request) => {
-          order.push('child started');
-          const proceeded = await Promise.race([
-            returned.promise.then(() => true),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000)),
-          ]);
-          order.push(proceeded ? 'child worked' : 'child gave up waiting for the claim');
-          return proceeded
-            ? {
-                state: 'settled',
-                result: { status: 'ok', playbookId: request.playbookId, childSessionId: randomUUID() },
-              }
-            : {
-                state: 'settled',
-                result: {
-                  status: 'error',
-                  playbookId: request.playbookId,
-                  error: { name: 'Error', message: 'the repository claim is held' },
-                },
-              };
-        };
-        const result = await h.turn(ANSWER);
-        // The continuation settled before the child was even started, and
-        // the child worked only once the host had returned.
-        expect(order).toEqual(['operation returned', 'child started', 'continue returned', 'child worked']);
-        // No player was called under the continuation's boundary, which the
-        // host completed unchanged with its check.
-        expect(h.playerCalls).toHaveLength(1);
-        expectContinuationUnentered(h);
-        expect(result.state.stateId).toBe('done');
-        // Observed: the run reached its final state through the child, yet the
-        // turn reports no action.
-        expect(result.outcome).toBe('no-action');
-        // Observed: the bound operation stays unresolved at the final state,
-        // with no action advertised.
-        const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
-        expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([
-          { kind: 'logical-operation', operationId: operation!.operationId },
-        ]);
-        expect(h.runtime.describe!().actions).toEqual([]);
-      },
-      deferredVariantRuntime({ answerTarget: 'nested' }),
-      undefined,
-      (capabilities) => {
-        const { repository } = capabilities;
-        const runDeferred = repository.runDeferred as unknown as (options: {
-          mode: string;
-          operation?: (context: unknown) => Promise<unknown>;
-        }) => Promise<unknown>;
-        return {
-          ...capabilities,
-          repository: {
-            ...repository,
-            runDeferred: (async (options: { mode: string; operation?: (context: unknown) => Promise<unknown> }) => {
-              if (options.mode !== 'continue') return await runDeferred.call(repository, options);
-              const value = await runDeferred.call(repository, {
-                ...options,
-                operation: async (context: unknown) => {
-                  const settled = await options.operation!(context);
-                  order.push('operation returned');
-                  return settled;
-                },
-              });
-              order.push('continue returned');
-              returned.resolve();
-              return value;
-            }) as unknown as typeof repository.runDeferred,
-          },
-        };
-      },
-    );
-  }, 20_000);
-
   // playbook-runtime-73: a host that fails to save the completion of the
-  // answer's exchange, after its player ran, rejects the continuation; the
-  // error transition that enters the step again authorizes no call under
-  // that boundary.
-  it("calls no player again under the continuation's boundary where its host rejects after the answer's exchange ran", async () => {
-    let harness: Harness | undefined;
-    let continued: string | undefined;
-    const seeds: string[] = [];
-    await withHarness(
-      [
-        askAfterEdit(() => harness!.cwd),
-        () => ({ status: 'ok', finalText: 'Committing now.', resumeToken: 'session-1' }),
-      ],
-      [guard('needsBossReply'), guard('committed')],
-      async (h) => {
-        harness = h;
-        await ask(h);
-        await expect(h.turn(ANSWER)).rejects.toThrow('the completion could not be saved');
-        // The player ran once for the answer, under the continuation's
-        // boundary, and the host was asked for no other boundary.
-        expect(h.playerCalls).toHaveLength(2);
-        expect(h.playerCalls[1]!.prompt).toContain(`Boss ⟶\n${ANSWER}`);
-        expect(seeds).toEqual([seeds[0], continued]);
-        const ledger = h.hostCapabilities.effectLedger.snapshot();
-        expect(ledger.boundaries.map(({ boundaryId }) => boundaryId)).toEqual(seeds);
-        const { started, finished } = playerPairs(h.traces);
-        expect(started.map(boundaryOf)).toEqual(seeds);
-        expect(finished.map(boundaryOf)).toEqual(seeds);
-        expect(started.filter((event) => boundaryOf(event) === continued)).toHaveLength(1);
-        // Observed: the rejection's error transition entered the step again,
-        // and that invocation, holding no continuation, was refused before
-        // any boundary for the unresolved reconciliation the rejection left,
-        // moving the machine to its failure state, after which deferred
-        // settlement closed as indeterminate.
-        const entered = h.traces
-          .filter(({ type }) => type === 'fsm.transition')
-          .map(({ payload }) => (payload as { state: { stateId?: string } }).state.stateId);
-        expect(entered.slice(-3)).toEqual(['work', 'work', 'failed']);
-        expect(() => h.runtime.describe!()).toThrow('deferred settlement recovery is required');
-      },
-      deferredVariantRuntime({ retryOnce: true }),
-      undefined,
-      (capabilities) => {
-        const { repository } = capabilities;
-        const runDeferred = repository.runDeferred as unknown as (options: {
-          mode: string;
-          effectBoundary?: { boundaryId: string };
-        }) => Promise<unknown>;
-        const runExclusive = repository.runExclusive as unknown as (options: {
-          effectBoundary: { boundaryId: string };
-        }) => Promise<unknown>;
-        return {
-          ...capabilities,
-          repository: {
-            ...repository,
-            runExclusive: (async (options: { effectBoundary: { boundaryId: string } }) => {
-              seeds.push(options.effectBoundary.boundaryId);
-              return await runExclusive.call(repository, options);
-            }) as unknown as typeof repository.runExclusive,
-            runDeferred: (async (options: { mode: string; effectBoundary?: { boundaryId: string } }) => {
-              if (options.mode === 'continue') seeds.push(options.effectBoundary!.boundaryId);
-              const value = await runDeferred.call(repository, options);
-              if (options.mode !== 'continue') return value;
-              continued = options.effectBoundary!.boundaryId;
-              throw new Error('the completion could not be saved');
-            }) as unknown as typeof repository.runDeferred,
-          },
-        };
-      },
-    );
-  }, 20_000);
+  // answer's exchange, after its player ran, while it still holds the
+  // worktree's claim, rejects the continuation. The error transition that
+  // rejection drives starts no player, script or nested playbook.
+  for (const variant of [
+    { name: 'enters the step again', retryOnce: true },
+    { name: 'calls a nested playbook', errorCallsNested: true },
+  ] as const) {
+    it(`starts no further work where the host fails to save the completion of the answer's exchange and its error transition ${variant.name}`, async () => {
+      let harness: Harness | undefined;
+      const host = { armed: false, failed: 0 };
+      const children: unknown[] = [];
+      await withHarness(
+        [
+          askAfterEdit(() => harness!.cwd),
+          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edit.'),
+        ],
+        [guard('needsBossReply'), guard('committed'), guard('committed')],
+        async (h) => {
+          harness = h;
+          await ask(h);
+          h.callPlaybook = async (request) => {
+            children.push(request);
+            return {
+              state: 'settled',
+              result: { status: 'ok', playbookId: request.playbookId, childSessionId: randomUUID() },
+            };
+          };
+          host.armed = true;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const outcome = await Promise.race([
+            h.turn(ANSWER).then(
+              (result) => ({ settled: 'resolved' as const, result }),
+              (error: unknown) => ({ settled: 'rejected' as const, error }),
+            ),
+            new Promise<{ settled: 'hung' }>((resolve) => {
+              timer = setTimeout(() => resolve({ settled: 'hung' }), 5_000);
+            }),
+          ]);
+          clearTimeout(timer);
+          expect(outcome.settled, 'the turn neither resolved nor rejected within 5 s').toBe('rejected');
+          const error = (outcome as { error: Error & { cause?: Error } }).error;
+          if (variant.name === 'enters the step again') {
+            expect(error.message).toBe('the completion could not be saved');
+          } else {
+            // Observed: here the turn rejects with the closure's error, the
+            // host's failure its cause.
+            expect(error.message).toMatch(/deferred settlement is indeterminate/);
+            expect(error.cause?.message).toBe('the completion could not be saved');
+          }
+          // The host's completion write failed once, leaving the
+          // continuation's boundary started with no receipt.
+          expect(host.failed).toBe(1);
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          expect(ledger.boundaries.map(({ callId }) => callId)).toEqual(['player-1', 'player-2']);
+          expect(ledger.boundaries[1]!.physicalReceipt).toBeUndefined();
+          // The player ran once for the answer, and nothing started after.
+          expect(h.playerCalls).toHaveLength(2);
+          expect(h.playerCalls[1]!.prompt).toContain(`Boss ⟶\n${ANSWER}`);
+          expect(playerPairs(h.traces).started).toHaveLength(2);
+          expect(children).toEqual([]);
+          const entered = h.traces
+            .filter(({ type }) => type === 'fsm.transition')
+            .map(({ payload }) => (payload as { state: { stateId?: string } }).state.stateId);
+          expect(entered.slice(-3)).toEqual(
+            variant.name === 'enters the step again' ? ['work', 'work', 'failed'] : ['work', 'nested', 'failed'],
+          );
+          expect(() => h.runtime.describe!()).toThrow('deferred settlement recovery is required');
+        },
+        deferredVariantRuntime(variant),
+        undefined,
+        undefined,
+        false,
+        failingCompletionHost(host),
+      );
+    }, 20_000);
+  }
 
   // playbook-runtime-73: the answer authorizes one player call. Where its
   // exchange entered the bound boundary and failed there (its start record
