@@ -9678,14 +9678,19 @@ export function createXStatePlaybookRuntime<
             ? undefined
             : placedExchanges.get(exchange.call)?.callId) ??
           `player-${++playerCallSequence}`;
+        // The effect boundary this exchange runs under, once it has one.
+        let tracedBoundaryId: string | undefined;
         const callIdentity = (resume: string | false) => ({
             ...stateIdentity(stateId),
             sourceItem: input.sourceItem,
             roleId,
             ...(playerId === undefined ? {} : { playerId }),
             // playbook-runtime-37: the call this exchange is one of, so a
-            // reader groups a call's exchanges by the runtime's own identity.
+            // reader groups a call's exchanges by the runtime's own identity,
+            // and the effect boundary it runs under, so a reader links its
+            // receipt to it by that identity and by no order or count.
             ...(exchange === undefined ? {} : { call: exchange.call.id }),
+            ...(tracedBoundaryId === undefined ? {} : { boundary: tracedBoundaryId }),
             resume,
           });
         const position: TracePosition = {
@@ -10141,6 +10146,9 @@ export function createXStatePlaybookRuntime<
             callId,
             turnId,
           );
+          tracedBoundaryId =
+            deferredContinuation?.effectBoundary.boundaryId ??
+            effectBoundary?.boundaryId;
           if (deferredContinuation !== undefined) {
             if (
               effectBoundary === undefined ||
@@ -13203,6 +13211,25 @@ export function createXStatePlaybookRuntime<
             // Return to the host only after the raw player call settles so it
             // can capture and persist the receipt before any actor output or
             // error reaches XState.
+            // playbook-runtime-73: a machine that comes to rest with the
+            // bound boundary never entered — its exchange's position could
+            // not be saved, the reply's transition started no player — will
+            // make no such call, so its rest settles the continuation as a
+            // call that never began. `input` is set as the boundary is entered.
+            const settleUnentered = (): void => {
+              if (continuation.input !== undefined) return;
+              continuation.roleId = effectBoundary.roleId;
+              continuation.playerId = resolvedPlayerId(effectBoundary.roleId);
+              continuation.callError ??= new Error(
+                `${label} deferred continuation began no player call`,
+              );
+              // No invocation awaits the delivery of a call never made.
+              continuation.delivery.promise.catch(() => undefined);
+              continuation.rawPlayerSettled.resolve();
+            };
+            void waitForPlaybookQuiescence(actor!, {
+              pendingCalls: nestedBridge,
+            }).then(settleUnentered, settleUnentered);
             await continuation.rawPlayerSettled.promise;
             return null;
           },
@@ -13329,6 +13356,12 @@ export function createXStatePlaybookRuntime<
             `${label} final deferred settlement omitted its cumulative receipt`,
           );
         }
+        // The bound answer authorizes exactly this one player call, made or
+        // never begun, and its host has completed the boundary. Clear its
+        // live delivery scope before XState can advance — through a nested
+        // call, or an error transition that enters the player state again —
+        // and invoke a later governed player in the same turn.
+        activeDeferredContinuation = undefined;
         if (continuation.callError !== undefined) {
           deliverySettled = true;
           continuation.delivery.reject(continuation.callError);
@@ -13347,10 +13380,6 @@ export function createXStatePlaybookRuntime<
             boundaryId: completed.boundaryId,
             attemptId: completed.attemptId,
           });
-          // The bound answer authorizes exactly this one player call. Clear
-          // its live delivery scope before XState can advance through a
-          // nested call and invoke a later governed player in the same turn.
-          activeDeferredContinuation = undefined;
           deliverySettled = true;
           continuation.delivery.resolve(continuation.result);
         }

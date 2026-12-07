@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The failure cause `no-outcome` with evidence `{ reply: 'empty' | 'not-yet' | 'none-can-fit', account? }` (`PLAYBOOK_NO_OUTCOME_REPLIES`), and `PlayerResult.backgroundTasks` for the work a runtime reported still running at a terminal result.
 - `PlaybookPorts.recordPosition(position)`, optional: before its host admits a player exchange the runtime saves the position that exchange starts from, with no step, the exchange not yet counted, so a host that stops between its ledger's record of the exchange and the exchange's start record restores the step instead of returning Boss to chat. A recovery checkpoint names its call from the first exchange's placement, `exchanges` being zero until the host admits one. The saved position already counts the id the exchange's player call takes, so a call id the host's ledger holds is never issued again. The exchange that Boss's answer to a `deferred` question starts is saved the same way, before the host's ledger takes its boundary and consumes the bound question.
 - Each player-call trace pair carries `call`, the stable UUID of the call its exchange is one of; the run outline lists a call's exchanges as one step by it, across a question, Boss's answer, a follow-up, and an adoption.
+- Each player-call trace pair of an exchange that runs under an effect boundary carries `boundary`, that boundary's identifier; the run outline and the investigation place a receipt with a call by it alone. A receipt of a record that names no boundary is stated for its run, or counted where its session and playbook do not tell which run it is.
 - A failed parallel cohort's `fsm.transition` trace carries `failedStateId`, the state of the member whose failure became the cohort's; the run outline gives the failure to that step, or to the group where no member is named.
 - `@sublang/playbook/xstate-runtime` exports `PLAYER_CALL_ALLOWANCE`, `PLAYER_FINISH_INSTRUCTION`, `PLAYER_GO_ON_REQUEST`, `PLAYER_FOLLOW_UP_INSTRUCTION`, `CAPTAIN_FOLLOW_UP_MARK`, `captainFollowUpBlock`, `playerContradictionFinding`, `playerReceiptAccount`, `playbookRepositoryFailureCause`, and the label helpers `playbookRequiredDispositionLabel` and `playbookObservedReceiptLabel`.
 
@@ -38,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A turn no longer waits forever where Boss's answer to a `deferred` question begins no player call — the progress store failing as the answer's exchange saves its position, or the reply's transition starting no player. Once the machine comes to rest the turn ends, no player called, and the call stays open for its retry.
 - A session reader no longer fails with a private-file error when it looks at the manifest file, or at a spilled part, at the instant a writer replaces or removes it: an entry no name links is read again as a replacement. A manifest file that stays multiply linked is refused as before.
 
 ## [20.0.0] - 2026-11-30

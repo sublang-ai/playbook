@@ -34,6 +34,8 @@ export type RunRecordEvent = {
     readonly playerId?: string;
     /** The call this exchange is one of, where the runtime names it. */
     readonly call?: string;
+    /** The effect boundary this exchange ran under, where the runtime names it. */
+    readonly boundary?: string;
 } | {
     readonly kind: 'captain';
     readonly seq: number;
@@ -104,6 +106,9 @@ export interface RunRecordSession {
     adoption?: {
         readonly sourceSessionId: string;
         readonly sourceSequence?: number;
+        /** The nested call the source was suspended in, under its source and target ids. */
+        readonly sourceCallId?: string;
+        readonly targetCallId?: string;
     };
     readonly events: RunRecordEvent[];
     /** The envelope sequence of this session's latest trace entry. */
@@ -235,25 +240,20 @@ export interface RunReceipts {
 /**
  * troubleshooting-2: the one decision of which ledger facts are a run's.
  *
- * A session only one run records calls under gives its receipts to that run
- * by the session alone. A session an adopted run shares with its source —
- * the source is the effect owner of both, and the adopter's call ids start
- * afresh — gives each receipt to the call of the same owner, call id, state
- * and role, in order, and only where the record holds exactly one start for
- * each receipt of that identity: one start or receipt too many could hand a
- * receipt to the other run's call, so none of that identity is placed. A
- * placed receipt is the run's where its call started within the run's
- * bounds; one whose call started in a source the run adopted with no capture
- * point cannot be placed either.
+ * A receipt is that of the exchange whose start names its boundary, and the
+ * run's where that start is within the run's bounds; one whose start is in a
+ * source the run adopted with no capture point cannot be placed.
  *
- * The effect owner of an adopted run is the first source of its adoptions. A
- * source the record does not hold is that owner where the ledger holds
- * receipts under it; where it holds none, the owner is a source of that
- * source, which the record cannot name. Any owner on the ledger may then be
- * that run's, so a receipt is paired with the starts of its call id, state
- * and role in any session, one to one. A run whose owner is named places or
- * counts only the receipts under that owner; one whose owner cannot be named,
- * those under every owner on the ledger.
+ * A receipt no start names is read by its owner alone, and stated for the
+ * run, with no call. An adopted run's receipts are recorded under the first
+ * source of its adoptions, so an owner a source and its adopter share does
+ * not tell which of them a receipt is: it is placed with neither. A source
+ * the record does not hold is that owner where the ledger holds receipts
+ * under it; where it holds none, the owner is a source of that source, which
+ * the record cannot name, and any owner of that playbook on the ledger may
+ * be it: no such receipt of that playbook is placed, with that run or with
+ * the run its owner names. Nothing is inferred from the order or the count
+ * of calls and receipts.
  *
  * A fact is the run's where the receipt that states it is. A receipt of a
  * call's later exchange also carries what the call proved up to it, and the
