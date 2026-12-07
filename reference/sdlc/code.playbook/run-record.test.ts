@@ -1519,6 +1519,23 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
     ]);
   });
 
+  // troubleshooting-5: the step names the player of its latest exchange,
+  // and none where that exchange recorded none.
+  it('troubleshooting-5: reads a call\'s step whose latest exchange recorded no player as player not recorded, not the earlier exchange\'s', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    record.player(r, 'player-1', 'intent', 'coder', 'p1', CALL_A);
+    askAndAccept(record, r);
+    answered(record, r);
+    record.trace(r, 'player.call.started', { stateId: 'intent', sourceItem: 'code-4', roleId: 'coder', resume: true, prompt: PROMPT, call: CALL_A }, 'player-2');
+    record.trace(r, 'player.call.finished', { stateId: 'intent', sourceItem: 'code-4', roleId: 'coder', status: 'ok', finalText: FINAL, call: CALL_A }, 'player-2');
+    record.accept(r, 'intent', 'committed', 'review');
+    const text = outline(record, ROOT)!;
+    expect(text).toBe('- Implement the intent — role coder, player not recorded, 2 exchanges; result committed');
+    expect(text).not.toContain('p1');
+  });
+
   // troubleshooting-5: a record of mixed versions — a call's first exchange
   // names no call, a later one does — keeps the call's exchanges one step.
   it.each([
@@ -1614,7 +1631,7 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
   });
 
   // troubleshooting-2: the latest eight commits after the steps are counted
-  // by commit; a movement of HEAD names none and is always stated.
+  // by commit; a movement of HEAD names none and counts as one.
   const HEAD_AT = (n: number) => n.toString(16).padStart(2, '0').repeat(20);
   const steplessRun = (commits: number, last: 'moved' | 'named') => {
     const record = new Record();
@@ -1644,18 +1661,49 @@ describe('the run record index and outline (troubleshooting-2, -4, -5)', () => {
   };
 
   it.each([
-    [8, 0],
-    [9, 1],
-  ] as const)('troubleshooting-2: lists after the steps a movement of HEAD after %i commits whatever their count, the latest eight commits beside it and %i earlier left out', (commits, earlier) => {
+    [7, 0],
+    [8, 1],
+    [9, 2],
+  ] as const)('troubleshooting-2: counts a movement of HEAD after %i commits after the steps as one of the latest eight, the latest commits beside it and %i earlier left out', (commits, earlier) => {
     const { closing, text, base, head } = steplessRun(commits, 'moved');
-    const shown = Array.from({ length: commits }, (_, at) => `✓ ${HEAD_AT(at + 1)} ⎇ main`).slice(-8);
+    const shown = Array.from({ length: commits }, (_, at) => `✓ ${HEAD_AT(at + 1)} ⎇ main`).slice(-7);
     expect(closing).toBe(
       `Commits of this run whose calls the record does not hold: ${[...shown, `✓ ${base} ⟶ ${head} ⎇ main`].join('; ')}${
         earlier === 0 ? '' : `; ${earlier} earlier left out`
       }`,
     );
     if (earlier === 0) expect(text).not.toContain('left out');
-    else expect(text).not.toContain(HEAD_AT(1));
+    else for (let at = 1; at <= earlier; at += 1) expect(text).not.toContain(HEAD_AT(at));
+  });
+
+  it('troubleshooting-2: keeps every step within the outline\'s bound beside many movements of HEAD after them, stating the latest eight and how many earlier it leaves out', () => {
+    const record = new Record();
+    const r = root(ROOT);
+    record.start(r, DESCRIPTIONS);
+    record.player(r, 'player-1', 'intent', 'coder', 'dev.coder');
+    record.accept(r, 'intent', 'committed', 'review');
+    record.player(r, 'player-2', 'review', 'reviewer', 'dev.reviewer');
+    record.fail(r, 'review', 'no-outcome');
+    // A hundred movements of HEAD on the ledger whose calls the record does not
+    // hold: printed whole, they would outrun the outline's bound.
+    const movements = Array.from({ length: 100 }, (_, at) => ({
+      ...boundary(ROOT, `player-${100 + at}`, 'intent', 'coder', at + 1, HEAD_AT(at + 1)),
+      physicalReceipt: { classification: 'observation-ambiguous' },
+    }) as unknown as PlaybookEffectBoundary);
+    const text = outline(record, ROOT, ledgerOf(...movements))!;
+    expect(text.length).toBeLessThanOrEqual(RUN_OUTLINE_LIMIT);
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('- Implement the intent — role coder, player dev.coder; result committed');
+    expect(lines[1]).toBe('- Review the change — role reviewer, player dev.reviewer; failed: no-outcome');
+    expect(lines).toHaveLength(3);
+    expect(text).not.toContain('No step is recorded.');
+    expect(text).not.toContain('earlier step');
+    const base = 'a'.repeat(40);
+    const shown = Array.from({ length: 8 }, (_, at) => `✓ ${base} ⟶ ${HEAD_AT(93 + at)} ⎇ main`);
+    expect(lines.at(-1)).toBe(
+      `Commits of this run whose calls the record does not hold: ${shown.join('; ')}; 92 earlier left out`,
+    );
+    expect(text).not.toContain(HEAD_AT(92));
   });
 
   it('troubleshooting-2: counts a commit named at HEAD after the steps as one of the latest eight', () => {

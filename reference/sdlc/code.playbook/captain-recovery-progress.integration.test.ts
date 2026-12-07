@@ -1275,8 +1275,11 @@ describe('the answer to a deferred question lost with the process', () => {
   };
   // `after`: lost once the host's ledger took the answer exchange's boundary,
   // before anything else; `before`: lost once the answer's position was saved,
-  // before the host's ledger write.
-  async function deferredScenario(loss: 'after' | 'before') {
+  // before the host's ledger write; `answered`: in the asking turn, lost once
+  // the position of the answer Captain selected from the run's request was
+  // saved, before the host's ledger write; `answered-after`: in the asking
+  // turn, lost once the host's ledger took the automatic answer's exchange.
+  async function deferredScenario(loss: 'after' | 'before' | 'answered' | 'answered-after') {
     const dir = await mkdtemp(join(tmpdir(), 'captain-deferred-loss-'));
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     const order: string[] = [];
@@ -1287,6 +1290,8 @@ describe('the answer to a deferred question lost with the process', () => {
     let armed = false;
     let crashed = false;
     let decision = '{"action":"deliver"}';
+    let check = '{"instructionIndex":null}';
+    let answerSaved = false;
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
@@ -1294,7 +1299,7 @@ describe('the answer to a deferred question lost with the process', () => {
         let result: string;
         if (prompt.includes('Check whether existing instructions already answer')) {
           order.push('question-check');
-          result = '{"instructionIndex":null}';
+          result = check;
         } else if (prompt.includes('You are Captain preparing an interrupted playbook')) {
           order.push('prepare');
           preparations.push(prompt);
@@ -1362,6 +1367,8 @@ describe('the answer to a deferred question lost with the process', () => {
             // Lost after the answer's position was saved, before the host's
             // ledger write.
             if (armed && loss === 'before' && !change.step) lose();
+            if (armed && loss.startsWith('answered') && change.step?.kind === 'answer') answerSaved = true;
+            else if (armed && loss === 'answered' && answerSaved && !change.step) lose();
           },
           // A lost process writes nothing more, its ledger included.
           async writeEffectLedger(authority: any, commands: any) {
@@ -1369,7 +1376,7 @@ describe('the answer to a deferred question lost with the process', () => {
             const written = await lease.writeEffectLedger(authority, commands);
             // recovery-18: lost once the host's ledger took the answer
             // exchange's boundary and consumed the bound question.
-            if (armed && loss === 'after') lose();
+            if (armed && (loss === 'after' || (loss === 'answered-after' && answerSaved))) lose();
             return written;
           },
           async settle(point: any) {
@@ -1389,6 +1396,7 @@ describe('the answer to a deferred question lost with the process', () => {
       dir, order, players, preparations, writes, options, git,
       arm() { armed = true; },
       decide(next: string) { decision = next; },
+      check(next: string) { check = next; },
       get controller() { return controller!; },
       set controller(next) { controller = next; },
       revive() { crashed = false; },
@@ -1565,6 +1573,88 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(callIds).toEqual(['player-1', 'player-2']);
       expect(new Set(done.effectLedger.boundaries.map(({ logicalOperationId }: any) => logicalOperationId)).size).toBe(1);
       expect(h.git('rev-list', '--count', 'HEAD')).toBe('3');
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  // recovery-27: the window of the answer Captain selects automatically in the
+  // asking turn. The turn saves the asking exchange and the answer as steps,
+  // the answer reaches the runtime, its continuation saves its position, and
+  // the process is lost before the host's ledger consumes the bound question.
+  it('restores the saved failed position where the process was lost after the automatic answer\'s position was saved and before the host consumed the bound question, the report stating the answer did not reach the player, and Boss can stop the run (recovery-27; automatic-answer window)', async () => {
+    const h = await deferredScenario('answered');
+    try {
+      h.check('{"instructionIndex":0}');
+      h.arm();
+      await expect(h.controller.handleBossTurn('/flow original flow request')).rejects.toThrow();
+      expect(h.order).toEqual(['player', 'judge', 'question-check', 'classify']);
+      expect(h.players).toHaveLength(1);
+      expect(h.writes.map((write) => write.step?.kind ?? null)).toEqual([null, 'player', 'player', 'answer', null]);
+      const lost = await h.controller.read();
+      expect(lost.state).toBe('uncertain');
+      expect(lost.uncertain.progress.steps.map(({ kind }: any) => kind)).toEqual(['player', 'answer']);
+      // The asking exchange's boundary is on the ledger, its question still bound.
+      expect(lost.snapshot.effectLedger.boundaries).toEqual([]);
+      expect(lost.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1']);
+      expect(lost.effectLedger.logicalOperations[0].pendingQuestion.question).toBe(ASKED);
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.check('{"instructionIndex":null}');
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      expect(h.order).toEqual([]);
+      expect(h.players).toHaveLength(1);
+      // The saved position after the answer: the step failed, no question
+      // pending in the session, while the ledger's operation still holds it.
+      expect(restored.snapshot.mode).toBe('engaged.parked');
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(restored.snapshot.frames[0].runtime.pendingBossQuestions).toEqual([]);
+      expect(restored.snapshot.pendingBossQuestions).toBeUndefined();
+      expect(restored.effectLedger.logicalOperations[0].pendingQuestion.question).toBe(ASKED);
+      const reply = replyOf(restored);
+      expect(reply.split('\n\n').slice(0, 3)).toEqual([
+        'The run stopped. Its saved position is restored; no work was repeated. Choose how to continue. Before repeating unfinished work, confirm that the earlier worker has stopped and check any outside actions it may have taken.',
+        '/flow player call: exchange 1 result saved.',
+        `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(ASKED)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and this run can no longer take one: stop it and start the work again.`,
+      ]);
+      expect(reply.endsWith('\n\n✕ runtime-defect\n▸ Stop /flow\n▸ Investigate /flow')).toBe(true);
+      expect(h.controller.listRuntimeActions()).toEqual([]);
+      // Stopping the run leads forward: no player is called and the session
+      // returns to chat.
+      h.decide('{"action":"dismiss"}');
+      const stopped = await h.controller.handleBossTurn('Give up on flow.');
+      expect(stopped.state).toBe('settled');
+      expect(stopped.snapshot.mode).toBe('chat');
+      expect(h.order).toEqual(['decision', 'closing']);
+      expect(h.players).toHaveLength(1);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it('reports the automatic answer without that statement where the process was lost after the host\'s ledger took the answer\'s exchange and consumed the bound question (recovery-27; automatic-answer window)', async () => {
+    const h = await deferredScenario('answered-after');
+    try {
+      h.check('{"instructionIndex":0}');
+      h.arm();
+      await expect(h.controller.handleBossTurn('/flow original flow request')).rejects.toThrow();
+      expect(h.players).toHaveLength(1);
+      const lost = await h.controller.read();
+      expect(lost.state).toBe('uncertain');
+      expect(lost.uncertain.progress.steps.map(({ kind }: any) => kind)).toEqual(['player', 'answer']);
+      expect(lost.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1', 'player-2']);
+      expect(lost.effectLedger.logicalOperations[0].pendingQuestion).toBeUndefined();
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.check('{"instructionIndex":null}');
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      expect(h.players).toHaveLength(1);
+      const answer = `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(ASKED)}. Answer: ${JSON.stringify('original flow request')}.`;
+      expect(replyOf(restored).split('\n\n')).toContain(answer);
+      expect(replyOf(restored)).not.toContain('did not reach the player');
     } finally { await h.dispose(); }
   }, 30_000);
 });

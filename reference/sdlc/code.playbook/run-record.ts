@@ -869,9 +869,9 @@ function stepsOf(machine: Machine): OutlineStep[] {
           step.traffic.push(call);
           // A step begun by an exchange that named no call is the call's that
           // a later exchange of it names; an adopter may bind the role to
-          // another player.
+          // another player, and one that names none leaves none recorded.
           step.call ??= event.call;
-          if (event.playerId !== undefined) step.playerId = event.playerId;
+          step.playerId = event.playerId;
           // The call goes on: what its earlier exchange ended with is no
           // longer the step's result.
           step.result = undefined;
@@ -1310,14 +1310,15 @@ function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
     closing.push('The steps before this run was resumed or adopted are missing from the record.');
   }
   if (stepless.length > 0) {
-    // The latest eight commits, counted by commit: one receipt may prove
-    // many, and a movement of HEAD names none, so it takes no place.
+    // The latest eight, counted by commit: one receipt may prove many, and
+    // a movement of HEAD that names none counts as one, so neither can
+    // crowd the run's steps out of the outline's bound.
     const shown: string[] = [];
     let room = STEPLESS_COMMITS;
     let earlier = 0;
     for (const fact of [...stepless].reverse()) {
-      const count = fact.commits?.length ?? 0;
-      if (count === 0 || room > 0) shown.unshift(latestCommitsLine(fact, room));
+      const count = fact.commits?.length ?? 1;
+      if (room > 0) shown.unshift(latestCommitsLine(fact, room));
       earlier += Math.max(0, count - room);
       room = Math.max(0, room - count);
     }
@@ -1368,7 +1369,7 @@ export function renderRunOutline(
               ? '1 earlier step is left out.'
               : `${omitted} earlier steps are left out.`,
           ]),
-      ...(kept.length === 0 ? ['No step is recorded.'] : kept),
+      ...(kept.length === 0 && omitted === 0 ? ['No step is recorded.'] : kept),
       ...closing,
     ].join('\n');
   let omitted = 0;
