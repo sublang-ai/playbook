@@ -8419,6 +8419,19 @@ export function createXStatePlaybookRuntime<
         );
     }
 
+    function boundQuestionOutstanding(): boolean {
+      const current = currentEffectLedger();
+      return current.logicalOperations.some(
+        (operation) =>
+          operation.pendingQuestion !== undefined &&
+          current.boundaries.some(
+            (boundary) =>
+              operation.boundaryIds.includes(boundary.boundaryId) &&
+              runtimeBoundaryIsOwned(boundary),
+          ),
+      );
+    }
+
     function repairableReadOnlyBoundary(): PlaybookEffectBoundary | undefined {
       if (!recoveryCheckpoint || !repositoryCapability?.observe || !repositoryCapability.acquire ||
           retainedEffectReconciliationRequired || deferredReconciliationOperationId !== undefined) return undefined;
@@ -12527,7 +12540,10 @@ export function createXStatePlaybookRuntime<
         : continuesCall
           ? callMayContinue(recoveryCheckpoint)
           : stepReplayIsSafe();
-      if (description === undefined || !safe) return undefined;
+      // recovery-3: a question the ledger still binds for this run was never
+      // answered to its player; a retry would call the player afresh and
+      // leave that answer undelivered, so none is offered while it stands.
+      if (description === undefined || !safe || boundQuestionOutstanding()) return undefined;
       const entry = spec.entryEvent;
       const target = entry && firstTransitionTarget(machine, stateId, entry.type);
       return {
