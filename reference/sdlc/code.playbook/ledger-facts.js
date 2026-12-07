@@ -50,7 +50,17 @@ function commitFact(evidence, commits, branch, checked) {
         kind: 'commit',
         line: `${checked ? MARK_DONE : MARK_GAINED} ${lineList(commits)}${shownBranch}`,
         statement,
+        commits,
     };
+}
+/** A commit fact's line listing only the latest `count` of its commits, `count` within the list limit. */
+export function latestCommitsLine(fact, count) {
+    const commits = fact.commits;
+    if (commits === undefined || count >= commits.length)
+        return fact.line;
+    const listed = lineList(commits);
+    const at = fact.line.indexOf(listed);
+    return `${fact.line.slice(0, at)}${lineList(commits.slice(-count))}${fact.line.slice(at + listed.length)}`;
 }
 function carriedFact(evidence, receipt, absorbed, altered) {
     const commits = listedCommits(receipt);
@@ -86,8 +96,14 @@ function readCarried(evidence, receipt, names) {
  * fact, a logical operation's own following those of its last boundary. The
  * reading is pure: the same ledger yields the same facts under the same
  * evidence identities in any process, before and after a restore.
+ *
+ * `unplaced` names boundaries a reader cannot place in one run
+ * (troubleshooting-2). Such a boundary states nothing, and neither does what
+ * a call's exchanges prove together while one of them is unplaced — a later
+ * boundary's `callReceipt` and the operation's own receipt; each other
+ * boundary still states what its own receipt proves.
  */
-export function readLedgerFacts(ledger) {
+export function readLedgerFacts(ledger, unplaced = new Set()) {
     const boundaryById = new Map(ledger.boundaries.map((boundary) => [boundary.boundaryId, boundary]));
     const operationById = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
     const namesByOperation = new Map();
@@ -95,7 +111,7 @@ export function readLedgerFacts(ledger) {
     const ordered = [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence);
     for (const boundary of ordered) {
         const receipt = boundary.physicalReceipt;
-        if (receipt === undefined)
+        if (receipt === undefined || unplaced.has(boundary.boundaryId))
             continue;
         const operation = boundary.logicalOperationId === undefined
             ? undefined
@@ -111,9 +127,12 @@ export function readLedgerFacts(ledger) {
             namesByOperation.set(operation.operationId, names);
         }
         const evidence = { kind: 'boundaries', id: boundary.boundaryId };
+        const earlier = operation?.boundaryIds.slice(0, Math.max(position, 0)) ?? [];
         // CAPTAIN-83, CAPTAIN-65: a later boundary's `callReceipt` is read only
         // where it passed its repository check or its own receipt proves commits.
-        const callReceipt = later && (boundary.check === 'passed' || provesCommits(receipt))
+        const callReceipt = later &&
+            !earlier.some((id) => unplaced.has(id)) &&
+            (boundary.check === 'passed' || provesCommits(receipt))
             ? boundary.callReceipt
             : undefined;
         const listed = [...listedCommits(callReceipt)];
@@ -126,7 +145,6 @@ export function readLedgerFacts(ledger) {
             names?.commits.add(commit);
         const branch = boundary.after?.branch;
         if (commits.length > 0) {
-            const earlier = operation?.boundaryIds.slice(0, Math.max(position, 0)) ?? [];
             const checked = boundary.check !== undefined &&
                 earlier.every((id) => boundaryById.get(id)?.check !== undefined);
             facts.push(commitFact(evidence, commits, branch, checked));
@@ -163,7 +181,8 @@ export function readLedgerFacts(ledger) {
         // An operation's own facts follow those of its last boundary.
         if (operation === undefined ||
             operation.logicalReceipt === undefined ||
-            operation.boundaryIds.at(-1) !== boundary.boundaryId) {
+            operation.boundaryIds.at(-1) !== boundary.boundaryId ||
+            earlier.some((id) => unplaced.has(id))) {
             continue;
         }
         const operationEvidence = {

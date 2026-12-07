@@ -26,6 +26,8 @@ export interface LedgerFact {
   readonly line: string;
   /** The sentence a settlement fact or a shell-composed reply lists. */
   readonly statement: string;
+  /** The commits a commit fact lists, oldest first, where it lists any. */
+  readonly commits?: readonly string[];
 }
 
 /** At most this many commits or paths are listed per list. */
@@ -90,7 +92,17 @@ function commitFact(
     kind: 'commit',
     line: `${checked ? MARK_DONE : MARK_GAINED} ${lineList(commits)}${shownBranch}`,
     statement,
+    commits,
   };
+}
+
+/** A commit fact's line listing only the latest `count` of its commits, `count` within the list limit. */
+export function latestCommitsLine(fact: LedgerFact, count: number): string {
+  const commits = fact.commits;
+  if (commits === undefined || count >= commits.length) return fact.line;
+  const listed = lineList(commits);
+  const at = fact.line.indexOf(listed);
+  return `${fact.line.slice(0, at)}${lineList(commits.slice(-count))}${fact.line.slice(at + listed.length)}`;
 }
 
 function carriedFact(
@@ -145,8 +157,17 @@ function readCarried(
  * fact, a logical operation's own following those of its last boundary. The
  * reading is pure: the same ledger yields the same facts under the same
  * evidence identities in any process, before and after a restore.
+ *
+ * `unplaced` names boundaries a reader cannot place in one run
+ * (troubleshooting-2). Such a boundary states nothing, and neither does what
+ * a call's exchanges prove together while one of them is unplaced — a later
+ * boundary's `callReceipt` and the operation's own receipt; each other
+ * boundary still states what its own receipt proves.
  */
-export function readLedgerFacts(ledger: PlaybookEffectLedger): readonly LedgerFact[] {
+export function readLedgerFacts(
+  ledger: PlaybookEffectLedger,
+  unplaced: ReadonlySet<string> = new Set(),
+): readonly LedgerFact[] {
   const boundaryById = new Map<string, PlaybookEffectBoundary>(
     ledger.boundaries.map((boundary) => [boundary.boundaryId, boundary]),
   );
@@ -158,7 +179,7 @@ export function readLedgerFacts(ledger: PlaybookEffectLedger): readonly LedgerFa
   const ordered = [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence);
   for (const boundary of ordered) {
     const receipt = boundary.physicalReceipt;
-    if (receipt === undefined) continue;
+    if (receipt === undefined || unplaced.has(boundary.boundaryId)) continue;
     const operation =
       boundary.logicalOperationId === undefined
         ? undefined
@@ -174,10 +195,13 @@ export function readLedgerFacts(ledger: PlaybookEffectLedger): readonly LedgerFa
       namesByOperation.set(operation.operationId, names);
     }
     const evidence: LedgerFactEvidence = { kind: 'boundaries', id: boundary.boundaryId };
+    const earlier = operation?.boundaryIds.slice(0, Math.max(position, 0)) ?? [];
     // CAPTAIN-83, CAPTAIN-65: a later boundary's `callReceipt` is read only
     // where it passed its repository check or its own receipt proves commits.
     const callReceipt =
-      later && (boundary.check === 'passed' || provesCommits(receipt))
+      later &&
+      !earlier.some((id) => unplaced.has(id)) &&
+      (boundary.check === 'passed' || provesCommits(receipt))
         ? boundary.callReceipt
         : undefined;
     const listed = [...listedCommits(callReceipt)];
@@ -188,7 +212,6 @@ export function readLedgerFacts(ledger: PlaybookEffectLedger): readonly LedgerFa
     for (const commit of commits) names?.commits.add(commit);
     const branch = boundary.after?.branch;
     if (commits.length > 0) {
-      const earlier = operation?.boundaryIds.slice(0, Math.max(position, 0)) ?? [];
       const checked =
         boundary.check !== undefined &&
         earlier.every((id) => boundaryById.get(id)?.check !== undefined);
@@ -228,7 +251,8 @@ export function readLedgerFacts(ledger: PlaybookEffectLedger): readonly LedgerFa
     if (
       operation === undefined ||
       operation.logicalReceipt === undefined ||
-      operation.boundaryIds.at(-1) !== boundary.boundaryId
+      operation.boundaryIds.at(-1) !== boundary.boundaryId ||
+      earlier.some((id) => unplaced.has(id))
     ) {
       continue;
     }
