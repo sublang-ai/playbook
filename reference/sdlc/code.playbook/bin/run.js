@@ -1042,7 +1042,11 @@ export function restoreInterruptedProgress(record, ledger) {
     return report === undefined ? [] : [report];
   });
   const completedRoots = steps.filter((step) => step.kind === 'completion' && step.result.retention !== 'keep').map((step) => ({ kind: 'clear', rootPlaybookId: step.playbookId }));
+  // troubleshooting-10: a saved investigation result stays the structured
+  // outcome later investigations of that run read.
+  const investigated = steps.findLast((step) => step.kind === 'investigation' && step.result !== undefined);
   const report = {
+    ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
     effects: projectUnresolvedEffects(current, [
       ...changedBoundaries.map(({ boundaryId }) => ({ kind: 'boundary', boundaryId })),

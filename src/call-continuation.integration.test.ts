@@ -373,6 +373,34 @@ function fenced(text: string): string {
   return `\`\`\`\n${text}\n\`\`\``;
 }
 
+// call-continuation-16: hosts that refuse an exchange as they admit it. The
+// first changes the repository inside its admission of a continuing exchange,
+// after the runtime's own check released its claim and before its own.
+const refusingHost =
+  (change: () => Promise<void> | void) =>
+  (capabilities: Harness['hostCapabilities']): Harness['hostCapabilities'] => {
+    const { repository } = capabilities;
+    const runDeferred = repository.runDeferred as unknown as (options: { mode: string }) => Promise<unknown>;
+    return {
+      ...capabilities,
+      repository: {
+        ...repository,
+        runDeferred: (async (options: { mode: string }) => {
+          if (options.mode === 'continue') await change();
+          return await runDeferred.call(repository, options);
+        }) as unknown as typeof repository.runDeferred,
+      },
+    };
+  };
+// The second omits the optional observe and acquire, so the runtime makes no
+// check of its own and the host's admission is the only one.
+const withoutOwnCheck = (
+  capabilities: Harness['hostCapabilities'],
+): Harness['hostCapabilities'] => {
+  const { observe: _observe, acquire: _acquire, ...repository } = capabilities.repository;
+  return { ...capabilities, repository } as unknown as Harness['hostCapabilities'];
+};
+
 describe('a player step call continued across exchanges (call-continuation)', () => {
   it('follows up a reply that changed nothing on the player session and accepts the commit on its own receipt (call-continuation-20)', async () => {
     let harness: Harness | undefined;
@@ -1382,6 +1410,67 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       );
     });
 
+    for (const host of ['racing', 'without its own check'] as const) {
+      it(`records no exchange for a follow-up its host refuses as it admits it (${host}), and the next admitted exchange takes its place (call-continuation-16, -22)`, async () => {
+        let harness: Harness | undefined;
+        let raced = false;
+        await withHarness(
+          [
+            edit(() => harness!.cwd, 'file.txt', 'edited\n', 'Still verifying the edit.', 'session-1'),
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edit.'),
+          ],
+          [
+            () => {
+              // Without observe and acquire the runtime makes no check of its
+              // own: the host's, as it admits the follow-up, finds the switch.
+              if (host !== 'racing') harness!.git('checkout', '-q', '-b', 'elsewhere');
+              return JSON.stringify({ reading: 'not-yet', account: 'Not committed.', followUp: 'Commit and report.' });
+            },
+            guard('committed'),
+          ],
+          async (h) => {
+            harness = h;
+            const starts = () => h.steps
+              .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
+              .map(({ step }) => step.exchange);
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            expect(h.playerCalls).toHaveLength(1);
+            const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
+            const { operationId } = operation!;
+            // The follow-up the host refused has not started: no start
+            // record and no place taken on the checkpoint.
+            expect(starts()).toEqual([{ operationId, ordinal: 1, allowance: false }]);
+            expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toMatchObject({
+              operationId,
+              exchanges: 1,
+            });
+            h.git('checkout', '-q', '-');
+            expect(await h.runtime.apply!({ actionId: 'reconcile:unresolved-effect', key: 'back', signal: new AbortController().signal }))
+              .toMatchObject({ disposition: 'executed' });
+            expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
+              .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+            expect(h.playerCalls).toHaveLength(2);
+            expect(starts()).toEqual([
+              { operationId, ordinal: 1, allowance: false },
+              { operationId, ordinal: 2, allowance: false },
+            ]);
+          },
+          createRuntime,
+          undefined,
+          host === 'racing'
+            ? refusingHost(() => {
+                // The runtime's own check has passed and released its claim:
+                // the branch switches before the host claims the worktree,
+                // once, at the follow-up.
+                if (raced) return;
+                raced = true;
+                harness!.git('checkout', '-q', '-b', 'elsewhere');
+              })
+            : withoutOwnCheck,
+        );
+      });
+    }
+
     it('parks the call open, its operation never closed, when a follow-up exchange of a kept call fails (call-continuation-14)', async () => {
       let harness: Harness | undefined;
       await withHarness(
@@ -2379,6 +2468,127 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         },
       );
     });
+
+    const parkedStarts = (h: Harness) => {
+      const operationId = h.hostCapabilities.effectLedger.snapshot().logicalOperations[0]!.operationId;
+      return {
+        operationId,
+        parked: [
+          { operationId, ordinal: 1, allowance: false },
+          { operationId, ordinal: 2, allowance: true },
+          { operationId, ordinal: 3, allowance: true },
+        ],
+      };
+    };
+
+    for (const host of ['racing', 'without its own check'] as const) {
+      it(`accepts no words their host refuses as it admits their exchange (${host}), recording no exchange and starting no player, and continues the call at its next place once it is returned (call-continuation-16, -22; playbook-runtime-34)`, async () => {
+        let harness: Harness | undefined;
+        let foreign = false;
+        await withHarness(
+          [
+            partialEdits(() => harness!.cwd, 'session-1'),
+            partialEdits(() => harness!.cwd, 'session-1'),
+            partialEdits(() => harness!.cwd, 'session-1'),
+            commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.'),
+          ],
+          [...parkedJudges(), guard('committed')],
+          async (h) => {
+            harness = h;
+            await h.turn('change the file');
+            const { operationId, parked } = parkedStarts(h);
+            expect(exchangeStarts(h)).toEqual(parked);
+            // Racing, the edit lands inside the host's admission, after the
+            // runtime's own check passed; without observe and acquire it is
+            // there before the turn and only the host's admission finds it.
+            foreign = true;
+            if (host !== 'racing') await writeFile(join(h.cwd, 'foreign.txt'), 'foreign\n');
+            h.classify = () => CONTINUE;
+            let accepted = 0;
+            const refused = await h.runtime.handleBossInput({
+              text: WORDS,
+              signal: new AbortController().signal,
+              onAccepted: () => { accepted += 1; },
+            });
+            foreign = false;
+            expect(refused.outcome).toBe('no-action');
+            expect(accepted).toBe(0);
+            expect(h.playerCalls).toHaveLength(3);
+            expect(exchangeStarts(h)).toEqual(parked);
+            expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual([
+              'reconcile:unresolved-effect',
+              'abandon:unresolved-effect',
+            ]);
+            // The checkpoint still names the call at the count it had.
+            expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toMatchObject({
+              operationId,
+              exchanges: 3,
+            });
+            await rm(join(h.cwd, 'foreign.txt'));
+            expect(await h.runtime.apply!({ actionId: 'reconcile:unresolved-effect', key: 'back', signal: new AbortController().signal }))
+              .toMatchObject({ disposition: 'executed' });
+            expect(h.runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START']);
+            const next = await h.runtime.handleBossInput({
+              text: WORDS,
+              signal: new AbortController().signal,
+              onAccepted: () => { accepted += 1; },
+            });
+            expect(next.outcome).toBe('terminal');
+            expect(accepted).toBe(1);
+            expect(h.playerCalls).toHaveLength(4);
+            expect(exchangeStarts(h)).toEqual([...parked, { operationId, ordinal: 4, allowance: false }]);
+          },
+          createRuntime,
+          undefined,
+          host === 'racing'
+            ? refusingHost(async () => {
+                if (foreign) await writeFile(join(harness!.cwd, 'foreign.txt'), 'foreign\n');
+              })
+            : withoutOwnCheck,
+        );
+      });
+    }
+
+    it('accepts the words where their host admits their exchange, once and before the exchange is recorded and its player called (call-continuation-16; playbook-runtime-34)', async () => {
+      let harness: Harness | undefined;
+      const order: string[] = [];
+      const commit = commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits.');
+      await withHarness(
+        [
+          partialEdits(() => harness!.cwd, 'session-1'),
+          partialEdits(() => harness!.cwd, 'session-1'),
+          partialEdits(() => harness!.cwd, 'session-1'),
+          (prompt, options) => {
+            order.push('player');
+            return commit(prompt, options);
+          },
+        ],
+        [...parkedJudges(), guard('committed')],
+        async (h) => {
+          harness = h;
+          await h.turn('change the file');
+          const { operationId, parked } = parkedStarts(h);
+          h.onStep = (step) => {
+            if (step.exchange !== undefined && step.result === undefined) order.push('start');
+          };
+          h.classify = () => CONTINUE;
+          let accepted = 0;
+          const result = await h.runtime.handleBossInput({
+            text: WORDS,
+            signal: new AbortController().signal,
+            onAccepted: () => { accepted += 1; order.push('accepted'); },
+          });
+          expect(result.outcome).toBe('terminal');
+          expect(accepted).toBe(1);
+          expect(order).toEqual(['accepted', 'start', 'player']);
+          expect(exchangeStarts(h)).toEqual([...parked, { operationId, ordinal: 4, allowance: false }]);
+        },
+        createRuntime,
+        undefined,
+        // The host's admission is the only check before the exchange.
+        withoutOwnCheck,
+      );
+    });
   });
 
   describe('a held call and its return (call-continuation-3, recovery-12)', () => {
@@ -3301,10 +3511,18 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
           }
         };
         refuseNamed = false;
+        const journalled = h.steps.length;
         // The replay delivers the retained outcome, writing the named commit
         // first and calling no player.
         await h.restart(atStep);
         await settle();
+        // call-continuation-16 / recovery-18: the delivery's exchange is
+        // journalled — its start, then the step's result under the same id.
+        const replayed = h.steps.slice(journalled).map(({ step }) => step);
+        expect(replayed).toHaveLength(2);
+        expect(replayed[0]).toMatchObject({ kind: 'player', stateId: 'work', exchange: { ordinal: 1 } });
+        expect(replayed[0]).not.toHaveProperty('result');
+        expect(replayed[1]).toEqual({ ...replayed[0], result: { guard: 'committed' } });
         expect(h.runtime.describe!().state.stateId).toBe('done');
         expect(h.playerCalls).toHaveLength(1);
         expect(writes).toHaveLength(2);

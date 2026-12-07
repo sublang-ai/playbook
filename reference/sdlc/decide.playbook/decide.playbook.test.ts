@@ -34,6 +34,7 @@ import { createSessionStore } from '../code.playbook/session-store.js';
 import { openSessionHost } from '../code.playbook/session-host.js';
 import { executionConfigFromPlan } from '../code.playbook/bin/run.js';
 import { loadLaunchPlan } from '../code.playbook/bin/launch-config.js';
+import { createRunRecordIndex, renderRunOutline, scopeRun } from '../code.playbook/run-record.js';
 
 const signal = (): AbortSignal => new AbortController().signal;
 
@@ -4704,6 +4705,78 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     });
     expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
     noContinuation(runtime);
+    await runtime.dispose();
+  });
+
+  // troubleshooting-5 / troubleshooting-16: the cohort's telemetry through the
+  // real run record and outline, each member a step of its own.
+  const outlineLines = (telemetry: readonly { topic: string; payload: unknown }[]) => {
+    const index = createRunRecordIndex();
+    index.add({
+      entries: telemetry.map((record, i) => ({ seq: i + 1, record: { type: 'captain_telemetry', ...record } })),
+    });
+    return renderRunOutline(scopeRun(index, DECIDE_TEST_SESSION_ID), {
+      ledger: replayLedger([]),
+      quote: (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(),
+    })!.split('\n');
+  };
+  const CODER_STEP = '- Coder is independently proposing a design for the topic. — role coder, player not recorded';
+  const REVIEWER_STEP = '- Reviewer is independently proposing a design for the topic. — role reviewer, player not recorded';
+
+  it('outlines each member that runs together with its own accepted result, the Coder\'s accepted while the Reviewer, started later, is under way (troubleshooting-16)', async () => {
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({});
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'reviewer') await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: 'ok', finalText: roleId === 'reviewer' ? 'Reviewer proposal' : 'Coder proposal' };
+      },
+      // The merge goes no further than its own step: no nested REVIEW.
+      callJudge: async (prompt) =>
+        sourceItemOf(prompt) === 'DECIDE-3' ? JSON.stringify({ guard: 'needsBossReply' }) : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(outlineLines(telemetry).slice(0, 2)).toEqual([
+      `${CODER_STEP}; result proposed`,
+      `${REVIEWER_STEP}; result proposed`,
+    ]);
+    await runtime.dispose();
+  });
+
+  it("outlines the call-continuation-24 cohort as two steps, each with its own exchanges, the cause naming no role on the step of the latest call (troubleshooting-16)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 2 : 15));
+        if (roleId === 'coder') {
+          return { status: 'ok', finalText: count === 1 ? STILL : 'Coder proposal' };
+        }
+        return { status: 'ok', finalText: STILL };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL
+          ? notYet(sourceItemOf(prompt) === 'DECIDE-1' ? 'The proposal is promised, not given.' : 'Still no proposal.')
+          : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', error: { cause: { code: 'no-outcome' } } });
+    expect(calls).toEqual({ coder: 2, reviewer: 3 });
+    // The Coder's proposal never reached an accepted outcome, the cohort
+    // failing as a whole; the `no-outcome` cause names no role, so it stands
+    // on the step of the latest call, the Reviewer's that spent its allowance.
+    expect(outlineLines(telemetry)).toEqual([
+      `${CODER_STEP}, 2 exchanges; no result recorded`,
+      `${REVIEWER_STEP}, 3 exchanges; failed: no-outcome`,
+    ]);
     await runtime.dispose();
   });
 

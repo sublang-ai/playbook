@@ -96,7 +96,7 @@ accept a `PlaybookSession` whose optional `roleBindings` maps each local role to
 the members `callPlayer`,
 `callCaptain`, `callJudge`, `callPlaybook`, `emitStatus`, and
 `emitTelemetry`, and optional `recordStep(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>` for durable invocation progress [[recovery-1](recovery.md#recovery-1)].
-`PlaybookRuntime.handleBossInput` shall accept exactly `{ text, signal, onAccepted? }`, calling the optional `onAccepted` synchronously immediately before sending the accepted event, at most once and never on refused input:
+`PlaybookRuntime.handleBossInput` shall accept exactly `{ text, signal, onAccepted? }`, calling the optional `onAccepted` synchronously immediately before sending the accepted event, or, for words the next exchange of a parked call carries, where that exchange is admitted [[call-continuation-16](call-continuation.md#call-continuation-16)], at most once and never on refused input:
 no FSM event, parsed decision, or other host-decided input shall enter a
 runtime through it, so a host's per-turn resolution of a Boss turn reaches a
 compiled runtime only as a linker-exposed option member whose type the

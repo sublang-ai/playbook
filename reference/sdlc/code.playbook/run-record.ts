@@ -89,6 +89,10 @@ export type RunRecordEvent =
       /** The state the transition left, where it names one. */
       readonly from?: string;
       readonly waiting: boolean;
+      /** The states whose questions wait, where each question names its own. */
+      readonly asking?: readonly string[];
+      /** The states active after the transition: several where steps run together. */
+      readonly active: readonly string[];
     }
   | {
       readonly kind: 'script';
@@ -325,6 +329,12 @@ export function createRunRecordIndex(): RunRecordIndex {
         const waiting =
           recordOf(payload.pendingBossQuestion) !== undefined ||
           (Array.isArray(plural) && plural.length > 0);
+        const asking = Array.isArray(plural)
+          ? plural.flatMap((question) => text(recordOf(question)?.questionId) ?? [])
+          : [];
+        const active = Array.isArray(state?.activeStateIds)
+          ? state.activeStateIds.flatMap((id) => text(id) ?? [])
+          : [];
         push({
           kind: 'transition',
           seq,
@@ -333,6 +343,8 @@ export function createRunRecordIndex(): RunRecordIndex {
           ...(failed && causeCode !== undefined ? { causeCode, cause } : {}),
           ...(from === undefined ? {} : { from }),
           waiting,
+          ...(asking.length === 0 ? {} : { asking }),
+          active,
         });
         return;
       }
@@ -605,8 +617,10 @@ interface OutlineStep {
   readonly exitStatus?: number;
   result?: string;
   settled?: string;
-  /** An outcome of the step was accepted: its call is over. */
+  /** The step's call is over: its outcome was accepted, or its group failed. */
   closed?: boolean;
+  /** The record order of the step's latest call or failure. */
+  latest: number;
   /** Every call of the step, the hidden controller and judge calls included. */
   readonly traffic: StepCall[];
 }
@@ -614,22 +628,55 @@ interface OutlineStep {
 /**
  * A session's steps within `bound`; hidden controller and judge calls before
  * its first step are gathered on an `outside` step, returned only where any.
+ *
+ * Steps that run together — player steps whose states the record shows
+ * active together — stay open together: each takes its own later exchanges,
+ * its own accepted outcome, its own hidden calls and its own waiting question
+ * by the state it names, until a step outside them begins. Their group's
+ * failure ends every member's call (call-continuation-17), so a member entered
+ * again is a step of its own.
  */
 function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
   const steps: OutlineStep[] = [];
+  /** The steps under way: one, or the members that run together. */
+  let open: OutlineStep[] = [];
+  /** The step of the latest call, where an event names no state. */
   let current: OutlineStep | undefined;
   let outside: OutlineStep | undefined;
+  /** The states the latest transition left active. */
+  let active: ReadonlySet<string> = new Set();
   const begin = (step: OutlineStep): void => {
+    // The steps a player step runs together with: those of the other states
+    // active with its own.
+    const together =
+      step.kind === 'player' && step.stateId !== undefined && active.has(step.stateId)
+        ? open.filter(
+            (other) =>
+              other.kind === 'player' &&
+              other.stateId !== undefined &&
+              other.stateId !== step.stateId &&
+              active.has(other.stateId),
+          )
+        : [];
     steps.push(step);
+    open = [...together, step];
     current = step;
   };
-  const hidden = (seq: number, call: StepCall): void => {
-    if (current !== undefined) {
-      current.traffic.push(call);
+  const latestOpen = (
+    matches: (step: OutlineStep) => boolean,
+  ): OutlineStep | undefined => [...open].reverse().find(matches);
+  const openAt = (stateId: string | undefined): OutlineStep | undefined =>
+    stateId === undefined
+      ? undefined
+      : latestOpen((step) => step.stateId === stateId);
+  const hidden = (seq: number, stateId: string | undefined, call: StepCall): void => {
+    const step = openAt(stateId) ?? current;
+    if (step !== undefined) {
+      step.traffic.push(call);
       return;
     }
     if (outside === undefined) {
-      outside = { kind: 'outside', seq, session, calls: [], traffic: [] };
+      outside = { kind: 'outside', seq, latest: seq, session, calls: [], traffic: [] };
       steps.push(outside);
     }
     outside.traffic.push(call);
@@ -639,33 +686,38 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
     switch (event.kind) {
       case 'judge':
         if (event.phase === 'started') {
-          hidden(event.seq, {
+          hidden(event.seq, event.stateId, {
             kind: 'judge',
             callId: event.callId,
             ...(event.purpose === undefined ? {} : { purpose: event.purpose }),
           });
         }
         continue;
-      case 'player':
+      case 'player': {
         if (event.phase === 'finished') continue;
-        // A call's exchanges: consecutive calls of one state and role, until
-        // an outcome is accepted. A state entered again after that is a new
+        // A call's exchanges: the calls of one state and role, until an
+        // outcome is accepted. A state entered again after that is a new
         // step, so a visit that passed never reads as the visit that stopped.
-        if (
-          current?.kind === 'player' &&
-          current.closed !== true &&
-          current.stateId === event.stateId &&
-          current.roleId === event.roleId
-        ) {
-          current.calls.push(event.callId);
-          current.traffic.push({ kind: 'player', callId: event.callId });
-          current.result = undefined;
-          current.settled = undefined;
+        const step = latestOpen(
+          (candidate) =>
+            candidate.kind === 'player' &&
+            candidate.closed !== true &&
+            candidate.stateId === event.stateId &&
+            candidate.roleId === event.roleId,
+        );
+        if (step !== undefined) {
+          step.calls.push(event.callId);
+          step.traffic.push({ kind: 'player', callId: event.callId });
+          step.result = undefined;
+          step.settled = undefined;
+          step.latest = event.seq;
+          current = step;
           continue;
         }
         begin({
           kind: 'player',
           seq: event.seq,
+          latest: event.seq,
           session,
           ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
           ...(event.roleId === undefined ? {} : { roleId: event.roleId }),
@@ -674,19 +726,25 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
           traffic: [{ kind: 'player', callId: event.callId }],
         });
         continue;
+      }
       case 'captain':
         if (event.phase !== 'started') continue;
         if (event.visible) {
           begin({
             kind: 'captain',
             seq: event.seq,
+            latest: event.seq,
             session,
             ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
             calls: [event.callId],
             traffic: [{ kind: 'captain', callId: event.callId, visible: true }],
           });
         } else {
-          hidden(event.seq, { kind: 'captain', callId: event.callId, visible: false });
+          hidden(event.seq, event.stateId, {
+            kind: 'captain',
+            callId: event.callId,
+            visible: false,
+          });
         }
         continue;
       case 'nested':
@@ -694,6 +752,7 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
           begin({
             kind: 'nested',
             seq: event.seq,
+            latest: event.seq,
             session,
             ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
             calls: [event.callId],
@@ -715,6 +774,7 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
         begin({
           kind: 'script',
           seq: event.seq,
+          latest: event.seq,
           session,
           stateId: event.stateId,
           calls: [],
@@ -723,37 +783,67 @@ function stepsOf(session: RunRecordSession, bound: number): OutlineStep[] {
           exitStatus: event.exitStatus,
         });
         continue;
-      case 'outcome':
-        if (current !== undefined && event.source === current.stateId) {
-          current.result = `result ${event.acceptedOutcome}`;
-          current.settled = current.result;
-          current.closed = true;
+      case 'outcome': {
+        const step = openAt(event.source);
+        if (step !== undefined) {
+          step.result = `result ${event.acceptedOutcome}`;
+          step.settled = step.result;
+          step.closed = true;
         }
         continue;
-      case 'transition':
+      }
+      case 'transition': {
+        active = new Set(event.active);
         if (current === undefined) continue;
         if (event.failed) {
-          current.result =
+          // The step that failed: the role a cause names among the steps
+          // under way, and otherwise the step of the latest call.
+          const roleId = text(recordOf(recordOf(event.cause)?.evidence)?.roleId);
+          const step =
+            (roleId === undefined
+              ? undefined
+              : latestOpen(
+                  (candidate) => candidate.closed !== true && candidate.roleId === roleId,
+                )) ?? current;
+          step.result =
             event.causeCode === undefined
               ? 'failed: no cause code recorded'
               : `failed: ${event.causeCode}`;
-          current.settled = current.result;
-        } else if (event.waiting) {
-          current.result = 'waiting on Boss';
-        } else if (current.result === 'waiting on Boss') {
-          current.result = current.settled;
+          step.settled = step.result;
+          step.latest = event.seq;
+          if (open.length > 1) for (const member of open) member.closed = true;
+          continue;
+        }
+        // Each question names the state that asks; one that names none is
+        // the question of the latest call's step.
+        const asking = new Set(
+          (event.asking ?? []).flatMap((stateId) => openAt(stateId) ?? []),
+        );
+        if (event.waiting && asking.size === 0) asking.add(current);
+        for (const step of open) {
+          if (asking.has(step)) step.result = 'waiting on Boss';
+          else if (step.result === 'waiting on Boss') step.result = step.settled;
         }
         continue;
+      }
     }
   }
   return steps;
 }
 
-/** By `${sessionId}\u0000${callId}`, the commit lines the ledger proves for that call. */
-function commitsByCall(
+/** The player call start the record holds for a ledger boundary. */
+interface BoundaryStart {
+  readonly sessionId: string;
+  readonly callId: string;
+  /** The start's trace sequence within its session. */
+  readonly sequence: number;
+}
+
+/** By boundary id, the call start the record holds for that boundary. */
+function boundaryStarts(
   index: RunRecordIndex,
   ledger: PlaybookEffectLedger,
-): Map<string, string[]> {
+): Map<string, BoundaryStart> {
   // An adopted runtime's boundaries name its original source session as their
   // effect owner, while its call ids start afresh; so a boundary is matched to
   // the call of the same owner, call id, state, and role, in order.
@@ -765,8 +855,7 @@ function commitsByCall(
   };
   const key = (owner: string, callId: string, stateId?: string, roleId?: string) =>
     [owner, callId, stateId ?? '', roleId ?? ''].join('\u0000');
-  const calls = new Map<string, string[]>();
-  const starts: { seq: number; key: string; call: string }[] = [];
+  const starts: { seq: number; key: string; start: BoundaryStart }[] = [];
   for (const session of index.sessions.values()) {
     const owner = ownerOf(session.sessionId);
     for (const event of session.events) {
@@ -774,17 +863,22 @@ function commitsByCall(
       starts.push({
         seq: event.seq,
         key: key(owner, event.callId, event.stateId, event.roleId),
-        call: `${session.sessionId}\u0000${event.callId}`,
+        start: {
+          sessionId: session.sessionId,
+          callId: event.callId,
+          sequence: event.sequence,
+        },
       });
     }
   }
   starts.sort((a, b) => a.seq - b.seq);
-  for (const start of starts) {
-    const list = calls.get(start.key) ?? [];
-    list.push(start.call);
-    calls.set(start.key, list);
+  const calls = new Map<string, BoundaryStart[]>();
+  for (const { key: startKey, start } of starts) {
+    const list = calls.get(startKey) ?? [];
+    list.push(start);
+    calls.set(startKey, list);
   }
-  const boundaryCall = new Map<string, string>();
+  const matched = new Map<string, BoundaryStart>();
   const taken = new Map<string, number>();
   const ordered = [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence);
   for (const boundary of ordered) {
@@ -796,9 +890,48 @@ function commitsByCall(
     );
     const position = taken.get(boundaryKey) ?? 0;
     taken.set(boundaryKey, position + 1);
-    const call = calls.get(boundaryKey)?.[position];
-    if (call !== undefined) boundaryCall.set(boundary.boundaryId, call);
+    const start = calls.get(boundaryKey)?.[position];
+    if (start !== undefined) matched.set(boundary.boundaryId, start);
   }
+  return matched;
+}
+
+/**
+ * troubleshooting-2: the ledger's boundaries that are one run's — those whose
+ * call the record holds within the run's bounds, so none a source made after
+ * its capture point, and those of the run's sessions whose call the record
+ * does not hold.
+ */
+export function runBoundaryIds(
+  scoped: ScopedRun,
+  ledger: PlaybookEffectLedger,
+): Set<string> {
+  const starts = boundaryStarts(scoped.index, ledger);
+  const ids = new Set<string>();
+  for (const boundary of ledger.boundaries) {
+    const start = starts.get(boundary.boundaryId);
+    const bound =
+      start === undefined
+        ? scoped.bounds.get(boundary.runtimeSessionId)
+        : scoped.bounds.get(start.sessionId);
+    if (bound !== undefined && (start === undefined || start.sequence <= bound)) {
+      ids.add(boundary.boundaryId);
+    }
+  }
+  return ids;
+}
+
+/** By `${sessionId}\u0000${callId}`, the commit lines the ledger proves for that call. */
+function commitsByCall(
+  index: RunRecordIndex,
+  ledger: PlaybookEffectLedger,
+): Map<string, string[]> {
+  const boundaryCall = new Map(
+    [...boundaryStarts(index, ledger)].map(([boundaryId, { sessionId, callId }]) => [
+      boundaryId,
+      `${sessionId}\u0000${callId}`,
+    ]),
+  );
   const operations = new Map(
     ledger.logicalOperations.map((operation) => [operation.operationId, operation]),
   );
@@ -846,9 +979,15 @@ function outlineOf(scoped: ScopedRun, options: RunOutlineOptions): Outline {
     ) {
       lineage.add(id);
     }
+    // The run's last step: the one its latest call or failure belongs to.
+    const latest = (candidates: readonly OutlineStep[]): OutlineStep | undefined =>
+      candidates.reduce<OutlineStep | undefined>(
+        (last, step) => (last === undefined || step.latest >= last.latest ? step : last),
+        undefined,
+      );
     const last =
-      [...steps].reverse().find((step) => lineage.has(step.session.sessionId)) ??
-      steps.at(-1)!;
+      latest(steps.filter((step) => lineage.has(step.session.sessionId))) ??
+      latest(steps)!;
     last.result = `failed: ${live.code}`;
   }
 

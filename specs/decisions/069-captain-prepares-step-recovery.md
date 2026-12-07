@@ -45,7 +45,7 @@ This record lets a model- or host-selected recovery action, bounded automatic re
   A failure or unsatisfied continuation stays parked with its explanation.
 - A read-only step's call that changed the worktree may go on after preparation restores the call's last passing repository observation, its baseline where it has none, with no commit movement.
   The host appends that restoration separately from the original receipt; it authorizes the call's next exchange, not acceptance of the failed result.
-- Any other change a preparation makes is observed and recorded apart from the receipt, and admitted only for a call that is not held.
+- Any other change a preparation makes is admitted only for a call that is not held: under a baseline the call keeps it is observed and recorded apart from the receipt, and otherwise it is part of the baseline the call's next exchange takes.
   For a call that keeps a baseline, no preparation starts unless the repository is still as the call last observed it, and its change is admitted only where it moves no commit and alters nothing the call's last observation showed as changed ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - An unexpected child-runtime exception preserves a valid parked child and its parents instead of converting it to a completed workflow failure.
 - Preparation, like every start of work, is recorded before it runs, and its result records what was done; an interrupted preparation restores the paused step for a Boss choice rather than dispatching preparation again ([DR-073](073-durable-step-progress.md)).
