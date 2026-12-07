@@ -1008,11 +1008,17 @@ export function restoreInterruptedProgress(record, ledger) {
   const changedBoundaries = current.boundaries.filter((boundary, index) => !isDeepStrictEqual(boundary, base.effectLedger.boundaries[index]));
   const changedOperations = current.logicalOperations.filter((operation, index) => !isDeepStrictEqual(operation, base.effectLedger.logicalOperations[index]));
   const noWork = isUncertainTurnDiscardable(record);
+  // recovery-27: the answer Captain selected reached no player where it is
+  // the attempt's last step and the ledger still binds its run's question;
+  // the saved position holds no question, so the report says so.
+  const undelivered = (step) => step === steps.at(-1) && current.logicalOperations.some((operation) =>
+    operation.pendingQuestion !== undefined && current.boundaries.some((boundary) =>
+      boundary.runtimeSessionId === step.runtimeSessionId && operation.boundaryIds.includes(boundary.boundaryId)));
   const completion = steps.findLast((step) => step.kind === 'completion');
   const facts = steps.map((step) => {
     const name = `/${record.structuralProjection.catalog[step.playbookId].command}`;
     if (step.kind === 'completion') return `${name} ${step.result.terminalOutcome?.kind === 'failure' ? 'stopped with a failure' : 'finished'}. ${step.result.description ?? 'No result description was supplied.'}`;
-    if (step.kind === 'answer') return `Captain selected the original task as the answer for ${name}. Questions: ${step.result.questions.map(({ question }) => JSON.stringify(question)).join('; ')}. Answer: ${JSON.stringify(step.result.instruction)}.`;
+    if (step.kind === 'answer') return `Captain selected the original task as the answer for ${name}. Questions: ${step.result.questions.map(({ question }) => JSON.stringify(question)).join('; ')}. Answer: ${JSON.stringify(step.result.instruction)}.${undelivered(step) ? ' The answer did not reach the player, and this run can no longer take one: stop it and start the work again.' : ''}`;
     // recovery-18 / troubleshooting-9: an investigation is reported, never repeated.
     if (step.kind === 'investigation') return step.result === undefined
       ? `Captain started an investigation of the ${name} run; no diagnosis was saved, and it was not repeated. Nothing of the run changed.`

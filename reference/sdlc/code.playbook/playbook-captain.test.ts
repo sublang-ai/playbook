@@ -19809,12 +19809,13 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   });
 
   // troubleshooting-2: a movement of HEAD a clean worktree followed states
-  // only the movement; in the closing words it names no commit, so it takes
-  // none of the latest eight commits' places and is always shown.
+  // only the movement; in the closing words it counts as one of the latest
+  // eight, so it is shown beside seven later commits and left out past them.
   it.each([
-    [8, 0],
-    [9, 1],
-  ] as const)('states a clean movement of HEAD alone and shows it beside the latest eight of %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
+    [7, 0],
+    [8, 1],
+    [9, 2],
+  ] as const)('states a clean movement of HEAD alone and counts it as one of the latest eight beside %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
     const record = new Rec();
     record.captain();
     record.run(RUN, { kind: 'failure' });
@@ -19846,7 +19847,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     });
     const shown = Array.from({ length: total }, (_, at) => `✓ ${oid(at + 2)} ⎇ main`).slice(-8);
     expect(outline.trimEnd().split('\n').at(-1)).toBe(
-      `Commits of this run whose calls the record does not hold: ✓ ${scopeBaseline.head} ⟶ ${MOVED} ⎇ main; ${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
+      `Commits of this run whose calls the record does not hold: ${leftOut === 0 ? `✓ ${scopeBaseline.head} ⟶ ${MOVED} ⎇ main; ` : ''}${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
     );
     expect(receipts.trimEnd()).toBe([
       '[Receipts]',

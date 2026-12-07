@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A turn no longer waits forever where Boss's answer to a `deferred` question begins no player call — the progress store failing as the answer's exchange saves its position, or the reply's transition starting no player. Once the machine comes to rest the turn ends, no player called, and the call stays open for its retry.
+- A turn no longer waits forever where Boss's answer to a `deferred` question begins no player call — the progress store failing as the answer's exchange saves its position, or the reply's transition starting no player. The turn ends as the reply's transition leaves the player's state, before a nested playbook it starts can wait on the claim, or once the machine comes to rest, no player called, and the call stays open for its retry. The answer authorizes that one call: a player state entered again after the host failed to save its completion calls no player under that boundary, and the turn ends with recovery required.
 - A session reader no longer fails with a private-file error when it looks at the manifest file, or at a spilled part, at the instant a writer replaces or removes it: an entry no name links is read again as a replacement. A manifest file that stays multiply linked is refused as before.
 
 ## [20.0.0] - 2026-11-30

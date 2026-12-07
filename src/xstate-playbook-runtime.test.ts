@@ -12004,6 +12004,44 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
+  // playbook-runtime-37: each member's player-call trace pair names that
+  // member's own effect boundary.
+  it("names each cohort member's own boundary on both events of its player-call trace pair", async () => {
+    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId) => ({
+        status: 'ok',
+        finalText: `${roleId} proposal`,
+      }),
+      callJudge: async () => JSON.stringify({ guard: 'proposed' }),
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({ outcome: 'terminal' });
+    const members = host.ledger().boundaries;
+    expect(members).toHaveLength(2);
+    expect(new Set(members.map(({ cohortId }) => cohortId)).size).toBe(1);
+    const boundaryByCallId = new Map(
+      members.map(({ callId, boundaryId }) => [callId, boundaryId]),
+    );
+    const traces = playbookTraces(telemetry);
+    for (const type of ['player.call.started', 'player.call.finished']) {
+      const pairs = traces.filter((event) => event.type === type);
+      expect(pairs).toHaveLength(2);
+      for (const event of pairs) {
+        const boundary = (event.payload as { boundary?: unknown }).boundary;
+        expect(boundary).toBeDefined();
+        expect(boundary).toBe(boundaryByCallId.get(event.callId!));
+      }
+      expect(
+        new Set(pairs.map(({ payload }) => (payload as { boundary?: unknown }).boundary)).size,
+      ).toBe(2);
+    }
+    await runtime.dispose();
+  });
+
   it("spends one member's correction by rewriting every cohort member in one acknowledged batch", async () => {
     const host = cohortHost();
     let alphaJudgeCalls = 0;

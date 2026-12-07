@@ -10111,6 +10111,7 @@ export function createXStatePlaybookRuntime<
             );
           }
           activeGovernedBoundarySeen = true;
+          tracedBoundaryId = effectBoundary.boundaryId;
           return await joinCohort(cohortState, {
             region: cohortState.regions.find(
               ({ workingStateId }) => workingStateId === input.stateId,
@@ -13227,14 +13228,32 @@ export function createXStatePlaybookRuntime<
               continuation.delivery.promise.catch(() => undefined);
               continuation.rawPlayerSettled.resolve();
             };
-            void waitForPlaybookQuiescence(actor!, {
-              pendingCalls: nestedBridge,
-            }).then(settleUnentered, settleUnentered);
+            // A reply whose transition left the bound player state invokes
+            // no player there: settle before the work it started instead —
+            // a nested playbook whose first player needs the claim this
+            // boundary holds — can wait on it.
+            if (
+              !normalizePlaybookSnapshot(
+                actor!.getSnapshot(),
+              ).activeStateIds.includes(effectBoundary.sourceStateId)
+            ) {
+              settleUnentered();
+            } else {
+              void waitForPlaybookQuiescence(actor!, {
+                pendingCalls: nestedBridge,
+              }).then(settleUnentered, settleUnentered);
+            }
             await continuation.rawPlayerSettled.promise;
             return null;
           },
           completeEffectBoundary: deferredContinuationCompletionEvidence,
         });
+        // The bound answer authorizes exactly this one player call, made or
+        // never begun, and its host has returned. Clear its live delivery
+        // scope before XState can advance on any delivery — through a nested
+        // call, or an error transition that enters the player state again —
+        // and invoke a later governed player in the same turn.
+        activeDeferredContinuation = undefined;
         effectLedgerMirror = assertPlaybookEffectLedger(
           result.effectLedger,
           `${label} deferred continuation effect ledger`,
@@ -13356,12 +13375,6 @@ export function createXStatePlaybookRuntime<
             `${label} final deferred settlement omitted its cumulative receipt`,
           );
         }
-        // The bound answer authorizes exactly this one player call, made or
-        // never begun, and its host has completed the boundary. Clear its
-        // live delivery scope before XState can advance — through a nested
-        // call, or an error transition that enters the player state again —
-        // and invoke a later governed player in the same turn.
-        activeDeferredContinuation = undefined;
         if (continuation.callError !== undefined) {
           deliverySettled = true;
           continuation.delivery.reject(continuation.callError);
@@ -13397,6 +13410,10 @@ export function createXStatePlaybookRuntime<
         return 'continued';
       } catch (error) {
         let failure = error;
+        // A host that failed to save the completion authorizes no call
+        // either: a player state the rejection's error transition enters
+        // again is never run under this boundary.
+        activeDeferredContinuation = undefined;
         keptBaselineBoundaryIds.delete(effectBoundary.boundaryId);
         governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
         governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
