@@ -469,8 +469,10 @@ describe('interrupted-step recovery with real Git', () => {
             // recovery-12 / call-continuation-3: the restoration continues
             // the held call as its next exchange, whose message tells the
             // player the repository was returned — never the step afresh.
+            // call-continuation-16: the two exchanges its host refused above
+            // never started, so they take no place in the count.
             expect(calls.at(-1)).toBe(
-              `${calls[1]}\n\nThis step's call already ran ${restored ? 2 : 4} exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it.\n\nCaptain ⟶\nThe repository was returned to the state this call last left it in; this step may change nothing in it.\nGo on with the step and reply with its result.`,
+              `${calls[1]}\n\nThis step's call already ran 2 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it.\n\nCaptain ⟶\nThe repository was returned to the state this call last left it in; this step may change nothing in it.\nGo on with the step and reply with its result.`,
             );
           } else if (!failedJudge) expect(calls.at(-1)).toBe(calls[1]);
           expect(calls.at(-1)).toContain('first-completed');

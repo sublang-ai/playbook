@@ -74,6 +74,10 @@ export type RunRecordEvent = {
     /** The state the transition left, where it names one. */
     readonly from?: string;
     readonly waiting: boolean;
+    /** The states whose questions wait, where each question names its own. */
+    readonly asking?: readonly string[];
+    /** The states active after the transition: several where steps run together. */
+    readonly active: readonly string[];
 } | {
     readonly kind: 'script';
     readonly seq: number;
@@ -191,6 +195,13 @@ export interface RunOutlineOptions {
 /** The outline's bound in rendered characters (troubleshooting-5). */
 export declare const RUN_OUTLINE_LIMIT = 8192;
 export declare const NO_PUBLISHED_DESCRIPTION = "a step with no published description";
+/**
+ * troubleshooting-2: the ledger's boundaries that are one run's — those whose
+ * call the record holds within the run's bounds, so none a source made after
+ * its capture point, and those of the run's sessions whose call the record
+ * does not hold.
+ */
+export declare function runBoundaryIds(scoped: ScopedRun, ledger: PlaybookEffectLedger): Set<string>;
 /**
  * troubleshooting-5: the run's steps in record order, one line each — name,
  * who acted, result or failure cause code, and the commits the effect ledger

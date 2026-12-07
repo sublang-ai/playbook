@@ -232,26 +232,32 @@ export interface RuntimeBoundaryCalls {
     readonly replyLost?: boolean;
   };
   /**
-   * call-continuation-16: before each exchange starts, keep the call on the
-   * invocation checkpoint and record the exchange with the allowance it spends.
+   * call-continuation-16: give the call's next exchange its place. The
+   * exchange starts only where its host admits it, in `callPlayer`: there
+   * the call is kept on the invocation checkpoint, the exchange is recorded
+   * with the allowance it spends, and Boss's words it carries are accepted.
    */
   startExchange?(
     input: PlaybookPlayerInput,
     call: OpenPlayerCall,
     allowance: boolean,
     signal: AbortSignal,
-  ): Promise<void>;
+  ): void;
   /**
-   * call-continuation-3 / -16: the check before a further exchange of the
-   * turn, made before that exchange is recorded as started. It rejects with
-   * the hold's failure, the call held, where a call that keeps a baseline
-   * finds the repository not as it last observed.
+   * call-continuation-3: the check before a further exchange of the turn.
+   * It rejects with the hold's failure, the call held, where a call that
+   * keeps a baseline finds the repository not as it last observed.
    */
   checkBeforeFurtherExchange?(
     call: OpenPlayerCall,
     signal: AbortSignal,
   ): Promise<void>;
-  /** call-continuation-16: record an exchange that delivered no output. */
+  /**
+   * call-continuation-16: record an exchange that delivered no output. An
+   * exchange refused before its host admitted it has not started: its place
+   * and the allowance it would have spent are given back and nothing is
+   * recorded.
+   */
   settleExchange?(
     input: PlaybookPlayerInput,
     call: OpenPlayerCall,
@@ -2801,14 +2807,13 @@ export function createPlayerBridge(
         releaseCohortTurn();
         const turn = boundary?.takeCohortTurn?.(call, activeSignal);
         if (turn !== undefined) cohortTurn = await turn;
-        // call-continuation-16: an exchange the check before it refuses has
-        // not started, so it is checked before it is recorded. The exchange
-        // that takes the machine out of its failure state was checked there.
-        if (further) await boundary?.checkBeforeFurtherExchange?.(call, activeSignal);
-        further = true;
-        await boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
+        boundary?.startExchange?.(input, call, allowanceSpent, activeSignal);
         let result: PlayerResult;
         try {
+          // call-continuation-3: the exchange that takes the machine out of
+          // its failure state was checked there.
+          if (further) await boundary?.checkBeforeFurtherExchange?.(call, activeSignal);
+          further = true;
           result = await callPlayer();
         } catch (error) {
           await settleBeforeStop(
@@ -5527,6 +5532,8 @@ export function createXStatePlaybookRuntime<
           readonly account?: string;
           /** call-continuation-10: the parked exchange returned no reply. */
           readonly replyLost: boolean;
+          /** call-continuation-16: called where the exchange is admitted. */
+          readonly onAdmitted?: () => void;
         }
       | undefined;
     // The call the invocation checkpoint carried before the next invocation
@@ -5537,6 +5544,16 @@ export function createXStatePlaybookRuntime<
     let answeredQuestionStateId: string | undefined;
     const invocationCalls = new WeakMap<object, OpenPlayerCall>();
     const exchangeSteps = new WeakMap<OpenPlayerCall, PlaybookStepRecord>();
+    // call-continuation-16: the exchange that holds a call's next place until
+    // its host admits it — what admission records, and what a refusal gives
+    // back.
+    const placedExchanges = new WeakMap<
+      OpenPlayerCall,
+      { readonly allowance: boolean; readonly start: () => Promise<void> }
+    >();
+    // playbook-runtime-34: the acceptance of Boss's words a continued call's
+    // next exchange carries.
+    const exchangeAdmissions = new WeakMap<OpenPlayerCall, () => void>();
     const exchangeBoundaryIds = new WeakMap<OpenPlayerCall, string>();
     // DR-090 §1: the run's Boss exchanges, in order. A run begins at the
     // artifact's entry event; the list travels in the snapshot.
@@ -9510,6 +9527,11 @@ export function createXStatePlaybookRuntime<
         await drainEmissions();
         signal.throwIfAborted();
         const deferredContinuation = activeDeferredContinuation;
+        // A saved result delivered again calls no player and meets no host
+        // admission: its exchange starts here, so its result is recorded.
+        if (reconstructedGovernedDelivery !== undefined && exchange !== undefined) {
+          await admitExchange(exchange.call);
+        }
         const reconstructed = takeReconstructedGovernedPlayerResult(
           input,
           roleId,
@@ -9644,6 +9666,9 @@ export function createXStatePlaybookRuntime<
           cohortCancellation?: AbortSignal,
           notice?: string,
         ): Promise<PlayerResult> => {
+          // call-continuation-16: every path reaches the player here, past
+          // its host's admission, so here the exchange starts.
+          if (exchange !== undefined) await admitExchange(exchange.call);
           const identity = callIdentity(resume);
           // DR-067 §1: a parallel machine classifies aborts per call, so a
           // trace sink rejecting with a sibling's cancellation is forgiven
@@ -10278,6 +10303,8 @@ export function createXStatePlaybookRuntime<
           }
           heldCall = call;
           invocationCalls.set(input, call);
+          if (pending.onAdmitted === undefined) exchangeAdmissions.delete(call);
+          else exchangeAdmissions.set(call, pending.onAdmitted);
           const replyLost = pending.replyLost ? { replyLost: true } : {};
           return pending.bossWords !== undefined
             ? { call, bossWords: pending.bossWords, automatic: false, ...replyLost }
@@ -10329,37 +10356,64 @@ export function createXStatePlaybookRuntime<
         if (held !== undefined) throw heldBeforeExchangeFailure(held);
       },
 
-      async startExchange(input, call, allowance, signal) {
-        // call-continuation-16 / recovery-1: the call's identity and the
-        // count of its exchanges started are on the invocation checkpoint
-        // before the exchange starts.
+      startExchange(input, call, allowance, signal) {
         call.started += 1;
         const ordinal = call.started;
         exchangeBoundaryIds.delete(call);
-        if (recoveryCheckpoint?.stateId === input.stateId) {
-          recoveryCheckpoint = {
-            ...recoveryCheckpoint,
-            call: { operationId: call.id, exchanges: ordinal },
-          };
-        }
-        const record = savedPorts?.recordStep;
-        if (record === undefined) return;
-        const id = randomUUID();
-        if (recoveryCheckpoint?.stateId === input.stateId) {
-          recoveryCheckpoint = { ...recoveryCheckpoint, id };
-        }
-        const step: PlaybookStepRecord = {
-          id,
-          kind: 'player',
-          stateId: input.stateId,
-          exchange: { operationId: call.id, ordinal, allowance },
-        };
-        exchangeSteps.set(call, step);
-        await record(step, exportRuntimeSnapshot({ interrupted: true }));
-        signal.throwIfAborted();
+        placedExchanges.set(call, {
+          allowance,
+          // call-continuation-16 / recovery-1: the call's identity and the
+          // count of its exchanges started are on the invocation checkpoint
+          // before the player is called.
+          start: async () => {
+            if (recoveryCheckpoint?.stateId === input.stateId) {
+              recoveryCheckpoint = {
+                ...recoveryCheckpoint,
+                call: { operationId: call.id, exchanges: ordinal },
+              };
+            }
+            const record = savedPorts?.recordStep;
+            if (record === undefined) return;
+            const id = randomUUID();
+            if (recoveryCheckpoint?.stateId === input.stateId) {
+              recoveryCheckpoint = { ...recoveryCheckpoint, id };
+            }
+            const step: PlaybookStepRecord = {
+              id,
+              kind: 'player',
+              stateId: input.stateId,
+              exchange: { operationId: call.id, ordinal, allowance },
+            };
+            exchangeSteps.set(call, step);
+            await record(step, exportRuntimeSnapshot({ interrupted: true }));
+            signal.throwIfAborted();
+          },
+        });
       },
 
-      async settleExchange(_input, call, settlement, account) {
+      async settleExchange(input, call, settlement, account) {
+        const placed = placedExchanges.get(call);
+        if (placed !== undefined) {
+          placedExchanges.delete(call);
+          exchangeAdmissions.delete(call);
+          call.started -= 1;
+          if (placed.allowance) call.allowance += 1;
+          // call-continuation-16: the call a refused exchange would have
+          // continued stays on the invocation checkpoint at the count it
+          // had — an invocation entered to continue it names no call until
+          // an exchange starts.
+          if (
+            call.started > 0 &&
+            recoveryCheckpoint?.stateId === input.stateId &&
+            recoveryCheckpoint.call === undefined
+          ) {
+            recoveryCheckpoint = {
+              ...recoveryCheckpoint,
+              call: { operationId: call.id, exchanges: call.started },
+            };
+          }
+          return;
+        }
         const step = exchangeSteps.get(call);
         if (step === undefined) return;
         exchangeSteps.delete(call);
@@ -12052,10 +12106,14 @@ export function createXStatePlaybookRuntime<
       ) {
         return false;
       }
-      // playbook-runtime-34: Boss's words are accepted once the check lets
-      // their exchange start, never where it refuses them.
-      onAdmitted?.();
-      pendingCallContinuation = continuation;
+      // playbook-runtime-34 / call-continuation-16: Boss's words are accepted
+      // where the exchange that carries them is admitted, never where the
+      // check above or its host's own refuses it.
+      if (continuation === undefined) onAdmitted?.();
+      pendingCallContinuation =
+        continuation === undefined || onAdmitted === undefined
+          ? continuation
+          : { ...continuation, onAdmitted };
       requiredRecoveryBaseline = currentEffectLedger().boundaries
         .slice(checkpoint.boundaryPrefix).find(({ restored }) => restored !== undefined)?.restored;
       try {
@@ -12065,6 +12123,20 @@ export function createXStatePlaybookRuntime<
         pendingCallContinuation = undefined;
       }
       return true;
+    }
+
+    /**
+     * call-continuation-16: the exchange holding the call's next place starts
+     * here, where its host has admitted it and before its player is called.
+     */
+    async function admitExchange(call: OpenPlayerCall): Promise<void> {
+      const placed = placedExchanges.get(call);
+      if (placed === undefined) return;
+      placedExchanges.delete(call);
+      const accept = exchangeAdmissions.get(call);
+      exchangeAdmissions.delete(call);
+      accept?.();
+      await placed.start();
     }
 
     /**
@@ -14178,15 +14250,23 @@ export function createXStatePlaybookRuntime<
               // call parked open, unchanged, as its next exchange — by the
               // continuation the call advertises, the applied retry's path.
               const checkpoint = parkedCall!;
+              let accepted = false;
               const resumed = await retryFromCheckpoint(
                 checkpoint,
                 callContinuationFor(checkpoint, undefined, false, text),
                 signal,
-                onAccepted,
+                () => {
+                  accepted = true;
+                  onAccepted?.();
+                },
               );
               if (controlPlaneError !== undefined) throw controlPlaneError;
+              // playbook-runtime-34: words no exchange carried are refused
+              // input, whether the check before the call left its failure
+              // state or its host's own held the call.
+              const outcome = resumed ? settledOutcome(signal) : 'no-action';
               result = runResultFor(
-                resumed ? settledOutcome(signal) : 'no-action',
+                outcome === 'failed' && !accepted ? 'no-action' : outcome,
               );
               handledDeferred = true;
             } else if (event !== undefined && parkedCall !== undefined) {

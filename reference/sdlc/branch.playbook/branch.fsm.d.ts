@@ -161,7 +161,7 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
 } | {
     type: "isRefused";
     params: unknown;
-}, never, "failed" | "ready" | "awaitBossReply" | "refused" | "createBranch" | "branched", string, Readonly<Record<never, never>>, {
+}, never, "failed" | "ready" | "refused" | "awaitBossReply" | "createBranch" | "branched", string, Readonly<Record<never, never>>, {
     readonly status: "branched";
     /** Exact new branch name. */
     readonly branch: string;
