@@ -1123,6 +1123,13 @@ describe('a stopped player call continued by recovery', () => {
       expect(h.preparations.at(-1)).not.toContain('The continuation is the next exchange of the stopped player call');
       expect(h.applies).toEqual([{ actionId: 'retry:START', disposition: 'executed' }]);
       expect(h.players[0]).not.toContain("This step's call already ran");
+      // call-continuation-16: the id the lost exchange's boundary took was
+      // counted on the saved position, so the retry's boundary takes another;
+      // no two boundaries share a call id.
+      const ledger = (await h.controller.read()).effectLedger;
+      const callIds = ledger.boundaries.map((boundary: any) => boundary.callId);
+      expect(callIds).toEqual(['player-1', 'player-2']);
+      expect(new Set(callIds).size).toBe(callIds.length);
     } finally { await h.dispose(); }
   }, 30_000);
 

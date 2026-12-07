@@ -94,7 +94,7 @@ import {
   recordRoots,
   renderRunOutline,
   renderRunRecord,
-  runBoundaryIds,
+  runReceipts,
   scopeRun,
   unplacedReceiptsStatement,
   type RecordRoot,
@@ -10122,23 +10122,13 @@ export function createPlaybookCaptainShell(
         : [];
     });
 
-  // troubleshooting-8: the ledger's facts for one run, by the run's own
-  // boundaries that prove them [troubleshooting-2], as the report states
-  // them: a fact of a call's exchanges by the last of them, which proves it.
+  // troubleshooting-8: the ledger's facts for one run as the report states
+  // them, by the one decision of which are the run's [troubleshooting-2].
   const runLedgerStatements = (scoped: ScopedRun): string[] => {
     try {
-      const ledger = assertPlaybookEffectLedger(currentEffectLedger());
-      const { own, unplaced } = runBoundaryIds(scoped, ledger);
-      const operationById = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
+      const { facts, unplaced } = runReceipts(scoped, assertPlaybookEffectLedger(currentEffectLedger()));
       return [
-        ...readLedgerFacts(ledger)
-          .filter(({ evidence }) => {
-            const proving = evidence.kind === 'operations'
-              ? operationById.get(evidence.id)?.boundaryIds.at(-1)
-              : evidence.id;
-            return proving !== undefined && own.has(proving);
-          })
-          .map(({ statement }) => statement),
+        ...facts.map(({ fact }) => fact.statement),
         ...(unplaced === 0 ? [] : [unplacedReceiptsStatement(unplaced)]),
       ];
     } catch {

@@ -1,4 +1,5 @@
 import type { PlaybookEffectLedger } from '../../../src/runtime.js';
+import { type LedgerFact } from './ledger-facts.js';
 /**
  * DR-112 §2–§3: a run's record read from the session's replay record
  * (troubleshooting-1), scoped to one run (troubleshooting-2), and the bounded
@@ -197,23 +198,55 @@ export interface RunOutlineOptions {
 /** The outline's bound in rendered characters (troubleshooting-5). */
 export declare const RUN_OUTLINE_LIMIT = 8192;
 export declare const NO_PUBLISHED_DESCRIPTION = "a step with no published description";
-/**
- * troubleshooting-2: the ledger's boundaries that are one run's — those whose
- * call the record holds within the run's bounds, so none a source made after
- * its capture point, and those of the run's own session alone whose call the
- * record does not hold — and the count of those under the run's sessions that
- * the record cannot place in this run or the other that shares the session.
- */
-export declare function runBoundaryIds(scoped: ScopedRun, ledger: PlaybookEffectLedger): {
-    readonly own: Set<string>;
-    readonly unplaced: number;
-};
+/** The player call start the record holds for a ledger boundary. */
+interface BoundaryStart {
+    readonly sessionId: string;
+    readonly callId: string;
+    /** The start's trace sequence within its session. */
+    readonly sequence: number;
+    /** The start's place in the record, which no other entry shares. */
+    readonly seq: number;
+}
 /**
  * troubleshooting-2: receipts the record cannot place in this run or in the
  * other run that shares its session are counted, and what they prove is not
  * stated as this run's.
  */
 export declare const unplacedReceiptsStatement: (count: number) => string;
+/** What the effect ledger proves for one run, as every surface states it. */
+export interface RunReceipts {
+    /**
+     * The ledger's facts that are the run's, each with the call the record
+     * holds for the receipt that proves it, where it holds one.
+     */
+    readonly facts: readonly {
+        readonly fact: LedgerFact;
+        readonly start?: BoundaryStart;
+    }[];
+    /** The receipts under the run's sessions that the record cannot place. */
+    readonly unplaced: number;
+}
+/**
+ * troubleshooting-2: the one decision of which ledger facts are a run's.
+ *
+ * A session only one run records calls under gives its receipts to that run
+ * by the session alone. A session an adopted run shares with its source —
+ * the source is the effect owner of both, and the adopter's call ids start
+ * afresh — gives each receipt to the call of the same owner, call id, state
+ * and role, in order, and only where the record holds exactly one start for
+ * each receipt of that identity: one start or receipt too many could hand a
+ * receipt to the other run's call, so none of that identity is placed. A
+ * placed receipt is the run's where its call started within the run's
+ * bounds; one whose call started in a source the run adopted with no capture
+ * point cannot be placed either.
+ *
+ * A fact is the run's where the receipt that states it is. A receipt of a
+ * call's later exchange carries what the call proved up to it, and the call's
+ * own facts what its exchanges proved together: such a fact is the run's that
+ * holds the last of those exchanges, and no run's while any of them cannot be
+ * placed.
+ */
+export declare function runReceipts(scoped: ScopedRun, ledger: PlaybookEffectLedger): RunReceipts;
 /**
  * troubleshooting-5: the run's steps in record order, one line each — name,
  * who acted, result or failure cause code, and the commits the effect ledger

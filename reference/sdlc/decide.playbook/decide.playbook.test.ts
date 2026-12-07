@@ -4902,6 +4902,70 @@ describe('DECIDE proposal cohort members as calls of their own', () => {
     expect(answer!.operationId).not.toBe(asking!.operationId);
     await runtime.dispose();
   });
+
+  // troubleshooting-5: the current stop governs who waits on Boss. Both
+  // members ask; Boss answers only the Coder, whose resumed exchange then
+  // fails or asks again. The Reviewer's question is no longer among the
+  // steps under way once the Coder is resumed alone.
+  const bothAskThenCoderResumed = async (resumed: 'fails' | 'asks') => {
+    let coderCalls = 0;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({});
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'coder') coderCalls += 1;
+        if (roleId === 'coder' && coderCalls > 1 && resumed === 'fails') {
+          return { status: 'error', error: 'Coder transport lost' };
+        }
+        return { status: 'ok', resumeToken: `${roleId}-thread`, finalText: `Need ${roleId} clarification` };
+      },
+      callJudge: async (prompt) =>
+        isClassifierPrompt(prompt)
+          ? JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askCoderProposal' })
+          : JSON.stringify({ guard: 'needsBossReply' }),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    await runtime.handleBossInput({ text: 'Compare designs.', signal: signal() });
+    const asked = outlineLines(telemetry);
+    const run = await runtime.handleBossInput({ text: 'Use approach A.', signal: signal() });
+    await runtime.dispose();
+    return { asked, run, after: outlineLines(telemetry), coderCalls };
+  };
+
+  it('outlines both members waiting on Boss once both have asked (troubleshooting-5)', async () => {
+    const { asked } = await bothAskThenCoderResumed('asks');
+    // The turn parks on a transition whose pending questions name both states.
+    expect(asked).toEqual([
+      `${CODER_STEP}; waiting on Boss`,
+      `${REVIEWER_STEP}; waiting on Boss`,
+    ]);
+  });
+
+  it("leaves no step waiting on Boss once the Coder's resumed exchange fails, the Reviewer's question no longer under way (troubleshooting-5)", async () => {
+    const { run, after, coderCalls } = await bothAskThenCoderResumed('fails');
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' }, error: { cause: { code: 'player-failed' } } });
+    expect(coderCalls).toBe(2);
+    expect(after.some((line) => line.includes('waiting on Boss'))).toBe(false);
+    expect(after).toEqual([
+      `${CODER_STEP}; result needsBossReply`,
+      `${REVIEWER_STEP}; result needsBossReply`,
+      `${CODER_STEP}; failed: player-failed`,
+    ]);
+  });
+
+  it("outlines both members waiting on Boss again where the Coder's resumed exchange asks again (troubleshooting-5)", async () => {
+    const { run, after, coderCalls } = await bothAskThenCoderResumed('asks');
+    expect(run).toMatchObject({ outcome: 'quiescent' });
+    expect(coderCalls).toBe(2);
+    // The final transition's pending questions name both states.
+    expect(after).toEqual([
+      `${CODER_STEP}; result needsBossReply`,
+      `${REVIEWER_STEP}; waiting on Boss`,
+      `${CODER_STEP}; waiting on Boss`,
+    ]);
+  });
 });
 
 // playbook-29 (verifying playbook-28): through the real shell, its
