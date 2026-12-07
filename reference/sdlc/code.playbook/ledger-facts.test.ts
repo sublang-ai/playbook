@@ -13,6 +13,7 @@ import {
   assertReportedEvidence,
   emptyReportedEvidence,
   isReportedEvidence,
+  latestCommitsLine,
   legacyReportedEvidence,
   readLedgerFacts,
 } from './ledger-facts.js';
@@ -377,6 +378,92 @@ describe('carried-change facts (CAPTAIN-65)', () => {
       [uuid(1), 'carried'],
       [uuid(2), 'commit'],
     ]);
+  });
+});
+
+describe('boundaries a reader cannot place (troubleshooting-2)', () => {
+  // One call of two exchanges: the first commits C1, the second C2, its
+  // callReceipt proving both, and the call as a whole C1 to C3.
+  const call = (second: PlaybookRepositoryReceipt) =>
+    ledger(
+      [
+        { id: 1, receipt: commitReceipt(BASE, [C1], { branch: BRANCH }), check: 'passed', operation: 10 },
+        { id: 2, receipt: second, check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2], { branch: BRANCH }), operation: 10 },
+      ],
+      [{ id: 10, boundaries: [1, 2], logicalReceipt: commitReceipt(BASE, [C1, C2, C3], { branch: BRANCH }) }],
+    );
+  const lines = (value: PlaybookEffectLedger, unplaced?: ReadonlySet<string>) =>
+    readLedgerFacts(value, unplaced).map(({ evidence, line }) => [`${evidence.kind}:${evidence.id}`, line]);
+
+  it('reads every fact where no boundary is named, as with no second argument', () => {
+    const value = call(commitReceipt(C1, [C2], { branch: BRANCH }));
+    const all = [
+      [`boundaries:${uuid(1)}`, `✓ ${C1} ⎇ ${BRANCH}`],
+      [`boundaries:${uuid(2)}`, `✓ ${C2} ⎇ ${BRANCH}`],
+      [`operations:${uuid(10)}`, `✓ ${C3} ⎇ ${BRANCH}`],
+    ];
+    expect(lines(value)).toEqual(all);
+    expect(lines(value, new Set())).toEqual(all);
+    expect(readLedgerFacts(value, new Set())).toEqual(readLedgerFacts(value));
+  });
+
+  it('states a later exchange\'s own commits while an earlier one is unplaced, and neither its callReceipt nor the call\'s own receipt', () => {
+    expect(lines(call(commitReceipt(C1, [C2], { branch: BRANCH })), new Set([uuid(1)]))).toEqual([
+      [`boundaries:${uuid(2)}`, `✓ ${C2} ⎇ ${BRANCH}`],
+    ]);
+  });
+
+  it('states a later exchange\'s own movement of HEAD while an earlier one is unplaced, where its callReceipt would have proved commits', () => {
+    const moved = otherReceipt('observation-ambiguous', C1, C2, BRANCH);
+    expect(lines(call(moved), new Set([uuid(1)]))).toEqual([
+      [`boundaries:${uuid(2)}`, `✓ ${C1} ⟶ ${C2} ⎇ ${BRANCH}`],
+    ]);
+    // Placed, its callReceipt names the call's later commit instead.
+    expect(lines(call(moved))).toEqual([
+      [`boundaries:${uuid(1)}`, `✓ ${C1} ⎇ ${BRANCH}`],
+      [`boundaries:${uuid(2)}`, `✓ ${C2} ⎇ ${BRANCH}`],
+      [`operations:${uuid(10)}`, `✓ ${C3} ⎇ ${BRANCH}`],
+    ]);
+  });
+
+  it('states nothing for an unplaced boundary, the earlier exchanges still stating their own', () => {
+    const value = call(commitReceipt(C1, [C2], { branch: BRANCH }));
+    // The last exchange unplaced: neither its commits nor the call's own receipt.
+    expect(lines(value, new Set([uuid(2)]))).toEqual([[`boundaries:${uuid(1)}`, `✓ ${C1} ⎇ ${BRANCH}`]]);
+    expect(lines(value, new Set([uuid(1), uuid(2)]))).toEqual([]);
+    const named = ledger([{ id: 3, receipt: otherReceipt('unchanged', C1, C1, BRANCH), check: 'passed', namedCommit: C1 }]);
+    expect(lines(named)).toHaveLength(1);
+    expect(lines(named, new Set([uuid(3)]))).toEqual([]);
+  });
+});
+
+describe('a commit fact\'s latest commits (troubleshooting-2)', () => {
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, index) => (index + 1).toString(16).padStart(2, '0').repeat(20));
+
+  it('keeps the line where the count reaches the commits, and lists only the latest count oldest first otherwise', () => {
+    const commits = many(10);
+    const [fact] = readLedgerFacts(ledger([{ id: 1, receipt: commitReceipt(BASE, commits, { branch: BRANCH }), check: 'passed' }]));
+    expect(fact!.commits).toEqual(commits);
+    expect(latestCommitsLine(fact!, 10)).toBe(fact!.line);
+    expect(latestCommitsLine(fact!, 11)).toBe(fact!.line);
+    expect(latestCommitsLine(fact!, 8)).toBe(`✓ ${commits.slice(-8).join(' · ')} ⎇ ${BRANCH}`);
+    expect(latestCommitsLine(fact!, 1)).toBe(`✓ ${commits.at(-1)} ⎇ ${BRANCH}`);
+    const [gained] = readLedgerFacts(ledger([{ id: 1, receipt: commitReceipt(BASE, commits) }]));
+    expect(latestCommitsLine(gained!, 2)).toBe(`~ ${commits.slice(-2).join(' · ')}`);
+  });
+
+  it('lists the latest count of a fact whose line is cut at the list limit', () => {
+    const commits = many(30);
+    const [fact] = readLedgerFacts(ledger([{ id: 1, receipt: commitReceipt(BASE, commits, { branch: BRANCH }), check: 'passed' }]));
+    expect(fact!.line).toBe(`✓ ${commits.slice(0, 24).join(' · ')} · +6 ⎇ ${BRANCH}`);
+    expect(latestCommitsLine(fact!, 8)).toBe(`✓ ${commits.slice(-8).join(' · ')} ⎇ ${BRANCH}`);
+  });
+
+  it('keeps the line of a fact that lists no commits', () => {
+    const [moved] = readLedgerFacts(ledger([{ id: 1, receipt: otherReceipt('observation-ambiguous', BASE, C1, BRANCH), check: 'passed' }]));
+    expect(moved!.commits).toBeUndefined();
+    expect(latestCommitsLine(moved!, 1)).toBe(moved!.line);
   });
 });
 

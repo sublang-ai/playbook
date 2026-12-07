@@ -16,17 +16,27 @@ export interface LedgerFact {
     readonly line: string;
     /** The sentence a settlement fact or a shell-composed reply lists. */
     readonly statement: string;
+    /** The commits a commit fact lists, oldest first, where it lists any. */
+    readonly commits?: readonly string[];
 }
 /** At most this many commits or paths are listed per list. */
 export declare const LEDGER_FACT_LIST_LIMIT = 24;
+/** A commit fact's line listing only the latest `count` of its commits, `count` within the list limit. */
+export declare function latestCommitsLine(fact: LedgerFact, count: number): string;
 /**
  * DR-115: every fact the effect ledger proves, in boundary order — a
  * boundary's commit fact, its named-commit fact, then its carried-change
  * fact, a logical operation's own following those of its last boundary. The
  * reading is pure: the same ledger yields the same facts under the same
  * evidence identities in any process, before and after a restore.
+ *
+ * `unplaced` names boundaries a reader cannot place in one run
+ * (troubleshooting-2). Such a boundary states nothing, and neither does what
+ * a call's exchanges prove together while one of them is unplaced — a later
+ * boundary's `callReceipt` and the operation's own receipt; each other
+ * boundary still states what its own receipt proves.
  */
-export declare function readLedgerFacts(ledger: PlaybookEffectLedger): readonly LedgerFact[];
+export declare function readLedgerFacts(ledger: PlaybookEffectLedger, unplaced?: ReadonlySet<string>): readonly LedgerFact[];
 /** DR-115 §3: the identities, by kind, of the evidence a settled reply carried. */
 export interface ReportedEvidence {
     readonly boundaries: readonly string[];

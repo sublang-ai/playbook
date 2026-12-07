@@ -32,6 +32,8 @@ export type RunRecordEvent = {
     readonly stateId?: string;
     readonly roleId?: string;
     readonly playerId?: string;
+    /** The call this exchange is one of, where the runtime names it. */
+    readonly call?: string;
 } | {
     readonly kind: 'captain';
     readonly seq: number;
@@ -178,7 +180,11 @@ export declare function recordRoots(index: RunRecordIndex, exclude?: (root: RunR
 export declare function endedRunWithinReach(roots: readonly RecordRoot[]): RecordRoot | undefined;
 /** The roots one run's adoption lineage names: the root and each source it was adopted from. */
 export declare function adoptionLineage(index: RunRecordIndex, rootSessionId: string): ReadonlySet<string>;
-/** The scoped run's latest failed transition: its cause as recorded. */
+/**
+ * troubleshooting-8: the failure the scoped run stands stopped on — the cause
+ * of its latest transition, where that transition failed. A failure the run
+ * went on from is its history, never why it stopped.
+ */
 export declare function lastRecordedFailure(scoped: ScopedRun): {
     readonly cause?: unknown;
 } | undefined;
@@ -240,11 +246,22 @@ export interface RunReceipts {
  * bounds; one whose call started in a source the run adopted with no capture
  * point cannot be placed either.
  *
+ * The effect owner of an adopted run is the first source of its adoptions. A
+ * source the record does not hold is that owner where the ledger holds
+ * receipts under it; where it holds none, the owner is a source of that
+ * source, which the record cannot name. Any owner on the ledger may then be
+ * that run's, so a receipt is paired with the starts of its call id, state
+ * and role in any session, one to one. A run whose owner is named places or
+ * counts only the receipts under that owner; one whose owner cannot be named,
+ * those under every owner on the ledger.
+ *
  * A fact is the run's where the receipt that states it is. A receipt of a
- * call's later exchange carries what the call proved up to it, and the call's
- * own facts what its exchanges proved together: such a fact is the run's that
- * holds the last of those exchanges, and no run's while any of them cannot be
- * placed.
+ * call's later exchange also carries what the call proved up to it, and the
+ * call's own facts what its exchanges proved together: such a fact is the
+ * run's that holds the last of those exchanges, and is not read while any of
+ * them cannot be placed. What an exchange's own receipt states — its
+ * commits, the movement of HEAD between its own observations, or the commit
+ * it names at HEAD — is stated whatever the placement of the others.
  */
 export declare function runReceipts(scoped: ScopedRun, ledger: PlaybookEffectLedger): RunReceipts;
 /**

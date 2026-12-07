@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-import { readLedgerFacts } from './ledger-facts.js';
+import { latestCommitsLine, readLedgerFacts } from './ledger-facts.js';
 const SCRIPT_STATUS = /^Executed script for (.+) \(exit (-?\d+)\)\.$/;
 function recordOf(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -110,6 +110,7 @@ export function createRunRecordIndex() {
             case 'player.call.finished': {
                 const roleId = text(payload.roleId);
                 const playerId = text(payload.playerId);
+                const call = text(payload.call);
                 push({
                     kind: 'player',
                     seq,
@@ -119,6 +120,7 @@ export function createRunRecordIndex() {
                     ...(stateId === undefined ? {} : { stateId }),
                     ...(roleId === undefined ? {} : { roleId }),
                     ...(playerId === undefined ? {} : { playerId }),
+                    ...(call === undefined ? {} : { call }),
                 });
                 return;
             }
@@ -393,19 +395,25 @@ export function adoptionLineage(index, rootSessionId) {
     }
     return lineage;
 }
-/** The scoped run's latest failed transition: its cause as recorded. */
+/**
+ * troubleshooting-8: the failure the scoped run stands stopped on — the cause
+ * of its latest transition, where that transition failed. A failure the run
+ * went on from is its history, never why it stopped.
+ */
 export function lastRecordedFailure(scoped) {
     let latest;
     for (const [sessionId, bound] of scoped.bounds) {
         for (const event of scoped.index.sessions.get(sessionId)?.events ?? []) {
             if (event.sequence > bound)
                 break;
-            if (event.kind === 'transition' && event.failed && (latest === undefined || event.seq > latest.seq)) {
-                latest = { seq: event.seq, ...(event.cause === undefined ? {} : { cause: event.cause }) };
+            if (event.kind === 'transition' && (latest === undefined || event.seq > latest.seq)) {
+                latest = event;
             }
         }
     }
-    return latest === undefined ? undefined : (latest.cause === undefined ? {} : { cause: latest.cause });
+    if (latest === undefined || !latest.failed)
+        return undefined;
+    return latest.cause === undefined ? {} : { cause: latest.cause };
 }
 /** The outline's bound in rendered characters (troubleshooting-5). */
 export const RUN_OUTLINE_LIMIT = 8192;
@@ -413,8 +421,18 @@ export const NO_PUBLISHED_DESCRIPTION = 'a step with no published description';
 /** The result of each step of a failed group the record ties to no member. */
 const GROUP_FAILED = 'its group failed';
 /**
- * A session's steps within `bound`; hidden controller and judge calls before
- * its first step are gathered on an `outside` step, returned only where any.
+ * The steps of one machine: a session and, before it, the sources it was
+ * adopted from, each within its bound. An adopter goes on from where its
+ * source was captured, so the steps under way, a call's identity and the
+ * pending questions carry across the adoption. Hidden controller and judge
+ * calls before the first step are gathered on an `outside` step, returned
+ * only where any.
+ *
+ * A player call's exchanges are one step (troubleshooting-5): a start joins
+ * the step of the call it names, whatever came between — a question
+ * accepted, Boss's answer, an adoption — and a start that names another call
+ * is another step. Where the record names no call, a call's exchanges are the
+ * calls of one state and role until an outcome is accepted.
  *
  * Steps that run together — player steps whose states the record shows
  * active together — stay open together: each takes its own later exchanges,
@@ -422,8 +440,13 @@ const GROUP_FAILED = 'its group failed';
  * by the state it names, until a step outside them begins. Their group's
  * failure ends every member's call (call-continuation-17), so a member entered
  * again is a step of its own.
+ *
+ * Waiting on Boss is no result a step keeps: it is read once, from the
+ * machine's latest transition, whatever was traced after it, so a step waits
+ * exactly while its question is pending and none does once the machine has
+ * failed.
  */
-function stepsOf(session, bound) {
+function stepsOf(machine) {
     const steps = [];
     /** The steps under way: one, or the members that run together. */
     let open = [];
@@ -436,9 +459,21 @@ function stepsOf(session, bound) {
     let asking = [];
     /** The step that asked, where the latest transition's question names no state. */
     let asker;
-    let traced = false;
-    let unnamed = false;
-    const begin = (step) => {
+    /** Each call id's latest start that has no finish yet, by kind. */
+    const unfinished = new Map();
+    const callKey = (kind, callId) => `${kind}\u0000${callId}`;
+    /** A call's finish is its latest start's that has none: a call id may start again. */
+    const finish = (key, seq) => {
+        const call = unfinished.get(key);
+        if (call === undefined)
+            return;
+        call.end = seq;
+        unfinished.delete(key);
+    };
+    const enter = (step) => {
+        current = step;
+        if (open.includes(step))
+            return;
         // The steps a player step runs together with: those under way of the
         // other states active with its own. A step that has ended — its outcome
         // accepted, or its group failed — belongs to an earlier visit.
@@ -449,19 +484,21 @@ function stepsOf(session, bound) {
                 other.stateId !== step.stateId &&
                 active.has(other.stateId))
             : [];
-        if (together.length > 0) {
+        if (together.length > 0 && step.group === undefined) {
             step.group = together[0].group ?? together[0].seq;
             together[0].group = step.group;
         }
-        steps.push(step);
         open = [...together, step];
-        current = step;
+    };
+    const begin = (step) => {
+        steps.push(step);
+        enter(step);
     };
     const latestOpen = (matches) => [...open].reverse().find(matches);
     const openAt = (stateId) => stateId === undefined
         ? undefined
         : latestOpen((step) => step.stateId === stateId);
-    const hidden = (seq, stateId, call) => {
+    const hidden = (session, seq, stateId, call) => {
         const step = openAt(stateId) ?? current;
         if (step !== undefined) {
             step.traffic.push(call);
@@ -473,36 +510,59 @@ function stepsOf(session, bound) {
         }
         outside.traffic.push(call);
     };
-    for (const event of session.events) {
-        if (event.sequence > bound)
-            break;
+    // The machine's events in order: each session's within its bound, a source's
+    // before its adopter's.
+    const events = machine.flatMap(({ session, bound }) => {
+        const beyond = session.events.findIndex((event) => event.sequence > bound);
+        return (beyond < 0 ? session.events : session.events.slice(0, beyond)).map((event) => ({
+            session,
+            event,
+        }));
+    });
+    for (const { session, event } of events) {
         switch (event.kind) {
-            case 'judge':
-                if (event.phase === 'started') {
-                    hidden(event.seq, event.stateId, {
-                        kind: 'judge',
-                        callId: event.callId,
-                        ...(event.purpose === undefined ? {} : { purpose: event.purpose }),
-                    });
-                }
-                continue;
-            case 'player': {
-                if (event.phase === 'finished')
+            case 'judge': {
+                const key = callKey('judge', event.callId);
+                if (event.phase === 'finished') {
+                    finish(key, event.seq);
                     continue;
-                // A call's exchanges: the calls of one state and role, until an
-                // outcome is accepted. A state entered again after that is a new
-                // step, so a visit that passed never reads as the visit that stopped.
-                const step = latestOpen((candidate) => candidate.kind === 'player' &&
-                    candidate.closed !== true &&
-                    candidate.stateId === event.stateId &&
-                    candidate.roleId === event.roleId);
+                }
+                const call = {
+                    kind: 'judge',
+                    callId: event.callId,
+                    seq: event.seq,
+                    ...(event.purpose === undefined ? {} : { purpose: event.purpose }),
+                };
+                unfinished.set(key, call);
+                hidden(session, event.seq, event.stateId, call);
+                continue;
+            }
+            case 'player': {
+                const key = callKey('player', event.callId);
+                if (event.phase === 'finished') {
+                    finish(key, event.seq);
+                    continue;
+                }
+                const call = { kind: 'player', callId: event.callId, seq: event.seq };
+                unfinished.set(key, call);
+                const step = (event.call === undefined
+                    ? undefined
+                    : [...steps].reverse().find((candidate) => candidate.call === event.call)) ??
+                    latestOpen((candidate) => candidate.kind === 'player' &&
+                        candidate.closed !== true &&
+                        candidate.stateId === event.stateId &&
+                        candidate.roleId === event.roleId &&
+                        (candidate.call === undefined || event.call === undefined));
                 if (step !== undefined) {
                     step.calls.push(event.callId);
                     step.starts?.push(event.seq);
-                    step.traffic.push({ kind: 'player', callId: event.callId });
+                    step.traffic.push(call);
+                    // The call goes on: what its earlier exchange ended with is no
+                    // longer the step's result.
                     step.result = undefined;
+                    step.closed = false;
                     step.latest = event.seq;
-                    current = step;
+                    enter(step);
                     continue;
                 }
                 begin({
@@ -513,15 +573,26 @@ function stepsOf(session, bound) {
                     ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
                     ...(event.roleId === undefined ? {} : { roleId: event.roleId }),
                     ...(event.playerId === undefined ? {} : { playerId: event.playerId }),
+                    ...(event.call === undefined ? {} : { call: event.call }),
                     calls: [event.callId],
                     starts: [event.seq],
-                    traffic: [{ kind: 'player', callId: event.callId }],
+                    traffic: [call],
                 });
                 continue;
             }
-            case 'captain':
-                if (event.phase !== 'started')
+            case 'captain': {
+                const key = callKey('captain', event.callId);
+                if (event.phase !== 'started') {
+                    finish(key, event.seq);
                     continue;
+                }
+                const call = {
+                    kind: 'captain',
+                    callId: event.callId,
+                    seq: event.seq,
+                    visible: event.visible,
+                };
+                unfinished.set(key, call);
                 if (event.visible) {
                     begin({
                         kind: 'captain',
@@ -530,17 +601,14 @@ function stepsOf(session, bound) {
                         session,
                         ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
                         calls: [event.callId],
-                        traffic: [{ kind: 'captain', callId: event.callId, visible: true }],
+                        traffic: [call],
                     });
                 }
                 else {
-                    hidden(event.seq, event.stateId, {
-                        kind: 'captain',
-                        callId: event.callId,
-                        visible: false,
-                    });
+                    hidden(session, event.seq, event.stateId, call);
                 }
                 continue;
+            }
             case 'nested':
                 if (event.phase === 'started') {
                     begin({
@@ -550,12 +618,16 @@ function stepsOf(session, bound) {
                         session,
                         ...(event.stateId === undefined ? {} : { stateId: event.stateId }),
                         calls: [event.callId],
-                        traffic: [{ kind: 'nested', callId: event.callId }],
+                        traffic: [{ kind: 'nested', callId: event.callId, seq: event.seq }],
                         playbookId: event.playbookId,
                     });
                 }
                 else {
-                    const step = steps.find((candidate) => candidate.kind === 'nested' && candidate.calls[0] === event.callId);
+                    // The latest call of that id: an adopter's ids start afresh, and
+                    // it may finish a call its source started.
+                    const step = [...steps]
+                        .reverse()
+                        .find((candidate) => candidate.kind === 'nested' && candidate.calls[0] === event.callId);
                     if (step !== undefined) {
                         step.status = event.status ?? 'not recorded';
                         if (event.terminalKind !== undefined)
@@ -590,10 +662,11 @@ function stepsOf(session, bound) {
                 // transition's pending questions name, and none once the run has
                 // failed. A question that names no state is the question of the
                 // latest call's step.
-                traced = true;
                 asking = event.failed ? [] : (event.asking ?? []);
-                unnamed = !event.failed && event.waiting === true && asking.length === 0;
-                asker = unnamed ? current : undefined;
+                asker =
+                    !event.failed && event.waiting === true && asking.length === 0
+                        ? current
+                        : undefined;
                 if (current === undefined)
                     continue;
                 if (event.failed) {
@@ -629,7 +702,15 @@ function stepsOf(session, bound) {
             }
         }
     }
-    return { steps, traced, asking, unnamed, ...(asker === undefined ? {} : { asker }) };
+    const latestFirst = [...steps].reverse();
+    for (const stateId of asking) {
+        const step = latestFirst.find((candidate) => candidate.stateId === stateId);
+        if (step !== undefined)
+            step.result = 'waiting on Boss';
+    }
+    if (asker !== undefined)
+        asker.result = 'waiting on Boss';
+    return steps;
 }
 /**
  * troubleshooting-2: receipts the record cannot place in this run or in the
@@ -651,28 +732,44 @@ export const unplacedReceiptsStatement = (count) => `${count === 1 ? '1 receipt'
  * bounds; one whose call started in a source the run adopted with no capture
  * point cannot be placed either.
  *
+ * The effect owner of an adopted run is the first source of its adoptions. A
+ * source the record does not hold is that owner where the ledger holds
+ * receipts under it; where it holds none, the owner is a source of that
+ * source, which the record cannot name. Any owner on the ledger may then be
+ * that run's, so a receipt is paired with the starts of its call id, state
+ * and role in any session, one to one. A run whose owner is named places or
+ * counts only the receipts under that owner; one whose owner cannot be named,
+ * those under every owner on the ledger.
+ *
  * A fact is the run's where the receipt that states it is. A receipt of a
- * call's later exchange carries what the call proved up to it, and the call's
- * own facts what its exchanges proved together: such a fact is the run's that
- * holds the last of those exchanges, and no run's while any of them cannot be
- * placed.
+ * call's later exchange also carries what the call proved up to it, and the
+ * call's own facts what its exchanges proved together: such a fact is the
+ * run's that holds the last of those exchanges, and is not read while any of
+ * them cannot be placed. What an exchange's own receipt states — its
+ * commits, the movement of HEAD between its own observations, or the commit
+ * it names at HEAD — is stated whatever the placement of the others.
  */
 export function runReceipts(scoped, ledger) {
     const { index, bounds } = scoped;
+    const ledgerOwners = new Set(ledger.boundaries.map((boundary) => boundary.runtimeSessionId));
     const ownerOf = (sessionId, seen = new Set()) => {
         const source = index.sessions.get(sessionId)?.adoption?.sourceSessionId;
         if (source === undefined || seen.has(source))
             return sessionId;
         seen.add(sessionId);
+        if (!index.sessions.has(source))
+            return ledgerOwners.has(source) ? source : undefined;
         return ownerOf(source, seen);
     };
-    const key = (owner, callId, stateId, roleId) => [owner, callId, stateId ?? '', roleId ?? ''].join('\u0000');
+    /** A session's owner is one the record cannot name. */
+    const unnamedOwner = [...index.sessions.keys()].some((sessionId) => ownerOf(sessionId) === undefined);
+    const key = (owner, callId, stateId, roleId) => [unnamedOwner ? '' : owner, callId, stateId ?? '', roleId ?? ''].join('\u0000');
     const starts = [];
     /** The owners whose receipts an adopted run's calls share. */
     const shared = new Set();
     for (const session of index.sessions.values()) {
         const owner = ownerOf(session.sessionId);
-        if (owner !== session.sessionId)
+        if (owner !== undefined && owner !== session.sessionId)
             shared.add(owner);
         for (const event of session.events) {
             if (event.kind !== 'player' || event.phase !== 'started')
@@ -689,6 +786,9 @@ export function runReceipts(scoped, ledger) {
             });
         }
     }
+    if (unnamedOwner)
+        for (const owner of ledgerOwners)
+            shared.add(owner);
     starts.sort((a, b) => a.seq - b.seq);
     const calls = new Map();
     for (const { key: startKey, start } of starts) {
@@ -701,8 +801,16 @@ export function runReceipts(scoped, ledger) {
     for (const boundary of ledger.boundaries) {
         count.set(keyOf(boundary), (count.get(keyOf(boundary)) ?? 0) + 1);
     }
-    /** The owners of the run's sessions. */
-    const owners = new Set([...bounds.keys()].map((sessionId) => ownerOf(sessionId)));
+    /** The owners of the run's sessions: any on the ledger where the record cannot name one. */
+    const owners = new Set();
+    for (const sessionId of bounds.keys()) {
+        const owner = ownerOf(sessionId);
+        if (owner !== undefined)
+            owners.add(owner);
+        else
+            for (const candidate of ledgerOwners)
+                owners.add(candidate);
+    }
     /** The run's sessions and the sources each adopted, in turn. */
     const lineage = new Set();
     for (const sessionId of bounds.keys()) {
@@ -726,14 +834,14 @@ export function runReceipts(scoped, ledger) {
             });
             continue;
         }
+        const position = taken.get(boundaryKey) ?? 0;
+        taken.set(boundaryKey, position + 1);
         if (!owners.has(owner))
             continue;
         if (recorded.length !== count.get(boundaryKey)) {
             unplaced.add(boundary.boundaryId);
             continue;
         }
-        const position = taken.get(boundaryKey) ?? 0;
-        taken.set(boundaryKey, position + 1);
         const start = recorded[position];
         const bound = bounds.get(start.sessionId);
         if (bound === undefined && lineage.has(start.sessionId)) {
@@ -746,23 +854,15 @@ export function runReceipts(scoped, ledger) {
         });
     }
     const operations = new Map(ledger.logicalOperations.map((operation) => [operation.operationId, operation]));
-    /** A call's exchanges up to and including the one a receipt records. */
-    const through = new Map();
-    for (const { boundaryIds } of ledger.logicalOperations) {
-        boundaryIds.forEach((boundaryId, position) => through.set(boundaryId, boundaryIds.slice(0, position + 1)));
-    }
     const facts = [];
-    for (const fact of readLedgerFacts(ledger)) {
-        // A later exchange's receipt carries what the call proved up to it, so
-        // its facts rest on every exchange of the call before it as well.
-        const proving = fact.evidence.kind === 'operations'
-            ? (operations.get(fact.evidence.id)?.boundaryIds ?? [])
-            : fact.evidence.kind === 'boundaries'
-                ? (through.get(fact.evidence.id) ?? [fact.evidence.id])
-                : [fact.evidence.id];
-        if (proving.some((boundaryId) => unplaced.has(boundaryId)))
-            continue;
-        const last = proving.length === 0 ? undefined : placed.get(proving.at(-1));
+    // The reading leaves out what an unplaced receipt states and what a call's
+    // exchanges prove together while one of them is unplaced, so each fact
+    // read rests on placed receipts alone and is the run's that holds the last.
+    for (const fact of readLedgerFacts(ledger, unplaced)) {
+        const boundaryId = fact.evidence.kind === 'operations'
+            ? operations.get(fact.evidence.id)?.boundaryIds.at(-1)
+            : fact.evidence.id;
+        const last = boundaryId === undefined ? undefined : placed.get(boundaryId);
         if (last?.own !== true)
             continue;
         facts.push({ fact, ...(last.start === undefined ? {} : { start: last.start }) });
@@ -773,39 +873,28 @@ export function runReceipts(scoped, ledger) {
 const STEPLESS_COMMITS = 8;
 function outlineOf(scoped, options) {
     const { index, bounds } = scoped;
-    const folded = new Map();
-    for (const [sessionId, bound] of bounds) {
-        const session = index.sessions.get(sessionId);
-        if (session !== undefined)
-            folded.set(sessionId, stepsOf(session, bound));
-    }
-    // troubleshooting-5: waiting on Boss is no result a step keeps. It is read
-    // once, from the latest transition of the step's machine, whatever was
-    // traced after it, so a step waits exactly while its question is pending,
-    // whichever steps are under way. A machine adopted from a source goes on
-    // as its adopter: the adopter's transitions govern the source's steps too.
-    const adopted = new Set([...folded.keys()].flatMap((sessionId) => index.sessions.get(sessionId)?.adoption?.sourceSessionId ?? []));
-    for (const sessionId of folded.keys()) {
+    // troubleshooting-5: a machine adopted from a source goes on as its
+    // adopter, so each of the run's sessions is folded once, with the sources
+    // it was adopted from before it.
+    const adopted = new Set([...bounds.keys()].flatMap((sessionId) => index.sessions.get(sessionId)?.adoption?.sourceSessionId ?? []));
+    const folded = new Set();
+    const all = [];
+    for (const sessionId of bounds.keys()) {
         if (adopted.has(sessionId))
             continue;
-        const machine = [...adoptionLineage(index, sessionId)].flatMap((id) => folded.get(id) ?? []);
-        const governing = machine.find(({ traced }) => traced);
-        if (governing === undefined)
-            continue;
-        const latestFirst = machine.flatMap(({ steps }) => steps).sort((a, b) => b.seq - a.seq);
-        for (const stateId of governing.asking) {
-            const step = latestFirst.find((candidate) => candidate.stateId === stateId);
-            if (step !== undefined)
-                step.result = 'waiting on Boss';
-        }
-        // A question that names no state is the question of the latest call's
-        // step: the governing session's, else the latest step of its sources.
-        const asker = governing.asker ??
-            (governing.unnamed ? latestFirst.find((step) => step.kind !== 'outside') : undefined);
-        if (asker !== undefined)
-            asker.result = 'waiting on Boss';
+        const machine = [...adoptionLineage(index, sessionId)]
+            .reverse()
+            .flatMap((id) => {
+            const session = index.sessions.get(id);
+            const bound = bounds.get(id);
+            return session === undefined || bound === undefined || folded.has(id)
+                ? []
+                : [{ session, bound }];
+        });
+        for (const { session } of machine)
+            folded.add(session.sessionId);
+        all.push(...stepsOf(machine));
     }
-    const all = [...folded.values()].flatMap(({ steps }) => steps);
     all.sort((a, b) => a.seq - b.seq);
     const steps = all.filter((step) => step.kind !== 'outside');
     // troubleshooting-3: the leaf's own failure cause prevails for its last step.
@@ -823,7 +912,7 @@ function outlineOf(scoped, options) {
         // record names, and to the group where it names none.
         const group = last.group === undefined || last.result?.startsWith('failed: ') === true
             ? []
-            : steps.filter((member) => member.group === last.group && member.session === last.session);
+            : steps.filter((member) => member.group === last.group);
         const recorded = group.filter((member) => member.groupFailed === true);
         const members = recorded.length > 0 ? recorded : group.filter((member) => member.closed !== true);
         for (const step of members)
@@ -837,13 +926,13 @@ function outlineOf(scoped, options) {
     // whose call the record does not hold is stated after the steps.
     const receipts = runReceipts(scoped, options.ledger);
     const commits = new Map();
-    /** The run's commits whose calls the record does not hold. */
+    /** The run's commit facts whose calls the record does not hold. */
     const stepless = [];
     for (const { fact, start } of receipts.facts) {
         if (fact.kind !== 'commit')
             continue;
         if (start === undefined) {
-            stepless.push(fact.line);
+            stepless.push(fact);
             continue;
         }
         commits.set(start.seq, [...(commits.get(start.seq) ?? []), fact.line]);
@@ -896,8 +985,17 @@ function outlineOf(scoped, options) {
         closing.push('The steps before this run was resumed or adopted are missing from the record.');
     }
     if (stepless.length > 0) {
-        const shown = stepless.slice(-STEPLESS_COMMITS);
-        const earlier = stepless.length - shown.length;
+        // The latest eight commits, counted by commit: one receipt may prove many.
+        const shown = [];
+        let room = STEPLESS_COMMITS;
+        let earlier = 0;
+        for (const fact of [...stepless].reverse()) {
+            const count = fact.commits?.length ?? 1;
+            if (room > 0)
+                shown.unshift(latestCommitsLine(fact, room));
+            earlier += Math.max(0, count - room);
+            room = Math.max(0, room - count);
+        }
         closing.push(`Commits of this run whose calls the record does not hold: ${shown.join('; ')}${earlier === 0 ? '' : `; ${earlier} earlier left out`}`);
     }
     if (receipts.unplaced > 0)
@@ -977,6 +1075,7 @@ export function boundedRecordText(value, limit = RUN_RECORD_TEXT_LIMIT) {
 export function renderRunRecord(read, scoped, options) {
     const { index, bounds } = scoped;
     const quote = options.quote;
+    /** Each call entry's payload, by its place in the record: a call id may start again. */
     const payloads = new Map();
     const scripts = new Map();
     const boss = [];
@@ -987,7 +1086,6 @@ export function renderRunRecord(read, scoped, options) {
                 scriptSeqs.add(event.seq);
         }
     }
-    const keyOf = (sessionId, type, callId) => `${sessionId}\u0000${type}\u0000${callId}`;
     for (const entry of read.entries) {
         const record = recordOf(entry.record);
         if (record?.type !== 'captain_telemetry')
@@ -1014,9 +1112,8 @@ export function renderRunRecord(read, scoped, options) {
                 boss.push(inner.text);
             continue;
         }
-        const callId = text(payload.callId);
-        if (callId !== undefined)
-            payloads.set(keyOf(sessionId, type, callId), inner);
+        if (text(payload.callId) !== undefined)
+            payloads.set(entry.seq, inner);
     }
     const outline = outlineOf(scoped, options);
     const quotable = [];
@@ -1070,12 +1167,10 @@ export function renderRunRecord(read, scoped, options) {
     // failure is latest first, so the step the run stopped in leads its group.
     const latestFirst = [...outline.steps].reverse();
     for (let at = 0; at < latestFirst.length;) {
-        const { group, session } = latestFirst[at].step;
+        const { group } = latestFirst[at].step;
         let end = at + 1;
         if (group !== undefined) {
-            while (end < latestFirst.length &&
-                latestFirst[end].step.group === group &&
-                latestFirst[end].step.session === session) {
+            while (end < latestFirst.length && latestFirst[end].step.group === group) {
                 end += 1;
             }
             latestFirst.splice(at, end - at, ...latestFirst.slice(at, end).sort((a, b) => b.step.latest - a.step.latest));
@@ -1083,16 +1178,17 @@ export function renderRunRecord(read, scoped, options) {
         at = end;
     }
     for (const { step, line } of latestFirst) {
-        const sessionId = step.session.sessionId;
         const lines = [line ?? '- Calls outside any step'];
         const lastOwnCall = step.traffic.reduce((last, call, at) => call.kind === 'judge' || (call.kind === 'captain' && call.visible !== true) ? last : at, -1);
         let exchange = 0;
         step.traffic.forEach((call, at) => {
+            // Each call's own entries: its start's, and the finish the record
+            // pairs with that start.
+            const started = payloads.get(call.seq);
+            const finished = call.end === undefined ? undefined : payloads.get(call.end);
             switch (call.kind) {
                 case 'player': {
                     exchange += 1;
-                    const started = payloads.get(keyOf(sessionId, 'player.call.started', call.callId));
-                    const finished = payloads.get(keyOf(sessionId, 'player.call.finished', call.callId));
                     const who = `Player ${quote(step.roleId ?? 'role not recorded')} (${quote(step.playerId ?? 'player not recorded')})${step.traffic.filter(({ kind }) => kind === 'player').length > 1 ? `, exchange ${exchange}` : ''}`;
                     lines.push(textLine(`${who} prompt`, started?.prompt));
                     if (typeof started?.prompt === 'string')
@@ -1110,8 +1206,6 @@ export function renderRunRecord(read, scoped, options) {
                     return;
                 }
                 case 'captain': {
-                    const started = payloads.get(keyOf(sessionId, 'captain.call.started', call.callId));
-                    const finished = payloads.get(keyOf(sessionId, 'captain.call.finished', call.callId));
                     const who = call.visible === true
                         ? "The playbook's visible Captain step"
                         : 'Hidden controller call (not quotable)';
@@ -1132,8 +1226,6 @@ export function renderRunRecord(read, scoped, options) {
                     return;
                 }
                 case 'judge': {
-                    const started = payloads.get(keyOf(sessionId, 'judge.call.started', call.callId));
-                    const finished = payloads.get(keyOf(sessionId, 'judge.call.finished', call.callId));
                     const failed = judgeStep === step && at > lastOwnCall &&
                         call.purpose !== 'boss-input-classification';
                     const who = `Judge ${JUDGE_PURPOSES[call.purpose ?? ''] ?? 'call'} (${failed ? "behind the step's judge failure, quotable" : 'hidden, not quotable'})`;
@@ -1152,7 +1244,6 @@ export function renderRunRecord(read, scoped, options) {
                     return;
                 }
                 case 'nested': {
-                    const started = payloads.get(keyOf(sessionId, 'playbook.call.started', call.callId));
                     lines.push(textLine('Request to the nested run', started?.text));
                     return;
                 }

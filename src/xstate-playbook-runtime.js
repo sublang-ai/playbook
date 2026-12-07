@@ -6453,6 +6453,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     sourceItem: input.sourceItem,
                     roleId,
                     ...(playerId === undefined ? {} : { playerId }),
+                    // playbook-runtime-37: the call this exchange is one of, so a
+                    // reader groups a call's exchanges by the runtime's own identity.
+                    ...(exchange === undefined ? {} : { call: exchange.call.id }),
                     resume,
                 });
                 const position = {
@@ -9205,6 +9208,18 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     ? []
                     : [() => void runtimePorts.emitStatus(classificationLine)];
             try {
+                // recovery-18 / call-continuation-16: the position the answer's
+                // exchange starts from is saved, the call id its boundary takes
+                // already counted in it, before the host's ledger takes that
+                // boundary and consumes the bound question. A host that stops
+                // between that write and the exchange's own position has the step to
+                // return to, as before any other exchange.
+                const savePosition = savedPorts?.recordPosition;
+                const position = savePosition === undefined || recoveryCheckpoint === undefined
+                    ? undefined
+                    : exportRuntimeSnapshot({ interrupted: true });
+                if (position !== undefined)
+                    await savePosition(position);
                 const result = await repositoryCapability.runDeferred({
                     mode: 'continue',
                     signal,
