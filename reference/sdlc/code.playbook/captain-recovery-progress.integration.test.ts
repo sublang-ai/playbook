@@ -1751,6 +1751,94 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(replyOf(restored).split('\n\n')).toContain(
         `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(question)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and the restored run no longer holds its question.`,
       );
+      // recovery-3: the question the ledger still binds was never answered to
+      // the player, so no retry is offered; Boss can stop the run.
+      expect(replyOf(restored)).not.toContain('▸ Retry');
+      expect(replyOf(restored).endsWith('\n\n✕ runtime-defect\n▸ Stop /flow\n▸ Investigate /flow')).toBe(true);
+      expect(h.controller.listRuntimeActions()).toEqual([]);
+      h.decide('{"action":"dismiss"}');
+      const stopped = await h.controller.handleBossTurn('Give up on flow.');
+      expect(stopped.state).toBe('settled');
+      expect(stopped.snapshot.mode).toBe('chat');
+      expect(h.order).toEqual(['decision', 'closing']);
+      expect(h.players).toHaveLength(2);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  // recovery-3, -27: the player answered once and asked again; Captain's
+  // automatic answer to the repeated question is lost in its window. The
+  // recovery checkpoint already covers the completed exchange, so no boundary
+  // follows its prefix; the ledger's bound question alone shows that a retry
+  // would call the player afresh and leave the answer undelivered.
+  it('offers and applies no retry of the step where the automatic answer to a repeated question was lost after its position was saved and before the host consumed the question (recovery-3, -27; automatic-answer window)', async () => {
+    const h = await deferredScenario('answered');
+    try {
+      // The player asks Boss in its first two exchanges.
+      h.ask(2);
+      const asked = await h.controller.handleBossTurn('/flow original flow request');
+      expect(asked.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      expect(h.players).toHaveLength(1);
+      // Boss answers in words; the call's second exchange asks again, Captain
+      // answers it from the run's request, and the process is lost once the
+      // answer's continuation saved its position.
+      h.check('{"instructionIndex":0}');
+      h.order.length = 0;
+      h.arm();
+      await expect(h.controller.handleBossTurn(ANSWER)).rejects.toThrow();
+      expect(h.order).toEqual(['decision', 'classify', 'player', 'judge', 'question-check', 'classify']);
+      expect(h.players).toHaveLength(2);
+      const lost = await h.controller.read();
+      expect(lost.state).toBe('uncertain');
+      expect(lost.uncertain.progress.steps.map(({ kind }: any) => kind)).toEqual(['player', 'answer']);
+      expect(lost.effectLedger.boundaries.map(({ callId }: any) => callId)).toEqual(['player-1', 'player-2']);
+      const question = lost.effectLedger.logicalOperations[0].pendingQuestion.question;
+      expect(question).toBeDefined();
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.revive();
+      h.check('{"instructionIndex":null}');
+      h.order.length = 0;
+      h.controller = await openSessionHost({ ...h.options, mode: 'retry', sessionId: id });
+      const restored = await h.controller.recover();
+      expect(restored.state).toBe('settled');
+      expect(h.order).toEqual([]);
+      expect(h.players).toHaveLength(2);
+      expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(restored.snapshot.pendingBossQuestions).toBeUndefined();
+      // The ledger still binds the repeated question to the call's operation.
+      expect(restored.effectLedger.logicalOperations[0].pendingQuestion.question).toBe(question);
+      const reply = replyOf(restored);
+      expect(reply.split('\n\n')).toContain(
+        `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(question)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and the restored run no longer holds its question.`,
+      );
+      // recovery-3: no retry is offered while the question stands.
+      expect(reply).not.toContain('▸ Retry');
+      expect(reply.endsWith('\n\n✕ runtime-defect\n▸ Stop /flow\n▸ Investigate /flow')).toBe(true);
+      expect(h.controller.listRuntimeActions()).toEqual([]);
+      // Boss asks for the retry anyway: refused, no player called.
+      h.decide('{"action":"recover"}');
+      h.order.length = 0;
+      const refused = await h.controller.recover('Retry the step.');
+      expect(refused.snapshot.journal.filter(({ kind }: any) => kind === 'outcome').at(-1).payload)
+        .toEqual(['Rejected: /flow offers no recovery preparation.']);
+      expect(refused.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(h.order).not.toContain('player');
+      expect(h.preparations).toHaveLength(0);
+      expect(h.players).toHaveLength(2);
+      // A host selecting the step's retry directly is refused too.
+      for (const action of ['retry:START', 'retry:step']) {
+        await expect(h.controller.submitRuntimeAction(action)).rejects.toThrow();
+      }
+      expect(h.players).toHaveLength(2);
+      expect((await h.controller.read()).effectLedger.logicalOperations[0].pendingQuestion.question).toBe(question);
+      // Stopping the run leads forward, no player called.
+      h.decide('{"action":"dismiss"}');
+      h.order.length = 0;
+      const stopped = await h.controller.handleBossTurn('Give up on flow.');
+      expect(stopped.state).toBe('settled');
+      expect(stopped.snapshot.mode).toBe('chat');
+      expect(h.order).toEqual(['decision', 'closing']);
+      expect(h.players).toHaveLength(2);
     } finally { await h.dispose(); }
   }, 30_000);
 
