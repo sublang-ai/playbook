@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `foreign-change` cause also covers a call that found the repository changed before its next exchange, and reads "the repository changed during a step that required no changes" or "the repository was changed while the step's call was stopped". A failure report lists `▸ Investigate /<cmd>` among its controls where an investigation is within reach.
 - A report of interrupted work names each player exchange and each investigation it found on record, and repeats neither.
 
+### Fixed
+
+- A session reader no longer fails with a private-file error when it looks at the manifest file, or at a spilled part, at the instant a writer replaces or removes it: an entry no name links is read again as a replacement. A manifest file that stays multiply linked is refused as before.
+
 ## [20.0.0] - 2026-11-30
 
 ### Changed

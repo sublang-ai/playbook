@@ -248,16 +248,67 @@ describe('schema-9 publication and crash safety (DR-111)', () => {
       writing = false;
     })();
     let reads = 0;
-    while (writing) {
-      const validation = await reader.validate(id);
-      expect(validation.integrityValid).toBe(true);
-      expect(validation.manifest.snapshot.journal.length).toBeLessThanOrEqual(12);
-      reads++;
-    }
+    // A failed read leaves no write running past the test.
+    try {
+      while (writing) {
+        const validation = await reader.validate(id);
+        expect(validation.integrityValid).toBe(true);
+        expect(validation.manifest.snapshot.journal.length).toBeLessThanOrEqual(12);
+        reads++;
+      }
+    } finally { await Promise.allSettled([writes]); }
     await writes;
     await lease.release();
     expect(reads).toBeGreaterThan(0);
     expect((await store.read(id)).snapshot.journal).toHaveLength(12);
+  }, 60_000);
+
+  // A path stat that races a replacement or a removal can report the entry
+  // just unlinked: a regular file no name links. The seam makes that exact
+  // observation where the race would: it holds the entry open, lets the
+  // writer's turn unlink it, and answers with the stat of what it held.
+  function unlinkedStatOnce(target: () => string, unlinkIt: () => Promise<void>) {
+    let pending = true;
+    const fsOps = { async lstat(path: string, ...rest: unknown[]) {
+      if (!pending || path !== target()) return (fs as any).lstat(path, ...rest);
+      pending = false;
+      const handle = await fs.open(path, 'r');
+      try {
+        await unlinkIt();
+        const stat = await handle.stat();
+        expect(stat.nlink).toBe(0);
+        return stat;
+      } finally { await handle.close(); }
+    } };
+    return { fsOps, fired: () => !pending };
+  }
+
+  it('reads the new manifest when a path stat reports the one a replacement just unlinked', async () => {
+    const { id, lease, file, sessionsDir } = await fixture();
+    for (const [turn, operation] of [[1, 'validate'], [2, 'read'], [3, 'readManifest']] as const) {
+      const seam = unlinkedStatOnce(() => file, () => settleTurn(lease, turn));
+      const reader = createSessionStore({ sessionsDir, hostname: 'session-log-reader', fsOps: seam.fsOps });
+      const result: any = await reader[operation](id);
+      expect(seam.fired()).toBe(true);
+      expect((operation === 'validate' ? result.manifest : result).snapshot.journal).toHaveLength(turn);
+      if (operation === 'validate') expect(result.integrityValid).toBe(true);
+    }
+    await lease.release();
+  });
+
+  it('reads the new manifest when a path stat reports a spilled part its replacement just removed', async () => {
+    const { id, lease, file, blobsDir, sessionsDir } = await fixture();
+    for (let turn = 1; turn <= 4; turn++) await settleTurn(lease, turn, 'repeated observation '.repeat(110_000));
+    const part = (await physical(file)).spills[0].parts[0].sha256;
+    // A smaller settled snapshot drops the spills; settlement removes their parts.
+    const seam = unlinkedStatOnce(() => join(blobsDir, part), () => settleTurn(lease, 5, 'small'));
+    const reader = createSessionStore({ sessionsDir, hostname: 'session-log-reader', fsOps: seam.fsOps });
+    const validation = await reader.validate(id);
+    expect(seam.fired()).toBe(true);
+    expect(validation.integrityValid).toBe(true);
+    expect(validation.manifest.snapshot.journal).toHaveLength(5);
+    expect((await physical(file)).spills).toBeUndefined();
+    await lease.release();
   }, 60_000);
 
   it('repairs an unfinished final line beyond the checkpoint at the next lease and continues the sequence', async () => {
