@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-12-08).
-Amends [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amends [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
 
 ## Context
 
@@ -39,13 +39,17 @@ DECIDE retains its independent design review.
 
 ### Repository entry
 
-Direct and nested packaged SDLC workflows use the same host entry rule and the nearest enclosing worktree.
-Before the first authorized CODE authoring phase or DECIDE synthesis in a folder without a commit, it establishes an empty root commit, initializing Git at the prospective root only when there is no enclosing worktree.
+The Captain shell binds entry policy to the configured packaged registry and its declared player state for direct and nested workflows alike.
+The shared runtime requests entry at the first authorized exchange of that state, with its position saved and before taking the player's baseline.
+Before the first authorized CODE authoring phase or DECIDE synthesis in a folder without a commit, the host establishes an empty root commit, initializing Git at the prospective root only when there is no enclosing worktree.
 Host setup has its own attribution and precedes the player's baseline.
 It preserves the real index and files, including staged content in an unborn repository.
 Planning, discussion and inspection need no commit.
-BRANCH needs a real base, REVIEW needs a committed scope and PR needs a reviewed branch.
-Entry reports a missing target in those cases.
+Host entry for BRANCH, REVIEW and PR requires an existing committed HEAD.
+REVIEW resolves the requested scope and PR confirms the reviewed branch and revision against delivery evidence.
+An operational entry failure parks the frame at its saved step with the phase and reason under [DR-063](063-failures-explain-themselves.md).
+Cancellation uses the existing aborted cause.
+Retry can finish partial setup without replaying an earlier player or claiming the host's commit as player work.
 
 ### Pre-existing work
 
@@ -58,11 +62,20 @@ When inclusion or displacement requires a choice of scope, ask one question nami
 
 ### Checks and merge
 
-PR opens or reuses the intended pull request, watches the published head and diagnoses a failed wait against that same head.
-An actionable failure goes to CODE with the original verification obligations.
-A successful repair is pushed and checked again.
-For an external blocker or a repeated failure with no new remedy, PR reports the reason and the pull-request URL.
+On direct PR entry the attached non-default branch and its HEAD are candidates for publication only after review and passing verification for that exact scope and revision are established.
+PR opens or reuses the intended pull request and confirms the remote branch and head before waiting for checks.
+The accepted opening result supplies the GitHub destination, branch and merge policy, and its unchanged receipt supplies the head under [DR-045](045-unchanged-receipt-revision-authority.md).
+An actionable check failure goes to CODE with the original verification obligations.
+Only CODE's reviewed `finalEvaluatedRevision`, once pushed and confirmed by GitHub, replaces the published head.
+One transient observation may restart the wait per published revision, including across resumption.
+Each further repair needs evidence for an actionable remedy that prior attempts have not exhausted.
+Different failures can surface in succession, so there is no fixed count of repairs.
+When the wait allowance is spent and no actionable remedy remains, PR reports the blocker and pull-request URL.
 Merge requires the verified head, the intended default base and passing checks.
+PR honors a merge method required by Boss or the repository, including this project's merge-commit policy in [DR-095](095-merge-on-green.md).
+PR uses the queue where the base requires one.
+Outside a queue, when the method is open, PR chooses the first permitted method in the order merge commit, squash, rebase so repositories that restrict merge commits can still accept delivery.
+A conflict between a required method and GitHub's base rules is a delivery blocker.
 A queued merge remains in progress until GitHub confirms the intended PR merged or reports an obstacle.
 GitHub's confirmation establishes delivery.
 Safe local checkout, fast-forward and cleanup have a separate outcome so a blocked checkout cannot obscure a completed merge.

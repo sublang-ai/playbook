@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-09-17).
+Accepted (2026-09-17); revised (2026-12-08).
 Amends [DR-044](044-dev-planning-workflow.md).
 Amended by [DR-116](116-end-to-end-development.md).
 
@@ -24,18 +24,20 @@ Because that reply is the children's instruction, the Analyst writes for the cod
 
 ## Decision
 
-- The Analyst's product is the chosen path plus a bounded planning note: the path; why, in at most ten lines — the decisions and spec items that settle the work, or the open point a decision must settle — plus the scope the request implies and any fact from a named GitHub issue the playbooks need.
+- The Analyst returns the chosen path and a planning note of at most ten lines giving the decisions and spec items that settle the work or the open point a decision must settle, the request's scope, and any fact from a named GitHub issue the playbooks need.
 - That note holds no design, proposal, implementation instruction, or file-level finding: the playbooks own those.
-- The Analyst reads the specs and the repository only as far as choosing the path requires.
-- A question to Boss is asked only when its answer would change which path runs or whether any work is wanted at all, as one short question naming the alternatives it decides between and nothing else; where every answer leads to the same path, the Analyst chooses that path and the playbook settles the open point — `decide` for a rule, concept, term, shape, or trade-off the specs leave open, `code` for implementation.
+- The Analyst reads the specs and the repository only as far as the routing choice requires.
+- The Analyst asks Boss one short question only when the answer determines which workflow path runs, where the change is delivered, which commits Boss authorizes for delivery, or whether Boss wants repository work.
+  The question states the alternatives and any obstacle that makes the choice necessary.
+  The called playbooks settle choices within the selected path, with DECIDE handling an open rule, concept, term, shape, or trade-off and CODE handling implementation.
 - A reply that chooses a path asks Boss nothing; a reply that asks Boss chooses no path.
-- The Analyst relays the planning result verbatim under the six outcomes and repository governance of [DR-044](044-dev-planning-workflow.md).
-  Its note identifies the intended delivery destination or the reason for local work under [DR-116](116-end-to-end-development.md).
+- The planning note identifies the intended delivery destination or the reason for local work under [DR-116](116-end-to-end-development.md).
+- DEV relays the accepted planning result verbatim to the called playbooks under the outcomes and repository governance of [DR-044](044-dev-planning-workflow.md).
 
 ## Consequences
 
 - Planning turns become shorter and cheaper, because the Analyst stops producing what its children produce.
 - DECIDE's independent proposals receive the request and the open point rather than a design, which is the independence DECIDE is built on.
-- Boss questions become rare and route-changing; an open design point reaches `decide` instead of Boss.
+- Boss questions resolve routing choices, and open design points reach DECIDE.
 - The maintained DEV source, GEARS, FSM, runtime siblings, tests, and docs change together, with no package release required.
 - A request that only asks for an explanation now yields the question whether work is wanted rather than an analysis.
