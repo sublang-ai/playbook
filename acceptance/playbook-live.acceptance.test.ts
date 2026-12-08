@@ -134,17 +134,19 @@ function adapterSdkSpecs(): string[] {
 const codeCommand =
   '/code Implement the existing ACCEPT-1 requirement exactly. ' +
   'This is one small complete change. Do not broaden the requirement.';
-// DR-044: the planner's sound path here is unambiguously `code` — the
-// requirement is already specified, so the Analyst has no decision to make
-// and no material question to ask. The request says so, and the case fails
-// if planning suspends for Boss or routes through DECIDE anyway.
+// The requirement is already specified. The fixture leaves selecting the
+// local CODE path and requiring the IR to the installed DEV workflow.
+const devFile = 'acceptance-dev.txt';
 const devToken = 'DEV_ACCEPTANCE_OK';
+const devCheckFile = 'check-acceptance-dev.mjs';
+const devCheckCommand = `node ${devCheckFile}`;
 const devCommand =
   '/dev Implement the existing ACCEPT-1 requirement exactly. ' +
-  'This is one small complete change that the existing specs already ' +
-  'settle, so planning must choose code directly: do not ask Boss any ' +
-  'question, and do not choose decide then code. Do not broaden the ' +
-  'requirement.';
+  `This is one implementation task. The sole required check is \`${devCheckCommand}\`. ` +
+  'After all edits and before committing the implementation, run that command and ' +
+  'record the command and its exact DEV_CHECK_PASSED token in the commit message ' +
+  'and your implementation report. Apply the same rule if a review fix changes ' +
+  'the check inputs. Leave the existing requirements and check unchanged.';
 const decideCommand =
   '/decide Add one minimal packages-layout spec item named ACCEPT-2. ' +
   'It shall require the repository-root file acceptance-decide.txt to ' +
@@ -197,7 +199,7 @@ const hermeticToken = 'HERMETIC_ACCEPTANCE_OK';
 function expectRecordedReviewApproval(
   record: DurableSessionRecord,
   reply: string,
-): void {
+): string {
   const boundaries = (record.effectLedger?.boundaries ?? []) as any[];
   const reviewerRounds = boundaries.filter(
     (boundary) =>
@@ -213,6 +215,9 @@ function expectRecordedReviewApproval(
     'unchanged',
   );
   expect(reply).toEqual(expect.stringMatching(/\S/));
+  const revision = reviewerRounds.at(-1)?.physicalReceipt?.after?.head;
+  expect(revision).toEqual(expect.any(String));
+  return revision;
 }
 
 function expectReviewCompletionReply(reply: string): void {
@@ -574,17 +579,15 @@ describe.sequential('installed playbook live acceptance', () => {
     liveTimeoutMs + 60_000,
   );
 
-  // DR-044: the real planner in front of the real CODE → REVIEW chain, on the
-  // same installed candidate and shared config as the CODE case. What is
-  // live here beyond that case is the Analyst's own planning judgment — that
-  // an already-specified requirement is a `code` path, not a Boss question
-  // and not a durable decision — and the shell's three-deep nested lifecycle.
+  // The installed workflow adds a distinct Analyst and requires a one-task
+  // IR before implementation, verification, and one nested review.
   it(
     'runs /dev headlessly through the planned CODE path with nested REVIEW',
     async () => {
       const scenario = createScenario('dev');
       let commandOutput = '';
       try {
+        expect(execText('git', ['remote'], scenario.repo)).toBe('');
         const sessionsBefore = [...listTmuxSessions()].sort();
         const tmuxGuard = createNoTmuxGuard(scenario.root);
         const result = await execLiveTextAsync(
@@ -630,17 +633,12 @@ describe.sequential('installed playbook live acceptance', () => {
           '◇ /code returned to /dev',
           '◇ /dev finished',
         ]);
+        expect(result.stderr).not.toMatch(/◇ \/(?:branch|decide|pr)\b/);
         expect([...listTmuxSessions()].sort()).toEqual(sessionsBefore);
         expect(existsSync(tmuxGuard.marker)).toBe(false);
-        expect(
-          readFileSync(join(scenario.repo, 'acceptance-dev.txt'), 'utf8'),
-        ).toBe(`${devToken}\n`);
-        expect(headFile(scenario.repo, 'acceptance-dev.txt')).toBe(
-          `${devToken}\n`,
-        );
-        expect(changedPaths(scenario)).toEqual(['acceptance-dev.txt']);
-        expect(headRevision(scenario.repo)).not.toBe(scenario.baselineCommit);
-        expect(isAncestor(scenario.repo, scenario.baselineCommit)).toBe(true);
+        const reviewedHead = expectRecordedReviewApproval(record, envelope.reply);
+        expectDevVerifiedChange(scenario, record, reviewedHead);
+        expect(execText('git', ['remote'], scenario.repo)).toBe('');
         expect(gitStatus(scenario.repo)).toBe('');
         expect(ignoredUntracked(scenario.repo)).toBe('');
       } catch (error) {
@@ -1719,8 +1717,106 @@ function expectDevPlannedCodePath(record: DurableSessionRecord): void {
     expect.objectContaining({ guard: 'code' }),
   );
   expect(
-    boundaries.some((boundary) => boundary.playbookId === 'decide'),
+    boundaries.some((boundary) => ['branch', 'decide', 'pr'].includes(boundary.playbookId)),
   ).toBe(false);
+}
+
+interface DevCheckRun {
+  head: string;
+  inputs: Record<string, string>;
+  token: string;
+}
+
+function readDevCheckRuns(repo: string): DevCheckRun[] {
+  const gitDir = execText('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], repo);
+  return readFileSync(join(gitDir, 'dev-verification.jsonl'), 'utf8')
+    .trimEnd().split('\n').map((line) => JSON.parse(line));
+}
+
+function expectDevVerifiedChange(
+  scenario: Scenario,
+  record: DurableSessionRecord,
+  reviewedHead: string,
+): void {
+  const { repo, baselineCommit } = scenario;
+  expect(reviewedHead).toBe(headRevision(repo));
+  expect(gitStatus(repo)).toBe('');
+  expect(headFile(repo, devFile)).toBe(`${devToken}\n`);
+
+  const commitBoundaries = (record.effectLedger.boundaries as any[]).filter(
+    (boundary) => boundary.physicalReceipt?.classification === 'one-descendant-commit',
+  );
+  const phases = commitBoundaries.filter((boundary) => boundary.playbookId === 'code');
+  expect(phases.map((phase) => [phase.sourceStateId, phase.semanticCandidate?.guard]))
+    .toEqual([['firstPhase', 'irCommit'], ['irTaskPhase', 'finalTask']]);
+  const [planning, implementation] = phases;
+  const irCommit = planning.physicalReceipt.commitOid;
+  const implementationCommit = implementation.physicalReceipt.commitOid;
+  const reviewFixes = commitBoundaries.filter((boundary) => boundary.playbookId === 'review');
+  const revisions = [irCommit, implementationCommit,
+    ...reviewFixes.map((boundary) => boundary.physicalReceipt.commitOid)];
+  expect(execText('git', ['rev-list', '--reverse', `${baselineCommit}..HEAD`], repo).split('\n'))
+    .toEqual(revisions);
+
+  const changedIn = (revision: string): string[] =>
+    execText('git', ['diff', '--name-only', `${revision}^`, revision], repo).split('\n');
+  const irPaths = changedIn(irCommit);
+  expect(irPaths).toHaveLength(1);
+  const [irPath] = irPaths;
+  const irFilename = /^specs\/intents\/(\d{3})-[a-z0-9-]+\.md$/.exec(irPath);
+  expect(irFilename, `expected a new intent record, got ${irPath}`).not.toBeNull();
+  const irNumber = irFilename![1];
+  const irNumberPattern = `0*${Number(irNumber)}\\b`;
+  const irReference = new RegExp(`\\b(?:IR[- #]*|specs/intents/)${irNumberPattern}`, 'i');
+  for (const phase of phases) {
+    expect(phase.semanticCandidate.irNumber).toMatch(new RegExp(`\\b${irNumberPattern}`));
+  }
+  expect(changedIn(implementationCommit)).toContain(devFile);
+  expect(changedPaths(scenario)).toEqual([devFile, irPath]);
+  for (const revision of revisions.slice(1)) {
+    expect(changedIn(revision).every((path) => path === devFile || path === irPath)).toBe(true);
+  }
+
+  for (const revision of revisions) {
+    const ir = execRaw('git', ['show', `${revision}:${irPath}`], repo);
+    expect(ir).toContain(`IR-${irNumber}`);
+    const sections = ir.split(/^##[ \t]+/m);
+    const tasks = sections.find((section) => /^Tasks[ \t]*\r?\n/.test(section));
+    expect(tasks?.match(/^\s*\d+\.[ \t]+\[[ xX]\]/gm)).toHaveLength(1);
+    const verification = sections.find((section) => /^Verification[ \t]*\r?\n/.test(section));
+    expect(verification).toContain(devCheckCommand);
+  }
+
+  // Capture the player's execution evidence before the gate independently
+  // runs the check. A check only counts for the bytes it actually read.
+  const priorRuns = readDevCheckRuns(repo);
+  const inputPaths = [devCheckFile, devFile, irPath];
+  let lastVerifiedInputs: DevCheckRun['inputs'] | undefined;
+  for (const boundary of [implementation, ...reviewFixes]) {
+    const revision = boundary.physicalReceipt.commitOid;
+    const inputs = Object.fromEntries(inputPaths.map((path) => [
+      path,
+      createHash('sha256').update(execRaw('git', ['show', `${revision}:${path}`], repo)).digest('hex'),
+    ]));
+    if (inputPaths.some((path) => inputs[path] !== lastVerifiedInputs?.[path])) {
+      const message = execText('git', ['show', '-s', '--format=%B', revision], repo);
+      expect(message).toMatch(irReference);
+      expect(message).toContain(devCheckCommand);
+      const priorRun = priorRuns.find((run) =>
+        inputPaths.every((path) => run.inputs[path] === inputs[path]) &&
+        message.includes(run.token),
+      );
+      expect(priorRun, `missing passing verification for ${revision}`).toBeDefined();
+      expect(boundary.finalText).toContain(devCheckCommand);
+      expect(boundary.finalText).toContain(priorRun!.token);
+      lastVerifiedInputs = inputs;
+    }
+  }
+
+  const token = execText(process.execPath, [devCheckFile], repo);
+  expect(token).toMatch(/^DEV_CHECK_PASSED_[0-9a-f]{24}$/);
+  const allRuns = readDevCheckRuns(repo);
+  expect(allRuns).toEqual([...priorRuns, { head: reviewedHead, inputs: lastVerifiedInputs, token }]);
 }
 
 interface Launcher {
@@ -2052,6 +2148,15 @@ function createScenario(
       'normative “shall” language. Keep items minimal and',
       'implementation-neutral.',
       '`specs/map.md` indexes every specification item file.',
+      ...(name === 'dev'
+        ? [
+            '',
+            'Intent records live in `specs/intents/<NNN>-<kebab-case>.md`',
+            'and use `# IR-<NNN>: <title>` as their heading.',
+            'Use Status, Intent, Deliverables, Tasks, and Verification sections.',
+            'List each task as a numbered checkbox and list the required check in Verification.',
+          ]
+        : []),
       '',
     ].join('\n'),
   );
@@ -2073,7 +2178,7 @@ function createScenario(
     name === 'review'
       ? ['acceptance-review.txt', reviewToken]
       : name === 'dev'
-        ? ['acceptance-dev.txt', devToken]
+        ? [devFile, devToken]
         : ['acceptance-code.txt', 'CODE_ACCEPTANCE_OK'];
   writeFileSync(
     join(repo, 'specs/packages/acceptance.md'),
@@ -2103,6 +2208,12 @@ function createScenario(
       '',
     ].join('\n'),
   );
+  if (name === 'dev') {
+    writeFileSync(
+      join(repo, devCheckFile),
+      readFileSync(join(repoRoot, 'acceptance-fixtures', devCheckFile)),
+    );
+  }
   if (name === 'conversation') {
     // Only the two deterministic fixtures are enabled here. The scenario's
     // subject is the Captain's own decisions, and a real CODE or DECIDE
