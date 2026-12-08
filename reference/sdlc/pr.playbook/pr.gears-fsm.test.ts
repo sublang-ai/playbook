@@ -54,25 +54,13 @@ interface RawInvokingState {
 
 const SCRIPT_ITEMS: readonly ScriptItemId[] = ['PR-2', 'PR-4', 'PR-5', 'PR-6', 'PR-7'];
 
-// Each mechanical step's condition as the source authors it.
-const SCRIPT_CONDITIONS: Readonly<Record<ScriptItemId, string>> = {
-  'PR-2': 'When the pull request is open and no fix has been attempted, Captain shall',
-  'PR-4': 'When `code` succeeds, Captain shall',
-  'PR-5': 'When the fix is published, Captain shall',
-  'PR-6': 'When the checks pass, before or after the one fix attempt, Captain shall',
-  'PR-7': 'When the pull request is merged, Captain shall',
-};
-
-// DR-108: each script item's GEARS statement restates that condition in the
-// package's form, citing the action whose outcome triggers it, and carries
-// the script acting clause.
-const SCRIPT_STATEMENTS: Readonly<Record<ScriptItemId, string>> = {
-  'PR-2': 'While no fix has been attempted, when the pull request is open [[pr-1](#pr-1)], Captain shall run:',
-  'PR-4': 'When `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)], Captain shall run:',
-  'PR-5': 'When the fix is published [[pr-4](#pr-4)], Captain shall run:',
-  'PR-6': "When the pull request's checks pass, before any fix attempt [[pr-2](#pr-2)] or after the one published fix [[pr-5](#pr-5)], Captain shall run:",
-  'PR-7': 'When the pull request is merged [[pr-6](#pr-6)], Captain shall run:',
-};
+const SCRIPT_TRIGGERS = {
+  'PR-2': ['pr-1', 'pr-40'],
+  'PR-4': ['pr-3', 'pr-39'],
+  'PR-5': ['pr-4'],
+  'PR-6': ['pr-2', 'pr-5'],
+  'PR-7': ['pr-6'],
+} as const;
 
 // One GEARS item's own text, up to the next item or section heading.
 function gearsSection(id: string): string {
@@ -107,7 +95,7 @@ const CONTEXT = {
   pullRequestBase: 'main',
   deliveryBranch: 'issue-12-fix-retry',
   publishedHead: '0123456789abcdef0123456789abcdef01234567',
-  reviewedFixHead: '0123456789abcdef0123456789abcdef01234567',
+  reviewedFixHead: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   mergePolicy: 'repository',
 } as const satisfies PrContext;
 
@@ -120,13 +108,14 @@ const WAIT_ARGUMENTS = [
   ['published-head', 'publishedHead'],
 ] as const;
 
-const SCRIPT_ARGUMENTS: Readonly<Record<ScriptItemId, readonly (typeof WAIT_ARGUMENTS)[number][]>> = {
+const FIX_ARGUMENT = ['reviewed-fix-head', 'reviewedFixHead'] as const;
+const SCRIPT_ARGUMENTS = {
   'PR-2': WAIT_ARGUMENTS,
-  'PR-4': [WAIT_ARGUMENTS[1]],
+  'PR-4': [...WAIT_ARGUMENTS, FIX_ARGUMENT],
   'PR-5': WAIT_ARGUMENTS,
   'PR-6': [WAIT_ARGUMENTS[1]],
   'PR-7': [],
-};
+} as const;
 
 const rawStates = (prMachine as unknown as {
   config: {
@@ -147,10 +136,11 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     expect(checkSourceGearsContract(source, gearsText)).toEqual([]);
   });
 
-  it('maps exactly PR-1 through PR-7 once, across the player, playbook, and script actor kinds', () => {
+  it('maps each action item once across the player, playbook, and script actor kinds', () => {
     expect(gears.map(({ id }) => id)).toEqual([
       'pr-1',
       'pr-2',
+      'pr-40',
       'pr-3',
       'pr-4',
       'pr-5',
@@ -197,7 +187,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
 
   it('keeps the Coder prompt and result contract verbatim', () => {
     const states = enumeratePlayerStates(prMachine);
-    expect(states.map(({ stateId }) => stateId)).toEqual(['openPullRequest']);
+    expect(states.map(({ stateId }) => stateId)).toEqual(['openPullRequest', 'diagnoseChecks']);
     for (const state of states) {
       const item = gearsItemFor(gears, state.sourceItem);
       expect(item, state.sourceItem).toBeDefined();
@@ -261,12 +251,23 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       'deliveryBranch',
       'mergePolicy',
       'publishedHead',
+      'coderOutput',
     ]);
     expect(item?.results[0]?.description).toContain('matching unchanged repository receipt');
     expect(byId.get('pr-3')?.prompt).toContain('> Pull request: <pull-request-url>');
     expect(item?.results[1]?.fields).toEqual([
       { name: 'coderOutput', verbatim: true },
     ]);
+  });
+
+  it('gives each diagnosis outcome a verbatim report and requires the worktree be preserved', () => {
+    const item = byId.get('pr-40');
+    expect(item?.player).toBe('Coder');
+    expect(item?.results.map(({ guard }) => guard).sort()).toEqual(['actionable', 'blocked', 'waitAgain']);
+    for (const result of item?.results ?? []) {
+      expect(result.fields).toEqual([{ name: 'coderOutput', verbatim: true }]);
+    }
+    expect(gearsSection('pr-40')).toContain('Preserve HEAD, the index, and the working tree.');
   });
 
   it('compiles the five mechanical items as script states with their source commands verbatim', () => {
@@ -287,8 +288,11 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       // The optimize pass rewrote a direct-Captain item: no role, no player.
       expect(item?.delegated).toBe(false);
       expect(item?.player).toBeUndefined();
-      expect(gearsSection(item?.id ?? id)).toContain(`${SCRIPT_STATEMENTS[id]}\n`);
-      expect(source).toContain(SCRIPT_CONDITIONS[id]);
+      const statement = itemBodies.find(({ id }) => id === item?.id)?.statement;
+      expect(statement).toMatch(/Captain shall run:$/);
+      for (const trigger of SCRIPT_TRIGGERS[id]) {
+        expect(statement).toContain(`[[${trigger}](#${trigger})]`);
+      }
       const input = script.getInput(CONTEXT);
       const blockquote = item?.prompt.join('\n') ?? '';
       expect(rawStates[script.stateId]?.invoke?.src).toBe('script');
@@ -320,89 +324,53 @@ describe('PR Source, GEARS, and FSM agreement', () => {
         expect(guard).toMatch(/^[a-z][A-Za-z0-9]*$/);
       }
     }
-    // The source states the mechanical invariant once and authors each step
-    // as one fixed command; the two waits carry the same command text.
     expect(source).toContain(
       'The check waits, the fix publication, the merge, and the local update are mechanical steps: each runs one fixed command whose exit status alone decides its two outcomes, reads no conversation, and produces no prose.',
     );
-    expect(
-      occurrences(
-        source,
-        'running exactly the following command in the repository, with no other action and without reading its output:',
-      ),
-    ).toBe(4);
-    expect(
-      occurrences(
-        source,
-        'running exactly the same command as the first wait in the repository, with no other action and without reading its output:',
-      ),
-    ).toBe(1);
-    const commands = new Map(
-      scripts.map((script) => [script.sourceItem, script.getInput(CONTEXT).command]),
+    expect(scripts[0]?.getInput(CONTEXT)).toMatchObject({
+      command: scripts[2]?.getInput(CONTEXT).command,
+      result: scripts[2]?.getInput(CONTEXT).result,
+    });
+    const merge = scripts.find(({ sourceItem }) => sourceItem === 'PR-6')!;
+    expect(merge.getInput({ callerInput: CONTEXT.callerInput }).command)
+      .toContain("= '<pull-request-url>' ] || exit 1");
+    // Reported text binds as data: shell syntax in the value neither runs
+    // nor escapes its literal, and a value's own quote stays contained.
+    const hostile = merge
+      .getInput({ ...CONTEXT, pullRequestUrl: "https://x/1$(touch p)'; touch q; :'" })
+      .command;
+    expect(hostile).toContain(
+      String.raw`= 'https://x/1$(touch p)'\''; touch q; :'\''' ] || exit 1`,
     );
-    expect(commands.get('PR-2')).toBe(commands.get('PR-5'));
-    // PR-4 and PR-6 bind themselves to the published pull request before the
-    // push and before the irreversible merge; an absent identity leaves the
-    // literal placeholder, which no `gh` output equals, so the step refuses.
-    for (const id of ['PR-4', 'PR-6'] as const) {
-      expect(commands.get(id)).toContain(
-        `= '${CONTEXT.pullRequestUrl}' ] || exit 1`,
-      );
-      const unbound = scripts
-        .find((script) => script.sourceItem === id)!
-        .getInput({ callerInput: CONTEXT.callerInput }).command;
-      expect(unbound).toContain("= '<pull-request-url>' ] || exit 1");
-      // Reported text binds as data: shell syntax in the value neither runs
-      // nor escapes its literal, and a value's own quote stays contained.
-      const hostile = scripts
-        .find((script) => script.sourceItem === id)!
-        .getInput({ ...CONTEXT, pullRequestUrl: "https://x/1$(touch p)'; touch q; :'" })
-        .command;
-      expect(hostile).toContain(
-        String.raw`= 'https://x/1$(touch p)'\''; touch q; :'\''' ] || exit 1`,
-      );
-    }
-    expect(commands.get('PR-4')?.indexOf('gh pr view --json url')).toBeLessThan(
-      commands.get('PR-4')!.indexOf('git push || exit 1'),
-    );
-    expect(commands.get('PR-6')?.indexOf("= '<")).toBe(-1);
-    expect(commands.get('PR-4')).toContain('git push || exit 1');
-    expect(commands.get('PR-4')).toContain(
-      'gh pr view --json headRefOid --jq .headRefOid',
-    );
-    expect(commands.get('PR-6')).toBe(
+    expect(merge.getInput(CONTEXT).command).toBe(
       "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
     );
-    expect(commands.get('PR-7')).toBe('git pull --ff-only');
+    expect(scripts[4]?.getInput(CONTEXT).command).toBe('git pull --ff-only');
   });
 
-  it('passes both waits their ordered delivery arguments as shell data', () => {
-    const waits = enumerateScriptStates(prMachine).filter(({ sourceItem }) =>
-      sourceItem === 'PR-2' || sourceItem === 'PR-5',
-    );
-    expect(waits).toHaveLength(2);
+  it('passes both waits and fix publication their ordered required arguments as shell data', () => {
     // Substitute a local shell function to observe precisely what the single
     // Node command receives after the shell interprets its quoting.
     const argumentsFromShell = (command: string) => execFileSync(
       '/bin/sh',
       ['-c', `node() { shift 3; printf '%s\\n' "$@"; }\n${command}`],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: { PATH: '/nonexistent' } },
     ).split('\n').slice(0, -1);
-    const hostileArguments = WAIT_ARGUMENTS.map(
-      ([name]) => `${name}$(printf changed)'; printf changed; #'`,
-    );
-    const hostilePins = Object.fromEntries(
-      WAIT_ARGUMENTS.map(([, field], index) => [field, hostileArguments[index]]),
-    );
-
-    for (const wait of waits) {
-      const command = wait.getInput({ ...CONTEXT, ...hostilePins, reviewedFixHead: hostilePins.publishedHead }).command;
-      expect(argumentsFromShell(command)).toEqual(hostileArguments);
-      for (const [, field] of WAIT_ARGUMENTS) {
-        const source = field === 'publishedHead' && wait.sourceItem === 'PR-5' ? 'reviewedFixHead' : field;
-        const missing = wait.getInput({ ...CONTEXT, [source]: undefined }).command;
-        expect(argumentsFromShell(missing)).toEqual(
-          WAIT_ARGUMENTS.map(([, argument]) =>
+    for (const id of ['PR-2', 'PR-4', 'PR-5'] as const) {
+      const script = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === id)!;
+      const argumentsForStep = SCRIPT_ARGUMENTS[id];
+      const hostileArguments = argumentsForStep.map(
+        ([name]) => `${name}$(printf changed)'; printf changed; #'`,
+      );
+      const hostilePins = Object.fromEntries(
+        argumentsForStep.map(([, field], index) => [field, hostileArguments[index]]),
+      );
+      const command = script.getInput({ ...CONTEXT, ...hostilePins }).command;
+      expect(argumentsFromShell(command), script.sourceItem).toEqual(hostileArguments);
+      for (const [, field] of argumentsForStep) {
+        const missing = script.getInput({ ...CONTEXT, [field]: undefined }).command;
+        expect(argumentsFromShell(missing), `${script.sourceItem} without ${field}`).toEqual(
+          argumentsForStep.map(([, argument]) =>
             argument === field ? '' : CONTEXT[argument],
           ),
         );
@@ -439,8 +407,9 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       'pr-6',
       'pr-7',
     ]);
-    // Neither the governed Coder item nor the nested call was rewritten.
+    // The governed Coder and nested call items retain their own actor kinds.
     expect(gearsSection('pr-1')).toContain('Captain shall relay the complete caller input in quotes (`>`) to Coder');
+    expect(gearsSection('pr-40')).toMatch(/Captain shall (?:prompt Coder|relay[^\n]+to Coder)/);
     expect(gearsSection('pr-3')).toContain('Captain shall call playbook `code`:');
     expect(occurrences(gearsText, 'Captain shall run:')).toBe(SCRIPT_ITEMS.length);
   });
@@ -457,21 +426,20 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     expect(item?.player).toBeUndefined();
     expect(item?.results).toEqual([]);
     expect(gearsSection('pr-3')).not.toContain('Results:');
-    expect(item?.prompt).toEqual([
-      '> Original request: <caller-input>',
-      '> Pull request: <pull-request-url>',
-      "> Coding request: The pull request's checks are red on the checked-out branch. Inspect the failing checks with `gh pr checks` and `gh run view --log-failed`, fix their cause on this branch with a minimal change, and make the checks pass.",
-    ]);
+    const prompt = item?.prompt.join('\n');
+    for (const placeholder of [
+      'caller-input', 'opening-report', 'original-evaluated-revision', 'pull-request-url',
+      'published-head', 'diagnosis', 'repair-history',
+    ]) {
+      expect(prompt).toContain(`<${placeholder}>`);
+    }
     expect(
-      enumeratePlayerStates(prMachine).some(
-        ({ sourceItem }) => sourceItem !== 'PR-1',
-      ),
+      enumeratePlayerStates(prMachine).some(({ sourceItem }) => sourceItem === 'PR-3'),
     ).toBe(false);
   });
 
   it('pins every authored child outcome to its compiled route', () => {
     for (const clause of [
-      '`pr` makes no more than one fix attempt.',
       'Only after `code` succeeds shall `pr` publish the fix and wait for the checks again.',
       'When `code` returns an authored abort or failure, or a terminal result that does not prove its success, `pr` shall fail relaying that canonical result and shall leave the pull request open.',
       'When the nested `code` call fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.',
@@ -481,7 +449,6 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     // DR-108: each child outcome is a requirement item of its own, citing
     // the `code` call it governs.
     for (const [id, requirement] of [
-      ['pr-21', '`pr` shall make no more than one fix attempt [[pr-3](#pr-3)].'],
       [
         'pr-22',
         '`pr` shall publish the fix [[pr-4](#pr-4)] and wait for the checks again [[pr-5](#pr-5)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)].',
@@ -531,7 +498,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     });
   });
 
-  it('routes every script outcome to its authored continuation with a structural one-fix bound', () => {
+  it('routes both mechanical wait failures into the same governed diagnosis', () => {
     const scriptRoutes = Object.fromEntries(
       SCRIPT_ITEMS.map((id) => {
         const stateId = enumerateScriptStates(prMachine).find(
@@ -559,7 +526,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       'PR-2': {
         onDone: [
           { guard: 'waitForChecksPassed', target: 'mergePullRequest' },
-          { guard: 'waitForChecksFailed', target: 'fixChecks' },
+          { guard: 'waitForChecksFailed', target: 'diagnoseChecks' },
           { guard: undefined, target: 'failed' },
         ],
         onError: controlFailure,
@@ -574,8 +541,8 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       },
       'PR-5': {
         onDone: [
-          { guard: 'waitForFixChecksPassed', target: 'mergePullRequest' },
-          { guard: 'checksStillFailing', target: 'checksFailed' },
+          { guard: 'waitForChecksPassed', target: 'mergePullRequest' },
+          { guard: 'waitForChecksFailed', target: 'diagnoseChecks' },
           { guard: undefined, target: 'failed' },
         ],
         onError: controlFailure,
@@ -597,38 +564,27 @@ describe('PR Source, GEARS, and FSM agreement', () => {
         onError: controlFailure,
       },
     });
-    // The one-fix bound is structural: only the first wait can reach the
-    // CODE call, and nothing after the fix targets it again.
+    expect(route(armList(rawStates.publishFix?.invoke?.onDone)[0])).toEqual({
+      guard: 'fixPublished', target: 'waitForFixChecks', actions: 'rememberPublishedFix',
+    });
     const targetsOfFixChecks = Object.entries(rawStates).filter(([, state]) =>
       [...armList(state.invoke?.onDone), ...armList(state.invoke?.onError)].some(
         (arm) => arm.target === 'fixChecks',
       ),
     );
-    expect(targetsOfFixChecks.map(([id]) => id)).toEqual(['waitForChecks']);
-    // Each source outcome clause travels in its item's result descriptions.
-    for (const [id, clause, carried] of [
-      [
-        'pr-5',
-        'Checks still failing is an authored failure that leaves the pull request open; there is no second fix attempt.',
-        'an authored failure of the workflow that leaves the pull request open; there is no second fix attempt.',
-      ],
-      [
-        'pr-2',
-        'An empty rollup counts as passed only after six observations ten seconds apart and confirmation that no required check is outstanding.',
-        'six observations ten seconds apart confirmed no checks and no outstanding requirement.',
-      ],
-      [
-        'pr-7',
-        'Both complete `pr`: the pull request is merged either way, and the result states whether the local default branch was fast-forwarded to the merged head.',
-        'the workflow completes, since the pull request is merged either way,',
-      ],
-    ] as const) {
-      expect(source).toContain(clause);
-      expect(
-        byId.get(id)?.results.some(({ description }) => description.includes(carried)),
-        id,
-      ).toBe(true);
+    expect(targetsOfFixChecks.map(([id]) => id)).toEqual(['diagnoseChecks']);
+    for (const id of ['pr-2', 'pr-5']) {
+      const results = byId.get(id)?.results;
+      expect(results?.map(({ guard }) => guard)).toEqual(['checksPassed', 'checksFailed']);
+      expect(results?.[0]?.description).toMatch(/six observations ten seconds apart/i);
+      expect(results?.[1]?.description).toContain('exited with a nonzero status');
     }
+    expect(source).toContain(
+      'Both complete `pr`: the pull request is merged either way, and the result states whether the local default branch was fast-forwarded to the merged head.',
+    );
+    expect(byId.get('pr-7')?.results[1]?.description).toContain(
+      'the workflow completes, since the pull request is merged either way,',
+    );
   });
 
   it('publishes a distinct terminal meaning per authored outcome', () => {
@@ -680,7 +636,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       'completeWithInsufficientCodeResult',
     ]);
     expect(entering.get('fixNotPublished')).toEqual(['completeFixNotPublished']);
-    expect(entering.get('checksFailed')).toEqual(['completeChecksFailed']);
+    expect(entering.get('checksFailed')?.map((actions) => actions.includes('completeChecksFailed'))).toEqual([true, true]);
     expect(entering.get('mergeUnconfirmed')).toEqual([
       'completeMergeUnconfirmed',
     ]);
@@ -692,9 +648,10 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       'was not fast-forwarded',
     );
     expect(rawStates.notPublished?.description).toContain('was not published');
-    for (const id of ['fixFailed', 'fixNotPublished', 'checksFailed']) {
+    for (const id of ['fixFailed', 'fixNotPublished']) {
       expect(rawStates[id]?.description, id).toContain('left the pull request open');
     }
+    expect(rawStates.checksFailed?.description).toContain('with the pull request open');
     expect(rawStates.mergeUnconfirmed?.description).toContain(
       'the state GitHub reports',
     );
@@ -726,6 +683,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     for (const id of [
       'openPullRequest',
       'waitForChecks',
+      'diagnoseChecks',
       'publishFix',
       'waitForFixChecks',
       'mergePullRequest',

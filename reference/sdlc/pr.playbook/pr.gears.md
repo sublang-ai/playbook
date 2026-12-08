@@ -5,7 +5,7 @@
 
 ## Intent
 
-`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it publishes the branch, waits for the pull request's checks, has `code` fix red checks no more than once, and merges.
+`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it publishes the branch, waits for the pull request's checks, diagnoses failed checks and calls `code` for each supported repair, and merges.
 It completes once the pull request is merged, whether or not the local default branch could then be fast-forwarded, and fails where the delivery stops earlier.
 
 Roles:
@@ -50,7 +50,7 @@ When the fix is not published [[pr-4](#pr-4)], `pr` shall fail with an authored 
 
 ### pr-14
 
-When the checks are still failing after the published fix [[pr-5](#pr-5)], `pr` shall fail with an authored failure that leaves the pull request open.
+When diagnosis is blocked or the same head's extra wait is spent [[pr-40](#pr-40)], `pr` shall leave the pull request open and return checks failed with Coder's complete diagnosis.
 
 ### pr-15
 
@@ -71,7 +71,7 @@ When the merge is refused [[pr-6](#pr-6)], `pr` shall fail with an authored fail
 
 ### pr-18
 
-`pr` shall change no files and own no repository commit, the one fix it may request [[pr-3](#pr-3)] being owned by `code`.
+`pr` shall change no files and own no repository commit, each repair it requests [[pr-3](#pr-3)] being owned by `code`.
 
 ### pr-19
 
@@ -100,18 +100,18 @@ When the caller gives its input [[pr-8](#pr-8)], Captain shall relay the complet
 > Push the full candidate OID to the delivery branch ref on the confirmed remote, set the branch's upstream, and never force-push.
 > Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line when the request names issue N.
 > Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
-> Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication.
+> Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.
 > If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
 >
 > > Original request: <caller-input>
 
 Results:
-- `opened`: Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, and `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`.
+- `opened`: Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.
 - `notPublished`: Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.
 
 ### pr-2
 
-While no fix has been attempted, when the pull request is open [[pr-1](#pr-1)], Captain shall run:
+When the pull request opens [[pr-1](#pr-1)] or a diagnosis permits another wait [[pr-40](#pr-40)], Captain shall run:
 
 > node -e '
 > const { execFileSync } = require("node:child_process");
@@ -209,29 +209,170 @@ Results:
 - `checksPassed`: The command exited with status zero: the exact published head passed its checks, or six observations ten seconds apart confirmed no checks and no outstanding requirement.
 - `checksFailed`: The command exited with a nonzero status: the checks failed.
 
+### pr-40
+
+When either check wait exits nonzero [[pr-2](#pr-2)] [[pr-5](#pr-5)], Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
+
+> Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.
+> Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.
+> Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.
+> Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.
+>
+> > Original request: <caller-input>
+> > Opening verification report: <opening-report>
+> > Original evaluated revision: <original-evaluated-revision>
+> > Pull request: <pull-request-url>
+> > Pull request number: <pull-request>
+> > Repository: <pull-request-repository>
+> > Base branch: <pull-request-base>
+> > Delivery branch: <delivery-branch>
+> > Published head: <published-head>
+> > Prior repairs: <repair-history>
+
+Results:
+- `actionable`: Coder confirms the delivery pins and identifies a failing check, repository cause, and a new remedy supported by evidence. Output shall include `coderOutput: <verbatim final text>`.
+- `waitAgain`: Coder reports evidence of pending checks on the same head or a cleared transient cause. Output shall include `coderOutput: <verbatim final text>`.
+- `blocked`: Coder identifies an external blocker, mismatched or missing evidence, or absence of a new remedy. Output shall include `coderOutput: <verbatim final text>`.
+
 ### pr-3
 
-While no fix has been attempted, when the pull request's checks fail [[pr-2](#pr-2)], Captain shall call playbook `code`:
+When Coder diagnoses an actionable failure [[pr-40](#pr-40)], Captain shall call playbook `code`:
 
 > > Original request: <caller-input>
+> > Opening verification report: <opening-report>
+> > Original evaluated revision: <original-evaluated-revision>
 > > Pull request: <pull-request-url>
-> > Coding request: The pull request's checks are red on the checked-out branch. Inspect the failing checks with `gh pr checks` and `gh run view --log-failed`, fix their cause on this branch with a minimal change, and make the checks pass.
+> > Pull request number: <pull-request>
+> > Repository: <pull-request-repository>
+> > Base branch: <pull-request-base>
+> > Delivery branch: <delivery-branch>
+> > Published head: <published-head>
+> > Prior repairs: <repair-history>
+> > Diagnosis: <diagnosis>
+> > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original verification obligations and IR reference, run the required checks, and have CODE review the complete repair. Return the canonical CODE result for the verified, reviewed revision.
 
 ### pr-4
 
 When `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)], Captain shall run:
 
-> [ "$(gh pr view --json url --jq .url)" = '<pull-request-url>' ] || exit 1
-> git push || exit 1
-> n=0
-> until [ "$(gh pr view --json headRefOid --jq .headRefOid 2>/dev/null)" = "$(git rev-parse HEAD)" ]; do
-> n=$((n + 1))
-> [ "$n" -ge 12 ] && exit 1
-> sleep 5
-> done
+> node -e '
+> const { execFileSync, spawnSync } = require("node:child_process");
+> const [number, url, repository, base, branch, prior, candidate] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> const repoUrl = "https://" + repository;
+> const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+> function refuse(message) {
+>   console.error("PR fix publication: " + message);
+>   process.exit(1);
+> }
+> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
+>     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch ||
+>     !oid.test(prior) || !oid.test(candidate) || prior.length !== candidate.length || prior === candidate) {
+>   refuse("invalid delivery pins or reviewed revision");
+> }
+> const gitOptions = { encoding: "utf8", env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } };
+> const git = args => execFileSync("git", args, gitOptions);
+> const ref = "refs/heads/" + branch;
+> for (const branchRef of ["refs/heads/" + base, ref]) git(["check-ref-format", branchRef]);
+> for (const commit of [prior, candidate]) {
+>   if (git(["rev-parse", "--verify", commit + "^{commit}"]) !== commit + "\n") refuse("revision is not an exact commit");
+> }
+> git(["merge-base", "--is-ancestor", prior, candidate]);
+>
+> const query = `query($owner:String!, $name:String!, $number:Int!) {
+>   repository(owner:$owner, name:$name) {
+>     url
+>     pullRequest(number:$number) {
+>       number url state baseRefName headRefName headRefOid headRepository { url }
+>     }
+>   }
+> }`;
+> function pullRequestHead() {
+>   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
+>     "-F", "number=" + number, "-f", "query=" + query];
+>   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+>   const repo = response.data?.repository;
+>   const pr = repo?.pullRequest;
+>   if (response.errors?.length || repo?.url !== repoUrl || pr?.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl || pr.headRefName !== branch ||
+>       (pr.headRefOid !== prior && pr.headRefOid !== candidate)) refuse("the pull request no longer matches the delivery pins");
+>   return pr.headRefOid;
+> }
+> const initialHead = pullRequestHead();
+>
+> function config(args) {
+>   const result = spawnSync("git", ["config", "--null", ...args], gitOptions);
+>   if (result.status === 1 && result.stdout === "" && result.stderr === "") return [];
+>   if (result.status !== 0 || !result.stdout.endsWith("\0")) refuse("could not read Git configuration");
+>   return result.stdout.slice(0, -1).split("\0");
+> }
+> function pushUrls(args, remote) {
+>   const prefix = remote + "\t";
+>   const suffix = " (push)";
+>   return git([...args, "remote", "-v"]).split("\n")
+>     .filter(line => line.startsWith(prefix) && line.endsWith(suffix))
+>     .map(line => line.slice(prefix.length, -suffix.length));
+> }
+> const upstreams = config(["--get-all", "branch." + branch + ".remote"]);
+> if (upstreams.length > 1 || upstreams[0] === "") refuse("ambiguous delivery branch remote");
+> const upstream = upstreams[0];
+> const remote = "playbook-fix-" + process.pid;
+> if (config(["--get-regexp", "^remote\\." + remote + "\\."]).length) refuse("temporary remote name is already configured");
+> const fallback = ["-c", "remote." + remote + ".url=" + repoUrl + ".git"];
+> const targets = upstream && upstream !== "." ? pushUrls([], upstream) : pushUrls(fallback, remote);
+> const sshPath = host + "/" + owner + "/" + name;
+> const scpPath = "git@" + host + ":" + owner + "/" + name;
+> const target = targets[0];
+> if (targets.length !== 1 ||
+>     ![repoUrl, "ssh://git@" + sshPath, scpPath].some(path => target === path || target === path + ".git")) {
+>   refuse("Git push does not resolve to exactly one URL for the pinned repository");
+> }
+>
+> const transport = ["-c", "remote." + remote + ".url=" + target, "-c", "remote." + remote + ".pushurl=" + target];
+> if (target.startsWith("https://")) transport.push("-c", "http." + target + ".followRedirects=false");
+> const effective = pushUrls(transport, remote);
+> if (effective.length !== 1 || effective[0] !== target ||
+>     git([...transport, "ls-remote", "--get-url", "--", remote]) !== target + "\n") {
+>   refuse("Git rewrites the confirmed repository URL");
+> }
+> function remoteHead() {
+>   const row = git([...transport, "ls-remote", "--exit-code", "--refs", "--", remote, ref]);
+>   if (row === prior + "\t" + ref + "\n") return prior;
+>   if (row === candidate + "\t" + ref + "\n") return candidate;
+>   refuse("the remote head ref is ambiguous or has moved");
+> }
+> const initialRemoteHead = remoteHead();
+> if (initialHead === candidate) {
+>   if (initialRemoteHead !== candidate) refuse("the pull request and remote head ref disagree");
+>   process.exit(0);
+> }
+> if (initialRemoteHead === prior) {
+>   if (git(["symbolic-ref", "--quiet", "HEAD"]) !== ref + "\n" ||
+>       git(["rev-parse", "--verify", "HEAD"]) !== candidate + "\n") refuse("checkout does not match the reviewed branch and revision");
+>   const args = [...transport, "-c", "push.pushOption=", "push", "--porcelain", "--no-follow-tags",
+>     "--recurse-submodules=no", "--", remote, candidate + ":" + ref];
+>   const pushed = spawnSync("git", args, { ...gitOptions, stdio: ["ignore", "pipe", "inherit"] });
+>   if (pushed.stdout) process.stdout.write(pushed.stdout);
+>   if (pushed.status !== 0) {
+>     const observed = remoteHead();
+>     if (/^!\t[^\t]+\t\[(?:remote )?rejected\]/m.test(pushed.stdout ?? "") || observed !== candidate) {
+>       refuse("Git push was refused or its result could not be established");
+>     }
+>   }
+> }
+> for (let poll = 0; poll < 12; poll++) {
+>   if (poll) execFileSync("sleep", ["5"]);
+>   const head = pullRequestHead();
+>   const remote = remoteHead();
+>   if (remote !== candidate) refuse("the remote no longer shows the reviewed revision");
+>   if (head === candidate) process.exit(0);
+> }
+> refuse("GitHub did not confirm the reviewed revision");
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<reviewed-fix-head>'
 
 Results:
-- `fixPublished`: The command exited with status zero, once the pull request's head is the pushed commit: the fix is published.
+- `fixPublished`: The command exited with status zero: GitHub and the pinned remote head ref both confirm the exact reviewed revision.
 - `fixNotPublished`: The command exited with a nonzero status: the fix is not published, an authored failure of the workflow that leaves the pull request open.
 
 ### pr-5
@@ -331,12 +472,12 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 > ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
 Results:
-- `checksPassed`: The command exited with status zero: the checks passed.
-- `checksStillFailing`: The command exited with a nonzero status: the checks are still failing, an authored failure of the workflow that leaves the pull request open; there is no second fix attempt.
+- `checksPassed`: The command exited with status zero: the exact published head passed its checks, or six observations ten seconds apart confirmed no checks and no outstanding requirement.
+- `checksFailed`: The command exited with a nonzero status: the checks failed.
 
 ### pr-6
 
-When the pull request's checks pass, before any fix attempt [[pr-2](#pr-2)] or after the one published fix [[pr-5](#pr-5)], Captain shall run:
+When the pull request's checks pass on either wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], Captain shall run:
 
 > pr=$(gh pr view --json url --jq .url) || exit 1
 > [ "$pr" = '<pull-request-url>' ] || exit 1
@@ -363,7 +504,9 @@ Results:
 
 ### pr-21
 
-`pr` shall make no more than one fix attempt [[pr-3](#pr-3)].
+PR shall relay the complete opening report and its receipt's original evaluated revision [[pr-1](#pr-1)] through every diagnosis [[pr-40](#pr-40)] and repair [[pr-3](#pr-3)].
+PR shall call CODE for each supported new remedy [[pr-3](#pr-3)] and keep the prior head, complete diagnosis and confirmed repair revision for later diagnoses [[pr-40](#pr-40)].
+On a wait-again diagnosis, PR shall record the published OID before repeating the wait once and return checks failed with the current report if that OID has already consumed its wait, including after restore.
 
 ### pr-22
 
@@ -379,11 +522,11 @@ Results:
 
 ### pr-24
 
-`pr` shall query the pinned open pull request and exact published commit at each observation of either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)]. The first wait shall use the opening receipt's published head and the second shall use the exact final evaluated revision from canonical CODE success [[pr-39](#pr-39)]. It shall count an empty rollup as passed only after six consecutive observations ten seconds apart and confirmation that the base has no outstanding required check.
+`pr` shall query the pinned open pull request and exact published commit at each observation of either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)]. Both waits shall use the current published head, initially from the opening receipt and updated only after publication confirms the reviewed repair [[pr-4](#pr-4)] [[pr-39](#pr-39)]. It shall count an empty rollup as passed only after six consecutive observations ten seconds apart and confirmation that the base has no outstanding required check.
 
 ### pr-25
 
-`pr` shall carry the confirmed pull request URL [[pr-1](#pr-1)] into the fix publication [[pr-4](#pr-4)] and the merge [[pr-6](#pr-6)], because `gh` infers the pull request from the checked-out branch, which the run does not own.
+`pr` shall carry the confirmed pull request URL [[pr-1](#pr-1)] into the fix publication [[pr-4](#pr-4)] and the merge [[pr-6](#pr-6)].
 
 ### pr-26
 
@@ -391,7 +534,8 @@ Results:
 
 ### pr-27
 
-`pr` shall refuse the fix publication [[pr-4](#pr-4)], pushing nothing, unless the checked-out branch still infers exactly the pull request it published [[pr-25](#pr-25)], so that a checkout that changed while `code` ran publishes to no other branch.
+Before pushing a repair [[pr-4](#pr-4)], PR shall confirm the pinned open pull request and remote ref still have the prior head, the reviewed candidate strictly descends from it, and the checkout is on the delivery branch at that candidate.
+It shall push only that OID to the pinned branch and repository.
 
 ### pr-28
 
@@ -407,7 +551,8 @@ When the merge command of the merge step [[pr-6](#pr-6)] succeeds, `pr` shall co
 
 ### pr-31
 
-`pr` shall count the fix as published [[pr-4](#pr-4)] only once the pull request's head is the pushed commit.
+PR shall count the fix as published [[pr-4](#pr-4)] only when both the pinned open pull request and its remote head ref confirm the reviewed candidate.
+On re-entry or lost push acknowledgement it shall observe the publication, with at most twelve confirmation queries five seconds apart and no repeated push of a candidate already present at the remote ref.
 
 ### pr-39
 
@@ -449,21 +594,22 @@ When Coder's result does not affirmatively support that the pull request is open
 
 While the checks have failed on the first wait and `code` has succeeded [[pr-39](#pr-39)], when the checks pass on the second wait, a `pr` run shall:
 
-- call `code` once, with the original request, the pull request and the coding request [[pr-3](#pr-3)] [[pr-21](#pr-21)];
+- call `code` once, with the original request, the opening verification, delivery pins, diagnosis, prior attempts and coding request [[pr-3](#pr-3)] [[pr-21](#pr-21)];
 - publish the fix only after `code` succeeds [[pr-4](#pr-4)] [[pr-22](#pr-22)];
 - wait for the checks again only once the pull request's head is the pushed commit [[pr-5](#pr-5)] [[pr-31](#pr-31)];
 - merge, update the local default branch and complete as for checks that passed on the first wait [[pr-6](#pr-6)] [[pr-7](#pr-7)] [[pr-9](#pr-9)].
 
 ### pr-36
 
-When the one fix attempt does not end in passing checks, a `pr` run shall call `code` no second time [[pr-21](#pr-21)] and end as follows:
+When a repair or subsequent wait encounters a failure, a `pr` run shall handle it as follows:
 
 | Case | Observable result |
 | --- | --- |
 | `code` returns an authored abort or failure, or a terminal result that does not prove its success [[pr-39](#pr-39)] | `pr` fails relaying that result, the pull request left open and no fix published [[pr-11](#pr-11)] [[pr-22](#pr-22)] |
 | The nested `code` call fails outside its authored result contract | `pr` parks as failed with the control-plane error retained and no authored outcome reported [[pr-12](#pr-12)] |
 | The push fails, or the pull request's head does not become the pushed commit | `pr` fails with the pull request left open and waits for no checks again [[pr-13](#pr-13)] [[pr-31](#pr-31)] |
-| The checks fail on the second wait | `pr` fails with the pull request left open [[pr-14](#pr-14)] |
+| A different failure has a new remedy | Coder diagnoses the new head, and CODE receives the original verification and previous attempts [[pr-40](#pr-40)] [[pr-3](#pr-3)] |
+| Coder reports an external blocker or no new remedy, or requests a second extra wait on one head after restore | PR returns that report and leaves the pull request open [[pr-14](#pr-14)] [[pr-21](#pr-21)] |
 
 ### pr-37
 
@@ -471,10 +617,10 @@ A `pr` run shall act in the fix publication and the merge only on the pull reque
 
 | Case | Observable result |
 | --- | --- |
-| The suspended `code` call left another branch checked out | Nothing is pushed, no other branch is published to, and `pr` fails with the pull request left open [[pr-27](#pr-27)] [[pr-13](#pr-13)] |
+| The repair still requires a push and the suspended `code` call left another branch checked out | Nothing is pushed, no other branch is published to, and `pr` fails with the pull request left open [[pr-27](#pr-27)] [[pr-13](#pr-13)] |
 | At the merge, the checkout no longer infers the published pull request | No merge is attempted, and `pr` fails as for a refused merge [[pr-28](#pr-28)] [[pr-15](#pr-15)] |
 | The published pull request targets a branch other than the repository default branch | No merge is attempted, and `pr` fails as for a refused merge [[pr-28](#pr-28)] [[pr-15](#pr-15)] |
-| The reported pull request URL holds shell syntax | The URL reaches both commands as their one runtime value [[pr-25](#pr-25)], compared as data with nothing in it executed [[pr-26](#pr-26)] |
+| The reported pull request URL holds shell syntax | Both commands receive the URL as one literal argument [[pr-25](#pr-25)], compared as data with nothing in it executed [[pr-26](#pr-26)] |
 
 ### pr-38
 
