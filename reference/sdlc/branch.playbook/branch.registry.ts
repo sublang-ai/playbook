@@ -105,7 +105,7 @@ export const branchPlaybookRegistryEntry: BranchPlaybookRegistryEntry = {
   id: 'branch',
   command: 'branch',
   intent:
-    'create and check out a new branch for a GitHub issue or request before pull-request delivery',
+    'confirm the pull-request destination and check out a new branch for the issue or request at the current commit, preserving local changes',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',

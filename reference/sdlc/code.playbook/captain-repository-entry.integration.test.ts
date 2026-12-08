@@ -152,6 +152,7 @@ async function repositoryEntryFixture(
   };
   const capture = {
     onPlayer: undefined as ((step: Step, role: string | undefined) => void | Promise<void>) | undefined,
+    replyForPlayer: undefined as ((step: Step, prompt: string) => PlayerReply | undefined | Promise<PlayerReply | undefined>) | undefined,
   };
   let writeNumber = 0;
   class EntryAdapter {
@@ -182,7 +183,7 @@ async function repositoryEntryFixture(
         const role = options?.model;
         calls.push({ step, role, head: head() });
         await capture.onPlayer?.(step, role);
-        const player = await playerReply(step, role);
+        const player = await capture.replyForPlayer?.(step, prompt) ?? await playerReply(step, role);
         judgments.set(player.text, player.outcome);
         result = player.text;
       }
@@ -347,7 +348,7 @@ async function repositoryEntryFixture(
       expect(loaded.slice(importsBefore)).toContain(url);
     }
     expect(await readFile(userConfigPath, 'utf8')).toBe(configText);
-    return { sessionId, saved: saved!, setup, replay: currentReplay };
+    return { sessionId, saved: saved!, setup, replay: currentReplay, records };
   }
   return {
     cwd, gitConfig, store, calls, turn, git, head, expectUnprepared, capture, proposalJudgments,
@@ -576,5 +577,160 @@ describe('repository entry belongs to the current session lease', () => {
     expect(current.setup).toHaveLength(1);
     expect(current.setup[0].data.repositoryEntry.emptyRoot).toBe(root);
     expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(root);
+  });
+});
+
+describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () => {
+  const request = 'Fix issue #12 and deliver it through a pull request.';
+  const deliveryBranch = 'issue-12-fix-retry';
+  const issueSummary = 'Issue #12 and its comments request one retry after a transient failure.';
+  const question = 'Should issue #12 go to upstream project/retry or to the mirror project/retry-mirror?';
+  const answer = 'Use upstream project/retry with main as the base.';
+
+  async function nestedBranchFixture(scenario: 'success' | 'question' | 'mismatch' | 'collision') {
+    const f = await repositoryEntryFixture('embedded', 'committed', ['dev', 'branch', 'code', 'review', 'pr']);
+    const modified = join(f.cwd, 'tracked.txt');
+    const untracked = join(f.cwd, 'untracked.txt');
+    await writeFile(modified, 'Committed content.\n');
+    f.git('add', 'tracked.txt');
+    f.git('commit', '-qm', 'Track the Boss file');
+    const base = f.head()!;
+    await writeFile(modified, 'Staged content.\n');
+    f.git('add', 'tracked.txt');
+    await writeFile(modified, 'Staged content.\nUnstaged content.\n');
+    await writeFile(untracked, 'Untracked Boss content.\n');
+    f.git('remote', 'add', 'origin', 'https://github.com/project/retry-mirror.git');
+    if (scenario !== 'mismatch') f.git('remote', 'add', 'upstream', 'https://github.com/project/retry.git');
+    if (scenario === 'collision') f.git('branch', deliveryBranch);
+    const localWork = async () => ({
+      status: f.git('status', '--porcelain=v1', '--untracked-files=all'),
+      stagedBlob: f.git('rev-parse', ':tracked.txt'),
+      tracked: await readFile(modified),
+      untracked: await readFile(untracked),
+    });
+    const originalWork = await localWork();
+    expect(originalWork.status).toBe('MM tracked.txt\n?? untracked.txt');
+    const refs = () => f.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+    const originalRefs = refs();
+    const refused = scenario === 'collision'
+      ? `The local branch ${deliveryBranch} already exists for issue #12.\nNo branch was created.`
+      : 'The configured origin is project/retry-mirror, but the approved destination is project/retry.\nNo branch was created.';
+    const planningResult = scenario === 'question'
+      ? 'Code via pull request. The request names issue #12 and two remotes could be its destination.'
+      : 'Code via pull request for issue #12 to project/retry on main.';
+    const branchPrompts: string[] = [];
+    f.capture.replyForPlayer = async (step, prompt) => {
+      switch (step) {
+        case 'analyst':
+          return { text: planningResult, outcome: { guard: 'codeViaPullRequest' } };
+        case 'branch':
+          branchPrompts.push(prompt);
+          if (scenario === 'question' && branchPrompts.length === 1) {
+            return { text: question, outcome: { guard: 'needsBossReply' } };
+          }
+          if (scenario === 'mismatch' || scenario === 'collision') {
+            return { text: refused, outcome: { guard: 'refused' } };
+          }
+          f.git('switch', '-qc', deliveryBranch);
+          return {
+            text: `Created ${deliveryBranch}. ${issueSummary}`,
+            outcome: { guard: 'branched', branch: deliveryBranch, issueSummary },
+          };
+        case 'code':
+          await writeFile(join(f.cwd, 'implementation.txt'), 'Player implementation.\n');
+          f.git('add', 'implementation.txt');
+          f.git('commit', '-qm', 'Implement retry', '--only', '--', 'implementation.txt');
+          return { text: `Committed the retry implementation at ${f.head()}.`, outcome: { guard: 'directCommit' } };
+        case 'pr':
+          return { text: 'Publication is unavailable in this fixture.', outcome: { guard: 'notPublished' } };
+        default:
+          return undefined;
+      }
+    };
+    return { ...f, base, refs, originalRefs, localWork, originalWork, refused, planningResult, branchPrompts };
+  }
+
+  type Fixture = Awaited<ReturnType<typeof nestedBranchFixture>>;
+  type Turn = Awaited<ReturnType<Fixture['turn']>>;
+  const branchBoundaries = (turn: Turn) => turn.saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'branch');
+  const devTrace = (turn: Turn, traceType: string) => turn.records
+    .filter(({ type, topic, payload }) => type === 'captain_telemetry' && topic === 'playbook.trace' &&
+      payload.playbookId === 'dev' && payload.type === traceType)
+    .map(({ payload }) => payload.payload);
+
+  it.each(['success', 'question'] as const)('hands off a branch at the original dirty HEAD (%s)', async (scenario) => {
+    const f = await nestedBranchFixture(scenario);
+    f.capture.onPlayer = async (step) => {
+      if (step !== 'code') return;
+      expect(f.git('branch', '--show-current')).toBe(deliveryBranch);
+      expect(f.head()).toBe(f.base);
+      expect(await f.localWork()).toEqual(f.originalWork);
+    };
+    const started = await f.turn(`/dev ${request}`);
+    expect(f.branchPrompts[0]).toContain(request);
+    expect(f.branchPrompts[0]).toContain(f.planningResult);
+    if (scenario === 'question') {
+      expect(started.saved.snapshot).toMatchObject({ mode: 'engaged.parked' });
+      expect(started.saved.snapshot.frames?.map(({ playbookId, runtime }) => [playbookId, runtime.state.stateId]))
+        .toEqual([['dev', 'createBranch'], ['branch', 'awaitBossReply']]);
+      expect(started.saved.snapshot.pendingBossQuestions).toEqual([expect.objectContaining({ question })]);
+      expect(f.calls.map(({ step }) => step)).toEqual(['analyst', 'branch']);
+      expect(devTrace(started, 'playbook.call.started').map(({ playbookId }) => playbookId)).toEqual(['branch']);
+      expect(branchBoundaries(started)).toEqual([expect.objectContaining({
+        physicalReceipt: expect.objectContaining({ classification: 'unchanged', after: expect.objectContaining({ head: f.base }) }),
+      })]);
+      expect(f.git('branch', '--show-current')).toBe('main');
+      expect(f.refs()).toBe(f.originalRefs);
+      expect(await f.localWork()).toEqual(f.originalWork);
+      f.deliver();
+    }
+    const completed = scenario === 'question' ? await f.turn(answer, started.sessionId) : started;
+    if (scenario === 'question') expect(f.branchPrompts[1]).toContain(answer);
+    expect(f.calls.map(({ step }) => step)).toEqual([
+      'analyst', 'branch', ...(scenario === 'question' ? ['branch'] : []), 'code', 'review', 'pr',
+    ]);
+    expect(branchBoundaries(completed)).toHaveLength(scenario === 'question' ? 2 : 1);
+    expect(branchBoundaries(completed).at(-1)).toMatchObject({
+      sourceStateId: 'createBranch',
+      physicalReceipt: { classification: 'unchanged', baseline: { head: f.base }, after: { head: f.base } },
+    });
+    expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+      playbookId: 'branch',
+      result: expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'success', stateId: 'branched' }),
+        output: { status: 'branched', branch: deliveryBranch, baseRevision: f.base, issueSummary },
+      }),
+    }));
+    expect(devTrace(completed, 'playbook.call.started')).toContainEqual(expect.objectContaining({
+      playbookId: 'pr',
+      text: expect.stringContaining(`> Issue summary: ${issueSummary}\n> Branch: ${deliveryBranch}\n> Base revision: ${f.base}`),
+    }));
+    expect(f.git('rev-parse', 'HEAD^')).toBe(f.base);
+    expect(await f.localWork()).toEqual(f.originalWork);
+  });
+
+  it.each(['mismatch', 'collision'] as const)('relays a BRANCH refusal (%s) and starts no later child', async (scenario) => {
+    const f = await nestedBranchFixture(scenario);
+    const turn = await f.turn(`/dev ${request}`);
+    expect(f.calls.map(({ step }) => step)).toEqual(['analyst', 'branch']);
+    expect(devTrace(turn, 'playbook.call.started').map(({ playbookId }) => playbookId)).toEqual(['branch']);
+    const refused = { status: 'refused', coderOutput: f.refused };
+    expect(devTrace(turn, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+      playbookId: 'branch',
+      result: expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'failure', stateId: 'refused' }),
+        output: refused,
+      }),
+    }));
+    expect(devTrace(turn, 'boss.input.settled')).toContainEqual(expect.objectContaining({
+      terminal: expect.objectContaining({ kind: 'failure', stateId: 'reportedChildFailure' }),
+      output: { status: 'child-failed', childResult: { playbookId: 'branch', status: 'ok', output: refused } },
+    }));
+    expect(branchBoundaries(turn)).toEqual([expect.objectContaining({
+      physicalReceipt: expect.objectContaining({ classification: 'unchanged', after: expect.objectContaining({ head: f.base }) }),
+    })]);
+    expect(f.git('branch', '--show-current')).toBe('main');
+    expect(f.refs()).toBe(f.originalRefs);
+    expect(await f.localWork()).toEqual(f.originalWork);
   });
 });

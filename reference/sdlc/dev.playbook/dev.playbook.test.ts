@@ -971,7 +971,7 @@ describe('linked DEV runtime', () => {
   it('relays a BRANCH refusal terminal through the error path', async () => {
     const refused = {
       status: 'refused',
-      coderOutput: 'The working tree is not clean; nothing was created.',
+      coderOutput: 'The delivery remote points to a different GitHub repository. No branch was created.',
     };
     const host = await harness({
       players: [

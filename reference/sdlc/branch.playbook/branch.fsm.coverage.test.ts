@@ -79,7 +79,7 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       context: CONTEXT,
       event: done({
         guard: 'refused',
-        coderOutput: 'The working tree is not clean; nothing was created.',
+        coderOutput: 'The delivery remote points to a different GitHub repository. No branch was created.',
       }),
     },
     {

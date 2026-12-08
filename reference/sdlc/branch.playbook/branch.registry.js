@@ -43,7 +43,7 @@ export function validateBranchOptions(optionSlice) {
 export const branchPlaybookRegistryEntry = {
     id: 'branch',
     command: 'branch',
-    intent: 'create and check out a new branch for a GitHub issue or request before pull-request delivery',
+    intent: 'confirm the pull-request destination and check out a new branch for the issue or request at the current commit, preserving local changes',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
