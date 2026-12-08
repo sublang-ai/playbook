@@ -29,6 +29,7 @@ import {
   stringify as stringifyYaml,
 } from "yaml";
 import { ultracodeForCall } from "../ultracode.js";
+import { captureRegistryRepositoryEntry } from "../registry-repository-entry.js";
 import { defaultAgentModels } from "@sublang/cligent";
 import { loadTmuxPlayConfig } from "@sublang/cligent/tmux-play";
 import {
@@ -1222,13 +1223,11 @@ async function normalizeLaunchPlanWith(
         `${fromLabel} "${from}" failed to import: ${errorMessage(cause)}`,
       );
     }
-    const entry = snapshotRegistryEntry(mod?.default);
+    const entryLabel = `${fromLabel} "${from}" exposes no valid registry entry`;
+    const entry = snapshotRegistryEntry(mod?.default, entryLabel);
     const registryProblem = invalidRegistryEntryReason(entry);
     if (registryProblem !== undefined) {
-      throw new Error(
-        `${fromLabel} "${from}" exposes no valid registry entry: ` +
-          registryProblem,
-      );
+      throw new Error(`${entryLabel}: ${registryProblem}`);
     }
     if (entry.id !== id) {
       throw new Error(
@@ -2003,8 +2002,9 @@ function assertNoRetiredProfiles(top, configPath) {
 // host consumes once, then validate and project only the detached record so a
 // getter or later mutation cannot make those two phases observe different
 // compatibility declarations or identities.
-export function snapshotRegistryEntry(value) {
+export function snapshotRegistryEntry(value, label = "registry entry") {
   if (!isObject(value)) return value;
+  const repositoryEntry = captureRegistryRepositoryEntry(value, label);
   return {
     id: value.id,
     command: value.command,
@@ -2013,6 +2013,7 @@ export function snapshotRegistryEntry(value) {
     runtimeProfile: value.runtimeProfile,
     requiredRoleIds: value.requiredRoleIds,
     concurrentRoleSets: value.concurrentRoleSets,
+    ...(repositoryEntry === undefined ? {} : { repositoryEntry }),
     validateOptions: value.validateOptions,
     createRuntime: value.createRuntime,
   };

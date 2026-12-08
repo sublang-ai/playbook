@@ -2789,6 +2789,7 @@ if (snapshot.mode === 'engaged.parked') {
 import { isUltracodeSupported } from '@sublang/playbook/playbook-captain';
 const supportsUltracode: boolean = isUltracodeSupported('claude');
 import type {
+  PlaybookCaptainDeps,
   PlaybookCaptainRegistryEntryV3,
   PlaybookCaptainRuntimeProfile,
   PlaybookHostConstructionCapabilities,
@@ -2903,6 +2904,13 @@ declare const inspectHostCapabilities: PlaybookHostConstructionCapabilities &
   InspectPlaybookHostCapabilities;
 declare const ports: PlaybookPorts;
 declare const v3Entry: PlaybookCaptainRegistryEntryV3;
+declare const deps: PlaybookCaptainDeps;
+const hostRepository = deps.hostCapabilities!.code!.repository;
+void hostRepository.prepareEntry?.('new-work', new AbortController().signal);
+// @ts-expect-error the shell binds this adapter when constructing the frame
+deps.hostCapabilities!.code!.preparePlayerEntry;
+void hostCapabilities.preparePlayerEntry?.({ sourceStateId: 'firstPhase', signal: new AbortController().signal });
+const codeEntryMode: 'new-work' = codePlaybookRegistryEntry.repositoryEntry.firstPhase;
 // @ts-expect-error live construction capabilities are not runtime ports
 ports.hostCapabilities;
 const v3Profile: PlaybookCaptainRuntimeProfile = v3Entry.runtimeProfile;
@@ -3223,6 +3231,9 @@ void inspectCapabilities;
         `${CODE_BASE}bin/provision.js`,
         `${CODE_BASE}bin/adapter-sdk.js`,
         `${CODE_BASE}bin/repository-effects.js`,
+        `${CODE_BASE}registry-repository-entry.ts`,
+        `${CODE_BASE}registry-repository-entry.js`,
+        `${CODE_BASE}registry-repository-entry.d.ts`,
         `${CODE_BASE}session-store.js`,
         `${CODE_BASE}session-store.d.ts`,
         `${CODE_BASE}session-assets.js`,

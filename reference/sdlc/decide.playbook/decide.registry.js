@@ -49,6 +49,7 @@ export const decidePlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [['coder', 'reviewer']],
+    repositoryEntry: Object.freeze({ synthesizeCommit: 'new-work' }),
     summaryPolicy: decideSummaryPolicy,
     validateOptions: validateDecideOptions,
     createRuntime(options, hostCapabilities) {

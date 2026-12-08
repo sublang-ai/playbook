@@ -3719,12 +3719,16 @@ export async function createRepositoryEffectCapabilities({
   const ledgerService = assertEffectLedgerService(createdWriteAhead);
   // The governed worktree is bound afresh from `cwd` at every governed call
   // and observation, so a working directory that is not a repository yet is
-  // governed from launch as its own prospective root and the `git init` a
-  // workflow's own setup step runs there keeps that one identity.
+  // governed from launch as its own prospective root. Initializing that
+  // root during repository entry preserves its identity.
   const resolveIdentity = async () => (await resolveGovernedWorktree(cwd)).identity;
   const identity = await resolveIdentity();
   await sessionLease.assertOwner();
   const coordinator = createRepositoryEffectCoordinator();
+  const prepareEntry = async (mode, signal) => {
+    await sessionLease.assertOwner();
+    return prepareRepositoryEntry({ cwd, mode, signal });
+  };
 
   const capabilities = schema3Entries.map(
     ({ playbookId, requiredRoleIds, concurrentRoleSets }) => {
@@ -3786,6 +3790,7 @@ export async function createRepositoryEffectCapabilities({
           authority,
           repository: {
             identity,
+            prepareEntry,
             observe,
             acquire,
             runExclusive,

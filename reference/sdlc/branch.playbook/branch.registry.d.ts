@@ -23,6 +23,9 @@ export interface BranchPlaybookRegistryEntry {
     };
     requiredRoleIds: readonly ['coder'];
     concurrentRoleSets: readonly [];
+    readonly repositoryEntry: Readonly<{
+        createBranch: 'existing-work';
+    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): BranchOptions;
     createRuntime(options: BranchOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;

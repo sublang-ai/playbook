@@ -32,6 +32,7 @@ export interface BranchPlaybookRegistryEntry {
   };
   requiredRoleIds: readonly ['coder'];
   concurrentRoleSets: readonly [];
+  readonly repositoryEntry: Readonly<{ createBranch: 'existing-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): BranchOptions;
   // The linked module types live authority as opaque (link-materialization);
@@ -112,6 +113,7 @@ export const branchPlaybookRegistryEntry: BranchPlaybookRegistryEntry = {
   }),
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
+  repositoryEntry: Object.freeze({ createBranch: 'existing-work' }),
   summaryPolicy: branchSummaryPolicy,
   validateOptions: validateBranchOptions,
   createRuntime(options, hostCapabilities) {

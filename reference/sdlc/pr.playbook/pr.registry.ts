@@ -32,6 +32,7 @@ export interface PrPlaybookRegistryEntry {
   };
   requiredRoleIds: readonly ['coder'];
   concurrentRoleSets: readonly [];
+  readonly repositoryEntry: Readonly<{ openPullRequest: 'existing-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): PrOptions;
   createRuntime(
@@ -110,6 +111,7 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   }),
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
+  repositoryEntry: Object.freeze({ openPullRequest: 'existing-work' }),
   summaryPolicy: prSummaryPolicy,
   validateOptions: validatePrOptions,
   createRuntime(options, hostCapabilities) {
