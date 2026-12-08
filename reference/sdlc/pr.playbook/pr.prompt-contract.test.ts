@@ -84,6 +84,48 @@ describe('PR player prompt composition', () => {
     expect(prompt).not.toContain('<caller-input>');
   });
 
+  it('gives diagnosis the pinned delivery and exact head even when caller text suggests another revision', () => {
+    const state = enumeratePlayerStates(prMachine).find(({ stateId }) => stateId === 'diagnoseChecks')!;
+    const context: PrContext = {
+      ...ACTUAL_CONTEXT,
+      pullRequest: '12',
+      pullRequestUrl: 'https://github.com/acme/widgets/pull/12',
+      pullRequestRepository: 'github.com/acme/widgets',
+      pullRequestBase: 'main',
+      deliveryBranch: 'issue-12-fix-retry',
+      publishedHead: '0123456789abcdef0123456789abcdef01234567',
+      reviewedFixHead: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      mergePolicy: 'repository',
+      originalEvaluatedRevision: 'dddddddddddddddddddddddddddddddddddddddd',
+      openingReport: 'The original revision passed independent review.\nVerification ran at the exact reviewed revision.',
+      repairHistory: [{
+        publishedHead: 'dddddddddddddddddddddddddddddddddddddddd',
+        diagnosis: 'The first retry check failed.\nThe first repair changed the backoff.',
+        finalEvaluatedRevision: '0123456789abcdef0123456789abcdef01234567',
+      }],
+    };
+    const input = state.getInput(context);
+    expect(input).toMatchObject({ stateId: 'diagnoseChecks', sourceItem: 'PR-40', role: 'coder' });
+    const prompt = composePlayerPrompt(input);
+    for (const evidence of [
+      context.pullRequestUrl, context.pullRequestRepository, context.pullRequestBase,
+      context.deliveryBranch, context.publishedHead, context.repairHistory![0]!.publishedHead,
+      ...context.openingReport!.split('\n'),
+      'The first retry check failed.', 'The first repair changed the backoff.',
+    ]) {
+      expect(prompt).toContain(evidence);
+    }
+    expect(prompt).not.toContain(context.reviewedFixHead);
+    expect(prompt).toMatch(/pending|transient/i);
+    expect(prompt).toMatch(/prior (?:repair|attempt)/i);
+    expect(prompt).toMatch(/external requirement/i);
+  });
+
+  it('links both governed Coder states as resumable and the diagnostic report as verbatim', () => {
+    expect([..._internal.RESUMABLE_STATE_IDS].sort()).toEqual(['diagnoseChecks', 'openPullRequest']);
+    expect([..._internal.VERBATIM_PAYLOAD_FIELDS]).toEqual(['coderOutput']);
+  });
+
   it('never re-substitutes placeholder-looking text inside a relayed value', () => {
     expect(
       composePlayerPrompt(openInput({ callerInput: 'keep <caller-input> literal' })),

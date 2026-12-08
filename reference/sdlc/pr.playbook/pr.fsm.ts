@@ -18,6 +18,7 @@ export type JsonValue =
 export type PrStateId =
   | 'openPullRequest'
   | 'waitForChecks'
+  | 'diagnoseChecks'
   | 'fixChecks'
   | 'publishFix'
   | 'waitForFixChecks'
@@ -27,6 +28,7 @@ export type PrStateId =
 export type PrSourceItem =
   | 'PR-1'
   | 'PR-2'
+  | 'PR-40'
   | 'PR-3'
   | 'PR-4'
   | 'PR-5'
@@ -34,27 +36,36 @@ export type PrSourceItem =
   | 'PR-7';
 
 /** Working leaves a Boss reply may resume (scalar Boss-reply form). */
-export type ResumableStateId = 'openPullRequest';
+export type ResumableStateId = 'openPullRequest' | 'diagnoseChecks';
 
 /** No parallel group: the playbook runs one delegated role at a time. */
 export const concurrentRoleSets: readonly (readonly string[])[] = [];
 
 export type PendingBossQuestion = {
-  readonly questionId: 'openPullRequest';
-  readonly resumeStateId: 'openPullRequest';
-  readonly sourceItem: 'PR-1';
+  readonly questionId: ResumableStateId;
+  readonly resumeStateId: ResumableStateId;
+  readonly sourceItem: 'PR-1' | 'PR-40';
   readonly asker: { readonly kind: 'role'; readonly roleId: 'coder' };
   readonly question: string;
 };
 
 export type PlayerInput = {
-  readonly stateId: 'openPullRequest';
+  readonly stateId: ResumableStateId;
   readonly role: 'coder';
-  readonly sourceItem: 'PR-1';
+  readonly sourceItem: 'PR-1' | 'PR-40';
   readonly prompt: string;
   readonly result: Readonly<Record<string, string>>;
   /** `<caller-input>`: the complete caller input, relayed in quotes. */
   readonly callerInput: string;
+  readonly openingReport?: string;
+  readonly originalEvaluatedRevision?: string;
+  readonly pullRequest?: string;
+  readonly pullRequestUrl?: string;
+  readonly pullRequestRepository?: string;
+  readonly pullRequestBase?: string;
+  readonly deliveryBranch?: string;
+  readonly publishedHead?: string;
+  readonly repairHistory?: string;
   readonly pendingBossQuestion?: PendingBossQuestion;
   readonly bossReply?: string;
 };
@@ -72,8 +83,8 @@ type PrDeliveryPins = {
 };
 
 export type PlayerOutput =
-  | ({ readonly guard: 'opened' } & PrDeliveryPins)
-  | { readonly guard: 'notPublished'; readonly coderOutput: string }
+  | ({ readonly guard: 'opened'; readonly coderOutput: string } & PrDeliveryPins)
+  | { readonly guard: 'notPublished' | 'actionable' | 'blocked' | 'waitAgain'; readonly coderOutput: string }
   | { readonly guard: 'needsBossReply'; readonly question: string };
 
 export type ScriptStateId =
@@ -97,7 +108,6 @@ export type ScriptOutput =
   | { readonly guard: 'checksFailed'; readonly exitStatus: number }
   | { readonly guard: 'fixPublished'; readonly exitStatus: number }
   | { readonly guard: 'fixNotPublished'; readonly exitStatus: number }
-  | { readonly guard: 'checksStillFailing'; readonly exitStatus: number }
   | { readonly guard: 'merged'; readonly exitStatus: number }
   | { readonly guard: 'mergeRefused'; readonly exitStatus: number }
   | { readonly guard: 'localDefaultUpdated'; readonly exitStatus: number }
@@ -161,7 +171,15 @@ export type PrPlaybookOutput =
     }
   | {
       readonly status: 'not-merged';
-      readonly reason: 'fix-not-published' | 'checks-failed';
+      readonly reason: 'fix-not-published';
+      readonly pullRequest: string;
+      readonly pullRequestUrl: string;
+    }
+  | {
+      readonly status: 'not-merged';
+      readonly reason: 'checks-failed';
+      /** Historical results can predate governed diagnosis. */
+      readonly coderOutput?: string;
       readonly pullRequest: string;
       readonly pullRequestUrl: string;
     }
@@ -183,6 +201,15 @@ export type PrCompletion =
 
 export type PrContext = Partial<PrDeliveryPins> & {
   readonly callerInput?: string;
+  readonly openingReport?: string;
+  readonly originalEvaluatedRevision?: string;
+  readonly diagnosis?: string;
+  readonly waitedHead?: string;
+  readonly repairHistory?: readonly {
+    readonly publishedHead: string;
+    readonly diagnosis: string;
+    readonly finalEvaluatedRevision: string;
+  }[];
   readonly reviewedFixHead?: string;
   readonly coderOutput?: string;
   readonly childResult?: CompletedCodeResult;
@@ -198,7 +225,7 @@ export type PrEvent =
   | {
       readonly type: 'BOSS_REPLY';
       readonly answer: string;
-      readonly questionId?: 'openPullRequest';
+      readonly questionId?: ResumableStateId;
     };
 
 const CALLER_INPUT_PLACEHOLDER = '<caller-input>';
@@ -220,7 +247,7 @@ const OPEN_PULL_REQUEST_PROMPT = [
   "Push the full candidate OID to the delivery branch ref on the confirmed remote, set the branch's upstream, and never force-push.",
   'Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line when the request names issue N.',
   'Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.',
-  'Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication.',
+  'Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.',
   'If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.',
   '',
   '> Original request: <caller-input>',
@@ -228,7 +255,7 @@ const OPEN_PULL_REQUEST_PROMPT = [
 
 const OPEN_PULL_REQUEST_RESULTS = {
   opened:
-    "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, and `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`.",
+    "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.",
   notPublished:
     "Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
   needsBossReply:
@@ -337,27 +364,128 @@ const WAIT_FOR_CHECKS_RESULTS = {
 } as const;
 
 const PUBLISH_FIX_COMMAND_TEMPLATE = [
-  `[ "$(gh pr view --json url --jq .url)" = '<pull-request-url>' ] || exit 1`,
-  `git push || exit 1`,
-  `n=0`,
-  `until [ "$(gh pr view --json headRefOid --jq .headRefOid 2>/dev/null)" = "$(git rev-parse HEAD)" ]; do`,
-  `n=$((n + 1))`,
-  `[ "$n" -ge 12 ] && exit 1`,
-  `sleep 5`,
-  `done`,
+  "node -e '",
+  "const { execFileSync, spawnSync } = require(\"node:child_process\");",
+  "const [number, url, repository, base, branch, prior, candidate] = process.argv.slice(1);",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const repoUrl = \"https://\" + repository;",
+  "const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;",
+  "function refuse(message) {",
+  "  console.error(\"PR fix publication: \" + message);",
+  "  process.exit(1);",
+  "}",
+  "if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||",
+  "    !/^[a-z0-9.-]+\\/[\\w.-]+\\/[\\w.-]+$/i.test(repository) ||",
+  "    url !== repoUrl + \"/pull/\" + number || !base || !branch || base === branch ||",
+  "    !oid.test(prior) || !oid.test(candidate) || prior.length !== candidate.length || prior === candidate) {",
+  "  refuse(\"invalid delivery pins or reviewed revision\");",
+  "}",
+  "const gitOptions = { encoding: \"utf8\", env: { ...process.env, GIT_NO_REPLACE_OBJECTS: \"1\", GIT_GRAFT_FILE: \"/dev/null\" } };",
+  "const git = args => execFileSync(\"git\", args, gitOptions);",
+  "const ref = \"refs/heads/\" + branch;",
+  "for (const branchRef of [\"refs/heads/\" + base, ref]) git([\"check-ref-format\", branchRef]);",
+  "for (const commit of [prior, candidate]) {",
+  "  if (git([\"rev-parse\", \"--verify\", commit + \"^{commit}\"]) !== commit + \"\\n\") refuse(\"revision is not an exact commit\");",
+  "}",
+  "git([\"merge-base\", \"--is-ancestor\", prior, candidate]);",
+  "",
+  "const query = `query($owner:String!, $name:String!, $number:Int!) {",
+  "  repository(owner:$owner, name:$name) {",
+  "    url",
+  "    pullRequest(number:$number) {",
+  "      number url state baseRefName headRefName headRefOid headRepository { url }",
+  "    }",
+  "  }",
+  "}`;",
+  "function pullRequestHead() {",
+  "  const args = [\"api\", \"graphql\", \"--hostname\", host, \"-f\", \"owner=\" + owner, \"-f\", \"name=\" + name,",
+  "    \"-F\", \"number=\" + number, \"-f\", \"query=\" + query];",
+  "  const response = JSON.parse(execFileSync(\"gh\", args, { encoding: \"utf8\" }));",
+  "  const repo = response.data?.repository;",
+  "  const pr = repo?.pullRequest;",
+  "  if (response.errors?.length || repo?.url !== repoUrl || pr?.number !== Number(number) || pr.url !== url ||",
+  "      pr.state !== \"OPEN\" || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl || pr.headRefName !== branch ||",
+  "      (pr.headRefOid !== prior && pr.headRefOid !== candidate)) refuse(\"the pull request no longer matches the delivery pins\");",
+  "  return pr.headRefOid;",
+  "}",
+  "const initialHead = pullRequestHead();",
+  "",
+  "function config(args) {",
+  "  const result = spawnSync(\"git\", [\"config\", \"--null\", ...args], gitOptions);",
+  "  if (result.status === 1 && result.stdout === \"\" && result.stderr === \"\") return [];",
+  "  if (result.status !== 0 || !result.stdout.endsWith(\"\\0\")) refuse(\"could not read Git configuration\");",
+  "  return result.stdout.slice(0, -1).split(\"\\0\");",
+  "}",
+  "function pushUrls(args, remote) {",
+  "  const prefix = remote + \"\\t\";",
+  "  const suffix = \" (push)\";",
+  "  return git([...args, \"remote\", \"-v\"]).split(\"\\n\")",
+  "    .filter(line => line.startsWith(prefix) && line.endsWith(suffix))",
+  "    .map(line => line.slice(prefix.length, -suffix.length));",
+  "}",
+  "const upstreams = config([\"--get-all\", \"branch.\" + branch + \".remote\"]);",
+  "if (upstreams.length > 1 || upstreams[0] === \"\") refuse(\"ambiguous delivery branch remote\");",
+  "const upstream = upstreams[0];",
+  "const remote = \"playbook-fix-\" + process.pid;",
+  "if (config([\"--get-regexp\", \"^remote\\\\.\" + remote + \"\\\\.\"]).length) refuse(\"temporary remote name is already configured\");",
+  "const fallback = [\"-c\", \"remote.\" + remote + \".url=\" + repoUrl + \".git\"];",
+  "const targets = upstream && upstream !== \".\" ? pushUrls([], upstream) : pushUrls(fallback, remote);",
+  "const sshPath = host + \"/\" + owner + \"/\" + name;",
+  "const scpPath = \"git@\" + host + \":\" + owner + \"/\" + name;",
+  "const target = targets[0];",
+  "if (targets.length !== 1 ||",
+  "    ![repoUrl, \"ssh://git@\" + sshPath, scpPath].some(path => target === path || target === path + \".git\")) {",
+  "  refuse(\"Git push does not resolve to exactly one URL for the pinned repository\");",
+  "}",
+  "",
+  "const transport = [\"-c\", \"remote.\" + remote + \".url=\" + target, \"-c\", \"remote.\" + remote + \".pushurl=\" + target];",
+  "if (target.startsWith(\"https://\")) transport.push(\"-c\", \"http.\" + target + \".followRedirects=false\");",
+  "const effective = pushUrls(transport, remote);",
+  "if (effective.length !== 1 || effective[0] !== target ||",
+  "    git([...transport, \"ls-remote\", \"--get-url\", \"--\", remote]) !== target + \"\\n\") {",
+  "  refuse(\"Git rewrites the confirmed repository URL\");",
+  "}",
+  "function remoteHead() {",
+  "  const row = git([...transport, \"ls-remote\", \"--exit-code\", \"--refs\", \"--\", remote, ref]);",
+  "  if (row === prior + \"\\t\" + ref + \"\\n\") return prior;",
+  "  if (row === candidate + \"\\t\" + ref + \"\\n\") return candidate;",
+  "  refuse(\"the remote head ref is ambiguous or has moved\");",
+  "}",
+  "const initialRemoteHead = remoteHead();",
+  "if (initialHead === candidate) {",
+  "  if (initialRemoteHead !== candidate) refuse(\"the pull request and remote head ref disagree\");",
+  "  process.exit(0);",
+  "}",
+  "if (initialRemoteHead === prior) {",
+  "  if (git([\"symbolic-ref\", \"--quiet\", \"HEAD\"]) !== ref + \"\\n\" ||",
+  "      git([\"rev-parse\", \"--verify\", \"HEAD\"]) !== candidate + \"\\n\") refuse(\"checkout does not match the reviewed branch and revision\");",
+  "  const args = [...transport, \"-c\", \"push.pushOption=\", \"push\", \"--porcelain\", \"--no-follow-tags\",",
+  "    \"--recurse-submodules=no\", \"--\", remote, candidate + \":\" + ref];",
+  "  const pushed = spawnSync(\"git\", args, { ...gitOptions, stdio: [\"ignore\", \"pipe\", \"inherit\"] });",
+  "  if (pushed.stdout) process.stdout.write(pushed.stdout);",
+  "  if (pushed.status !== 0) {",
+  "    const observed = remoteHead();",
+  "    if (/^!\\t[^\\t]+\\t\\[(?:remote )?rejected\\]/m.test(pushed.stdout ?? \"\") || observed !== candidate) {",
+  "      refuse(\"Git push was refused or its result could not be established\");",
+  "    }",
+  "  }",
+  "}",
+  "for (let poll = 0; poll < 12; poll++) {",
+  "  if (poll) execFileSync(\"sleep\", [\"5\"]);",
+  "  const head = pullRequestHead();",
+  "  const remote = remoteHead();",
+  "  if (remote !== candidate) refuse(\"the remote no longer shows the reviewed revision\");",
+  "  if (head === candidate) process.exit(0);",
+  "}",
+  "refuse(\"GitHub did not confirm the reviewed revision\");",
+  "' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<reviewed-fix-head>'",
 ].join('\n');
 
 const PUBLISH_FIX_RESULTS = {
   fixPublished:
-    "The command exited with status zero, once the pull request's head is the pushed commit: the fix is published.",
+    'The command exited with status zero: GitHub and the pinned remote head ref both confirm the exact reviewed revision.',
   fixNotPublished:
     'The command exited with a nonzero status: the fix is not published, an authored failure of the workflow that leaves the pull request open.',
-} as const;
-
-const WAIT_FOR_FIX_CHECKS_RESULTS = {
-  checksPassed: 'The command exited with status zero: the checks passed.',
-  checksStillFailing:
-    'The command exited with a nonzero status: the checks are still failing, an authored failure of the workflow that leaves the pull request open; there is no second fix attempt.',
 } as const;
 
 const MERGE_COMMAND_TEMPLATE = [
@@ -386,21 +514,47 @@ const LOCAL_UPDATE_RESULTS = {
     'The command exited with a nonzero status: the local default branch is not updated; the workflow completes, since the pull request is merged either way, returning the pull request number and URL, the fact that the pull request is merged, and that the local default branch was not fast-forwarded to the merged head.',
 } as const;
 
+const DIAGNOSE_CHECKS_PROMPT = [
+  "Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.",
+  "Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.",
+  "Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.",
+  "Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.",
+  "",
+  "> Original request: <caller-input>",
+  "> Opening verification report: <opening-report>",
+  "> Original evaluated revision: <original-evaluated-revision>",
+  "> Pull request: <pull-request-url>",
+  "> Pull request number: <pull-request>",
+  "> Repository: <pull-request-repository>",
+  "> Base branch: <pull-request-base>",
+  "> Delivery branch: <delivery-branch>",
+  "> Published head: <published-head>",
+  "> Prior repairs: <repair-history>",
+].join('\n');
+
+const DIAGNOSE_CHECKS_RESULTS = {
+  actionable: "Coder confirms the delivery pins and identifies a failing check, repository cause, and a new remedy supported by evidence. Output shall include `coderOutput: <verbatim final text>`.",
+  waitAgain: "Coder reports evidence of pending checks on the same head or a cleared transient cause. Output shall include `coderOutput: <verbatim final text>`.",
+  blocked: "Coder identifies an external blocker, mismatched or missing evidence, or absence of a new remedy. Output shall include `coderOutput: <verbatim final text>`.",
+  needsBossReply: OPEN_PULL_REQUEST_RESULTS.needsBossReply,
+} as const;
+
 const FIX_CODING_REQUEST =
-  "The pull request's checks are red on the checked-out branch. Inspect the failing checks with `gh pr checks` and `gh run view --log-failed`, fix their cause on this branch with a minimal change, and make the checks pass.";
+  "Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original verification obligations and IR reference, run the required checks, and have CODE review the complete repair. Return the canonical CODE result for the verified, reviewed revision.";
 
 const STATE_DESCRIPTIONS = {
   ready: 'Waiting for a reviewed branch to deliver through a pull request.',
   openPullRequest:
     'Coder is confirming the reviewed and verified revision, resolving the merge policy, and publishing the exact revision through a pull request.',
   awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-  waitForChecks: "Waiting for the pull request's checks before any fix attempt.",
+  waitForChecks: "Waiting for checks on the published pull request revision.",
+  diagnoseChecks: 'Coder is diagnosing the failed check wait on the published revision.',
   fixChecks:
-    "The CODE playbook is making the one fix attempt for the pull request's failing checks.",
+    "CODE is repairing the diagnosed check failure and verifying the original change.",
   publishFix:
     'Pushing the fix to the published pull request and waiting until its head is the pushed commit.',
   waitForFixChecks:
-    "Waiting for the pull request's checks after the one fix attempt.",
+    "Waiting for the pull request's checks on the published repair.",
   mergePullRequest:
     'Merging the published pull request into the repository default branch and confirming the merge.',
   updateLocalDefault:
@@ -414,11 +568,11 @@ const STATE_DESCRIPTIONS = {
   notPublished:
     "The branch or its pull request was not published; the workflow failed with Coder's complete result and its reason.",
   fixFailed:
-    "The one CODE fix attempt ended in an authored abort or failure, or a terminal result that did not prove its success; the workflow failed relaying that result and left the pull request open.",
+    "CODE's repair ended in an authored abort or failure, or a terminal result that did not prove its success; the workflow failed relaying that result and left the pull request open.",
   fixNotPublished:
     'The fix was not published; the workflow failed and left the pull request open.',
   checksFailed:
-    'The checks are still failing after the one fix attempt; the workflow failed and left the pull request open.',
+    'Check diagnosis stopped delivery with the pull request open.',
   mergeUnconfirmed:
     'The merge was refused or could not be confirmed; the workflow failed with an unconfirmed merge, leaving the pull request in the state GitHub reports.',
 } as const;
@@ -551,7 +705,11 @@ function bindPullRequestUrl(template: string, context: PrContext): string {
 }
 
 /** Substitute source tokens in one pass so a pin can never introduce another binding. */
-function checkWaitCommand(context: PrContext, head: string | undefined): string {
+function bindDeliveryCommand(
+  template: string,
+  context: PrContext,
+  head: string | undefined,
+): string {
   const pins: Readonly<Record<string, string | undefined>> = {
     'pull-request': context.pullRequest,
     'pull-request-url': context.pullRequestUrl,
@@ -559,10 +717,20 @@ function checkWaitCommand(context: PrContext, head: string | undefined): string 
     'pull-request-base': context.pullRequestBase,
     'delivery-branch': context.deliveryBranch,
     'published-head': head,
+    'reviewed-fix-head': context.reviewedFixHead,
   };
-  return CHECK_WAIT_COMMAND.replace(/'<([a-z-]+)>'/g, (_, name: string) =>
-    shellLiteral(pins[name] ?? ''),
-  );
+  return template.replace(/'<([a-z-]+)>'/g, (_, name: string) => {
+    const value = pins[name];
+    return shellLiteral(value === undefined || value.includes('\0') ? '' : value);
+  });
+}
+
+function checkWaitCommand(context: PrContext, head: string | undefined): string {
+  return bindDeliveryCommand(CHECK_WAIT_COMMAND, context, head);
+}
+
+function publishFixCommand(context: PrContext): string {
+  return bindDeliveryCommand(PUBLISH_FIX_COMMAND_TEMPLATE, context, context.publishedHead);
 }
 
 /** Quoted relay: empty values add no line; multi-line values quote each line. */
@@ -578,10 +746,35 @@ function quotedRelay(values: readonly (readonly [string, string])[]): string {
     .join('\n');
 }
 
+function repairInput(context: PrContext) {
+  return {
+    callerInput: context.callerInput ?? CALLER_INPUT_PLACEHOLDER,
+    openingReport: context.openingReport ?? '',
+    originalEvaluatedRevision: context.originalEvaluatedRevision ?? '',
+    pullRequest: context.pullRequest ?? '',
+    pullRequestUrl: context.pullRequestUrl ?? PULL_REQUEST_URL_PLACEHOLDER,
+    pullRequestRepository: context.pullRequestRepository ?? '',
+    pullRequestBase: context.pullRequestBase ?? '',
+    deliveryBranch: context.deliveryBranch ?? '',
+    publishedHead: context.publishedHead ?? '',
+    repairHistory: JSON.stringify(context.repairHistory ?? []),
+  };
+}
+
 function fixCallText(context: PrContext): string {
+  const input = repairInput(context);
   return quotedRelay([
-    ['Original request', context.callerInput ?? CALLER_INPUT_PLACEHOLDER],
-    ['Pull request', context.pullRequestUrl ?? PULL_REQUEST_URL_PLACEHOLDER],
+    ['Original request', input.callerInput],
+    ['Opening verification report', input.openingReport],
+    ['Original evaluated revision', input.originalEvaluatedRevision],
+    ['Pull request', input.pullRequestUrl],
+    ['Pull request number', input.pullRequest],
+    ['Repository', input.pullRequestRepository],
+    ['Base branch', input.pullRequestBase],
+    ['Delivery branch', input.deliveryBranch],
+    ['Published head', input.publishedHead],
+    ['Prior repairs', input.repairHistory],
+    ['Diagnosis', context.diagnosis ?? ''],
     ['Coding request', FIX_CODING_REQUEST],
   ]);
 }
@@ -611,7 +804,7 @@ function isMergePolicy(value: unknown): value is PrMergePolicy {
 
 function openedDelivery(event: unknown): PrDeliveryPins | undefined {
   const output = actorOutput(event);
-  if (output?.guard !== 'opened') return undefined;
+  if (output?.guard !== 'opened' || !isNonEmptyString(output.coderOutput)) return undefined;
   const {
     pullRequest,
     pullRequestUrl,
@@ -790,6 +983,11 @@ const machineSetup = setup({
       event.type === 'START_PR' && isNonEmptyString(event.callerInput),
     isOpened: ({ event }) => openedDelivery(event) !== undefined,
     isNotPublished,
+    isActionable: ({ event }) => playerGuard(event, 'actionable') && !!outputString(event, 'coderOutput'),
+    isBlocked: ({ event }) => playerGuard(event, 'blocked') && !!outputString(event, 'coderOutput'),
+    canWaitAgain: ({ context, event }) => context.publishedHead !== context.waitedHead &&
+      playerGuard(event, 'waitAgain') && !!outputString(event, 'coderOutput'),
+    isWaitAgain: ({ event }) => playerGuard(event, 'waitAgain') && !!outputString(event, 'coderOutput'),
     needsBossReply,
     emptyBossReply: ({ event }) =>
       event.type === 'BOSS_REPLY' && event.answer.trim().length === 0,
@@ -800,8 +998,6 @@ const machineSetup = setup({
     isAuthoredCodeFailure,
     fixPublished: scriptOutcome('fixPublished', 'zero'),
     fixNotPublished: scriptOutcome('fixNotPublished', 'nonzero'),
-    waitForFixChecksPassed: scriptOutcome('checksPassed', 'zero'),
-    checksStillFailing: scriptOutcome('checksStillFailing', 'nonzero'),
     merged: scriptOutcome('merged', 'zero'),
     mergeRefused: scriptOutcome('mergeRefused', 'nonzero'),
     localDefaultUpdated: scriptOutcome('localDefaultUpdated', 'zero'),
@@ -821,6 +1017,11 @@ const machineSetup = setup({
       return {
         callerInput: event.callerInput,
         reviewedFixHead: undefined,
+        openingReport: undefined,
+        originalEvaluatedRevision: undefined,
+        diagnosis: undefined,
+        waitedHead: undefined,
+        repairHistory: [],
         pullRequest: undefined,
         pullRequestUrl: undefined,
         pullRequestRepository: undefined,
@@ -837,18 +1038,24 @@ const machineSetup = setup({
         bossReply: undefined,
       };
     }),
-    rememberOpened: assign(({ event }) => openedDelivery(event) ?? {}),
+    rememberOpened: assign(({ event }) => ({
+      ...openedDelivery(event),
+      originalEvaluatedRevision: outputString(event, 'publishedHead'),
+      openingReport: outputString(event, 'coderOutput'),
+    })),
+    rememberDiagnosis: assign(({ event }) => ({ diagnosis: outputString(event, 'coderOutput') })),
+    rememberWait: assign(({ context }) => ({ waitedHead: context.publishedHead })),
     completeNotPublished: assign(({ event }) => ({
       coderOutput: outputString(event, 'coderOutput'),
       completion: 'not-published' as const,
     })),
-    setPendingBossQuestion: assign(({ event }) => {
+    setPendingBossQuestion: assign(({ event }, { state }: { state: ResumableStateId }) => {
       const question = outputString(event, 'question');
       if (question === undefined) return {};
       const pending: PendingBossQuestion = {
-        questionId: 'openPullRequest',
-        resumeStateId: 'openPullRequest',
-        sourceItem: 'PR-1',
+        questionId: state,
+        resumeStateId: state,
+        sourceItem: state === 'openPullRequest' ? 'PR-1' : 'PR-40',
         asker: { kind: 'role', roleId: 'coder' },
         question,
       };
@@ -884,14 +1091,24 @@ const machineSetup = setup({
       return { reviewedFixHead: isRecord(output) && typeof output.finalEvaluatedRevision === 'string'
         ? output.finalEvaluatedRevision : undefined };
     }),
-    rememberPublishedFix: assign(({ context }) => ({
-      publishedHead: context.reviewedFixHead,
-      reviewedFixHead: undefined,
-    })),
+    rememberPublishedFix: assign(({ context }) => {
+      const { publishedHead, diagnosis, reviewedFixHead } = context;
+      if (!publishedHead || !diagnosis || !reviewedFixHead) {
+        throw new Error('Confirmed repair lacks its published head, diagnosis or reviewed revision');
+      }
+      return {
+        publishedHead: reviewedFixHead,
+        reviewedFixHead: undefined,
+        repairHistory: [...context.repairHistory ?? [], { publishedHead, diagnosis, finalEvaluatedRevision: reviewedFixHead }],
+      };
+    }),
     completeFixNotPublished: assign({
       completion: 'fix-not-published' as const,
     }),
-    completeChecksFailed: assign({ completion: 'checks-failed' as const }),
+    completeChecksFailed: assign(({ event }) => ({
+      completion: 'checks-failed' as const,
+      coderOutput: outputString(event, 'coderOutput'),
+    })),
     completeMergeUnconfirmed: assign({
       completion: 'merge-unconfirmed' as const,
     }),
@@ -909,7 +1126,7 @@ const machineSetup = setup({
     rememberMalformedPlayerOutput: assign({
       lastError: (): ErrorRecord => ({
         name: 'Error',
-        message: 'Coder result for PR-1 did not match an available outcome.',
+        message: 'Coder result did not match an available outcome.',
       }),
     }),
     rememberMalformedScriptOutput: assign({
@@ -988,6 +1205,8 @@ export const prMachine = machineSetup.createMachine({
           status: 'not-merged',
           reason: context.completion,
           ...pullRequestIdentity(context),
+          ...(context.completion === 'checks-failed' && context.coderOutput !== undefined
+            ? { coderOutput: context.coderOutput } : {}),
         };
       case 'merge-unconfirmed':
         return {
@@ -1078,7 +1297,7 @@ export const prMachine = machineSetup.createMachine({
                   acceptedOutcome: 'needsBossReply',
                 },
               },
-              'setPendingBossQuestion',
+              { type: 'setPendingBossQuestion', params: { state: 'openPullRequest' } },
             ],
           },
           { target: 'failed', actions: 'rememberMalformedPlayerOutput' },
@@ -1098,7 +1317,7 @@ export const prMachine = machineSetup.createMachine({
             target: '#failed',
             actions: 'rememberEmptyBossReplyError',
           },
-          ...resumableStates(['openPullRequest']),
+          ...resumableStates(['openPullRequest', 'diagnoseChecks']),
         ],
         START_PR: {
           guard: 'validStartPr',
@@ -1122,8 +1341,90 @@ export const prMachine = machineSetup.createMachine({
         }),
         onDone: [
           { guard: 'waitForChecksPassed', target: 'mergePullRequest' },
-          { guard: 'waitForChecksFailed', target: 'fixChecks' },
+          { guard: 'waitForChecksFailed', target: 'diagnoseChecks' },
           { target: 'failed', actions: 'rememberMalformedScriptOutput' },
+        ],
+        onError: { target: 'failed', actions: 'rememberActorError' },
+      },
+    },
+    diagnoseChecks: {
+      id: 'diagnoseChecks',
+      description: STATE_DESCRIPTIONS.diagnoseChecks,
+      meta: playbookMeta('diagnoseChecks', 'coder'),
+      tags: ['playbook.busy'],
+      invoke: {
+        src: 'player',
+        input: ({ context }): PlayerInput => ({
+          stateId: 'diagnoseChecks',
+          role: 'coder',
+          sourceItem: 'PR-40',
+          prompt: DIAGNOSE_CHECKS_PROMPT,
+          result: DIAGNOSE_CHECKS_RESULTS,
+          ...repairInput(context),
+          ...(context.pendingBossQuestion && { pendingBossQuestion: context.pendingBossQuestion }),
+          ...(context.bossReply && { bossReply: context.bossReply }),
+        }),
+        onDone: [
+          {
+            guard: 'isActionable',
+            target: 'fixChecks',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'fixChecks', acceptedOutcome: 'actionable' },
+              },
+              'rememberDiagnosis',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'canWaitAgain',
+            target: 'waitForChecks',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'waitForChecks', acceptedOutcome: 'waitAgain' },
+              },
+              'rememberWait',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'isWaitAgain',
+            target: 'checksFailed',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'checksFailed', acceptedOutcome: 'waitAgain' },
+              },
+              'completeChecksFailed',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'isBlocked',
+            target: 'checksFailed',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'checksFailed', acceptedOutcome: 'blocked' },
+              },
+              'completeChecksFailed',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'needsBossReply',
+            target: 'awaitBossReply',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' },
+              },
+              { type: 'setPendingBossQuestion', params: { state: 'diagnoseChecks' } },
+            ],
+          },
+          { target: 'failed', actions: 'rememberMalformedPlayerOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },
       },
@@ -1170,11 +1471,11 @@ export const prMachine = machineSetup.createMachine({
         input: ({ context }): ScriptInput => ({
           stateId: 'publishFix',
           sourceItem: 'PR-4',
-          command: bindPullRequestUrl(PUBLISH_FIX_COMMAND_TEMPLATE, context),
+          command: publishFixCommand(context),
           result: PUBLISH_FIX_RESULTS,
         }),
         onDone: [
-          { guard: 'fixPublished', target: 'waitForFixChecks' },
+          { guard: 'fixPublished', target: 'waitForFixChecks', actions: 'rememberPublishedFix' },
           {
             guard: 'fixNotPublished',
             target: 'fixNotPublished',
@@ -1195,16 +1496,12 @@ export const prMachine = machineSetup.createMachine({
         input: ({ context }): ScriptInput => ({
           stateId: 'waitForFixChecks',
           sourceItem: 'PR-5',
-          command: checkWaitCommand(context, context.reviewedFixHead),
-          result: WAIT_FOR_FIX_CHECKS_RESULTS,
+          command: checkWaitCommand(context, context.publishedHead),
+          result: WAIT_FOR_CHECKS_RESULTS,
         }),
         onDone: [
-          { guard: 'waitForFixChecksPassed', target: 'mergePullRequest', actions: 'rememberPublishedFix' },
-          {
-            guard: 'checksStillFailing',
-            target: 'checksFailed',
-            actions: 'completeChecksFailed',
-          },
+          { guard: 'waitForChecksPassed', target: 'mergePullRequest' },
+          { guard: 'waitForChecksFailed', target: 'diagnoseChecks' },
           { target: 'failed', actions: 'rememberMalformedScriptOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },

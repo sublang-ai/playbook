@@ -42,7 +42,7 @@ export interface PrPlaybookRegistryEntry {
   ): PlaybookRuntime;
 }
 
-// CODE owns and labels the rounds of the one fix it may make. PR's suspended
+// CODE owns and labels the rounds of each repair. PR's suspended
 // call state only delegates to that child and must not double-count its
 // rounds; its script states run no agent at all. Only the Coder publication
 // round is PR's own.
@@ -103,7 +103,7 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   id: 'pr',
   command: 'pr',
   intent:
-    'publish the exact reviewed and verified branch head as a pull request, wait for its checks, fix red checks once through code, and merge it',
+    'publish the exact reviewed and verified branch head as a pull request, wait for its checks, diagnose failures and repair actionable checks through code, and merge it',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',

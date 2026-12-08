@@ -13,7 +13,11 @@ import { devMachine } from "../reference/sdlc/dev.playbook/dev.fsm.js";
 import { branchMachine } from "../reference/sdlc/branch.playbook/branch.fsm.js";
 import { prMachine } from "../reference/sdlc/pr.playbook/pr.fsm.js";
 import { inspectMachine } from "../reference/sdlc/inspect.playbook/inspect.fsm.js";
-import { parseGearsContract } from "../scripts/check-slc-source-gears.mjs";
+import {
+  gearsItemBodies,
+  parseGearsContract,
+  sourcePromptFragments,
+} from "../scripts/check-slc-source-gears.mjs";
 
 const referenceGearsFiles = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -78,7 +82,7 @@ const acting =
 const result = "Results:\n- `done`: The inspection is complete.";
 const heading = "# Example\n\n### EXAMPLE-1\n\n";
 
-it("keeps separately stated behaviors apart, as the maintained PR GEARS keeps its two check waits", () => {
+it("keeps both complete check waits separate when their outcomes are shared", () => {
   const definition = readFileSync(
     new URL("../slc/text2gears.md", import.meta.url),
     "utf8",
@@ -89,21 +93,35 @@ it("keeps separately stated behaviors apart, as the maintained PR GEARS keeps it
   expect(definition).toContain(
     "Two behaviors that Source states separately, each with its own trigger and its own authored prompt fragment, are two action items even where the fragments are the same text: every authored fragment is carried at least as many times as Source authors it, and each behavior keeps the outcomes Source gives it.",
   );
-  const items = parseGearsContract(
-    readFileSync(
-      new URL("../reference/sdlc/pr.playbook/pr.gears.md", import.meta.url),
-      "utf8",
-    ),
+  const gears = readFileSync(
+    new URL("../reference/sdlc/pr.playbook/pr.gears.md", import.meta.url),
+    "utf8",
   );
+  const items = parseGearsContract(gears);
   const waits = items.filter((item) =>
     item.script && item.results.some(({ guard }) => guard === "checksPassed"),
   );
   expect(waits.map((item) => item.id)).toEqual(["pr-2", "pr-5"]);
-  expect(waits[0].prompt).toEqual(waits[1].prompt);
-  expect(waits.map((item) => item.results.map(({ guard }) => guard))).toEqual([
-    ["checksPassed", "checksFailed"],
-    ["checksPassed", "checksStillFailing"],
-  ]);
+  const source = readFileSync(
+    new URL("../reference/sdlc/pr.md", import.meta.url),
+    "utf8",
+  );
+  const sourceLines = source.split("\n");
+  const authoredWaits = sourcePromptFragments(source).filter(({ lines }) =>
+    lines.join("\n") === waits[0].prompt.join("\n"),
+  );
+  expect(authoredWaits.map(({ lines }) => lines)).toEqual(waits.map(({ prompt }) => prompt));
+  const triggers = authoredWaits.map(({ start }) =>
+    sourceLines.slice(0, start).findLast((line) => line.trim() !== ""),
+  );
+  expect(triggers[0]).toMatch(/pull request opens/i);
+  expect(triggers[1]).toMatch(/fix is published|fix publication/i);
+  for (const { results } of waits) {
+    expect(results.map(({ guard }) => guard)).toEqual(["checksPassed", "checksFailed"]);
+  }
+  const diagnosis = gearsItemBodies(gears).find(({ id }) => id === "pr-40");
+  expect(diagnosis?.statement).toMatch(/either check wait exits nonzero/);
+  for (const { id } of waits) expect(diagnosis?.statement).toContain(`[[${id}](#${id})]`);
 });
 
 it("activates the measured guidance exactly once and preserves the nested-call exception", () => {
