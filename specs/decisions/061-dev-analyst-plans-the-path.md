@@ -7,6 +7,7 @@
 
 Accepted (2026-09-17).
 Amends [DR-044](044-dev-planning-workflow.md).
+Amended by [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -28,7 +29,8 @@ Because that reply is the children's instruction, the Analyst writes for the cod
 - The Analyst reads the specs and the repository only as far as choosing the path requires.
 - A question to Boss is asked only when its answer would change which path runs or whether any work is wanted at all, as one short question naming the alternatives it decides between and nothing else; where every answer leads to the same path, the Analyst chooses that path and the playbook settles the open point — `decide` for a rule, concept, term, shape, or trade-off the specs leave open, `code` for implementation.
 - A reply that chooses a path asks Boss nothing; a reply that asks Boss chooses no path.
-- Everything else of [DR-044](044-dev-planning-workflow.md) and its [DR-050](050-pull-request-delivery.md) amendment stands unchanged: the six outcomes and their names, the FSM topology and its transitions, the verbatim planning-result relay into children, the `unchanged` repository governance of every Analyst outcome, the standard Boss-question suspension and resumption, and the pull-request variants.
+- The Analyst relays the planning result verbatim under the six outcomes and repository governance of [DR-044](044-dev-planning-workflow.md).
+  Its note identifies the intended delivery destination or the reason for local work under [DR-116](116-end-to-end-development.md).
 
 ## Consequences
 
