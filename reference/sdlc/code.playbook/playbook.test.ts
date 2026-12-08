@@ -29,6 +29,7 @@ import {
 import { loadTmuxPlayConfig } from '@sublang/cligent/tmux-play';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import codeRegistry from './code.registry.js';
 
 const playbook = await import(
   new URL('./bin/playbook.js', import.meta.url).href
@@ -2117,9 +2118,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
     });
 
     expect(result).toEqual({ code: 0 });
-    expect(stdout.text()).toContain('/code');
-    expect(stdout.text()).toContain('code');
-    expect(stdout.text()).toContain('coding intent');
+    expect(stdout.text()).toContain(`/${codeRegistry.command}  ${codeRegistry.id}  —  ${codeRegistry.intent}`);
     expect(stderr.text()).toBe('');
     expect(spawn.calls).toHaveLength(0);
 

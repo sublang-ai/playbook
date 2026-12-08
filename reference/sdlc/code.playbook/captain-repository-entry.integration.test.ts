@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +30,7 @@ import {
 import { runPlaybookCli } from './bin/playbook.js';
 import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
 import code from './code.registry.js';
+import { setupDeliveryRemote } from './fixtures/dev-delivery-github.mjs';
 import { openSessionHost } from './session-host.js';
 import { createSessionStore } from './session-store.js';
 import type { PlaybookHostConstructionCapabilities } from './playbook-captain.js';
@@ -48,6 +49,8 @@ const markers = {
   inspect: 'Inspect the requested material',
   branch: 'Prepare a new branch for this work',
   code: 'First determine whether',
+  task: 'Read the identified IR and implement exactly its next unfinished task',
+  diagnosis: 'Diagnose the check wait on the pinned pull request',
   proposals: 'Propose your design.',
   synthesis: 'Synthesize your independent proposal',
   review: 'A new review begins for the review scope.',
@@ -229,6 +232,9 @@ async function repositoryEntryFixture(
         const text = `Proposal from ${role}: Keep the fixture data local.`;
         return { text, outcome: { guard: 'proposed' } };
       }
+      case 'task':
+      case 'diagnosis':
+        throw new Error(`Missing fixture response for ${step}`);
       case 'code':
       case 'synthesis': {
         const file = `player-${++writeNumber}.txt`;
@@ -776,3 +782,167 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     expect(await f.localWork()).toEqual(f.originalWork);
   });
 });
+
+it('delivers an issue-less /dev change through a failed check and a reviewed repair (playbook-40)', async () => {
+  const f = await repositoryEntryFixture('embedded', 'committed', ['dev', 'branch', 'code', 'review', 'pr']);
+  const check = 'node check-status.cjs';
+  await writeFile(join(f.cwd, 'check-status.cjs'), [
+    "const status = require('node:fs').readFileSync('retry-status.txt', 'utf8');",
+    "require('node:assert/strict').equal(status.toLowerCase(), 'ready\\n');",
+  ].join('\n'));
+  f.git('add', 'check-status.cjs');
+  f.git('commit', '-qm', 'Specify the retry status check');
+  const base = f.head()!;
+  const github = setupDeliveryRemote({
+    cwd: f.cwd, root: await mkdtemp(join(dirname(f.cwd), 'github-')), env: process.env,
+  });
+  for (const [key, value] of Object.entries(github.env)) {
+    if (value !== process.env[key]) vi.stubEnv(key, value as string);
+  }
+
+  const idePath = '.spex/ide.json';
+  const ideContents = '{"project":"local fixture"}\n';
+  await mkdir(join(f.cwd, '.spex'));
+  await writeFile(join(f.cwd, idePath), ideContents);
+  const irPath = 'specs/intents/001-retry-status.md';
+  const request = 'Report ready in the retry status file.';
+  const diagnosis = `The published retry status is lowercase. The ${github.checkName} check requires uppercase READY.`;
+  const passing = `IR-001 Verification: ${check} passed (exit 0).`;
+  let irCommit = '';
+  let initial = '';
+  let repaired = '';
+
+  function checkStatus() {
+    execFileSync(process.execPath, ['check-status.cjs'], { cwd: f.cwd, stdio: 'pipe' });
+  }
+  function commit(subject: string, evidence: string, ...paths: string[]) {
+    f.git('add', '--', ...paths);
+    f.git('commit', '-qm', subject, '-m', evidence, '--only', '--', ...paths);
+    return f.head()!;
+  }
+  f.capture.replyForPlayer = async (step, prompt) => {
+    switch (step) {
+      case 'analyst':
+        expect(prompt).toContain(request);
+        expect(f.git('remote', 'get-url', '--push', 'origin')).toContain('github.com');
+        const destination = JSON.parse(github.runGh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'));
+        expect(destination).toEqual({ nameWithOwner: 'acme/widgets', defaultBranchRef: { name: 'main' } });
+        expect(github.remote('rev-parse', 'main')).toBe(base);
+        return {
+          text: `Code via pull request. The specified retry status needs no design decision. Deliver to ${github.repository} on main.`,
+          outcome: { guard: 'codeViaPullRequest' },
+        };
+      case 'branch':
+        expect(prompt).toContain(github.repository);
+        github.runGh('auth', 'status', '--hostname', 'github.com');
+        expect(f.head()).toBe(base);
+        f.git('switch', '-qc', github.branch);
+        return {
+          text: `Created ${github.branch} at ${base} for the retry status.`,
+          outcome: { guard: 'branched', branch: github.branch, issueSummary: request },
+        };
+      case 'code':
+        if (initial === '') {
+          expect(prompt).toContain('Create or continue an IR for this change');
+          await mkdir(join(f.cwd, 'specs/intents'), { recursive: true });
+          await writeFile(join(f.cwd, irPath), [
+            '# IR-001: Retry status', '## Intent', request, '## Tasks',
+            '1. [ ] Write the retry status.', '## Verification', `- ${check}`, '',
+          ].join('\n'));
+          irCommit = commit('Record IR-001', 'Plan the retry status change.', irPath);
+          return { text: `Created IR-001 at ${irCommit} with one unfinished task.`, outcome: { guard: 'irCommit', irNumber: '001' } };
+        }
+        expect(prompt).toContain(diagnosis);
+        expect(prompt).toContain(passing);
+        expect(prompt).toContain(`Published head: ${initial}`);
+        expect(f.head()).toBe(initial);
+        expect(github.remote('rev-parse', github.branch)).toBe(initial);
+        await writeFile(join(f.cwd, 'retry-status.txt'), 'READY\n');
+        checkStatus();
+        repaired = commit('Fix the retry status check', passing, 'retry-status.txt');
+        return { text: `Repaired ${github.checkName} at ${repaired}. ${passing}`, outcome: { guard: 'directCommit' } };
+      case 'task': {
+        expect(f.head()).toBe(irCommit);
+        expect(prompt).toContain('IR number: 001');
+        const ir = await readFile(join(f.cwd, irPath), 'utf8');
+        expect(ir).toContain(check);
+        await writeFile(join(f.cwd, irPath), ir.replace('[ ]', '[x]'));
+        await writeFile(join(f.cwd, 'retry-status.txt'), 'ready\n');
+        checkStatus();
+        initial = commit('Implement the retry status', passing, irPath, 'retry-status.txt');
+        return { text: `Finished task 1 of IR-001 at ${initial}. ${passing}`, outcome: { guard: 'finalTask', irNumber: '001', irTask: '1' } };
+      }
+      case 'review': {
+        const head = f.head()!;
+        expect(prompt).toContain(repaired === '' ? `${irCommit}, ${initial}` : repaired);
+        expect(prompt).toContain(passing);
+        expect(f.git('show', '-s', '--format=%B', head)).toContain(passing);
+        return { text: `Review complete at ${head} with passing IR-001 evidence and no findings.`, outcome: { guard: 'noFindings' } };
+      }
+      case 'pr': {
+        expect(prompt).toContain(`Evaluated revision: ${initial}`);
+        expect(prompt).toContain(`Base revision: ${base}`);
+        github.local('push', '--quiet', '-u', 'origin', github.branch);
+        expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', 'main',
+          '--head', github.branch, '--title', 'Report retry status', '--body', passing)).toBe(github.pullRequestUrl);
+        const published = JSON.parse(github.runGh('pr', 'view', github.pullRequest, '--repo', github.repository,
+          '--json', 'state,headRefName,headRefOid,baseRefName'));
+        expect(published).toEqual({ state: 'OPEN', headRefName: github.branch, headRefOid: initial, baseRefName: 'main' });
+        return {
+          text: `Opened ${github.pullRequestUrl} for ${github.branch} at reviewed ${initial} against main. ${passing}`,
+          outcome: { guard: 'opened', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl,
+            pullRequestRepository: github.repository, pullRequestBase: 'main', deliveryBranch: github.branch, mergePolicy: 'repository' },
+        };
+      }
+      case 'diagnosis': {
+        expect(f.head()).toBe(initial);
+        expect(prompt).toContain(initial);
+        const checks = spawnSync('gh', ['pr', 'checks', github.pullRequest, '--repo', github.repository, '--json', 'name,state'], {
+          cwd: f.cwd, env: github.env, encoding: 'utf8',
+        });
+        expect(checks.status).toBe(1);
+        expect(JSON.parse(checks.stdout)).toEqual([{ name: github.checkName, state: 'FAILURE' }]);
+        expect(github.remote('show', `${initial}:retry-status.txt`)).toBe('ready');
+        return { text: diagnosis, outcome: { guard: 'actionable' } };
+      }
+      default:
+        throw new Error(`Unexpected player step during delivery: ${step}`);
+    }
+  };
+
+  const { records, saved } = await f.turn(`/dev ${request}`);
+  expect(f.calls.map(({ step }) => step)).toEqual([
+    'analyst', 'branch', 'code', 'task', 'review', 'pr', 'diagnosis', 'code', 'review',
+  ]);
+  expect(f.calls.filter(({ step }) => step === 'review').map(({ head }) => head)).toEqual([initial, repaired]);
+  const scripts = records.filter(({ type, topic }) => type === 'captain_telemetry' && topic === 'playbook.script');
+  expect(scripts.map(({ payload }) => [payload.stateId, payload.exitStatus])).toEqual([
+    ['waitForChecks', 1], ['publishFix', 0], ['waitForFixChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', 0],
+  ]);
+  expect(saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'code')
+    .map(({ physicalReceipt }) => physicalReceipt?.commitOid)).toEqual([irCommit, initial, repaired]);
+  const result = records.find(({ topic, payload }) => topic === 'playbook.trace' &&
+    payload.playbookId === 'dev' && payload.type === 'boss.input.settled');
+  expect(result?.payload.payload).toMatchObject({
+    terminal: { kind: 'success' },
+    output: { status: 'complete', childPlaybookId: 'pr', childOutput: {
+      status: 'merged', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl, localDefaultUpdated: true,
+    } },
+  });
+  const observations = github.events();
+  expect(observations.filter(({ operation, ref }) => operation === 'push' && ref === `refs/heads/${github.branch}`)
+    .map(({ head }) => head).filter((head) => !/^0+$/.test(head))).toEqual([initial, repaired]);
+  expect(observations.filter(({ operation }) => operation === 'check').map(({ head, conclusion }) => [head, conclusion]))
+    .toEqual([[initial, 'FAILURE'], [repaired, 'SUCCESS']]);
+  const merged = github.remote('rev-parse', 'main');
+  expect(observations.filter(({ operation }) => operation === 'merge'))
+    .toEqual([expect.objectContaining({ head: repaired, mergeCommit: merged })]);
+  expect(observations).toContainEqual({ operation: 'observe-merge', state: 'MERGED', head: repaired, mergeCommit: merged });
+  expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${base} ${repaired}`);
+  expect(github.remote('ls-tree', '-r', '--name-only', merged).split('\n').sort())
+    .toEqual(['check-status.cjs', 'retry-status.txt', irPath].sort());
+  expect(f.git('branch', '--show-current')).toBe('main');
+  expect(f.head()).toBe(merged);
+  expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe(`?? ${idePath}`);
+  expect(await readFile(join(f.cwd, idePath), 'utf8')).toBe(ideContents);
+}, 90_000);

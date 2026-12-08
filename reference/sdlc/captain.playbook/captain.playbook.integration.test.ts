@@ -33,6 +33,10 @@ import type {
   PlaybookRepositoryObservation,
   PlaybookRepositoryReceipt,
 } from '../../../src/runtime.js';
+import type {
+  RepositoryEntryOptions,
+  RepositoryEntryResult,
+} from '../code.playbook/host-capabilities.js';
 
 import {
   assertPlaybookCaptainShellSnapshot,
@@ -2235,6 +2239,27 @@ function shellEffectHost(
             repository: {
               identity: TEST_REPOSITORY_IDENTITY,
               observe: async () => observation,
+              async prepareEntry(
+                _mode: RepositoryEntryOptions['mode'],
+                signal: AbortSignal,
+              ): Promise<RepositoryEntryResult> {
+                const effects = { initialized: false };
+                if (signal.aborted) {
+                  return {
+                    status: 'failed',
+                    cause: { phase: 'cancelled', reason: 'Repository entry cancelled' },
+                    effects,
+                  };
+                }
+                // This fixture already has a committed HEAD in both modes.
+                // Only a player call consumes a scripted repository receipt.
+                return {
+                  status: 'ready',
+                  identity: TEST_REPOSITORY_IDENTITY,
+                  head: observation.head,
+                  effects,
+                };
+              },
               acquire: async () => ({}),
               runExclusive,
               runCohort,
