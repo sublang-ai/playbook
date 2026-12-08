@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-// DR-046 / playbook-cli-90: the public host-capabilities facade, driven
+// DR-046 / playbook-cli-91: the public host-capabilities facade, driven
 // against real throwaway Git repositories and validated with the engine's own
 // ledger validator and semantic reconciler, so the facade is proven to carry
 // the one implementation the CLI host runs.
@@ -46,6 +46,7 @@ const FACADE_VALUE_EXPORTS = [
   'createFailClosedHostCapabilities',
   'createWorktreeHostCapabilities',
   'observeGitRepository',
+  'prepareRepositoryEntry',
 ];
 
 let scratch: string;
@@ -154,6 +155,9 @@ describe('host-capabilities facade surface (playbook-cli-87, playbook-cli-89)', 
     expect(facade.createFailClosedHostCapabilities).toBe(
       implementation.createFailClosedHostCapabilities,
     );
+    expect(facade.prepareRepositoryEntry).toBe(
+      implementation.prepareRepositoryEntry,
+    );
     expect(facade.REPOSITORY_RECEIPT_CLASSIFICATIONS).toBe(
       implementation.REPOSITORY_RECEIPT_CLASSIFICATIONS,
     );
@@ -238,6 +242,7 @@ describe('createWorktreeHostCapabilities (playbook-cli-88)', () => {
       'acquire',
       'identity',
       'observe',
+      'prepareEntry',
       'runDeferred',
       'runExclusive',
     ]);
@@ -1130,7 +1135,7 @@ describe('a working directory that is not a repository yet (playbook-cli-88)', (
   });
 });
 
-describe('createFailClosedHostCapabilities (playbook-cli-89)', () => {
+describe('createFailClosedHostCapabilities (playbook-cli-90)', () => {
   it('rejects every governed operation and write while reporting the empty ledger', async () => {
     const capabilities = facade.createFailClosedHostCapabilities();
     expect(Object.keys(capabilities).sort()).toEqual([
@@ -1138,6 +1143,7 @@ describe('createFailClosedHostCapabilities (playbook-cli-89)', () => {
       'repository',
     ]);
     expect(Object.keys(capabilities.repository).sort()).toEqual([
+      'prepareEntry',
       'runDeferred',
       'runExclusive',
     ]);
@@ -1146,6 +1152,12 @@ describe('createFailClosedHostCapabilities (playbook-cli-89)', () => {
       'writeAhead',
     ]);
     expect(Object.isFrozen(capabilities.repository)).toBe(true);
+    await expect(
+      capabilities.repository.prepareEntry?.(
+        'new-work',
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/fail-closed/);
     await expect(
       capabilities.repository.runExclusive({
         effectBoundary: seed(['unchanged']),

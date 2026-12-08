@@ -356,7 +356,6 @@ describe('deterministic packed release lane smoke', () => {
 
   const hostCapabilitiesConsumerFixture = {
     repo: '/tmp/playbook-release-smoke/host-capabilities-worktree',
-    baselineHead: 'a'.repeat(40),
   };
 
   it('keeps the packed host-capabilities consumer on the public facade', () => {
@@ -370,19 +369,18 @@ describe('deterministic packed release lane smoke', () => {
       ...source.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
     ].map((match) => match[1]);
 
-    expect(importSpecifiers.filter((name) => !name.startsWith('node:'))).toEqual(
-      ['@sublang/playbook/host-capabilities'],
-    );
+    const packageImports = importSpecifiers.filter((name) => !name.startsWith('node:'));
+    expect([...new Set(packageImports)]).toEqual(['@sublang/playbook/host-capabilities']);
     expect(source).not.toMatch(/(?:bin\/repository-effects|reference\/sdlc|src\/)/);
-    for (const value of [
-      hostCapabilitiesConsumerFixture.repo,
-      hostCapabilitiesConsumerFixture.baselineHead,
-    ]) {
-      expect(source).toContain(JSON.stringify(value));
-    }
+    expect(source).toContain(JSON.stringify(hostCapabilitiesConsumerFixture.repo));
     expect(source).toContain(
-      "['identity', 'observe', 'acquire', 'runExclusive', 'runDeferred']",
+      "['identity', 'observe', 'acquire', 'prepareEntry', 'runExclusive', 'runDeferred']",
     );
+    expect(source).toContain('await prepareRepositoryEntry(entryOptions)');
+    expect(source).toContain(
+      "await capabilities.repository.prepareEntry('existing-work', signal)",
+    );
+    expect(source).toContain('prepared.effects.emptyRoot === baselineHead');
     expect(source).toContain("['snapshot', 'writeAhead']");
     expect(source).toContain("kind: 'replace-boundaries'");
     expect(source).toContain("correctionBudget: { limit: 1, spent: true }");
