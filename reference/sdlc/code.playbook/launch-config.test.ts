@@ -8,9 +8,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import branchEntry from '../branch.playbook/branch.registry.js';
+import decideEntry from '../decide.playbook/decide.registry.js';
+import devEntry from '../dev.playbook/dev.registry.js';
+import inspectEntry from '../inspect.playbook/inspect.registry.js';
+import prEntry from '../pr.playbook/pr.registry.js';
+import reviewEntry from '../review.playbook/review.registry.js';
 import * as launchConfig from './bin/launch-config.js';
 import * as launcher from './bin/playbook.js';
 import { executionConfigFromPlan } from './bin/run.js';
+import codeEntry from './code.registry.js';
 
 const tempDirs: string[] = [];
 
@@ -493,13 +500,16 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       'createRuntime',
     ] as const;
     const reads = Object.fromEntries(consumed.map((key) => [key, 0]));
-    const manifest = new Proxy(entry('code', ['coder']), {
+    const repositoryEntry = { firstPhase: 'new-work' };
+    const readEntry = vi.fn();
+    const manifest = new Proxy({ ...entry('code', ['coder']), repositoryEntry }, {
       get(target, key, receiver) {
-        if (typeof key === 'string' && key in reads) {
-          reads[key] += 1;
-          if (key === 'artifactSchema' && reads[key] > 1) return 3;
-        }
+        if (typeof key === 'string' && key in reads) reads[key] += 1;
         return Reflect.get(target, key, receiver);
+      },
+      getOwnPropertyDescriptor(target, key) {
+        if (key === 'repositoryEntry') readEntry();
+        return Reflect.getOwnPropertyDescriptor(target, key);
       },
     });
 
@@ -510,7 +520,63 @@ describe('shared launch-config plan (PBCLI-47)', () => {
     expect(reads).toEqual(
       Object.fromEntries(consumed.map((key) => [key, 1])),
     );
+    expect(readEntry).toHaveBeenCalledTimes(1);
     expect(plan.catalog.code.artifactSchema).toBe(3);
+    expect(plan.catalog.code).not.toHaveProperty('repositoryEntry');
+    expect(plan.catalog.code.options).not.toHaveProperty('repositoryEntry');
+    expect(executionConfigFromPlan(plan).catalog.code).not.toHaveProperty('repositoryEntry');
+
+    const captured = launchConfig.snapshotRegistryEntry(manifest).repositoryEntry;
+    expect(captured).not.toBe(repositoryEntry);
+    expect(Object.isFrozen(captured)).toBe(true);
+    repositoryEntry.firstPhase = 'existing-work';
+    expect(captured).toEqual({ firstPhase: 'new-work' });
+  });
+
+  it('loads the exact packaged declarations by supplied path without storing them', async () => {
+    const entries = [
+      [codeEntry, { firstPhase: 'new-work' }],
+      [decideEntry, { synthesizeCommit: 'new-work' }],
+      [branchEntry, { createBranch: 'existing-work' }],
+      [reviewEntry, { firstReview: 'existing-work' }],
+      [prEntry, { openPullRequest: 'existing-work' }],
+      [devEntry, undefined],
+      [inspectEntry, undefined],
+    ] as const;
+    const locations = new Map(entries.map(([manifest]) => [
+      manifest.id,
+      new URL(`../${manifest.id}.playbook/${manifest.id}.registry.js`, import.meta.url),
+    ]));
+    const manifests = new Map(entries.map(([manifest]) => [
+      locations.get(manifest.id)!.href,
+      manifest,
+    ]));
+    const top = {
+      captain: 'claude',
+      players: { coder: 'codex', reviewer: 'claude', analyst: 'claude', inspector: 'claude' },
+      playbooks: Object.fromEntries(entries.map(([manifest]) => [
+        manifest.id,
+        { roles: Object.fromEntries(manifest.requiredRoleIds.map((role) => [role, role])) },
+      ])),
+    };
+    const modules = Object.fromEntries([...locations].map(([id, url], index) => [
+      id,
+      index % 2 === 0 ? fileURLToPath(url) : url.href,
+    ]));
+    const loadModule = vi.fn(async (from: string) => ({ default: manifests.get(from) }));
+    const plan = await launchConfig.normalizeLaunchPlan(top, { modules, loadModule });
+
+    for (const [manifest, expected] of entries) {
+      const { id } = manifest;
+      expect(Object.hasOwn(manifest, 'repositoryEntry')).toBe(expected !== undefined);
+      expect(launchConfig.snapshotRegistryEntry(manifest).repositoryEntry).toEqual(expected);
+      expect(plan.catalog[id].from).toBe(locations.get(id)!.href);
+      expect(plan.catalog[id]).not.toHaveProperty('repositoryEntry');
+    }
+    expect(loadModule).toHaveBeenCalledTimes(entries.length);
+    expect(await launchConfig.normalizeSelectedLaunchPlanDataOnly(top, {
+      stored: structuralProjection(plan),
+    })).toMatchObject({ catalog: plan.catalog });
   });
 
   it('rejects host capabilities from a stored structural projection', async () => {
@@ -1559,6 +1625,65 @@ describe('shared launch-config plan (PBCLI-47)', () => {
         loadModule: async () => ({ default: malformed }),
       }),
     ).rejects.toThrow(/no valid registry entry/);
+  });
+
+  it.each([
+    ['an explicit undefined', undefined],
+    ['null', null],
+    ['a scalar', 'new-work'],
+    ['an array', ['new-work']],
+    ['a non-plain object', new Map([['firstPhase', 'new-work']])],
+    ['a custom prototype', Object.create({ firstPhase: 'new-work' })],
+    ['a blank key', { '': 'new-work' }],
+    ['an untrimmed key', { ' firstPhase': 'new-work' }],
+    ['a symbol key', { [Symbol('firstPhase')]: 'new-work' }],
+    ['a non-enumerable key', Object.defineProperty({}, 'firstPhase', { value: 'new-work' })],
+    ['an unsupported mode', { firstPhase: 'create' }],
+  ])('rejects a repository entry map with %s before factory work', async (_case, repositoryEntry) => {
+    const validateOptions = vi.fn();
+    const createRuntime = vi.fn();
+    const manifest = { ...entry('code', ['coder']), repositoryEntry, validateOptions, createRuntime };
+    await expect(launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
+      loadModule: async () => ({ default: manifest }),
+    })).rejects.toThrow(/mod:\/\/code.*no valid registry entry.*repositoryEntry/);
+    expect(validateOptions).not.toHaveBeenCalled();
+    expect(createRuntime).not.toHaveBeenCalled();
+  });
+
+  it('never evaluates a repository entry accessor while loading a supplied module', async () => {
+    const get = vi.fn(() => 'new-work');
+    const mapWithAccessor = Object.defineProperty({}, 'firstPhase', { get, enumerable: true });
+    const declarationWithAccessor = Object.defineProperty(entry('code', ['coder']), 'repositoryEntry', {
+      get: () => ({ firstPhase: get() }),
+      enumerable: true,
+    });
+    for (const manifest of [declarationWithAccessor, { ...entry('code', ['coder']), repositoryEntry: mapWithAccessor }]) {
+      await expect(launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
+        modules: { code: 'file:///registry/code.js' },
+        loadModule: async () => ({ default: manifest }),
+      })).rejects.toThrow(/file:\/\/\/registry\/code\.js.*repositoryEntry.*data property/);
+    }
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('ignores inherited declarations and accepts empty and null-prototype maps', async () => {
+    const get = vi.fn(() => null);
+    const inherited = Object.assign(Object.create(
+      Object.defineProperty({}, 'repositoryEntry', { get }),
+    ), entry('code', ['coder']));
+    const map = Object.assign(Object.create(null), { ['__proto__']: 'new-work' });
+    for (const [manifest, expected] of [
+      [inherited, undefined],
+      [{ ...entry('code', ['coder']), repositoryEntry: {} }, {}],
+      [{ ...entry('code', ['coder']), repositoryEntry: map }, { ['__proto__']: 'new-work' }],
+    ]) {
+      const plan = await launchConfig.normalizeLaunchPlan(oneRoleConfig(), {
+        loadModule: async () => ({ default: manifest }),
+      });
+      expect(launchConfig.snapshotRegistryEntry(manifest).repositoryEntry).toEqual(expected);
+      expect(plan.catalog.code).not.toHaveProperty('repositoryEntry');
+    }
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('binds non-ASCII canonical local role ids and refuses noncanonical ones', async () => {

@@ -54,6 +54,7 @@ export const codePlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
+    repositoryEntry: Object.freeze({ firstPhase: 'new-work' }),
     summaryPolicy: codeSummaryPolicy,
     validateOptions: validateCodeOptions,
     createRuntime(options, hostCapabilities) {

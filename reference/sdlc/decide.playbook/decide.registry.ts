@@ -32,6 +32,7 @@ export interface DecidePlaybookRegistryEntry {
   };
   requiredRoleIds: readonly ['coder', 'reviewer'];
   concurrentRoleSets: readonly [readonly ['coder', 'reviewer']];
+  readonly repositoryEntry: Readonly<{ synthesizeCommit: 'new-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): DecideOptions;
   // The linked module types live authority as opaque (link-materialization);
@@ -110,6 +111,7 @@ export const decidePlaybookRegistryEntry: DecidePlaybookRegistryEntry = {
   }),
   requiredRoleIds: ['coder', 'reviewer'],
   concurrentRoleSets: [['coder', 'reviewer']],
+  repositoryEntry: Object.freeze({ synthesizeCommit: 'new-work' }),
   summaryPolicy: decideSummaryPolicy,
   validateOptions: validateDecideOptions,
   createRuntime(options, hostCapabilities) {

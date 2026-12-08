@@ -51,6 +51,7 @@ export const branchPlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
+    repositoryEntry: Object.freeze({ createBranch: 'existing-work' }),
     summaryPolicy: branchSummaryPolicy,
     validateOptions: validateBranchOptions,
     createRuntime(options, hostCapabilities) {

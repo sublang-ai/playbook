@@ -53,6 +53,7 @@ export const prPlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
+    repositoryEntry: Object.freeze({ openPullRequest: 'existing-work' }),
     summaryPolicy: prSummaryPolicy,
     validateOptions: validatePrOptions,
     createRuntime(options, hostCapabilities) {

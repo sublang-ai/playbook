@@ -6,7 +6,7 @@
 ## Status
 
 In progress (2026-12-08).
-Tasks 1 and 2 are complete. Task 3 is next.
+Tasks 1 through 3 are complete. Task 4 is next.
 DECIDE recorded the design in `b534e2e5c4c89302a8d8e9d9d93929f3732f109b`; its evaluated revision is `6b3c6265be9eff72afac6315357eb071035a4ddb`.
 
 ## Intent
@@ -18,7 +18,7 @@ After implementation and its independent REVIEW, deliver this change to `sublang
 ## Deliverables
 
 - [x] Shared Git preparation for fresh and unborn worktrees, with recoverable failures and preservation of Boss's existing files and index.
-- [ ] Manifest-declared entry for directly invoked and nested workflows across CLI and embedding hosts, including modules supplied by path.
+- [x] Manifest-declared entry for directly invoked and nested workflows across CLI and embedding hosts, including modules supplied by path.
 - [ ] An IR for every DEV implementation, passing Verification evidence for the exact delivered revision, and one CODE review after all implementation commits.
 - [ ] Default PR delivery from BRANCH through confirmed merge, including CI repairs, with local delivery when Boss requests it or the repository has no remote.
 - [ ] Maintained sources, compiled artifacts, public contracts, user documentation and integration tests agree with the evaluated specs.
@@ -31,7 +31,7 @@ Resolve any spec discrepancy in the owning task before completing it.
 
 1. [x] **Prepare the Git worktree.** Implement `new-work` and `existing-work` in `reference/sdlc/code.playbook/bin/repository-effects.js` and expose them through the host-capabilities facade and its types. Test real empty-root creation, existing-HEAD checks, byte-identical files and index, partial failure, cancellation and competing processes at overlapping paths. Cover the packed public surface. [[playbook-cli-110](../packages/playbook-cli.md#playbook-cli-110)] [[playbook-cli-112](../packages/playbook-cli.md#playbook-cli-112)]
 2. [x] **Enter at the saved player step.** Add the optional preparation hook to the shared runtime before its first player baseline. Wire the typed failure through settlement, rendering and restore, and align the shipped linker contract in `slc/link.md`. Test a zero-exchange retry with the original prompt, continuation of a started call, and absence of a player effect or replay of predecessor work on preparation failure. [[playbook-runtime-9](../packages/playbook-runtime.md#playbook-runtime-9)] [[playbook-runtime-96](../packages/playbook-runtime.md#playbook-runtime-96)] [[recovery-3](../packages/recovery.md#recovery-3)]
-3. [ ] **Bind the loaded registry.** Capture and validate the entry map in the launcher and Captain shell, declare the five packaged states, and bind the lease-owned operation and setup-status reporting in the shared session host. Exercise both front ends, direct and nested calls, path-supplied modules and reopen. Cover the unaffected planning, proposal and inspection states, unavailable preparation, and loss of lease. Update the embedding guide. [[playbook-captain-5](../packages/playbook-captain.md#playbook-captain-5)] [[playbook-cli-113](../packages/playbook-cli.md#playbook-cli-113)]
+3. [x] **Bind the loaded registry.** Capture and validate the entry map in the launcher and Captain shell, declare the five packaged states, and bind the lease-owned operation and setup-status reporting in the shared session host. Exercise both front ends, direct and nested calls, path-supplied modules and reopen. Cover the unaffected planning, proposal and inspection states, unavailable preparation, and loss of lease. Update the embedding guide. [[playbook-captain-5](../packages/playbook-captain.md#playbook-captain-5)] [[playbook-cli-113](../packages/playbook-cli.md#playbook-cli-113)]
 4. [ ] **Branch with Boss's changes present.** Update BRANCH to confirm the destination, read a named issue and its comments, and create the delivery branch at the original HEAD with staged, unstaged and untracked changes preserved. Test direct and nested success, ambiguity and refusal. [[playbook-43](../packages/playbook.md#playbook-43)] [[playbook-50](../packages/playbook.md#playbook-50)]
 5. [ ] **Verify CODE's implementation.** Support DEV's instruction to create or continue an IR even for one task, preserving standalone CODE's direct path. Execute and fix the named checks against the intended committed inputs, record results in the final implementation commit and hand them to REVIEW. Cover task-required use of Boss's existing changes and a path-specific question when scope is unresolved. Exercise multiple phase commits before the single review and verification carried into a CI repair. [[playbook-20](../packages/playbook.md#playbook-20)] [[playbook-63](../packages/playbook.md#playbook-63)]
 6. [ ] **Verify the reviewed revision.** Update REVIEW to resolve the committed scope, ask when it is ambiguous, and retain or refresh each required result according to the inputs a review fix changed. Drive real commits and runnable checks through CODE and REVIEW, including a stale result, an unrelated local edit and a fix advancing the final evaluated OID. Preserve DECIDE's independent design review. [[playbook-21](../packages/playbook.md#playbook-21)] [[playbook-35](../packages/playbook.md#playbook-35)] [[playbook-64](../packages/playbook.md#playbook-64)]

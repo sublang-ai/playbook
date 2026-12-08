@@ -1,4 +1,6 @@
 import { type Captain, type CaptainSession, type TuningSelection } from '@sublang/cligent/tmux-play';
+import { type RepositoryEntryMap } from './registry-repository-entry.js';
+import type { RepositoryCapability } from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
 import type { Effort, PermissionPolicy } from '@sublang/cligent';
 import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
@@ -97,7 +99,7 @@ export interface PlaybookCaptainDeps {
     };
     loadModule?: (specifier: string) => Promise<unknown>;
     createSessionId?: () => string;
-    hostCapabilities?: Readonly<Record<string, PlaybookHostConstructionCapabilities>>;
+    hostCapabilities?: Readonly<Record<string, Omit<PlaybookHostConstructionCapabilities, 'preparePlayerEntry'>>>;
     createCaptainRuntime?: (options: {
         readonly enabledPlaybooks: readonly {
             readonly id: string;
@@ -131,6 +133,7 @@ export interface PlaybookHostConstructionCapabilities {
             readonly worktree: string;
             readonly gitDir: string;
         };
+        readonly prepareEntry?: RepositoryCapability['prepareEntry'];
         readonly observe: (options?: unknown) => Promise<unknown>;
         readonly acquire: (options?: unknown) => Promise<unknown>;
         readonly runExclusive: (options: unknown) => Promise<unknown>;
@@ -141,6 +144,10 @@ export interface PlaybookHostConstructionCapabilities {
         readonly snapshot: () => PlaybookEffectLedger;
         readonly writeAhead: (commands: PlaybookEffectLedgerCommandBatch) => Promise<PlaybookEffectLedger>;
     };
+    readonly preparePlayerEntry?: (entry: {
+        readonly sourceStateId: string;
+        readonly signal: AbortSignal;
+    }) => Promise<void>;
 }
 export type PlaybookCaptainRuntimeProfile = {
     readonly kind: 'shared-factory';
@@ -159,6 +166,7 @@ interface PlaybookCaptainRegistryEntryBase {
     runtimeProfile: PlaybookCaptainRuntimeProfile;
     requiredRoleIds: readonly string[];
     concurrentRoleSets: readonly (readonly string[])[];
+    repositoryEntry?: RepositoryEntryMap;
     summaryPolicy?: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): unknown;
 }
