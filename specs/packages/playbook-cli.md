@@ -936,9 +936,9 @@ Successful replay shall add no diagnostic; with a writable headless sink or succ
 
 #### playbook-cli-87
 
-Where the package publishes the shared worktree host capabilities, `@sublang/playbook/host-capabilities` shall have exactly the JavaScript named exports `REPOSITORY_RECEIPT_CLASSIFICATIONS`, `captureRepositoryReceipt`, `classifyRepositoryReceipt`, `createFailClosedHostCapabilities`, `createWorktreeHostCapabilities`, and `observeGitRepository`, with no default export ([DR-046](../decisions/046-public-worktree-host-capabilities.md)).
+Where the package publishes the shared worktree host capabilities, `@sublang/playbook/host-capabilities` shall have exactly the JavaScript named exports `REPOSITORY_RECEIPT_CLASSIFICATIONS`, `captureRepositoryReceipt`, `classifyRepositoryReceipt`, `createFailClosedHostCapabilities`, `createWorktreeHostCapabilities`, `observeGitRepository`, and `prepareRepositoryEntry`, with no default export ([DR-046](../decisions/046-public-worktree-host-capabilities.md)).
 Its self-contained declaration shall import nothing and reference no global type other than `AbortSignal`.
-It shall re-declare `JsonValue`, `PlaybookRepositoryDisposition`, `PlaybookRepositoryObservation`, `PlaybookRepositoryReceipt`, `PlaybookPendingBossQuestion`, `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, and `PlaybookEffectLedgerCapability` member for member from the runtime contract module [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)], so that each is mutually assignable with its namesake there, and shall export exactly those, the six values, and the following declarations with these exact signatures, where `HostCapabilities` is assignable to the schema-3 factory's live host-capability input and `RepositoryCapability` to its repository member under [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
+It shall re-declare `JsonValue`, `PlaybookRepositoryDisposition`, `PlaybookRepositoryObservation`, `PlaybookRepositoryReceipt`, `PlaybookPendingBossQuestion`, `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, and `PlaybookEffectLedgerCapability` member for member from the runtime contract module [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)], so that each is mutually assignable with its namesake there, and shall export exactly those, the seven values, and the following declarations with these exact signatures, where `HostCapabilities` is assignable to the schema-3 factory's live host-capability input and `RepositoryCapability` to its repository member under [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
 
 ```ts
 export type RepositoryReceiptClassification =
@@ -954,6 +954,37 @@ export interface RepositoryIdentity {
   readonly worktree: string;
   readonly gitDir: string;
 }
+export type RepositoryEntryOptions = {
+  readonly cwd: string;
+  readonly signal?: AbortSignal;
+} & (
+  | { readonly mode: 'new-work'; readonly revision?: never }
+  | { readonly mode: 'existing-work'; readonly revision?: string }
+);
+export interface RepositoryEntryEffects {
+  readonly initialized: boolean;
+  readonly worktree?: string;
+  readonly emptyRoot?: string;
+}
+export type RepositoryEntryResult =
+  | {
+      readonly status: 'ready';
+      readonly identity: RepositoryIdentity;
+      readonly head: string;
+      readonly target: string;
+      readonly effects: RepositoryEntryEffects;
+    }
+  | {
+      readonly status: 'failed';
+      readonly cause: {
+        readonly phase: 'resolve' | 'claim' | 'init' | 'root' | 'target' | 'cancelled';
+        readonly reason: string;
+      };
+      readonly effects: RepositoryEntryEffects;
+    };
+export declare function prepareRepositoryEntry(
+  options: RepositoryEntryOptions,
+): Promise<RepositoryEntryResult>;
 export interface RepositoryReceiptOptions {
   readonly allowedDispositions: readonly PlaybookRepositoryDisposition[];
 }
@@ -1089,13 +1120,15 @@ export declare function createWorktreeHostCapabilities(
 export declare function createFailClosedHostCapabilities(): HostCapabilities;
 ```
 
-The facade and both CLI front ends shall use the private module of [[playbook-cli-60](#playbook-cli-60)] as their one implementation — the facade re-exports its constructors and constant and narrows only arguments — so observation, classification, and ledger command application change in one place, and the facade shall expose no session lease, session record, resume credential, catalog, recovery, refresh, or cohort member; its worktree-scoped claim supports verified preparation [[recovery-12](recovery.md#recovery-12)].
+The facade and both CLI front ends shall use the private module of [[playbook-cli-60](#playbook-cli-60)] as their one implementation for repository entry, observation, classification, and ledger command application, and the facade shall expose no session lease, session record, resume credential, catalog, recovery, refresh, or cohort member.
+Its worktree-scoped claim supports verified preparation [[recovery-12](recovery.md#recovery-12)].
 
 #### playbook-cli-88
 
 When `createWorktreeHostCapabilities(options)` is called, it shall reject, before touching any worktree, an option object with an unrecognized member, an empty `cwd` or `playbookId`, role declarations that are not distinct nonempty ids with each concurrent set a distinct subset of at least two of them, or an `effectLedger` seed that is not a valid ledger under [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)]; it shall reject a `cwd` that is not an existing directory and a seed whose boundaries or logical operations name another playbook or a canonical worktree other than the governed worktree of `cwd` at construction; and it shall otherwise return one frozen capability with exactly `repository: { identity, observe, acquire, runExclusive, runDeferred }` and `effectLedger: { snapshot, writeAhead }`, where `identity` is the governed worktree of `cwd` at construction:
 
 - The governed worktree of `cwd` is bound afresh at every governed call and observation, never fixed at construction: it is the canonical `{ worktree, gitDir }` identity of [[playbook-runtime-67](playbook-runtime.md#playbook-runtime-67)] of the nearest Git worktree containing `cwd` when one exists, and otherwise the prospective root `{ worktree: <real path of cwd>, gitDir: <that path>/.git }` that a `git init` in `cwd` then binds unchanged; so before `cwd` is a repository an enclosing worktree is what a governed call observes and records, and once `.git` exists in `cwd`, `cwd` is the governed worktree.
+- Construction and `observe()` perform no repository setup, retaining the null OID for an unborn or prospective HEAD.
 - A prospective root observes as the null HEAD over its non-ignored content as untracked, exactly as `git init` there would then see it, so a governed call that initializes its own directory receives `unchanged`, the repository's first root commit receives `one-descendant-commit` with its OID, and a boundary records the identity its baseline observed; before `cwd` is a repository its worktree claim is process-local under [[playbook-cli-57](#playbook-cli-57)].
 - The seed, by default the canonical empty ledger, becomes the capability's in-memory ledger: `snapshot()` returns its current detached value, `writeAhead(commands)` applies one batch under the exact command, idempotent-replay, rejection, and revision semantics of the private writer of [[playbook-cli-63](#playbook-cli-63)] and returns the acknowledged ledger, and every boundary started through the capability carries one attempt identity minted at construction — a fresh UUID with attempt number one above the seed's highest — so a construction over a prior `snapshot()` continues that ledger under a new attempt, while durability beyond the process is the host's own concern through `snapshot()`.
 - `acquire({signal})` holds the same exclusive worktree claim until `release()`, with `assertOwner()` for verification [[recovery-12](recovery.md#recovery-12)].
@@ -1108,10 +1141,48 @@ When `createWorktreeHostCapabilities(options)` is called, it shall reject, befor
 `observeGitRepository(cwd)` shall bind the governed worktree of `cwd` by the rule of [[playbook-cli-88](#playbook-cli-88)] and return its detached exact observation of [[playbook-runtime-67](playbook-runtime.md#playbook-runtime-67)], rejecting when `cwd` is not an existing directory or the sample fails closed as ambiguous; `classifyRepositoryReceipt(baseline, after, options)` shall return the receipt classifying `after` against `baseline` for one canonical worktree under the declared `allowedDispositions` by the classification rules of [[playbook-runtime-67](playbook-runtime.md#playbook-runtime-67)], carrying `commitOid` exactly when it proves `one-descendant-commit`, `commits` exactly when that proof lists more than one new commit, and `preExisting` exactly as those rules record it; and `captureRepositoryReceipt(baseline, options)` shall take the after observation of the baseline's identity itself — rebinding it, so a `.git` that appeared in or vanished from that worktree since is observed and a worktree whose identity moved elsewhere is ambiguous — and return that receipt, folding an ambiguous sample into an `observation-ambiguous` receipt without `after`:
 
 - each shall reject a missing option object or an `allowedDispositions` that is not a nonempty array drawn from `unchanged`, `one-descendant-commit`, and `deferred`, and shall ignore every other option member.
+- observation and receipt capture perform no repository setup and retain the same null HEAD behavior as the capability observer [[playbook-cli-88](#playbook-cli-88)].
 
 #### playbook-cli-90
 
 `createFailClosedHostCapabilities()` shall return a frozen `{ repository: { runExclusive, runDeferred }, effectLedger: { snapshot, writeAhead } }` whose repository operations and `writeAhead` reject every call and whose `snapshot()` returns the canonical empty ledger of [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)], for a host whose artifact declares no governed player state.
+
+#### playbook-cli-109
+
+Where a host runs the packaged SDLC workflows, the shared repository entry operation of [[playbook-cli-110](#playbook-cli-110)] shall run only at the applicable admitted step, whether directly entered or nested ([DR-116](../decisions/116-end-to-end-development.md)):
+
+| Admitted step | Entry |
+| --- | --- |
+| First authorized authoring step in CODE [[playbook-20](playbook.md#playbook-20)] or DECIDE synthesis after its proposals have settled [[playbook-22](playbook.md#playbook-22)] | `new-work`, before capturing the step's repository baseline or starting its player |
+| Branching from the current commit [[playbook-43](playbook.md#playbook-43)] or REVIEW [[playbook-26](playbook.md#playbook-26)] or PR [[playbook-44](playbook.md#playbook-44)] acting on committed work | `existing-work`, before the step starts, with the revision if the workflow designates a single exact target; a free-form REVIEW scope or range is not a revision input |
+| Chat, inspection [[playbook-58](playbook.md#playbook-58)], DEV planning or discussion [[playbook-38](playbook.md#playbook-38)], or DECIDE proposals [[playbook-22](playbook.md#playbook-22)] | No repository entry operation |
+
+Where fresh packaged CODE or DECIDE requires enabled REVIEW, the host shall wait for the admission of [[playbook-captain-81](playbook-captain.md#playbook-captain-81)] before entry.
+While an existing logical call has a saved repository baseline, the host shall keep that call's repository checkpoint rules [[call-continuation-3](call-continuation.md#call-continuation-3)] and shall never run `new-work` as a retry, recovery, or resumption of that call.
+When entry fails, the host shall stop before dispatching the affected step.
+
+#### playbook-cli-110
+
+When `prepareRepositoryEntry(options)` is called, it shall reject an invalid or unrecognized option before touching the worktree, require a nonblank `cwd` and a nonblank revision when supplied, and apply one shared operation under the entry claim of [[playbook-cli-112](#playbook-cli-112)] using the nearest worktree containing `cwd` or its prospective root under [[playbook-cli-88](#playbook-cli-88)]:
+
+| Mode | Required repository state on return |
+| --- | --- |
+| `new-work` | If no enclosing worktree exists, initialize Git in `cwd`; if the resulting worktree has an unborn HEAD, install one commit with no parents and an empty tree using Git's configured author and committer identity, at the unborn branch and preserving its name. Return the real HEAD commit as both `head` and `target`. |
+| `existing-work` | Require a real worktree and current HEAD commit without creating either. Return the real HEAD as `head` and the commit to which the supplied `revision` resolves as `target`, or HEAD as `target` when no revision was supplied. |
+
+The operation shall recheck repository identity and HEAD while claimed, leave a real HEAD in place, fail closed on broken metadata or an unresolvable revision, and leave all existing worktree files and the real index byte-identical, including staged content and an absent index.
+On a normal failure, the operation shall return `failed` with the phase and underlying cause in `reason`, including missing identity, a missing required commit, or a Git or claim failure, and the effects verified before the failure.
+When the signal is aborted, entry shall start no further repository mutation or player step, settle any in-progress operation and release its claim before returning `failed` with phase `cancelled` and the verified effects.
+An entry retry shall re-resolve the current state and finish any remaining bootstrap work under the same rule without reinitializing a valid worktree or installing a second root.
+
+#### playbook-cli-111
+
+When repository entry returns, its effects shall record only changes that invocation verified making, with `initialized` true exactly when it created the repository, `emptyRoot` present exactly when it installed the verified empty root OID at HEAD, and the affected canonical `worktree` present exactly when either effect occurred.
+When entry verifies an effect, the CLI hosts shall emit one `captain_status` with the turn id and `data.repositoryEntry` carrying those effects, naming the Git initialization or the host-created empty baseline commit and OID as applicable, before dispatching the player or presenting the entry failure.
+That status shall follow the ordinary host observer through the headless status presentation [[playbook-cli-20](#playbook-cli-20)] or managed presentation [[playbook-cli-49](#playbook-cli-49)] and into the turn's replay where replay is available [[playbook-cli-74](#playbook-cli-74)].
+When repository entry fails, the hosts shall surface the recorded cause through their ordinary failure or cancellation path and shall make no attribution for a pre-existing HEAD or for an observed effect whose origin the invocation cannot establish.
+The first player baseline shall see the resulting HEAD and all pre-existing staged, unstaged, and untracked content under the normal receipt and attribution contract [[playbook-runtime-67](playbook-runtime.md#playbook-runtime-67)] [DR-062](../decisions/062-pre-existing-changes-are-context.md).
+Repository entry shall create no player effect boundary or receipt and shall contribute no player work to the effect-ledger readout [[playbook-captain-97](playbook-captain.md#playbook-captain-97)].
 
 #### playbook-cli-102
 
@@ -1141,6 +1212,14 @@ One issued claim handle shall reject overlapping observation, receipt, ownership
 #### playbook-cli-60
 
 When the package candidate is assembled, it shall carry the private repository-observation and coordination module without adding an executable, exposing that module only through the narrow facade of [[playbook-cli-87](#playbook-cli-87)].
+
+#### playbook-cli-112
+
+When entry for `new-work` of [[playbook-cli-110](#playbook-cli-110)] can create repository metadata, the coordinator shall acquire a cooperative claim before final resolution that serializes participating processes whose prospective roots resolve to the same real path or lie within one another, including when neither root has `.git`, with its coordination files outside the worktree.
+When entry can create an empty root inside a worktree, the coordinator shall hold that worktree's exclusive claim [[playbook-cli-57](#playbook-cli-57)] and guard installation on HEAD still being unborn.
+While publishing Git metadata, the coordinator shall keep other entry attempts waiting until it holds the existing worktree claim and shall recheck the worktree nearest `cwd` before each creation.
+The coordinator shall release entry claims on settlement and use the proved-dead-owner rule of [[playbook-cli-59](#playbook-cli-59)] for cross-process reclamation.
+An entry that only requires an existing commit shall resolve it under the existing worktree claim when there is a worktree, failing on a prospective root without publishing Git metadata.
 
 #### playbook-cli-63
 
@@ -1530,7 +1609,7 @@ Where the shared worktree host-capabilities facade suite runs against the reposi
 
 | Case | Required evidence |
 | --- | --- |
-| Facade exports and closure | The JavaScript export set equals exactly the six values of [[playbook-cli-87](#playbook-cli-87)] with no default, each constructor and the constant is the private module's own export, and the facade imports only that module; the declaration imports nothing, and a strict `skipLibCheck: false` consumer compiles the exact declared usage — construction with every option, observation, an exclusive call whose operation and completion are typed by the declared context and evidence, `park` through `runDeferred`, widening to `HostCapabilities`, exclusive `acquire` with owner checks and release, and the three module functions — while failing on a default import, a receipt classification supplied as a disposition, `runCohort`, a session-lease option, and observing through the fail-closed capability; the same declarations assign to the engine's schema-3 construction input and repository capability ([[playbook-cli-87](#playbook-cli-87)]). |
+| Facade exports and closure | The JavaScript export set equals exactly the seven values of [[playbook-cli-87](#playbook-cli-87)] with no default, including the private module's own entry function, constructors, and constant, and the facade imports only that module; the declaration imports nothing, and a strict `skipLibCheck: false` consumer compiles the exact declared usage, including both entry modes and their typed results, construction with every option, observation, an exclusive call with the declared context and evidence, `park` through `runDeferred`, widening to `HostCapabilities`, exclusive `acquire` with owner checks and release, and the three observation and receipt functions; a default import, a receipt classification supplied as a disposition, `runCohort`, a session-lease option, and observing through the fail-closed capability fail type-checking; the same declarations assign to the engine's schema-3 construction input and repository capability ([[playbook-cli-87](#playbook-cli-87)]). |
 | Construction | The returned capability is frozen with exactly the declared members, its identity equals the canonical resolution of the repository, its snapshot equals the empty ledger, and `observe()` equals the module observation of the same worktree; an unrecognized option, empty `cwd` or `playbookId`, missing required roles, a malformed concurrent set, and a malformed seed reject before any claim exists, while a missing directory and a seed naming another playbook or worktree reject ([[playbook-cli-88](#playbook-cli-88)]). |
 | Not-yet-repository | Over a fresh directory that is not a repository, the identity is its prospective root and `observe()` reports the null HEAD with an empty projection; a governed `git init` classifies `unchanged` with the same identity and reconciles `resolved` without publishing a claim into the created `.git`; the first root commit classifies `one-descendant-commit` with that commit's OID from a null-HEAD baseline and reconciles `resolved`, and a following idle call classifies `unchanged` at that HEAD, the three boundaries sharing one attempt id, contiguous sequences, and that identity in a validator-clean ledger at revision six with no active claim; a directory with content observes that content before `git init`, so a rewrite under unchanged-only dispositions classifies `concurrent-or-foreign-change`, initializing the directory stays `unchanged`, two root-descended commits classify `one-descendant-commit` listing both and absorbing the content, and deleting `.git` after a commit classifies `rewritten-or-non-descendant` with a null after HEAD; and a plain directory nested in an unborn enclosing repository binds that repository at construction and observation, then binds itself once initialized, so its first commit classifies `one-descendant-commit` on a boundary naming the nested identity while the enclosing repository stays unborn ([[playbook-cli-88](#playbook-cli-88)]). |
 | Receipt matrix | Through `runExclusive` on real repositories, one clean commit classifies `one-descendant-commit` with `commitOid` equal to the after HEAD and reconciles `resolved` through the engine reconciler; two commits classify `one-descendant-commit` with `commitOid` equal to the after HEAD and reconcile `resolved`; an amended HEAD classifies `rewritten-or-non-descendant`; a commit leaving a stray file classifies `observation-ambiguous`; a stray file, an uncommitted tracked-file rewrite, and a re-modified already-dirty file under unchanged-only dispositions classify `concurrent-or-foreign-change`; no change classifies `unchanged` and reconciles `resolved`; a same-HEAD superset with a commit arm classifies `worktree-only-change`; a commit absorbing a baseline-dirty entry classifies `one-descendant-commit` with that path recorded as absorbed; and a reverted baseline-dirty entry classifies `observation-ambiguous` with the path recorded as lost; each acknowledged ledger passes the engine validator, stores the receipt, after observation, and `finalText` on its boundary at revision two, equals the capability snapshot, and leaves no active claim ([[playbook-cli-88](#playbook-cli-88)]). |
@@ -1541,6 +1620,20 @@ Where the shared worktree host-capabilities facade suite runs against the reposi
 | Seeded continuation | A construction over a prior snapshot reports that snapshot, appends sequence `2` under attempt number `2` with a different attempt id, and advances revision by two per governed call ([[playbook-cli-88](#playbook-cli-88)]). |
 | Observation functions | A call ignoring an undeclared `cohort` member classifies a real commit `one-descendant-commit` with its OID, while a missing option object rejects with `TypeError`, an empty disposition list rejects, and a missing directory rejects; a directory that is not a repository observes as its prospective root with the null HEAD over its non-ignored content, equal to the observation after `git init` there, which captures `unchanged` ([[playbook-cli-89](#playbook-cli-89)]). |
 | Fail-closed capabilities | Exactly the declared frozen members; `runExclusive`, `runDeferred`, and `writeAhead` reject, and `snapshot()` is the engine-valid empty ledger ([[playbook-cli-90](#playbook-cli-90)]). |
+
+#### playbook-cli-113
+
+When integration tests drive the shared repository entry through real packaged workflows on both CLI front ends and through the embedding facade on real temporary worktrees, the suite shall verify every case:
+
+| Case | Required evidence |
+| --- | --- |
+| Entry timing | Chat, inspection, DEV planning and discussion, and DECIDE proposals leave a plain directory without `.git` and an unborn worktree without a commit; admission refusal for missing REVIEW leaves both fixtures as they were; direct and nested CODE see a real first baseline, and DECIDE synthesis sees one only after both proposals settle [[playbook-cli-109](#playbook-cli-109)]. |
+| New authoring baseline | Entry creates a repository and one root commit with no parents and an empty tree when starting in a plain directory; an unborn enclosing worktree receives one such root at its existing branch with no nested `.git`, using the configured identity; a real HEAD remains identical on repeated and ordinary entry; compare files and index bytes before and after, including unstaged and untracked content, staged content, and an absent index [[playbook-cli-110](#playbook-cli-110)]. |
+| Existing committed work | Direct BRANCH, PR and REVIEW refuse a plain directory or unborn HEAD with the missing-base or missing-target cause and with no setup; an unresolved named target in a committed worktree is refused; a valid target resolves to its exact OID at the entry boundary [[playbook-cli-109](#playbook-cli-109)] [[playbook-cli-110](#playbook-cli-110)]. |
+| Attribution | The setup status and replay evidence record the repository creation and exact empty root that actually occurred; a following Coder receipt starts at that root, names only Coder's own new commit, and reports a pre-existing entry carried by that commit under the ordinary contract; repeated entry and an existing target claim no host setup effect [[playbook-cli-111](#playbook-cli-111)]. |
+| Partial failure and retry | A Git failure before root creation after successful init reports its cause, records only the verified initialization, and starts no authoring step; cancellation before root creation likewise starts no authoring step or further mutation and records only any verified setup; on retry with the cause resolved, the original repository gains one root with no reinitialization; a re-entry for a saved player baseline runs no setup [[playbook-cli-109](#playbook-cli-109)] [[playbook-cli-110](#playbook-cli-110)] [[playbook-cli-111](#playbook-cli-111)]. |
+| Serial entry | Run separate processes at equivalent paths in a plain directory and in an unborn worktree, and run a descendant entry after an overlapping ancestor entry has acquired the prospective claim; only one cooperating caller performs init or root installation, the descendant uses the enclosing worktree without nested `.git`, and a process interrupted after init releases or leaves a reclaimable claim under which a successor finishes one root [[playbook-cli-112](#playbook-cli-112)]. |
+| Raw host access | Construction and observation through the shared facade and CLI host leave a plain directory without `.git` and an unborn worktree without a commit, returning the null OID in both cases; low-level receipt classification for a caller-owned initialization and root continues to work [[playbook-cli-88](#playbook-cli-88)] [[playbook-cli-89](#playbook-cli-89)]. |
 
 #### playbook-cli-93
 
