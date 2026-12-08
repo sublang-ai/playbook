@@ -176,23 +176,23 @@ export type DevEvent =
 
 // DEV-1: the item's blockquote, verbatim, with the outer GEARS marker removed.
 const PLAN_ANALYSIS_PROMPT = [
-  'Plan which playbooks run for this request; the playbooks do the work.',
-  'Read the request, then the specs and the repository only as far as choosing the path requires.',
+  'Plan which playbooks run for this request. The called playbooks do the work.',
+  'Read the specs and inspect the repository only as far as the routing choice requires.',
   'Do not change files or commit while planning or discussing the request.',
+  'If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.',
   '',
-  'Choose exactly one:',
+  'For authorized work, choose CODE if existing decisions and spec items settle the design. Choose DECIDE then CODE if the work depends on an open or contradicted design decision. The size of the change does not determine the path.',
+  'Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.',
+  'Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.',
+  'For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.',
+  'If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.',
   '',
-  '- `code`: the existing decisions and spec items settle how the work is done.',
-  '- `decide then code`: the work turns on a rule, concept, term, shape, or trade-off the specs leave open or contradict; name what is open, do not settle it.',
-  '- `code via pull request` or `decide then code via pull request`, in place of the two above, when the request names a GitHub issue (number or URL) or explicitly asks for pull-request delivery; read the issue and its comments (`gh issue view --comments` with the issue number) while choosing.',
-  '- A question to Boss, only when the answer would change which path runs or whether any work is wanted: one short question naming the alternatives it decides between, and nothing else. When every answer leads to the same path, choose it; the playbook settles the open point.',
-  '- `discussion complete`, after a Boss reply, when no repository work should follow.',
+  'Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work. State the alternatives and any obstacle. Leave design choices to DECIDE and implementation choices to CODE.',
+  'A question or exploratory discussion alone authorizes no repository work. Choose `discussion complete` only after a Boss reply settles that no repository work should follow.',
+  'A reply that chooses a path asks Boss nothing. A reply that asks Boss chooses no path.',
   '',
-  'Your reply is the planning note the chosen playbook receives. It holds only the path and, in at most ten lines, why — the decisions and spec items that settle the work, or the open point a decision must settle — plus the scope the request implies and any fact from the issue the playbooks need.',
-  'It holds no design, proposal, implementation instruction, or file-level finding: the playbooks own those.',
-  'A reply that chooses a path asks Boss nothing; a reply that asks Boss chooses no path.',
-  'A question or exploratory discussion is not by itself authorization to create a durable decision or implement changes.',
-  'Do not choose `decide then code` merely because the work is large, nor `code` merely because it is small.',
+  'Give the chosen path and a planning note of at most ten lines. Name the decisions and spec items that settle the work or the open point DECIDE must settle, the scope, the delivery destination (GitHub repository and default base) or reason for local work, and any facts from a named issue and its comments the playbooks need.',
+  'Leave design, proposals, implementation instructions and file-level findings to the called playbooks.',
   'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
   '',
   '> Original request: <development-request>',
@@ -208,35 +208,39 @@ const NEEDS_BOSS_REPLY_DESCRIPTION =
 const PLAN_ANALYSIS_RESULT = {
   discussionComplete:
     'After a Boss reply that settles that no repository work should follow, Analyst concluded the discussion; dev completes without a child call or repository change.',
-  code: 'Analyst chose the code path because the existing decisions and spec items settle how the work is done. Output shall include `planningResult: <verbatim final text>`.',
+  code: 'Analyst chose local CODE for a settled design because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
   decideThenCode:
-    'Analyst chose the decide then code path because the work turns on a rule, concept, term, shape, or trade-off the specs leave open or contradict. Output shall include `planningResult: <verbatim final text>`.',
+    'Analyst chose local DECIDE then CODE for an open or contradicted design decision because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
   codeViaPullRequest:
-    'Analyst chose the code via pull request path because the existing decisions and spec items settle how the work is done and the request names a GitHub issue or explicitly asks for pull-request delivery. Output shall include `planningResult: <verbatim final text>`.',
+    'Analyst chose CODE for a settled design and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
   decideThenCodeViaPullRequest:
-    'Analyst chose the decide then code via pull request path because the work turns on a rule, concept, term, shape, or trade-off the specs leave open or contradict and the request names a GitHub issue or explicitly asks for pull-request delivery. Output shall include `planningResult: <verbatim final text>`.',
+    'Analyst chose DECIDE then CODE for an open or contradicted design decision and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
-// DEV-2 and DEV-3 and DEV-5: identical composed blockquotes.
+// DEV-2 through DEV-5 share the accepted planning note.
 const PLANNED_CALL_TEMPLATE = [
   '> Original request: <development-request>',
   '> Prior discussion: <discussion-context>',
   '> Planning result: <planning-result>',
 ] as const;
 
+const IR_REQUIREMENT =
+  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
+const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, IR_REQUIREMENT] as const;
+
 // DEV-4.
 const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
-  '> Original request: <development-request>',
-  '> Prior discussion: <discussion-context>',
-  '> Planning result: <planning-result>',
+  ...PLANNED_CALL_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
+  IR_REQUIREMENT,
 ] as const;
 
 // DEV-6.
 const PULL_REQUEST_CALL_TEMPLATE = [
   '> Original request: <development-request>',
+  '> Planning result: <planning-result>',
   '> Issue summary: <issue-summary>',
   '> Branch: <branch>',
   '> Base revision: <base-revision>',
@@ -246,7 +250,7 @@ const PULL_REQUEST_CALL_TEMPLATE = [
 
 const STATE_DESCRIPTIONS = {
   ready: 'Waiting for a development request.',
-  planAnalysis: 'Analyst chooses the development path in a short planning note.',
+  planAnalysis: 'Analyst chooses the development path and delivery destination.',
   awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
   createBranch:
     'The BRANCH playbook prepares the branch for the pull-request delivery path.',
@@ -433,6 +437,17 @@ function codeSuccessOf(value: unknown): CodeSuccess | undefined {
     lastCodeCommit: value.lastCodeCommit,
     finalEvaluatedRevision: value.finalEvaluatedRevision,
   };
+}
+
+function prSucceeded({ event }: { event: unknown }): boolean {
+  const output = childOutputOf(event);
+  return (
+    isRecord(output) &&
+    output.status === 'merged' &&
+    isNonEmptyString(output.pullRequest) &&
+    isNonEmptyString(output.pullRequestUrl) &&
+    typeof output.localDefaultUpdated === 'boolean'
+  );
 }
 
 function branchSucceededFor(
@@ -628,6 +643,7 @@ function codeAfterDecideCallText(context: DevContext): string {
 function pullRequestCallText(context: DevContext): string {
   return composeRelay(PULL_REQUEST_CALL_TEMPLATE, {
     '<development-request>': context.developmentRequest,
+    '<planning-result>': context.planningResult,
     '<issue-summary>': context.issueSummary,
     '<branch>': context.branch,
     '<base-revision>': context.baseRevision,
@@ -705,6 +721,7 @@ const machineSetup = setup({
     authoredBranchResult: authoredResultFrom('branch'),
     authoredDecideResult: authoredResultFrom('decide'),
     authoredCodeResult: authoredResultFrom('code'),
+    prSucceeded,
     authoredPrResult: authoredResultFrom('pr'),
   },
   actions: {
@@ -1089,7 +1106,7 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'callCode',
           sourceItem: 'DEV-2',
           playbookId: 'code',
-          text: plannedCallText(context),
+          text: composeRelay(CODE_CALL_TEMPLATE, plannedCallValues(context)),
         }),
         onDone: [
           {
@@ -1227,15 +1244,23 @@ export const devMachine = machineSetup.createMachine({
           playbookId: 'pr',
           text: pullRequestCallText(context),
         }),
-        // `pr` success completes DEV with that result; a `pr` failure
-        // terminal arrives through `onError` and is relayed below.
-        onDone: {
-          target: 'done',
-          actions: {
-            type: 'completeWithChildSuccess',
-            params: { childPlaybookId: 'pr' },
+        onDone: [
+          {
+            guard: 'prSucceeded',
+            target: 'done',
+            actions: {
+              type: 'completeWithChildSuccess',
+              params: { childPlaybookId: 'pr' },
+            },
           },
-        },
+          {
+            target: 'reportedChildFailure',
+            actions: {
+              type: 'completeWithInsufficientResult',
+              params: { playbookId: 'pr' },
+            },
+          },
+        ],
         onError: [
           {
             guard: 'authoredPrResult',

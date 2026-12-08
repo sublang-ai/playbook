@@ -108,7 +108,7 @@ export const devPlaybookRegistryEntry: DevPlaybookRegistryEntry = {
   id: 'dev',
   command: 'dev',
   intent:
-    'plan the development path for a request: direct implementation, or a durable decision first, delivered through a pull request when the request names a GitHub issue or asks for one',
+    'carry a development request through any needed design decision, an intent record, verified implementation and review, then merge through a pull request by default unless Boss asks for local work or the repository has no remote',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',

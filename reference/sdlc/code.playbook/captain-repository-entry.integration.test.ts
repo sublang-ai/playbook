@@ -581,26 +581,45 @@ describe('repository entry belongs to the current session lease', () => {
 });
 
 describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () => {
-  const request = 'Fix issue #12 and deliver it through a pull request.';
+  const request = 'Finish IR-012 for issue #12 and deliver it through a pull request.';
   const deliveryBranch = 'issue-12-fix-retry';
   const issueSummary = 'Issue #12 and its comments request one retry after a transient failure.';
-  const question = 'Should issue #12 go to upstream project/retry or to the mirror project/retry-mirror?';
-  const answer = 'Use upstream project/retry with main as the base.';
+  const upstreamUrl = 'https://github.com/project/retry.git';
+  const mirrorUrl = 'https://github.com/project/retry-mirror.git';
+  const question = 'Upstream fetches from project/retry but pushes to project/retry-mirror. Should we restore the upstream push URL or deliver to the mirror?';
+  const answer = 'I restored the upstream push URL to project/retry. Use main as the base.';
+  const irPath = 'specs/intents/012-retry.md';
+  const verification = 'Read implementation.txt and confirm its entire contents are the line `retry=1`.';
+  const passingResult = `Verification passed. ${verification}`;
 
   async function nestedBranchFixture(scenario: 'success' | 'question' | 'mismatch' | 'collision') {
     const f = await repositoryEntryFixture('embedded', 'committed', ['dev', 'branch', 'code', 'review', 'pr']);
     const modified = join(f.cwd, 'tracked.txt');
     const untracked = join(f.cwd, 'untracked.txt');
+    await mkdir(join(f.cwd, 'specs', 'intents'), { recursive: true });
+    await writeFile(join(f.cwd, irPath), [
+      '# IR-012: Retry after a transient failure',
+      '',
+      '## Tasks',
+      '',
+      '1. [ ] Configure one retry in implementation.txt.',
+      '',
+      '## Verification',
+      '',
+      `- ${verification}`,
+      '',
+    ].join('\n'));
     await writeFile(modified, 'Committed content.\n');
-    f.git('add', 'tracked.txt');
-    f.git('commit', '-qm', 'Track the Boss file');
+    f.git('add', 'tracked.txt', irPath);
+    f.git('commit', '-qm', 'Track the Boss file and the unfinished IR');
     const base = f.head()!;
     await writeFile(modified, 'Staged content.\n');
     f.git('add', 'tracked.txt');
     await writeFile(modified, 'Staged content.\nUnstaged content.\n');
     await writeFile(untracked, 'Untracked Boss content.\n');
-    f.git('remote', 'add', 'origin', 'https://github.com/project/retry-mirror.git');
-    if (scenario !== 'mismatch') f.git('remote', 'add', 'upstream', 'https://github.com/project/retry.git');
+    f.git('remote', 'add', 'origin', mirrorUrl);
+    if (scenario !== 'mismatch') f.git('remote', 'add', 'upstream', upstreamUrl);
+    if (scenario === 'question') f.git('remote', 'set-url', '--push', 'upstream', mirrorUrl);
     if (scenario === 'collision') f.git('branch', deliveryBranch);
     const localWork = async () => ({
       status: f.git('status', '--porcelain=v1', '--untracked-files=all'),
@@ -615,17 +634,16 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     const refused = scenario === 'collision'
       ? `The local branch ${deliveryBranch} already exists for issue #12.\nNo branch was created.`
       : 'The configured origin is project/retry-mirror, but the approved destination is project/retry.\nNo branch was created.';
-    const planningResult = scenario === 'question'
-      ? 'Code via pull request. The request names issue #12 and two remotes could be its destination.'
-      : 'Code via pull request for issue #12 to project/retry on main.';
+    const planningResult = 'Code via pull request for issue #12 to project/retry on main. IR-012 specifies the remaining task.';
     const branchPrompts: string[] = [];
     f.capture.replyForPlayer = async (step, prompt) => {
       switch (step) {
         case 'analyst':
+          if (scenario !== 'mismatch') expect(f.git('remote', 'get-url', 'upstream')).toBe(upstreamUrl);
           return { text: planningResult, outcome: { guard: 'codeViaPullRequest' } };
         case 'branch':
           branchPrompts.push(prompt);
-          if (scenario === 'question' && branchPrompts.length === 1) {
+          if (scenario === 'question' && f.git('remote', 'get-url', '--push', 'upstream') === mirrorUrl) {
             return { text: question, outcome: { guard: 'needsBossReply' } };
           }
           if (scenario === 'mismatch' || scenario === 'collision') {
@@ -636,11 +654,24 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
             text: `Created ${deliveryBranch}. ${issueSummary}`,
             outcome: { guard: 'branched', branch: deliveryBranch, issueSummary },
           };
-        case 'code':
-          await writeFile(join(f.cwd, 'implementation.txt'), 'Player implementation.\n');
-          f.git('add', 'implementation.txt');
-          f.git('commit', '-qm', 'Implement retry', '--only', '--', 'implementation.txt');
-          return { text: `Committed the retry implementation at ${f.head()}.`, outcome: { guard: 'directCommit' } };
+        case 'code': {
+          expect(prompt).toContain('IR-012');
+          const ir = await readFile(join(f.cwd, irPath), 'utf8');
+          expect(ir).toContain('1. [ ] Configure one retry');
+          await writeFile(join(f.cwd, 'implementation.txt'), 'retry=1\n');
+          await writeFile(join(f.cwd, irPath), ir.replace('1. [ ]', '1. [x]'));
+          expect(await readFile(join(f.cwd, 'implementation.txt'), 'utf8')).toBe('retry=1\n');
+          f.git('add', 'implementation.txt', irPath);
+          f.git('commit', '-qm', 'Implement IR-012 task 1', '-m', passingResult, '--only', '--', 'implementation.txt', irPath);
+          return {
+            text: `Finished the final task of IR-012 at ${f.head()}. ${passingResult} Independent review is pending.`,
+            outcome: { guard: 'finalTask', irNumber: '012', irTask: '1' },
+          };
+        }
+        case 'review':
+          expect(prompt).toContain(passingResult);
+          expect(f.git('show', 'HEAD:implementation.txt')).toBe('retry=1');
+          return undefined;
         case 'pr':
           return { text: 'Publication is unavailable in this fixture.', outcome: { guard: 'notPublished' } };
         default:
@@ -682,6 +713,7 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
       expect(f.git('branch', '--show-current')).toBe('main');
       expect(f.refs()).toBe(f.originalRefs);
       expect(await f.localWork()).toEqual(f.originalWork);
+      f.git('remote', 'set-url', '--push', 'upstream', upstreamUrl);
       f.deliver();
     }
     const completed = scenario === 'question' ? await f.turn(answer, started.sessionId) : started;
@@ -705,7 +737,17 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
       playbookId: 'pr',
       text: expect.stringContaining(`> Issue summary: ${issueSummary}\n> Branch: ${deliveryBranch}\n> Base revision: ${f.base}`),
     }));
+    const reviewedHead = f.head();
+    expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+      playbookId: 'code',
+      result: expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'success', stateId: 'done' }),
+        output: { status: 'complete', lastCodeCommit: reviewedHead, finalEvaluatedRevision: reviewedHead, allReviewsPassed: true },
+      }),
+    }));
     expect(f.git('rev-parse', 'HEAD^')).toBe(f.base);
+    expect(f.git('show', `HEAD:${irPath}`)).toContain('1. [x] Configure one retry');
+    expect(f.git('log', '-1', '--format=%B')).toContain(passingResult);
     expect(await f.localWork()).toEqual(f.originalWork);
   });
 

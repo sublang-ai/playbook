@@ -287,19 +287,19 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "emptyBossReply";
     params: unknown;
 } | {
+    type: "merged";
+    params: unknown;
+} | {
+    type: "localDefaultUpdated";
+    params: unknown;
+} | {
     type: "fixPublished";
     params: unknown;
 } | {
     type: "fixNotPublished";
     params: unknown;
 } | {
-    type: "merged";
-    params: unknown;
-} | {
     type: "mergeRefused";
-    params: unknown;
-} | {
-    type: "localDefaultUpdated";
     params: unknown;
 } | {
     type: "localDefaultNotUpdated";

@@ -249,6 +249,9 @@ export declare const devMachine: import("xstate").StateMachine<DevContext, {
     type: "codeSucceededOnPlainPath";
     params: unknown;
 } | {
+    type: "prSucceeded";
+    params: unknown;
+} | {
     type: "codePlanned";
     params: unknown;
 } | {

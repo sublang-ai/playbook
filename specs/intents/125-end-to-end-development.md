@@ -6,7 +6,7 @@
 ## Status
 
 In progress (2026-12-08).
-Tasks 1 through 9 are complete. Task 10 is next.
+Tasks 1 through 10 are complete. Task 11 is next.
 DECIDE recorded the design in `b534e2e5c4c89302a8d8e9d9d93929f3732f109b`; its evaluated revision is `6b3c6265be9eff72afac6315357eb071035a4ddb`.
 
 ## Intent
@@ -19,8 +19,8 @@ After implementation and its independent REVIEW, deliver this change to `sublang
 
 - [x] Shared Git preparation for fresh and unborn worktrees, with recoverable failures and preservation of Boss's existing files and index.
 - [x] Manifest-declared entry for directly invoked and nested workflows across CLI and embedding hosts, including modules supplied by path.
-- [ ] An IR for every DEV implementation, passing Verification evidence for the exact delivered revision, and one CODE review after all implementation commits.
-- [ ] Default PR delivery from BRANCH through confirmed merge, including CI repairs, with local delivery when Boss requests it or the repository has no remote.
+- [x] An IR for every DEV implementation, passing Verification evidence for the exact delivered revision, and one CODE review after all implementation commits.
+- [x] Default PR delivery from BRANCH through confirmed merge, including CI repairs, with local delivery when Boss requests it or the repository has no remote.
 - [ ] Maintained sources, compiled artifacts, public contracts, user documentation and integration tests agree with the evaluated specs.
 
 ## Tasks
@@ -38,7 +38,7 @@ Resolve any spec discrepancy in the owning task before completing it.
 7. [x] **Publish and check the reviewed head.** Update PR opening and check waits to establish review and verification for the exact revision, resolve the merge policy before pushing, and retain the confirmed PR identities and receipt-owned head. Test direct entry and DEV-supplied values, opening or reusing a PR from a dirty tree, conflicting targets or methods, outstanding required checks and stale GitHub observations. [[playbook-44](../packages/playbook.md#playbook-44)] [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-49](../packages/playbook.md#playbook-49)]
 8. [x] **Repair failed checks.** Implement governed diagnosis and CODE repair with the original IR and verification evidence. Preserve the wait allowance across restore, stop on a blocker or exhausted remedy, and publish only the newly reviewed descendant with remote confirmation. Test successive distinct failures and interrupted publication. Update PR terminal types, the public `slc/workflow-contracts.json` catalog, historical result compatibility, and compiler coverage for both authored waits. [[playbook-46](../packages/playbook.md#playbook-46)] [[playbook-48](../packages/playbook.md#playbook-48)] [[compiler-results-21](../packages/compiler-results.md#compiler-results-21)]
 9. [x] **Confirm merge and update locally.** Implement PR's merge and cleanup scripts for the checked head and permitted method. Exercise queue acceptance, interrupted or already-completed merge, and checkout or cleanup blocked by local work. Assert the exact terminal outputs and preserve branches that are still needed. [[playbook-47](../packages/playbook.md#playbook-47)] [[playbook-51](../packages/playbook.md#playbook-51)]
-10. [ ] **Make verified delivery the DEV default.** Update the six-outcome Analyst prompt, registry intent and nested calls. Carry the destination and canonical child results through BRANCH, optional DECIDE, CODE and PR. Exercise both local exceptions, issue-less delivery, and the single question when destination, authorization or commit scope is unresolved. Update the README, CLI guide and unreleased changelog. [[playbook-38](../packages/playbook.md#playbook-38)] [[playbook-52](../packages/playbook.md#playbook-52)]
+10. [x] **Make verified delivery the DEV default.** Update the six-outcome Analyst prompt, registry intent and nested calls. Carry the destination and canonical child results through BRANCH, optional DECIDE, CODE and PR. Exercise both local exceptions, issue-less delivery, and the single question when destination, authorization or commit scope is unresolved. Update the README, CLI guide and unreleased changelog. [[playbook-38](../packages/playbook.md#playbook-38)] [[playbook-52](../packages/playbook.md#playbook-52)]
 11. [ ] **Prove the composed workflow.** Drive an issue-less request through the packaged workflows using real Git and controlled GitHub responses. Fail a check, repair it, and confirm merge of the green repaired head with unrelated IDE files preserved. Update the installed no-remote DEV acceptance fixture to prove its IR, executed check and reviewed HEAD. Check the affected specs, map and artifacts for agreement, run the Verification below, and record the commands and results in the final CODE commit. [[playbook-40](../packages/playbook.md#playbook-40)] [[release-25](../packages/release.md#release-25)]
 
 ## Verification
