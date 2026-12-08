@@ -196,9 +196,17 @@ export type ReviewEvent =
 const FIRST_REVIEW_PROMPT = [
   'A new review begins for the review scope.',
   'Keep to the original intent and follow what it asks.',
-  'When the scope names commits, read each commit message for its context and rationale; otherwise use repository history and commit messages wherever they help establish that context.',
+  'Read the commit messages in scope for context and rationale.',
   '',
   'Understand the full picture and think systematically about the underlying design.',
+  'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
+  'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
+  "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
+  '',
+  "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
+  "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
+  'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
+  '',
   'Continue to identify issues or improvements, if any, without duplication.',
   'Number the findings consistently across rounds.',
   'Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.',
@@ -207,7 +215,7 @@ const FIRST_REVIEW_PROMPT = [
   '',
   'If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.',
   'For any rebuttal, accept or challenge it.',
-  'Treat as settled, and do not raise again, any finding in this review rejected twice with reasoning.',
+  'Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.',
   '',
   'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
   'Do not edit files or commit; report findings only.',
@@ -225,7 +233,11 @@ const FIX_FINDINGS_PROMPT = [
   'Reject anything that is not essential or is not worth fixing now.',
   'If you accept an item, fix its root cause, including any fundamental design flaw — do not patch around it; if it represents a class of defect, find every instance within the review scope worth fixing rather than addressing one or two per round, which drags out the review.',
   'If you reject an item, give the reasoning and cite code or test output that supports it.',
-  'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
+  'Reuse previously reported passing tests or builds when their definitions and inputs are unchanged.',
+  '',
+  "Keep the resolved review scope in your disposition. If a fix needs a choice about Boss's existing changes, ask one question naming the affected paths and alternatives before acting on them.",
+  'For a CODE implementation fix, rerun each required check whose definition or inputs changed and obtain a passing result for any check with missing, failed or stale evidence. Run it on inputs matching the review-fix commit, isolating unrelated local edits. Fix failures before committing.',
+  'Record the commands or procedures and their results in both the review-fix commit message and your disposition. Identify the earlier passes carried forward on unchanged inputs and retain any original IR reference.',
   '',
   'If you accept any item, make minimal changes and add one new review-fix commit; never rewrite any existing commit.',
   'Follow @specs/packages/git.md.',
@@ -246,6 +258,14 @@ const REVIEW_AFTER_FIX_PROMPT = [
   "Read the latest review-fix commit's message and see Coder's feedback below.",
   '',
   'Understand the full picture and think systematically about the underlying design.',
+  'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
+  'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
+  "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
+  '',
+  "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
+  "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
+  'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
+  '',
   'Continue to identify issues or improvements, if any, without duplication.',
   'Number the findings consistently across rounds.',
   'Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.',
@@ -254,7 +274,7 @@ const REVIEW_AFTER_FIX_PROMPT = [
   '',
   'If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.',
   'For any rebuttal, accept or challenge it.',
-  'Treat as settled, and do not raise again, any finding in this review rejected twice with reasoning.',
+  'Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.',
   '',
   'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
   'Do not edit files or commit; report findings only.',
@@ -272,6 +292,14 @@ const REVIEW_AFTER_REJECTION_PROMPT = [
   "See Coder's feedback below.",
   '',
   'Understand the full picture and think systematically about the underlying design.',
+  'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
+  'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
+  "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
+  '',
+  "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
+  "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
+  'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
+  '',
   'Continue to identify issues or improvements, if any, without duplication.',
   'Number the findings consistently across rounds.',
   'Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.',
@@ -280,7 +308,7 @@ const REVIEW_AFTER_REJECTION_PROMPT = [
   '',
   'If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.',
   'For any rebuttal, accept or challenge it.',
-  'Treat as settled, and do not raise again, any finding in this review rejected twice with reasoning.',
+  'Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.',
   '',
   'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
   'Do not edit files or commit; report findings only.',
@@ -297,15 +325,15 @@ const NEEDS_BOSS_REPLY_DESCRIPTION =
 
 const FIRST_REVIEW_RESULT = {
   hasFindings:
-    "Reviewer raised one or more unsettled findings; a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.",
+    "Reviewer identified the requested committed scope and raised one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.",
   noFindings:
-    "Reviewer affirmatively reported that the requested review is complete and no unsettled findings remain; a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.",
+    "Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.",
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
 const FIX_FINDINGS_RESULT = {
   committed:
-    "Coder made one new review-fix commit; the outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
+    "Coder made one new review-fix commit. For a CODE implementation fix, the commit message and disposition record passing results on the fix inputs for each affected check and identify any earlier passes carried forward and original IR. The outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
   rejectedAll:
     "Coder rejected every finding, changed nothing, and made no commit; the outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>`.",
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
@@ -313,9 +341,9 @@ const FIX_FINDINGS_RESULT = {
 
 const LATER_REVIEW_RESULT = {
   hasFindings:
-    "Reviewer raised or kept one or more unsettled findings; a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.",
+    "Reviewer identified the requested committed scope and raised or kept one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.",
   noFindings:
-    "Reviewer affirmatively reported that the requested review is complete and no unsettled findings remain; a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.",
+    "Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.",
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
@@ -327,7 +355,7 @@ const REVIEW_AFTER_REJECTION_RESULT = LATER_REVIEW_RESULT;
 
 const STATE_DESCRIPTIONS = {
   ready: 'Waiting for a caller to start a review.',
-  firstReview: 'Reviewer runs the first review round over the review scope.',
+  firstReview: 'Reviewer identifies the requested committed scope and evaluates it in the first round.',
   fixFindings:
     "Coder accepts or rejects each of Reviewer's findings and commits any accepted fixes.",
   reviewAfterFix:
