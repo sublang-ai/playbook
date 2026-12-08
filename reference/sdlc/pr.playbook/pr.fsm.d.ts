@@ -29,11 +29,19 @@ export type PlayerInput = {
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
 };
-export type PlayerOutput = {
-    readonly guard: 'opened';
+export type PrMergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
+type PrDeliveryPins = {
     readonly pullRequest: string;
     readonly pullRequestUrl: string;
-} | {
+    readonly pullRequestRepository: string;
+    readonly pullRequestBase: string;
+    readonly deliveryBranch: string;
+    readonly mergePolicy: PrMergePolicy;
+    readonly publishedHead: string;
+};
+export type PlayerOutput = ({
+    readonly guard: 'opened';
+} & PrDeliveryPins) | {
     readonly guard: 'notPublished';
     readonly coderOutput: string;
 } | {
@@ -133,10 +141,9 @@ export type PrPlaybookOutput = {
 };
 export type PrInput = Readonly<Record<string, never>>;
 export type PrCompletion = 'merged' | 'not-published' | 'fix-failed' | 'fix-not-published' | 'checks-failed' | 'merge-unconfirmed';
-export type PrContext = {
+export type PrContext = Partial<PrDeliveryPins> & {
     readonly callerInput?: string;
-    readonly pullRequest?: string;
-    readonly pullRequestUrl?: string;
+    readonly reviewedFixHead?: string;
     readonly coderOutput?: string;
     readonly childResult?: CompletedCodeResult;
     readonly localDefaultUpdated?: boolean;
@@ -216,6 +223,12 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "completeWithInsufficientCodeResult";
     params: import("xstate").NonReducibleUnknown;
 } | {
+    type: "rememberReviewedFix";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberPublishedFix";
+    params: import("xstate").NonReducibleUnknown;
+} | {
     type: "completeFixNotPublished";
     params: import("xstate").NonReducibleUnknown;
 } | {
@@ -264,9 +277,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "localDefaultNotUpdated";
     params: unknown;
 } | {
-    type: "isOpened";
-    params: unknown;
-} | {
     type: "isNotPublished";
     params: unknown;
 } | {
@@ -280,6 +290,9 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     params: unknown;
 } | {
     type: "validStartPr";
+    params: unknown;
+} | {
+    type: "isOpened";
     params: unknown;
 } | {
     type: "waitForChecksPassed";

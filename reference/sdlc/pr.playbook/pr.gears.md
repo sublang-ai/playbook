@@ -16,13 +16,13 @@ Roles:
 
 ### pr-8
 
-When a caller starts `pr`, the caller shall supply:
+When a caller starts `pr`, the caller shall supply the original request, including any named issue, and may also supply:
 
-- the original request, including the issue it names, if any;
 - the issue summary;
 - the branch to deliver and the base revision it was created from;
 - the last `code`-owned commit and the exact evaluated repository revision;
-- optional relevant context.
+- the intended GitHub remote repository and its default base branch;
+- relevant context.
 
 ### pr-9
 
@@ -76,6 +76,7 @@ When the merge is refused [[pr-6](#pr-6)], `pr` shall fail with an authored fail
 ### pr-19
 
 `pr` shall keep the repository exact in every outcome of the publication [[pr-1](#pr-1)]: pushing a branch and opening a pull request change neither HEAD's commit nor the working tree.
+`pr` shall also preserve the index in every outcome of the publication [[pr-1](#pr-1)].
 
 ### pr-20
 
@@ -88,33 +89,124 @@ When the merge is refused [[pr-6](#pr-6)], `pr` shall fail with an authored fail
 When the caller gives its input [[pr-8](#pr-8)], Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
 
 > Publish the branch and open its pull request without changing any file or making any commit.
-> Confirm that the working tree is clean and that the checked-out branch is the branch to deliver, not the repository default branch.
-> Push the branch to the repository's GitHub remote with its upstream set; never force-push.
-> If an open pull request for this branch already exists, use it; otherwise open one against the repository default branch with `gh pr create`.
-> Give the pull request a title naming the change and a body with a summary of what changed and why from the base revision to the last commit, the verification the commits report, and a `Closes #N` line for issue number N when the request names one.
-> Report the pull request number and URL exactly.
-> If the working tree is not clean, the checked-out branch is wrong, the push is rejected, or the pull request cannot be opened, open nothing further and report the failure with its reason.
+> Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.
+> Identify the attached non-default branch and its full HEAD OID. On direct entry use them as the candidate branch and revision. Refuse a detached or default-branch checkout.
+> Resolve the intended GitHub remote repository and its default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Resolve any supplied base revision and last CODE-owned commit and confirm they occur in that order in the candidate's ancestry. If no base revision was supplied, use the merge base with the intended default branch to identify the proposed changes.
+> Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.
+> Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.
+> Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
+> Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
+> Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.
+> Push the full candidate OID to the delivery branch ref on the confirmed remote, set the branch's upstream, and never force-push.
+> Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line when the request names issue N.
+> Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
+> Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication.
+> If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
 >
 > > Original request: <caller-input>
 
 Results:
-- `opened`: Coder's result affirmatively supports that the pull request is open. Output shall include `pullRequest: <exact pull request number as reported>` and `pullRequestUrl: <exact pull request URL as reported>`.
-- `notPublished`: Coder's result affirmatively supports that the branch or its pull request was not published; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.
+- `opened`: Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, and `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`.
+- `notPublished`: Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.
 
 ### pr-2
 
 While no fix has been attempted, when the pull request is open [[pr-1](#pr-1)], Captain shall run:
 
-> n=0
-> while gh pr checks 2>&1 | grep -q 'no checks reported'; do
-> n=$((n + 1))
-> [ "$n" -ge 6 ] && exit 0
-> sleep 10
-> done
-> gh pr checks --watch --fail-fast >/dev/null 2>&1
+> node -e '
+> const { execFileSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== "https://" + repository + "/pull/" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !base || !branch || base === branch) process.exit(1);
+> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+> const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
+>   repository(owner:$owner, name:$name) {
+>     url
+>     pullRequest(number:$number) {
+>       number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus
+>       baseRef {
+>         refUpdateRule { requiredStatusCheckContexts }
+>         rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {
+>           ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+>         } } }
+>       }
+>       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
+>         totalCount pageInfo { hasNextPage endCursor } nodes {
+>           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context isRequired(pullRequestNumber:$number) }
+>         }
+>       } } } } }
+>     }
+>   }
+> }`;
+> function observe(cursorField, cursor) {
+>   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
+>     "-F", "number=" + number, "-f", "query=" + query];
+>   if (cursorField) args.push("-f", cursorField + "=" + cursor);
+>   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+>   if (response.errors?.length) process.exit(1);
+>   const repo = response.data.repository;
+>   const pr = repo.pullRequest;
+>   const commit = pr.commits.nodes[0].commit;
+>   if (repo.url !== "https://" + repository || pr.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||
+>       pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);
+>   const rollup = commit.statusCheckRollup;
+>   return { pr, rollup };
+> }
+> function* nodes(connection, nextPage) {
+>   const seen = new Set();
+>   for (;;) {
+>     yield* connection.nodes;
+>     if (connection.pageInfo.hasNextPage === false) return;
+>     const cursor = connection.pageInfo.endCursor;
+>     if (!cursor || seen.has(cursor)) process.exit(1);
+>     seen.add(cursor);
+>     connection = nextPage(cursor);
+>   }
+> }
+> function requiredChecksSatisfied(pr, rollup) {
+>   function page(field, cursor) {
+>     const next = observe(field, cursor);
+>     if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);
+>     return next;
+>   }
+>   const { refUpdateRule, rules } = pr.baseRef;
+>   let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));
+>   for (const rule of nodes(rules, cursor => page("rulesAfter", cursor).pr.baseRef.rules)) {
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) return false;
+>   }
+>   if (!required.length) return true;
+>   if (!rollup || !rollup.contexts.totalCount) return false;
+>   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
+>   for (const check of reported) {
+>     if (!check.isRequired) continue;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));
+>     if (!required.length) return true;
+>   }
+>   return false;
+> }
+> let empty = 0;
+> for (;;) {
+>   const { pr, rollup } = observe();
+>   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
+>     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>   } else {
+>     empty = 0;
+>     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
+>     if (rollup.state === "SUCCESS") process.exit(pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>     if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>   }
+>   execFileSync("sleep", ["10"]);
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
 Results:
-- `checksPassed`: The command exited with status zero: the checks passed; a pull request whose repository still reports no checks after a brief wait for them to register counts as passed.
+- `checksPassed`: The command exited with status zero: the exact published head passed its checks, or six observations ten seconds apart confirmed no checks and no outstanding requirement.
 - `checksFailed`: The command exited with a nonzero status: the checks failed.
 
 ### pr-3
@@ -146,13 +238,97 @@ Results:
 
 When the fix is published [[pr-4](#pr-4)], Captain shall run:
 
-> n=0
-> while gh pr checks 2>&1 | grep -q 'no checks reported'; do
-> n=$((n + 1))
-> [ "$n" -ge 6 ] && exit 0
-> sleep 10
-> done
-> gh pr checks --watch --fail-fast >/dev/null 2>&1
+> node -e '
+> const { execFileSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== "https://" + repository + "/pull/" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !base || !branch || base === branch) process.exit(1);
+> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+> const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
+>   repository(owner:$owner, name:$name) {
+>     url
+>     pullRequest(number:$number) {
+>       number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus
+>       baseRef {
+>         refUpdateRule { requiredStatusCheckContexts }
+>         rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {
+>           ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+>         } } }
+>       }
+>       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
+>         totalCount pageInfo { hasNextPage endCursor } nodes {
+>           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context isRequired(pullRequestNumber:$number) }
+>         }
+>       } } } } }
+>     }
+>   }
+> }`;
+> function observe(cursorField, cursor) {
+>   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
+>     "-F", "number=" + number, "-f", "query=" + query];
+>   if (cursorField) args.push("-f", cursorField + "=" + cursor);
+>   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+>   if (response.errors?.length) process.exit(1);
+>   const repo = response.data.repository;
+>   const pr = repo.pullRequest;
+>   const commit = pr.commits.nodes[0].commit;
+>   if (repo.url !== "https://" + repository || pr.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||
+>       pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);
+>   const rollup = commit.statusCheckRollup;
+>   return { pr, rollup };
+> }
+> function* nodes(connection, nextPage) {
+>   const seen = new Set();
+>   for (;;) {
+>     yield* connection.nodes;
+>     if (connection.pageInfo.hasNextPage === false) return;
+>     const cursor = connection.pageInfo.endCursor;
+>     if (!cursor || seen.has(cursor)) process.exit(1);
+>     seen.add(cursor);
+>     connection = nextPage(cursor);
+>   }
+> }
+> function requiredChecksSatisfied(pr, rollup) {
+>   function page(field, cursor) {
+>     const next = observe(field, cursor);
+>     if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);
+>     return next;
+>   }
+>   const { refUpdateRule, rules } = pr.baseRef;
+>   let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));
+>   for (const rule of nodes(rules, cursor => page("rulesAfter", cursor).pr.baseRef.rules)) {
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) return false;
+>   }
+>   if (!required.length) return true;
+>   if (!rollup || !rollup.contexts.totalCount) return false;
+>   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
+>   for (const check of reported) {
+>     if (!check.isRequired) continue;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));
+>     if (!required.length) return true;
+>   }
+>   return false;
+> }
+> let empty = 0;
+> for (;;) {
+>   const { pr, rollup } = observe();
+>   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
+>     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>   } else {
+>     empty = 0;
+>     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
+>     if (rollup.state === "SUCCESS") process.exit(pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>     if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>   }
+>   execFileSync("sleep", ["10"]);
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
 Results:
 - `checksPassed`: The command exited with status zero: the checks passed.
@@ -203,15 +379,15 @@ Results:
 
 ### pr-24
 
-`pr` shall count a pull request whose repository still reports no checks after a brief wait for them to register [[pr-2](#pr-2)] as passed.
+`pr` shall query the pinned open pull request and exact published commit at each observation of either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)]. The first wait shall use the opening receipt's published head and the second shall use the exact final evaluated revision from canonical CODE success [[pr-39](#pr-39)]. It shall count an empty rollup as passed only after six consecutive observations ten seconds apart and confirmation that the base has no outstanding required check.
 
 ### pr-25
 
-`pr` shall carry one runtime value, the pull request it published [[pr-1](#pr-1)], into the fix publication [[pr-4](#pr-4)] and the merge [[pr-6](#pr-6)], because `gh` infers the pull request from the checked-out branch, which the run does not own.
+`pr` shall carry the confirmed pull request URL [[pr-1](#pr-1)] into the fix publication [[pr-4](#pr-4)] and the merge [[pr-6](#pr-6)], because `gh` infers the pull request from the checked-out branch, which the run does not own.
 
 ### pr-26
 
-`pr` shall bind that runtime value [[pr-25](#pr-25)], which is reported text, as a single-quoted shell literal that the command compares as data and never executes as shell syntax.
+`pr` shall bind each delivery identity needed for a check wait [[pr-24](#pr-24)], fix publication or merge [[pr-25](#pr-25)] as an inert single-quoted shell literal.
 
 ### pr-27
 
@@ -251,11 +427,12 @@ While Coder has reported the pull request open, its checks have passed on the fi
 
 ### pr-33
 
-A `pr` run shall complete despite each of the following:
+A `pr` run shall observe check registration and local update outcomes as follows:
 
 | Case | Observable result |
 | --- | --- |
-| The repository still reports no checks after the brief wait for them to register | The run goes on to the merge as for passed checks [[pr-24](#pr-24)] |
+| Six observations ten seconds apart confirm no checks for the pinned head and no outstanding required check | The run goes on to the merge as for passed checks [[pr-24](#pr-24)] |
+| GitHub returns an error, a stale commit, different delivery identities, or no checks with an outstanding requirement | The wait exits nonzero [[pr-24](#pr-24)] |
 | The local update fails after the pull request is merged | The run completes, returning the pull request number and URL, the fact that it is merged, and that the local default branch was not fast-forwarded [[pr-9](#pr-9)] |
 
 ### pr-34
@@ -265,7 +442,8 @@ When Coder's result does not affirmatively support that the pull request is open
 | Case | Observable result |
 | --- | --- |
 | Coder reports that the branch or its pull request was not published | `pr` fails, reporting Coder's complete result with its reason to its caller [[pr-10](#pr-10)] |
-| Coder's reply gives affirmative support to neither outcome of the publication | `pr` selects no outcome from it, whatever its presentation format [[pr-30](#pr-30)] |
+| Coder identifies an unresolved target or conflicting merge requirements | The run awaits one answer before publication and resumes the same governed call [[pr-1](#pr-1)] |
+| Coder supports neither a publication outcome nor a question | `pr` selects no outcome from it, whatever its presentation format [[pr-30](#pr-30)] |
 
 ### pr-35
 

@@ -12,11 +12,17 @@ import {
   enumerateScriptStates,
 } from './pr.fsm.introspect.js';
 
-const CONTEXT: PrContext = {
+const CONTEXT = {
   callerInput: 'Deliver the reviewed branch for issue #12.\nBranch: issue-12-fix-retry',
   pullRequest: '12',
   pullRequestUrl: 'https://github.com/acme/widgets/pull/12',
-};
+  pullRequestRepository: 'github.com/acme/widgets',
+  pullRequestBase: 'main',
+  deliveryBranch: 'issue-12-fix-retry',
+  publishedHead: '0123456789abcdef0123456789abcdef01234567',
+  reviewedFixHead: '0123456789abcdef0123456789abcdef01234567',
+  mergePolicy: 'repository',
+} as const satisfies PrContext;
 
 describe('PR FSM introspection', () => {
   it('enumerates the one Coder state with exact GEARS identity', () => {
@@ -50,7 +56,7 @@ describe('PR FSM introspection', () => {
     ]);
   });
 
-  it('enumerates the five script states in workflow order with static commands', () => {
+  it('enumerates the five script states in workflow order with their bound commands', () => {
     const states = enumerateScriptStates(prMachine);
     expect(
       states.map(({ stateId, sourceItem }) => ({ stateId, sourceItem })),
@@ -72,8 +78,11 @@ describe('PR FSM introspection', () => {
       expect(Object.keys(input.result)).toHaveLength(2);
       expect(input.command).not.toMatch(/<[A-Za-z_$#][A-Za-z0-9_$#-]*>/);
     }
-    // The two waits run the same static command under different guards.
+    // Given the same context, the waits differ only in their outcome guards.
     expect(inputs[0]?.command).toBe(inputs[2]?.command);
+    expect(inputs[0]?.command.split('\n').at(-1)).toBe(
+      "' -- '12' 'https://github.com/acme/widgets/pull/12' 'github.com/acme/widgets' 'main' 'issue-12-fix-retry' '0123456789abcdef0123456789abcdef01234567'",
+    );
     expect(Object.keys(inputs[0]!.result)).toEqual([
       'checksPassed',
       'checksFailed',

@@ -8,20 +8,20 @@ Roles:
 
 - Coder
 
-The caller supplies:
+The caller supplies the original request, including any named issue, and may also supply:
 
-- the original request, including the issue it names, if any;
 - the issue summary;
 - the branch to deliver and the base revision it was created from;
 - the last `code`-owned commit and the exact evaluated repository revision;
-- optional relevant context.
+- the intended GitHub remote repository and its default base branch;
+- relevant context.
 
 `pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it publishes the branch, waits for the pull request's checks, fixes red checks through playbook `code` no more than once, and merges.
 It changes no files and owns no repository commit; the one fix it may request is owned by `code`.
 The check waits, the fix publication, the merge, and the local update are mechanical steps: each runs one fixed command whose exit status alone decides its two outcomes, reads no conversation, and produces no prose.
 `gh` infers the pull request from the checked-out branch, which the run does not own: the nested `code` call suspends across Boss turns, so the checkout can change before the fix is published or the merge runs.
-The two steps that act on the pull request itself therefore carry one runtime value — the pull request `pr` published — and refuse unless the checkout still infers exactly it.
-That identity is reported text, so it binds as a single-quoted shell literal: the command compares it as data and never executes it as shell syntax.
+Fix publication and merge guard the pull request URL. Each check wait queries the confirmed repository and pull request directly and requires its base, branch and published head to match.
+Each command binds the identities it uses as inert single-quoted shell literals.
 
 When the caller gives its input, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
 
@@ -29,31 +29,125 @@ When the caller gives its input, Captain shall relay the complete caller input i
 
 ```markdown
 Publish the branch and open its pull request without changing any file or making any commit.
-Confirm that the working tree is clean and that the checked-out branch is the branch to deliver, not the repository default branch.
-Push the branch to the repository's GitHub remote with its upstream set; never force-push.
-If an open pull request for this branch already exists, use it; otherwise open one against the repository default branch with `gh pr create`.
-Give the pull request a title naming the change and a body with a summary of what changed and why from the base revision to the last commit, the verification the commits report, and a `Closes #N` line for issue number N when the request names one.
-Report the pull request number and URL exactly.
-If the working tree is not clean, the checked-out branch is wrong, the push is rejected, or the pull request cannot be opened, open nothing further and report the failure with its reason.
+Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.
+Identify the attached non-default branch and its full HEAD OID. On direct entry use them as the candidate branch and revision. Refuse a detached or default-branch checkout.
+Resolve the intended GitHub remote repository and its default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Resolve any supplied base revision and last CODE-owned commit and confirm they occur in that order in the candidate's ancestry. If no base revision was supplied, use the merge base with the intended default branch to identify the proposed changes.
+Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.
+Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.
+Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
+Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
+Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.
+Push the full candidate OID to the delivery branch ref on the confirmed remote, set the branch's upstream, and never force-push.
+Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line when the request names issue N.
+Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
+Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication.
+If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
 ```
 
-The result has two semantic outcomes: opened and not published.
+Coder reports opened or not published, or asks Boss one question before publication.
 Each outcome requires affirmative support in Coder's result, and no outcome depends on a fixed presentation format of Coder's reply.
 Every outcome keeps the repository exact: pushing a branch and opening a pull request change neither HEAD's commit nor the working tree.
+Every outcome also preserves the index.
+For opened, `pr` retains the exact confirmed pull request number and URL, GitHub repository, base branch, delivery branch, and resolved merge policy, and takes the published head from the observed HEAD in the matching unchanged repository receipt.
 For not published, `pr` fails and reports Coder's complete result with its reason to its caller.
+When Boss answers Coder's question, `pr` resumes the same governed publication call with that answer.
 
 When the pull request is open and no fix has been attempted, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
 
-> n=0
-> while gh pr checks 2>&1 | grep -q 'no checks reported'; do
-> n=$((n + 1))
-> [ "$n" -ge 6 ] && exit 0
-> sleep 10
-> done
-> gh pr checks --watch --fail-fast >/dev/null 2>&1
+> node -e '
+> const { execFileSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== "https://" + repository + "/pull/" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !base || !branch || base === branch) process.exit(1);
+> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+> const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
+>   repository(owner:$owner, name:$name) {
+>     url
+>     pullRequest(number:$number) {
+>       number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus
+>       baseRef {
+>         refUpdateRule { requiredStatusCheckContexts }
+>         rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {
+>           ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+>         } } }
+>       }
+>       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
+>         totalCount pageInfo { hasNextPage endCursor } nodes {
+>           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context isRequired(pullRequestNumber:$number) }
+>         }
+>       } } } } }
+>     }
+>   }
+> }`;
+> function observe(cursorField, cursor) {
+>   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
+>     "-F", "number=" + number, "-f", "query=" + query];
+>   if (cursorField) args.push("-f", cursorField + "=" + cursor);
+>   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+>   if (response.errors?.length) process.exit(1);
+>   const repo = response.data.repository;
+>   const pr = repo.pullRequest;
+>   const commit = pr.commits.nodes[0].commit;
+>   if (repo.url !== "https://" + repository || pr.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||
+>       pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);
+>   const rollup = commit.statusCheckRollup;
+>   return { pr, rollup };
+> }
+> function* nodes(connection, nextPage) {
+>   const seen = new Set();
+>   for (;;) {
+>     yield* connection.nodes;
+>     if (connection.pageInfo.hasNextPage === false) return;
+>     const cursor = connection.pageInfo.endCursor;
+>     if (!cursor || seen.has(cursor)) process.exit(1);
+>     seen.add(cursor);
+>     connection = nextPage(cursor);
+>   }
+> }
+> function requiredChecksSatisfied(pr, rollup) {
+>   function page(field, cursor) {
+>     const next = observe(field, cursor);
+>     if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);
+>     return next;
+>   }
+>   const { refUpdateRule, rules } = pr.baseRef;
+>   let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));
+>   for (const rule of nodes(rules, cursor => page("rulesAfter", cursor).pr.baseRef.rules)) {
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) return false;
+>   }
+>   if (!required.length) return true;
+>   if (!rollup || !rollup.contexts.totalCount) return false;
+>   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
+>   for (const check of reported) {
+>     if (!check.isRequired) continue;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));
+>     if (!required.length) return true;
+>   }
+>   return false;
+> }
+> let empty = 0;
+> for (;;) {
+>   const { pr, rollup } = observe();
+>   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
+>     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>   } else {
+>     empty = 0;
+>     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
+>     if (rollup.state === "SUCCESS") process.exit(pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>     if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>   }
+>   execFileSync("sleep", ["10"]);
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
 The wait has exactly two outcomes decided by the command's exit status alone: checks passed on status zero and checks failed otherwise.
-A pull request whose repository still reports no checks after a brief wait for them to register counts as passed.
+Each poll confirms the pinned open pull request, base and head repositories, branches, and exact commit before evaluating its checks. An empty rollup counts as passed only after six observations ten seconds apart and confirmation that no required check is outstanding.
 
 When the checks fail before any fix attempt, Captain shall call playbook `code` with the original request, the pull request, and the coding request in quotes (`>`):
 
@@ -83,14 +177,99 @@ Fix not published is an authored failure that leaves the pull request open.
 
 When the fix is published, Captain shall wait for the pull request's checks again by running exactly the same command as the first wait in the repository, with no other action and without reading its output:
 
-> n=0
-> while gh pr checks 2>&1 | grep -q 'no checks reported'; do
-> n=$((n + 1))
-> [ "$n" -ge 6 ] && exit 0
-> sleep 10
-> done
-> gh pr checks --watch --fail-fast >/dev/null 2>&1
+> node -e '
+> const { execFileSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== "https://" + repository + "/pull/" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !base || !branch || base === branch) process.exit(1);
+> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+> const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
+>   repository(owner:$owner, name:$name) {
+>     url
+>     pullRequest(number:$number) {
+>       number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus
+>       baseRef {
+>         refUpdateRule { requiredStatusCheckContexts }
+>         rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {
+>           ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+>         } } }
+>       }
+>       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
+>         totalCount pageInfo { hasNextPage endCursor } nodes {
+>           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context isRequired(pullRequestNumber:$number) }
+>         }
+>       } } } } }
+>     }
+>   }
+> }`;
+> function observe(cursorField, cursor) {
+>   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
+>     "-F", "number=" + number, "-f", "query=" + query];
+>   if (cursorField) args.push("-f", cursorField + "=" + cursor);
+>   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+>   if (response.errors?.length) process.exit(1);
+>   const repo = response.data.repository;
+>   const pr = repo.pullRequest;
+>   const commit = pr.commits.nodes[0].commit;
+>   if (repo.url !== "https://" + repository || pr.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||
+>       pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);
+>   const rollup = commit.statusCheckRollup;
+>   return { pr, rollup };
+> }
+> function* nodes(connection, nextPage) {
+>   const seen = new Set();
+>   for (;;) {
+>     yield* connection.nodes;
+>     if (connection.pageInfo.hasNextPage === false) return;
+>     const cursor = connection.pageInfo.endCursor;
+>     if (!cursor || seen.has(cursor)) process.exit(1);
+>     seen.add(cursor);
+>     connection = nextPage(cursor);
+>   }
+> }
+> function requiredChecksSatisfied(pr, rollup) {
+>   function page(field, cursor) {
+>     const next = observe(field, cursor);
+>     if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);
+>     return next;
+>   }
+>   const { refUpdateRule, rules } = pr.baseRef;
+>   let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));
+>   for (const rule of nodes(rules, cursor => page("rulesAfter", cursor).pr.baseRef.rules)) {
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) return false;
+>   }
+>   if (!required.length) return true;
+>   if (!rollup || !rollup.contexts.totalCount) return false;
+>   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
+>   for (const check of reported) {
+>     if (!check.isRequired) continue;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));
+>     if (!required.length) return true;
+>   }
+>   return false;
+> }
+> let empty = 0;
+> for (;;) {
+>   const { pr, rollup } = observe();
+>   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
+>     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>   } else {
+>     empty = 0;
+>     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
+>     if (rollup.state === "SUCCESS") process.exit(pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);
+>     if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>   }
+>   execFileSync("sleep", ["10"]);
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
+The second wait uses CODE's exact final evaluated revision as its expected head and confirms it against GitHub before accepting checks.
 This wait has exactly two outcomes decided by the exit status alone: checks passed on status zero and checks still failing otherwise.
 Checks still failing is an authored failure that leaves the pull request open; there is no second fix attempt.
 

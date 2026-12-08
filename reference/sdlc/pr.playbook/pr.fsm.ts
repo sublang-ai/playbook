@@ -59,12 +59,20 @@ export type PlayerInput = {
   readonly bossReply?: string;
 };
 
+export type PrMergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
+
+type PrDeliveryPins = {
+  readonly pullRequest: string;
+  readonly pullRequestUrl: string;
+  readonly pullRequestRepository: string;
+  readonly pullRequestBase: string;
+  readonly deliveryBranch: string;
+  readonly mergePolicy: PrMergePolicy;
+  readonly publishedHead: string;
+};
+
 export type PlayerOutput =
-  | {
-      readonly guard: 'opened';
-      readonly pullRequest: string;
-      readonly pullRequestUrl: string;
-    }
+  | ({ readonly guard: 'opened' } & PrDeliveryPins)
   | { readonly guard: 'notPublished'; readonly coderOutput: string }
   | { readonly guard: 'needsBossReply'; readonly question: string };
 
@@ -173,10 +181,9 @@ export type PrCompletion =
   | 'checks-failed'
   | 'merge-unconfirmed';
 
-export type PrContext = {
+export type PrContext = Partial<PrDeliveryPins> & {
   readonly callerInput?: string;
-  readonly pullRequest?: string;
-  readonly pullRequestUrl?: string;
+  readonly reviewedFixHead?: string;
   readonly coderOutput?: string;
   readonly childResult?: CompletedCodeResult;
   readonly localDefaultUpdated?: boolean;
@@ -202,38 +209,129 @@ const CODE_PLAYBOOK_ID = 'code' as const satisfies PrChildPlaybookId;
 
 const OPEN_PULL_REQUEST_PROMPT = [
   'Publish the branch and open its pull request without changing any file or making any commit.',
-  'Confirm that the working tree is clean and that the checked-out branch is the branch to deliver, not the repository default branch.',
-  "Push the branch to the repository's GitHub remote with its upstream set; never force-push.",
-  'If an open pull request for this branch already exists, use it; otherwise open one against the repository default branch with `gh pr create`.',
-  'Give the pull request a title naming the change and a body with a summary of what changed and why from the base revision to the last commit, the verification the commits report, and a `Closes #N` line for issue number N when the request names one.',
-  'Report the pull request number and URL exactly.',
-  'If the working tree is not clean, the checked-out branch is wrong, the push is rejected, or the pull request cannot be opened, open nothing further and report the failure with its reason.',
+  'Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.',
+  'Identify the attached non-default branch and its full HEAD OID. On direct entry use them as the candidate branch and revision. Refuse a detached or default-branch checkout.',
+  "Resolve the intended GitHub remote repository and its default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Resolve any supplied base revision and last CODE-owned commit and confirm they occur in that order in the candidate's ancestry. If no base revision was supplied, use the merge base with the intended default branch to identify the proposed changes.",
+  'Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.',
+  'Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.',
+  'Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.',
+  'Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.',
+  'Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.',
+  "Push the full candidate OID to the delivery branch ref on the confirmed remote, set the branch's upstream, and never force-push.",
+  'Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line when the request names issue N.',
+  'Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.',
+  'Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication.',
+  'If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.',
   '',
   '> Original request: <caller-input>',
 ].join('\n');
 
 const OPEN_PULL_REQUEST_RESULTS = {
   opened:
-    "Coder's result affirmatively supports that the pull request is open. Output shall include `pullRequest: <exact pull request number as reported>` and `pullRequestUrl: <exact pull request URL as reported>`.",
+    "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, and `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`.",
   notPublished:
-    "Coder's result affirmatively supports that the branch or its pull request was not published; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
+    "Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
   needsBossReply:
     "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
 } as const;
 
 const CHECK_WAIT_COMMAND = [
-  `n=0`,
-  `while gh pr checks 2>&1 | grep -q 'no checks reported'; do`,
-  `n=$((n + 1))`,
-  `[ "$n" -ge 6 ] && exit 0`,
-  `sleep 10`,
-  `done`,
-  `gh pr checks --watch --fail-fast >/dev/null 2>&1`,
+  "node -e '",
+  "const { execFileSync } = require(\"node:child_process\");",
+  "const [number, url, repository, base, branch, head] = process.argv.slice(1);",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\\/[\\w.-]+\\/[\\w.-]+$/i.test(repository) ||",
+  "    url !== \"https://\" + repository + \"/pull/\" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||",
+  "    !base || !branch || base === branch) process.exit(1);",
+  "for (const ref of [base, branch]) execFileSync(\"git\", [\"check-ref-format\", \"refs/heads/\" + ref]);",
+  "const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {",
+  "  repository(owner:$owner, name:$name) {",
+  "    url",
+  "    pullRequest(number:$number) {",
+  "      number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus",
+  "      baseRef {",
+  "        refUpdateRule { requiredStatusCheckContexts }",
+  "        rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {",
+  "          ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }",
+  "        } } }",
+  "      }",
+  "      commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {",
+  "        totalCount pageInfo { hasNextPage endCursor } nodes {",
+  "          ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }",
+  "          ... on StatusContext { context isRequired(pullRequestNumber:$number) }",
+  "        }",
+  "      } } } } }",
+  "    }",
+  "  }",
+  "}`;",
+  "function observe(cursorField, cursor) {",
+  "  const args = [\"api\", \"graphql\", \"--hostname\", host, \"-f\", \"owner=\" + owner, \"-f\", \"name=\" + name,",
+  "    \"-F\", \"number=\" + number, \"-f\", \"query=\" + query];",
+  "  if (cursorField) args.push(\"-f\", cursorField + \"=\" + cursor);",
+  "  const response = JSON.parse(execFileSync(\"gh\", args, { encoding: \"utf8\" }));",
+  "  if (response.errors?.length) process.exit(1);",
+  "  const repo = response.data.repository;",
+  "  const pr = repo.pullRequest;",
+  "  const commit = pr.commits.nodes[0].commit;",
+  "  if (repo.url !== \"https://\" + repository || pr.number !== Number(number) || pr.url !== url ||",
+  "      pr.state !== \"OPEN\" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||",
+  "      pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);",
+  "  const rollup = commit.statusCheckRollup;",
+  "  return { pr, rollup };",
+  "}",
+  "function* nodes(connection, nextPage) {",
+  "  const seen = new Set();",
+  "  for (;;) {",
+  "    yield* connection.nodes;",
+  "    if (connection.pageInfo.hasNextPage === false) return;",
+  "    const cursor = connection.pageInfo.endCursor;",
+  "    if (!cursor || seen.has(cursor)) process.exit(1);",
+  "    seen.add(cursor);",
+  "    connection = nextPage(cursor);",
+  "  }",
+  "}",
+  "function requiredChecksSatisfied(pr, rollup) {",
+  "  function page(field, cursor) {",
+  "    const next = observe(field, cursor);",
+  "    if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);",
+  "    return next;",
+  "  }",
+  "  const { refUpdateRule, rules } = pr.baseRef;",
+  "  let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));",
+  "  for (const rule of nodes(rules, cursor => page(\"rulesAfter\", cursor).pr.baseRef.rules)) {",
+  "    if (rule.type === \"REQUIRED_STATUS_CHECKS\") required.push(...rule.parameters.requiredStatusChecks);",
+  "    if ([\"WORKFLOWS\", \"REQUIRED_WORKFLOW_STATUS_CHECKS\", \"CODE_SCANNING\"].includes(rule.type)) return false;",
+  "  }",
+  "  if (!required.length) return true;",
+  "  if (!rollup || !rollup.contexts.totalCount) return false;",
+  "  const reported = nodes(rollup.contexts, cursor => page(\"checksAfter\", cursor).rollup.contexts);",
+  "  for (const check of reported) {",
+  "    if (!check.isRequired) continue;",
+  "    required = required.filter(({ context, integrationId }) =>",
+  "      context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));",
+  "    if (!required.length) return true;",
+  "  }",
+  "  return false;",
+  "}",
+  "let empty = 0;",
+  "for (;;) {",
+  "  const { pr, rollup } = observe();",
+  "  if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === \"SUCCESS\")) {",
+  "    if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);",
+  "  } else {",
+  "    empty = 0;",
+  "    if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);",
+  "    if (rollup.state === \"SUCCESS\") process.exit(pr.mergeStateStatus === \"CLEAN\" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);",
+  "    if (rollup.state !== \"PENDING\" && rollup.state !== \"EXPECTED\") process.exit(1);",
+  "  }",
+  "  execFileSync(\"sleep\", [\"10\"]);",
+  "}",
+  "' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'",
 ].join('\n');
 
 const WAIT_FOR_CHECKS_RESULTS = {
   checksPassed:
-    'The command exited with status zero: the checks passed; a pull request whose repository still reports no checks after a brief wait for them to register counts as passed.',
+    'The command exited with status zero: the exact published head passed its checks, or six observations ten seconds apart confirmed no checks and no outstanding requirement.',
   checksFailed:
     'The command exited with a nonzero status: the checks failed.',
 } as const;
@@ -294,7 +392,7 @@ const FIX_CODING_REQUEST =
 const STATE_DESCRIPTIONS = {
   ready: 'Waiting for a reviewed branch to deliver through a pull request.',
   openPullRequest:
-    'Coder is publishing the branch and opening its pull request without changing any file or making any commit.',
+    'Coder is confirming the reviewed and verified revision, resolving the merge policy, and publishing the exact revision through a pull request.',
   awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
   waitForChecks: "Waiting for the pull request's checks before any fix attempt.",
   fixChecks:
@@ -452,6 +550,21 @@ function bindPullRequestUrl(template: string, context: PrContext): string {
     .join(shellLiteral(url));
 }
 
+/** Substitute source tokens in one pass so a pin can never introduce another binding. */
+function checkWaitCommand(context: PrContext, head: string | undefined): string {
+  const pins: Readonly<Record<string, string | undefined>> = {
+    'pull-request': context.pullRequest,
+    'pull-request-url': context.pullRequestUrl,
+    'pull-request-repository': context.pullRequestRepository,
+    'pull-request-base': context.pullRequestBase,
+    'delivery-branch': context.deliveryBranch,
+    'published-head': head,
+  };
+  return CHECK_WAIT_COMMAND.replace(/'<([a-z-]+)>'/g, (_, name: string) =>
+    shellLiteral(pins[name] ?? ''),
+  );
+}
+
 /** Quoted relay: empty values add no line; multi-line values quote each line. */
 function quotedRelay(values: readonly (readonly [string, string])[]): string {
   return values
@@ -487,12 +600,48 @@ function playerGuard(event: unknown, guard: PlayerOutput['guard']): boolean {
   return actorOutput(event)?.guard === guard;
 }
 
-function isOpened({ event }: { event: unknown }): boolean {
+function isMergePolicy(value: unknown): value is PrMergePolicy {
   return (
-    playerGuard(event, 'opened') &&
-    outputString(event, 'pullRequest') !== undefined &&
-    outputString(event, 'pullRequestUrl') !== undefined
+    value === 'repository' ||
+    value === 'merge' ||
+    value === 'squash' ||
+    value === 'rebase'
   );
+}
+
+function openedDelivery(event: unknown): PrDeliveryPins | undefined {
+  const output = actorOutput(event);
+  if (output?.guard !== 'opened') return undefined;
+  const {
+    pullRequest,
+    pullRequestUrl,
+    pullRequestRepository,
+    pullRequestBase,
+    deliveryBranch,
+    mergePolicy,
+    publishedHead,
+  } = output;
+  if (
+    !isNonEmptyString(pullRequest) ||
+    !isNonEmptyString(pullRequestUrl) ||
+    !isNonEmptyString(pullRequestRepository) ||
+    !/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(pullRequestRepository) ||
+    !isNonEmptyString(pullRequestBase) ||
+    !isNonEmptyString(deliveryBranch) ||
+    !isMergePolicy(mergePolicy) ||
+    !isNonEmptyString(publishedHead)
+  ) {
+    return undefined;
+  }
+  return {
+    pullRequest,
+    pullRequestUrl,
+    pullRequestRepository,
+    pullRequestBase,
+    deliveryBranch,
+    mergePolicy,
+    publishedHead,
+  };
 }
 
 function isNotPublished({ event }: { event: unknown }): boolean {
@@ -639,7 +788,7 @@ const machineSetup = setup({
   guards: {
     validStartPr: ({ event }) =>
       event.type === 'START_PR' && isNonEmptyString(event.callerInput),
-    isOpened,
+    isOpened: ({ event }) => openedDelivery(event) !== undefined,
     isNotPublished,
     needsBossReply,
     emptyBossReply: ({ event }) =>
@@ -671,8 +820,14 @@ const machineSetup = setup({
       if (event.type !== 'START_PR') return {};
       return {
         callerInput: event.callerInput,
+        reviewedFixHead: undefined,
         pullRequest: undefined,
         pullRequestUrl: undefined,
+        pullRequestRepository: undefined,
+        pullRequestBase: undefined,
+        deliveryBranch: undefined,
+        mergePolicy: undefined,
+        publishedHead: undefined,
         coderOutput: undefined,
         childResult: undefined,
         localDefaultUpdated: undefined,
@@ -682,10 +837,7 @@ const machineSetup = setup({
         bossReply: undefined,
       };
     }),
-    rememberOpened: assign(({ event }) => ({
-      pullRequest: outputString(event, 'pullRequest'),
-      pullRequestUrl: outputString(event, 'pullRequestUrl'),
-    })),
+    rememberOpened: assign(({ event }) => openedDelivery(event) ?? {}),
     completeNotPublished: assign(({ event }) => ({
       coderOutput: outputString(event, 'coderOutput'),
       completion: 'not-published' as const,
@@ -726,6 +878,15 @@ const machineSetup = setup({
     completeWithInsufficientCodeResult: assign(({ event }) => ({
       childResult: insufficientCodeResult(event),
       completion: 'fix-failed' as const,
+    })),
+    rememberReviewedFix: assign(({ event }) => {
+      const output = childOutputOf(event);
+      return { reviewedFixHead: isRecord(output) && typeof output.finalEvaluatedRevision === 'string'
+        ? output.finalEvaluatedRevision : undefined };
+    }),
+    rememberPublishedFix: assign(({ context }) => ({
+      publishedHead: context.reviewedFixHead,
+      reviewedFixHead: undefined,
     })),
     completeFixNotPublished: assign({
       completion: 'fix-not-published' as const,
@@ -953,10 +1114,10 @@ export const prMachine = machineSetup.createMachine({
       tags: ['playbook.busy'],
       invoke: {
         src: 'script',
-        input: (): ScriptInput => ({
+        input: ({ context }): ScriptInput => ({
           stateId: 'waitForChecks',
           sourceItem: 'PR-2',
-          command: CHECK_WAIT_COMMAND,
+          command: checkWaitCommand(context, context.publishedHead),
           result: WAIT_FOR_CHECKS_RESULTS,
         }),
         onDone: [
@@ -981,7 +1142,7 @@ export const prMachine = machineSetup.createMachine({
           text: fixCallText(context),
         }),
         onDone: [
-          { guard: 'isCodeSuccess', target: 'publishFix' },
+          { guard: 'isCodeSuccess', target: 'publishFix', actions: 'rememberReviewedFix' },
           {
             guard: 'isInsufficientCodeResult',
             target: 'fixFailed',
@@ -1031,14 +1192,14 @@ export const prMachine = machineSetup.createMachine({
       tags: ['playbook.busy'],
       invoke: {
         src: 'script',
-        input: (): ScriptInput => ({
+        input: ({ context }): ScriptInput => ({
           stateId: 'waitForFixChecks',
           sourceItem: 'PR-5',
-          command: CHECK_WAIT_COMMAND,
+          command: checkWaitCommand(context, context.reviewedFixHead),
           result: WAIT_FOR_FIX_CHECKS_RESULTS,
         }),
         onDone: [
-          { guard: 'waitForFixChecksPassed', target: 'mergePullRequest' },
+          { guard: 'waitForFixChecksPassed', target: 'mergePullRequest', actions: 'rememberPublishedFix' },
           {
             guard: 'checksStillFailing',
             target: 'checksFailed',

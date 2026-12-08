@@ -10,8 +10,16 @@ import { _internal } from './pr.playbook.js';
 const { composePlayerPrompt } = _internal;
 
 const ACTUAL_CONTEXT: PrContext = {
-  callerInput:
-    'Deliver the reviewed branch for issue #12.\nBranch: issue-12-fix-retry\nBase revision: 0123abcd',
+  callerInput: [
+    'Deliver the reviewed branch for issue #12.',
+    'Issue summary: Back off when retrying.',
+    'Branch: issue-12-fix-retry',
+    'Base revision: 0123abcd',
+    'CODE commit: abcdef00',
+    'Evaluated revision: abcdef01',
+    'Repository: github.com/acme/widgets',
+    'Default base: main',
+  ].join('\n'),
 };
 
 function openInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
@@ -31,18 +39,16 @@ function openInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
 }
 
 describe('PR player prompt composition', () => {
-  it('forbids file changes, commits, and force-pushes in the authored publication prompt', () => {
-    for (const state of enumeratePlayerStates(prMachine)) {
-      const input = state.getInput(ACTUAL_CONTEXT);
-      for (const clause of [
-        'without changing any file or making any commit.',
-        'never force-push.',
-        'Report the pull request number and URL exactly.',
-      ]) {
-        expect(input.prompt).toContain(clause);
-        expect(composePlayerPrompt(input)).toContain(clause);
-      }
-    }
+  it('asks Coder to preserve local work and verify the exact GitHub delivery before reporting success', () => {
+    const input = enumeratePlayerStates(prMachine)[0]!.getInput(ACTUAL_CONTEXT);
+    const prompt = composePlayerPrompt(input);
+    expect(prompt).toContain('without changing any file or making any commit.');
+    expect(prompt).toContain('Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.');
+    expect(prompt).toContain('Direct entry requires the same evidence.');
+    expect(prompt).toContain('Push the full candidate OID');
+    expect(prompt).toContain('never force-push.');
+    expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');
+    expect(prompt).toContain('Report the pull request number and URL exactly.');
   });
 
   it('keeps every line of the relayed caller input inside its Markdown quote', () => {
@@ -62,9 +68,18 @@ describe('PR player prompt composition', () => {
     expect(input.callerInput).toBe(ACTUAL_CONTEXT.callerInput);
     const prompt = composePlayerPrompt(input);
     // The prefix pass moved the relay after the instructions (DR-065).
-    expect(prompt.endsWith(
-      'open nothing further and report the failure with its reason.\n\n> Original request: Deliver the reviewed branch for issue #12.\n> Branch: issue-12-fix-retry\n> Base revision: 0123abcd',
-    )).toBe(true);
+    expect(prompt.endsWith([
+      'open nothing further and report the failure with its reason.',
+      '',
+      '> Original request: Deliver the reviewed branch for issue #12.',
+      '> Issue summary: Back off when retrying.',
+      '> Branch: issue-12-fix-retry',
+      '> Base revision: 0123abcd',
+      '> CODE commit: abcdef00',
+      '> Evaluated revision: abcdef01',
+      '> Repository: github.com/acme/widgets',
+      '> Default base: main',
+    ].join('\n'))).toBe(true);
     expect(prompt.startsWith('Publish the branch')).toBe(true);
     expect(prompt).not.toContain('<caller-input>');
   });
