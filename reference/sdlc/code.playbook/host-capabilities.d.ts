@@ -202,10 +202,11 @@ export interface RepositoryExclusiveCompletion<T> {
     | RepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
   readonly outcomeReceipt: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
 }
 interface RepositoryDeferredBinding {
   readonly operationId: string;
-  readonly pendingQuestion: PlaybookPendingBossQuestion;
+  readonly pendingQuestion?: PlaybookPendingBossQuestion;
   readonly playerContinuation: JsonValue;
 }
 export interface RepositoryCompletionEvidence {
@@ -219,6 +220,7 @@ export interface RepositoryExclusiveResult<T> {
     | RepositoryOperationSettlement<T>
     | RepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
   readonly deferredStatus?: 'bound' | 'unresolved';
 }
@@ -229,6 +231,7 @@ interface RepositoryDeferredContinuationResult<T> {
     | RepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
   readonly logicalReceipt?: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
   readonly deferredStatus?: 'bound' | 'unresolved';
 }

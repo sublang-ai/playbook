@@ -30,6 +30,8 @@ const parentFactory = createXStatePlaybookRuntime(createMachine({ initial: 'read
 } }), { label: 'outer', compat: { artifactSchema: 3, runtimeAbi: 1 }, snapshotOptions: () => ({}), unfinishedFinalStateIds: new Set(), entryEvent: { type: 'START', textField: 'text' }, roleStates: {}, outcomeAuthority: { governedPlayerStates: {} } });
 const outer = { id: 'outer', command: 'outer', intent: 'Call DECIDE', artifactSchema: 3, runtimeProfile: { kind: 'shared-factory', compat: parentFactory.compat }, requiredRoleIds: [], concurrentRoleSets: [], validateOptions: () => ({}), createRuntime: (configuredOptions, hostCapabilities) => parentFactory({ configuredOptions, hostCapabilities }) };
 const loadModule = async (id) => ({ default: id.endsWith('decide') ? decide : outer });
+// The player output a judge reads, without the further evidence that quotes earlier exchanges.
+const judgedOutput = (prompt) => /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? prompt;
 class Adapter {
   agent = 'claude-code';
   async *run(prompt, options) {
@@ -39,7 +41,7 @@ class Adapter {
     else if (prompt.includes('Check whether existing instructions')) result = '{"instructionIndex":null}';
     else if (prompt.includes('Select exactly one action')) result = '{"action":"deliver"}';
     else if (prompt.includes('An action just settled')) result = 'The work is saved. Check the next step.';
-    else if (prompt.includes('hidden-control judge')) result = JSON.stringify({ guard: prompt.includes('NEED_CHOICE') ? 'needsBossReply' : prompt.includes('DECIDE-3') ? 'committed' : 'proposed' });
+    else if (prompt.includes('hidden-control judge')) result = JSON.stringify({ guard: judgedOutput(prompt).includes('NEED_CHOICE') ? 'needsBossReply' : prompt.includes('DECIDE-3') ? 'committed' : 'proposed' });
     else {
       await appendFile(join(dir, 'calls'), options.model + '\n');
       if (acceptanceCancel) {

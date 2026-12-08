@@ -71,10 +71,15 @@ function adapterFor(evidence: Evidence) {
     readonly agent = 'claude-code';
     async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent> {
       let result: string;
-      // DR-090 §3: a player prompt opens with its role line.
-      const body = prompt.replace(/^Role: [^\n]*\n\n/, '');
+      // DR-090 §3, call-continuation-18: a player prompt opens with its role line and the instruction line.
+      const body = prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '');
       if (options?.model === 'synthetic-coder') evidence.allCoderPrompts.push(prompt);
-      if (prompt.includes('Check whether existing instructions already answer')) {
+      if (prompt.startsWith('You are Captain preparing an interrupted playbook')) {
+        // troubleshooting-14: the fixture answers no preparation; its prompt
+        // quotes the run's record, players' prompts included, so it is told
+        // apart by its start.
+        throw new Error(`Unexpected fixture call: ${prompt.slice(0, 90)}`);
+      } else if (prompt.includes('Check whether existing instructions already answer')) {
         result = '{"instructionIndex":null}';
       } else if (prompt.includes('Select exactly one action from the closed set')) {
         result = '{"action":"deliver"}';

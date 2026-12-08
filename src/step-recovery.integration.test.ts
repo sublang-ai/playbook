@@ -3,7 +3,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assign, createMachine } from 'xstate';
@@ -183,8 +183,8 @@ describe('interrupted-step recovery with real Git', () => {
           const ports: PlaybookPorts = {
             callPlayer: async (_role, prompt) => {
               calls.push(prompt);
-              // DR-090 §3: the body follows the role line.
-              if (prompt.replace(/^Role: [^\n]*\n\n/, '').startsWith('First:')) {
+              // DR-090 §3, call-continuation-18: the body follows the role line and the instruction line.
+              if (prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '').startsWith('First:')) {
                 await writeFile(join(cwd, 'file.txt'), 'completed\n');
                 git('add', '.');
                 git('commit', '-qm', 'first step');
@@ -204,8 +204,8 @@ describe('interrupted-step recovery with real Git', () => {
             callJudge: async (prompt) => {
               judgeCalls++;
               if (missingTransition && calls.length === 2) {
-                expect(prompt).toContain('If no declared outcome matches');
-                return '{"blocked":"Boss must choose whether to keep the data, but the playbook offers only done."}';
+                expect(prompt).toContain('If the player output is no declared outcome');
+                return '{"reading":"none-can-fit","account":"Boss must choose whether to keep the data, but the playbook offers only done."}';
               }
               if (fail && failedJudge)
                 throw new Error(
@@ -253,7 +253,7 @@ describe('interrupted-step recovery with real Git', () => {
               const candidate = JSON.parse(JSON.stringify(snapshot));
               const boundary = candidate.effectLedger.boundaries.at(-1);
               if (kind === 'foreign') boundary.runtimeSessionId = randomUUID();
-              else { delete boundary.after; delete boundary.physicalReceipt; delete boundary.semanticCandidate; }
+              else { delete boundary.after; delete boundary.physicalReceipt; delete boundary.check; delete boundary.semanticCandidate; }
               expect(() => assertPlaybookEffectLedger(candidate.effectLedger)).not.toThrow();
               const unsafe = createRuntime({ configuredOptions: {}, hostCapabilities: { ...hostCapabilities, effectLedger: { ...hostCapabilities.effectLedger, snapshot: () => candidate.effectLedger } } });
               try {
@@ -316,10 +316,10 @@ describe('interrupted-step recovery with real Git', () => {
           if (missingTransition) {
             expect(judgeCalls).toBe(2);
             const boundary = hostCapabilities.effectLedger.snapshot().boundaries[1]!;
-            expect(boundary.semanticCandidate).toEqual({ blocked: 'Boss must choose whether to keep the data, but the playbook offers only done.' });
+            expect(boundary.semanticCandidate).toEqual({ reading: 'none-can-fit', account: 'Boss must choose whether to keep the data, but the playbook offers only done.' });
             expect(boundary.correctionBudget.spent).toBe(false);
             expect(runtime.describe!().recovery?.evidence).toMatchObject({ savedPlayerText: expect.stringContaining('Boss must decide') });
-            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'runtime-defect', evidence: { reason: expect.stringContaining('No declared outcome matches') } } });
+            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'no-outcome', evidence: { reply: 'none-can-fit', account: 'Boss must choose whether to keep the data, but the playbook offers only done.' } } });
             expect(calls).toHaveLength(2);
             return;
           }
@@ -344,7 +344,7 @@ describe('interrupted-step recovery with real Git', () => {
             const ledger = JSON.parse(JSON.stringify(hostCapabilities.effectLedger.snapshot()));
             const unchanged = { ...original, after: original.baseline,
               physicalReceipt: { classification: 'unchanged', baseline: original.baseline, after: original.baseline } };
-            const { after: _after, physicalReceipt: _receipt, semanticCandidate: _candidate, ...incomplete } = original;
+            const { after: _after, physicalReceipt: _receipt, check: _check, semanticCandidate: _candidate, ...incomplete } = original;
             const cohortId = randomUUID();
             const cohort = { ...unchanged, cohortId };
             const operationId = randomUUID();
@@ -397,10 +397,10 @@ describe('interrupted-step recovery with real Git', () => {
           }
           fail = false;
           if (failureKind === 'blocked-judge') {
-            judgeReply = '{"blocked":"No declared result allows this completed commit."}';
+            judgeReply = '{"reading":"none-can-fit","account":"No declared result allows this completed commit."}';
             expect(await runtime.apply!({ actionId, key: 'blocked-assessment', signal: new AbortController().signal })).toMatchObject({ disposition: 'failed' });
-            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'runtime-defect', evidence: { reason: expect.stringContaining('No declared result') } } });
-            expect(hostCapabilities.effectLedger.snapshot().boundaries[0]!.semanticCandidate).toEqual({ blocked: 'No declared result allows this completed commit.' });
+            expect(runtime.describe!().lastError).toMatchObject({ cause: { code: 'no-outcome', evidence: { reply: 'none-can-fit', account: 'No declared result allows this completed commit.' } } });
+            expect(hostCapabilities.effectLedger.snapshot().boundaries[0]!.semanticCandidate).toEqual({ reading: 'none-can-fit', account: 'No declared result allows this completed commit.' });
             expect(runtime.describe!().actions.map(({ id }) => id)).not.toContain(actionId);
             expect(calls).toHaveLength(1);
             expect(judgeCalls).toBe(2);
@@ -457,7 +457,24 @@ describe('interrupted-step recovery with real Git', () => {
           });
           expect(calls).toHaveLength(failedJudge ? 2 : 3 + repeatedCalls);
           if (failedJudge) expect(judgeCalls).toBe(5);
-          if (!failedJudge) expect(calls.at(-1)).toBe(calls[1]);
+          if (failureKind === 'player') {
+            // call-continuation-15: the retry continues the stopped call as
+            // its next exchange; with no session to resume it runs on a new
+            // one with the step's prompt, the receipt's account of the call's
+            // work, and the fixed request to go on.
+            expect(calls.at(-1)).toBe(
+              `${calls[1]}\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it.\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
+            );
+          } else if (unwantedFiles) {
+            // recovery-12 / call-continuation-3: the restoration continues
+            // the held call as its next exchange, whose message tells the
+            // player the repository was returned — never the step afresh.
+            // call-continuation-16: the two exchanges its host refused above
+            // never started, so they take no place in the count.
+            expect(calls.at(-1)).toBe(
+              `${calls[1]}\n\nThis step's call already ran 2 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it.\n\nCaptain ⟶\nThe repository was returned to the state this call last left it in; this step may change nothing in it.\nGo on with the step and reply with its result.`,
+            );
+          } else if (!failedJudge) expect(calls.at(-1)).toBe(calls[1]);
           expect(calls.at(-1)).toContain('first-completed');
           if (unwantedFiles) {
             const saved = hostCapabilities.effectLedger.snapshot().boundaries[1]!;
@@ -483,4 +500,155 @@ describe('interrupted-step recovery with real Git', () => {
         }
       });
     }
+});
+
+// recovery-3: a completed earlier commit does not block the retry of an
+// unchanged failed invocation that calls no player. A player step commits on
+// a real worktree, then a script step fails; live and JSON-round-tripped
+// restored runtimes advertise and apply the retry of that script alone, with
+// its original context and no player call.
+describe('the retry of a failed script step after a completed commit (recovery-3)', () => {
+  const scriptMachine = createMachine(
+    {
+      id: 'recovery-script-flow',
+      initial: 'ready',
+      context: { task: '', prior: '' },
+      states: {
+        ready: {
+          tags: ['playbook.parked'],
+          meta: metadata('ready', 'Waiting'),
+          on: { START: { target: 'first', actions: assign({ task: ({ event }) => event.text }) } },
+        },
+        first: {
+          tags: ['playbook.busy'],
+          meta: metadata('first', 'Create the first commit', 'worker'),
+          invoke: {
+            src: 'player',
+            input: ({ context }) => ({
+              stateId: 'first',
+              role: 'worker',
+              sourceItem: 'FLOW-1',
+              prompt: `First: ${context.task}`,
+              result: { done: 'The first commit is complete.' },
+            }),
+            onDone: {
+              target: 'check',
+              actions: [
+                assign({ prior: () => 'first-completed' }),
+                { type: 'playbook.acceptedOutcome', params: { source: 'first', target: 'check', acceptedOutcome: 'done' } },
+              ],
+            },
+            onError: 'failed',
+          },
+        },
+        check: {
+          tags: ['playbook.busy'],
+          meta: metadata('check', 'Check the completed commit'),
+          invoke: {
+            src: 'script',
+            input: ({ context }) => ({
+              stateId: 'check',
+              sourceItem: 'FLOW-2',
+              command: `echo ${context.prior} >> ../runs; test -f ../pass`,
+              result: { passed: 'The check passed.', failed: 'The check failed.' },
+            }),
+            onDone: [
+              { guard: ({ event }) => (event.output as { guard: string }).guard === 'passed', target: 'done' },
+              { target: 'failed' },
+            ],
+            onError: 'failed',
+          },
+        },
+        failed: {
+          tags: ['playbook.parked'],
+          meta: metadata('failed', 'The flow needs recovery'),
+          on: { START: 'first' },
+        },
+        done: { type: 'final', meta: metadata('done', 'Finished') },
+      },
+    },
+    { actions: { 'playbook.acceptedOutcome': () => undefined } },
+  );
+
+  for (const restored of [false, true]) {
+    it(`advertises and applies only the failed script step's retry after the commit (${restored ? 'restored' : 'live'})`, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'playbook-step-recovery-script-'));
+      const cwd = join(root, 'repo');
+      execFileSync('mkdir', [cwd]);
+      const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      const createScriptRuntime = createXStatePlaybookRuntime(scriptMachine, {
+        label: 'recovery-script-flow',
+        compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+        snapshotOptions: () => ({}),
+        entryEvent: { type: 'START', textField: 'text' },
+        scriptCwd: () => cwd,
+        roleStates: { first: { role: 'worker', label: 'Create the first commit' } },
+        outcomeAuthority: {
+          governedPlayerStates: { first: { done: { fields: {}, repositoryDisposition: 'one-descendant-commit' } } },
+        },
+      });
+      let runtime: ReturnType<typeof createScriptRuntime> | undefined;
+      try {
+        git('init', '-q');
+        git('config', 'commit.gpgsign', 'false');
+        git('config', 'user.name', 'Recovery Test');
+        git('config', 'user.email', 'test@example.invalid');
+        await writeFile(join(cwd, 'file.txt'), 'initial\n');
+        git('add', '.');
+        git('commit', '-qm', 'initial');
+        const hostCapabilities = await createWorktreeHostCapabilities({
+          cwd,
+          playbookId: 'recovery-script-flow',
+          requiredRoleIds: ['worker'],
+        });
+        const calls: string[] = [];
+        const ports: PlaybookPorts = {
+          callPlayer: async (_role, prompt) => {
+            calls.push(prompt);
+            await writeFile(join(cwd, 'file.txt'), 'completed\n');
+            git('add', '.');
+            git('commit', '-qm', 'first step');
+            return { status: 'ok', finalText: 'First step committed.' };
+          },
+          callJudge: async () => '{"guard":"done"}',
+          callCaptain: async () => { throw Error('unexpected Captain call'); },
+          callPlaybook: async () => { throw Error('unexpected child'); },
+          emitStatus: async () => {},
+          emitTelemetry: async () => {},
+        };
+        const id = randomUUID();
+        const session: PlaybookSession = { sessionId: id, rootSessionId: id, playbookId: 'recovery-script-flow', depth: 0, ports };
+        runtime = createScriptRuntime({ configuredOptions: {}, hostCapabilities });
+        await runtime.init(session);
+        const first = await runtime.handleBossInput({ text: 'original task', signal: new AbortController().signal });
+        expect(first.state.stateId).toBe('failed');
+        const committed = git('rev-parse', 'HEAD');
+        const [boundary] = hostCapabilities.effectLedger.snapshot().boundaries;
+        expect(hostCapabilities.effectLedger.snapshot().boundaries).toHaveLength(1);
+        expect(boundary!.physicalReceipt?.classification).toBe('one-descendant-commit');
+        if (restored) {
+          const saved = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
+          expect(saved.recoveryCheckpoint?.stateId).toBe('check');
+          await runtime.dispose();
+          runtime = createScriptRuntime({ configuredOptions: {}, hostCapabilities });
+          await runtime.restore!(session, saved);
+        }
+        // The completed commit does not block the script step's retry.
+        expect(runtime.describe!().actions).toEqual([
+          { id: 'retry:step', label: 'Retry: Check the completed commit', standing: 'ready' },
+        ]);
+        await writeFile(join(root, 'pass'), '');
+        const receipt = await runtime.apply!({ actionId: 'retry:step', key: 'retry-check', signal: new AbortController().signal });
+        expect(receipt).toMatchObject({ disposition: 'executed', run: { outcome: 'terminal', state: { stateId: 'done' } } });
+        // Only the script reran, with its original context; no player call.
+        expect(calls).toHaveLength(1);
+        expect(await readFile(join(root, 'runs'), 'utf8')).toBe('first-completed\nfirst-completed\n');
+        expect(git('rev-parse', 'HEAD')).toBe(committed);
+        expect(hostCapabilities.effectLedger.snapshot().boundaries).toHaveLength(1);
+      } finally {
+        await runtime?.dispose();
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  }
 });

@@ -7,7 +7,7 @@
 
 Accepted (2026-11-11).
 Amends [DR-016](016-script-actors-and-optimize-pass.md).
-Amended by [DR-107](107-a-script-steps-command-is-on-record.md).
+Amended by [DR-107](107-a-script-steps-command-is-on-record.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -34,7 +34,7 @@ Amended by [DR-107](107-a-script-steps-command-is-on-record.md).
 
 ## Decision
 
-This record extends [DR-016](016-script-actors-and-optimize-pass.md) §2's `playbook.script` telemetry event with the step's duration and a bounded tail of what the command printed; script output stays out of machine context, guards, prompts, status lines, and `playbook.trace` payloads, and every other DR-016 decision stands.
+This record extends [DR-016](016-script-actors-and-optimize-pass.md) §2's `playbook.script` telemetry event with the step's duration and a bounded tail of what the command printed; script output stays out of machine context, guards, status lines, player and judge prompts, and the `playbook.trace` payloads of the run that ran it, and every other DR-016 decision stands.
 
 ### 1. One text, in the order written
 
@@ -60,11 +60,11 @@ Every completed script step, at a zero or nonzero exit alike, emits `{ stateId, 
 The status line is unchanged, and an aborted or unspawnable step still emits neither.
 The exit status alone still selects the guard.
 
-### 4. Untrusted text, for hosts and people only
+### 4. Untrusted text, for hosts, people, and troubleshooting
 
-- The output enters no actor result, machine context, saved step result, player, Captain, or judge prompt, status line, `playbook.trace` payload, or run result.
-- The Captain shell passes the event to its host and gives its output to no agent call, the one reporting a failed run included; that call is told only the last script step's exit status and command and that its output is on record ([DR-107](107-a-script-steps-command-is-on-record.md)).
-- A host shows the output as inert text and hands it to no agent on the run's behalf.
+- The output enters no actor result, machine context, saved step result, player or judge prompt, status line, run result, or `playbook.trace` payload of the run that ran it.
+- The Captain shell passes the event to its host and gives its output to two calls only, an investigation and a preparation, which read it as quoted evidence ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)); the call reporting a failed run is told only the last script step's exit status and command and that its output is on record ([DR-107](107-a-script-steps-command-is-on-record.md)), and it and the routing conversation receive the output only as a quote within a diagnosis.
+- A host shows the output as inert text and hands it to no agent on the run's behalf, beyond supplying the run's record to the shell for those two calls.
 
 ### 5. Stored like every telemetry record
 

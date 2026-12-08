@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fromPromise, waitFor, } from 'xstate';
 import { assertPlaybookFailureCause } from './runtime.js';
+import { baselineWithAdmittedEntries, lastPassingObservation, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
 // DR-019: the generic linked-runtime factory and its strategy helpers live
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
@@ -352,6 +353,7 @@ export function snapshotPlaybookSession(session) {
         emitStatus: capturedPort(portDescriptors, 'emitStatus'),
         emitTelemetry: capturedPort(portDescriptors, 'emitTelemetry'),
         ...(portDescriptors.recordStep === undefined ? {} : { recordStep: capturedPort(portDescriptors, 'recordStep') }),
+        ...(portDescriptors.recordPosition === undefined ? {} : { recordPosition: capturedPort(portDescriptors, 'recordPosition') }),
     });
     const playerSessions = hasPlayerSessions
         ? capturedSessionStore(sessionDescriptors)
@@ -961,6 +963,38 @@ function isPlaybookSemanticValueShape(value, shape) {
             return false;
     }
 }
+/** A declared repository disposition, as what the step was to leave. */
+export function playbookRequiredDispositionLabel(disposition) {
+    switch (disposition) {
+        case 'unchanged':
+            return 'no change';
+        case 'one-descendant-commit':
+            return 'one new commit';
+        case 'deferred':
+            return 'a change deferred to a later step';
+    }
+}
+/** A receipt classification, as what the step left. */
+export function playbookObservedReceiptLabel(classification, afterHead) {
+    switch (classification) {
+        case 'unchanged':
+            return 'no change';
+        case 'one-descendant-commit':
+            return 'one new commit';
+        case 'multiple-commits':
+            return 'more than one new commit';
+        case 'rewritten-or-non-descendant':
+            return 'rewritten history';
+        case 'worktree-only-change':
+            return 'uncommitted changes only';
+        case 'concurrent-or-foreign-change':
+            return 'a change where the step required none';
+        case 'observation-ambiguous':
+            return afterHead === undefined
+                ? 'a state that could not be read'
+                : 'a change that could not be attributed';
+    }
+}
 /**
  * A judge candidate is structurally invalid, rather than merely awaiting or
  * conflicting with effect evidence. Callers use this distinction to spend at
@@ -1070,9 +1104,11 @@ function divergentProjectionPaths(baseline, after) {
 /**
  * DR-063 §1: the cause of an unresolved repository-disposition mismatch, read
  * from the disposition the accepted arm required and the receipt the host
- * proved. The receipt states the failure; nothing here infers one.
+ * proved. The receipt states the failure; nothing here infers one. It is also
+ * the cause a call holds under where its exchange failed the repository check
+ * (call-continuation-3, -6).
  */
-function playbookRepositoryFailureCause(required, receipt) {
+export function playbookRepositoryFailureCause(required, receipt) {
     // DR-088 §3: a receipt listing more than one new commit reads as
     // `multiple-commits`, so its statement names more than one commit.
     const observed = receipt.commits === undefined ? receipt.classification : 'multiple-commits';
@@ -1163,8 +1199,53 @@ function playbookRepositoryFailureCause(required, receipt) {
 function unresolvedSemanticEvidence(reason, evidence, cause = assertPlaybookFailureCause({
     code: 'runtime-defect',
     evidence: { reason },
-})) {
-    return Object.freeze({ status: 'unresolved', reason, cause, evidence });
+}), contradiction) {
+    return Object.freeze({
+        status: 'unresolved',
+        reason,
+        cause,
+        evidence,
+        ...(contradiction === undefined
+            ? {}
+            : { contradiction: Object.freeze(contradiction) }),
+    });
+}
+const READING_KINDS = [
+    'not-yet',
+    'none-can-fit',
+];
+/**
+ * PBRT-10: admit exactly `{reading:'not-yet',account,followUp?}` or
+ * `{reading:'none-can-fit',account}`, each text nonblank; any other object
+ * carrying `reading` is a structurally invalid candidate.
+ */
+function snapshotSemanticReading(report) {
+    const kind = report.reading;
+    if (typeof kind !== 'string' ||
+        !READING_KINDS.includes(kind)) {
+        semanticCandidateStructureError('reading must be "not-yet" or "none-can-fit"');
+    }
+    const allowed = kind === 'not-yet'
+        ? ['reading', 'account', 'followUp']
+        : ['reading', 'account'];
+    const extra = Object.keys(report).filter((key) => !allowed.includes(key));
+    if (extra.length > 0) {
+        semanticCandidateStructureError(`reading ${JSON.stringify(kind)} must contain only ${allowed.join(', ')}; extra ${extra.join(', ')}`);
+    }
+    const account = report.account;
+    if (typeof account !== 'string' || account.trim().length === 0) {
+        semanticCandidateStructureError('reading must contain a nonblank account');
+    }
+    const followUp = report.followUp;
+    if (own(report, 'followUp') &&
+        (typeof followUp !== 'string' || followUp.trim().length === 0)) {
+        semanticCandidateStructureError('reading followUp must be a nonblank string where present');
+    }
+    return Object.freeze({
+        kind: kind,
+        account: account.trim(),
+        ...(typeof followUp === 'string' ? { followUp: followUp.trim() } : {}),
+    });
 }
 /**
  * DR-088 §2: whether the player's final text names one commit as a word, by
@@ -1194,12 +1275,13 @@ export function reconcilePlaybookSemanticEvidence(input) {
     catch (error) {
         semanticCandidateStructureError(`must be detached plain JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (isRecord(report) && Object.keys(report).length === 1 &&
-        typeof report.blocked === 'string' && report.blocked.trim().length > 0) {
-        return unresolvedSemanticEvidence('no-matching-outcome', retainedSemanticEvidence(report, input.finalText), assertPlaybookFailureCause({
-            code: 'runtime-defect',
-            evidence: { reason: `No declared outcome matches: ${report.blocked}` },
-        }));
+    if (isRecord(report) && own(report, 'reading')) {
+        const reading = snapshotSemanticReading(report);
+        return Object.freeze({
+            status: 'reading',
+            reading,
+            evidence: retainedSemanticEvidence(report, input.finalText),
+        });
     }
     const { candidate, outcome } = snapshotSemanticCandidate(input.semanticCandidate, input.outcomes, input.semanticValueShapes);
     const evidence = retainedSemanticEvidence(candidate, input.finalText);
@@ -1235,12 +1317,20 @@ export function reconcilePlaybookSemanticEvidence(input) {
             candidate.guard === 'needsBossReply' &&
             Object.entries(input.outcomes).some(([guard, declared]) => guard !== candidate.guard &&
                 declared.repositoryDisposition === 'one-descendant-commit') &&
-            (receipt.classification === 'unchanged' ||
-                receipt.classification === 'worktree-only-change') &&
             receipt.after !== undefined &&
-            receipt.after.head === receipt.baseline.head);
+            (input.check === undefined
+                ? (receipt.classification === 'unchanged' ||
+                    receipt.classification === 'worktree-only-change') &&
+                    receipt.after.head === receipt.baseline.head
+                : input.check === 'passed'));
     if (!dispositionMatches) {
-        return unresolvedSemanticEvidence('repository-disposition-mismatch', evidence, playbookRepositoryFailureCause(disposition, receipt));
+        return unresolvedSemanticEvidence('repository-disposition-mismatch', evidence, playbookRepositoryFailureCause(disposition, receipt), {
+            required: disposition,
+            observed: receipt.classification,
+            ...(receipt.after?.head === undefined
+                ? {}
+                : { afterHead: receipt.after.head }),
+        });
     }
     let runtimeFields = Object.freeze({});
     if (input.runtimeFields !== undefined) {
@@ -1309,6 +1399,9 @@ export function reconcilePlaybookSemanticEvidence(input) {
         status: disposition === 'deferred' ? 'deferred' : 'resolved',
         output: detachedOutput,
         evidence,
+        ...(alreadyAtHead && receipt.after !== undefined
+            ? { namedCommit: receipt.after.head }
+            : {}),
     });
 }
 function effectPendingQuestion(value, path) {
@@ -1374,6 +1467,9 @@ function effectBoundary(value, index) {
         'correctionBudget',
         'cohortId',
         'logicalOperationId',
+        'check',
+        'callReceipt',
+        'namedCommit',
     ], path);
     const sequence = effectInteger(value.sequence, `${path}.sequence`, 1);
     if (sequence !== index + 1) {
@@ -1458,6 +1554,39 @@ function effectBoundary(value, index) {
     if (own(value, 'logicalOperationId')) {
         effectUuid(value.logicalOperationId, `${path}.logicalOperationId`);
     }
+    // DR-115: the repository check is written with the physical receipt.
+    if (own(value, 'check')) {
+        if (value.check !== 'passed' && value.check !== 'failed') {
+            throw new TypeError(`${path}.check must be passed or failed`);
+        }
+        if (!own(value, 'physicalReceipt')) {
+            throw new TypeError(`${path}.check requires an atomic physicalReceipt`);
+        }
+    }
+    // DR-115: a later boundary of a logical operation records the receipt from
+    // the operation's original baseline to its own after observation; the
+    // operation validates that baseline and that the boundary is not its first.
+    if (own(value, 'callReceipt')) {
+        if (!own(value, 'physicalReceipt')) {
+            throw new TypeError(`${path}.callReceipt requires an atomic physicalReceipt`);
+        }
+        if (!own(value, 'logicalOperationId')) {
+            throw new TypeError(`${path}.callReceipt requires a logical operation`);
+        }
+        effectReceipt(value.callReceipt, `${path}.callReceipt`, undefined, after, true, value.dispositions);
+    }
+    if (own(value, 'namedCommit')) {
+        const dispositions = value.dispositions;
+        if (typeof value.namedCommit !== 'string' ||
+            !EFFECT_OID_PATTERN.test(value.namedCommit) ||
+            !own(value, 'physicalReceipt') ||
+            after === undefined ||
+            after.head !== value.namedCommit ||
+            !dispositions.includes('one-descendant-commit') ||
+            dispositions.includes('unchanged')) {
+            throw new TypeError(`${path}.namedCommit must equal the after HEAD of a complete boundary that may commit and may not stay unchanged`);
+        }
+    }
     return value;
 }
 function effectLogicalOperation(value, index, boundaryById) {
@@ -1513,51 +1642,78 @@ function effectLogicalOperation(value, index, boundaryById) {
     }
     for (const [boundaryIndex, boundary] of boundaries.entries()) {
         assertObservationIdentity(boundary.baseline, originalBaseline, `${path}.boundaryIds[${boundaryIndex}] baseline`);
+        if (boundary.callReceipt !== undefined) {
+            if (boundaryIndex === 0) {
+                throw new TypeError(`${path}.boundaryIds[0] is the operation's first boundary and cannot carry a callReceipt`);
+            }
+            // playbook-runtime-67: the receipt from the original baseline, a
+            // preparation's admitted entries counted as part of its projection.
+            if (!jsonValuesEqual(boundary.callReceipt.baseline, baselineWithAdmittedEntries(originalBaseline, preparationAdmittedEntries(boundaries.slice(0, boundaryIndex + 1))))) {
+                throw new TypeError(`${path}.boundaryIds[${boundaryIndex}] callReceipt.baseline must equal the original baseline`);
+            }
+        }
         if (boundaryIndex === 0)
             continue;
         const previous = boundaries[boundaryIndex - 1];
+        // A held call returned to the observation its failed exchange started
+        // from continues from that observation (call-continuation-3), whether
+        // or not that exchange's end could be observed, and a preparation's
+        // admitted change extends the observation the call last passed
+        // (call-continuation-4).
+        const previousPassing = lastPassingObservation(previous);
         if (previous.physicalReceipt === undefined ||
-            previous.after === undefined ||
-            !observedStatesEqual(boundary.baseline, previous.after)) {
+            !((previous.after !== undefined &&
+                observedStatesEqual(boundary.baseline, previous.after)) ||
+                (previous.check === 'failed' &&
+                    observedStatesEqual(boundary.baseline, previous.baseline)) ||
+                (previousPassing !== undefined &&
+                    preparationChangeAdmitted(previousPassing, boundary.baseline)))) {
             throw new TypeError(`${path}.boundaryIds must form one completed checkpoint chain`);
         }
     }
     const checkpoint = own(value, 'checkpoint')
         ? effectObservation(value.checkpoint, `${path}.checkpoint`)
         : undefined;
-    const latestAfter = boundaries.at(-1).after;
+    const latestBoundary = boundaries.at(-1);
+    const latestAfter = latestBoundary.after;
     if (checkpoint !== undefined) {
         assertObservationIdentity(checkpoint, originalBaseline, `${path}.checkpoint`);
-        if (latestAfter === undefined ||
-            !observedStatesEqual(checkpoint, latestAfter)) {
-            throw new TypeError(`${path}.checkpoint must equal its latest boundary after`);
+        // DR-115: a call held after an exchange whose end failed the repository
+        // check keeps that exchange's baseline as its last passing observation;
+        // call-continuation-4: the observation after a preparation's admitted
+        // change takes the place of the one before it.
+        const latestPassing = lastPassingObservation(latestBoundary);
+        if (!(latestAfter !== undefined &&
+            observedStatesEqual(checkpoint, latestAfter)) &&
+            !(latestBoundary.check === 'failed' &&
+                observedStatesEqual(checkpoint, latestBoundary.baseline)) &&
+            !(latestBoundary.physicalReceipt !== undefined &&
+                latestPassing !== undefined &&
+                preparationChangeAdmitted(latestPassing, checkpoint))) {
+            throw new TypeError(`${path}.checkpoint must equal its latest boundary after, its baseline where its check failed, or an admitted preparation change of it`);
         }
     }
-    const pendingQuestion = own(value, 'pendingQuestion')
-        ? effectPendingQuestion(value.pendingQuestion, `${path}.pendingQuestion`)
-        : undefined;
-    const bindingCount = [
-        own(value, 'checkpoint'),
-        own(value, 'pendingQuestion'),
-        own(value, 'playerContinuation'),
-    ].filter(Boolean).length;
-    if (bindingCount !== 0 && bindingCount !== 3) {
-        throw new TypeError(`${path} checkpoint, pendingQuestion, and playerContinuation must be all present or all absent`);
+    if (own(value, 'pendingQuestion')) {
+        effectPendingQuestion(value.pendingQuestion, `${path}.pendingQuestion`);
+    }
+    if (own(value, 'checkpoint') !== own(value, 'playerContinuation')) {
+        throw new TypeError(`${path} checkpoint and playerContinuation must be both present or both absent`);
+    }
+    if (own(value, 'pendingQuestion') && !own(value, 'checkpoint')) {
+        throw new TypeError(`${path}.pendingQuestion requires checkpoint and playerContinuation`);
     }
     if (typeof value.checkpointRestorationEligible !== 'boolean') {
         throw new TypeError(`${path}.checkpointRestorationEligible must be boolean`);
     }
     if (value.checkpointRestorationEligible &&
-        (checkpoint === undefined ||
-            pendingQuestion === undefined ||
-            !own(value, 'playerContinuation'))) {
-        throw new TypeError(`${path}.checkpointRestorationEligible requires checkpoint, pendingQuestion, and playerContinuation`);
+        (checkpoint === undefined || !own(value, 'playerContinuation'))) {
+        throw new TypeError(`${path}.checkpointRestorationEligible requires checkpoint and playerContinuation`);
     }
     if (own(value, 'logicalReceipt')) {
         if (boundaries.some((boundary) => boundary.physicalReceipt === undefined)) {
             throw new TypeError(`${path}.logicalReceipt requires every physical boundary receipt`);
         }
-        effectReceipt(value.logicalReceipt, `${path}.logicalReceipt`, originalBaseline, latestAfter, true, boundaries.at(-1).dispositions);
+        effectReceipt(value.logicalReceipt, `${path}.logicalReceipt`, baselineWithAdmittedEntries(originalBaseline, preparationAdmittedEntries(boundaries)), latestAfter, true, boundaries.at(-1).dispositions);
     }
     return value;
 }
@@ -1623,7 +1779,8 @@ export function assertPlaybookEffectLedger(value, path = 'effect ledger') {
             new Set(members.map((boundary) => boundary.physicalReceipt === undefined ? 'started' : 'complete')).size !== 1 ||
             (first.physicalReceipt !== undefined &&
                 members.some((boundary) => !jsonValuesEqual(boundary.physicalReceipt, first.physicalReceipt) ||
-                    !jsonValuesEqual(boundary.after, first.after)))) {
+                    !jsonValuesEqual(boundary.after, first.after) ||
+                    boundary.check !== first.check))) {
             throw new TypeError(`effect ledger cohort ${JSON.stringify(cohortId)} is not one contiguous all-unchanged boundary group`);
         }
     }
@@ -1702,12 +1859,20 @@ export function isPlaybookEffectLedgerMonotonicExtension(baselineValue, currentV
         'restored',
         'finalText',
         'initialSemanticCandidate',
+        'check',
+        'callReceipt',
+        'namedCommit',
     ];
+    // DR-115: the check and call receipt are written with the physical receipt
+    // and cannot be added to a boundary that was already complete.
+    const receiptBoundKeys = ['check', 'callReceipt'];
     for (const [index, prior] of baseline.boundaries.entries()) {
         const next = current.boundaries[index];
         if (!boundaryStableKeys.every((key) => jsonValuesEqual(prior[key], next[key])) ||
             !optionalEvidenceExtends(prior, next, boundaryEvidenceKeys) ||
             !semanticCandidateExtends(prior, next) ||
+            (prior.physicalReceipt !== undefined &&
+                receiptBoundKeys.some((key) => own(prior, key) !== own(next, key))) ||
             (prior.logicalOperationId !== undefined &&
                 prior.logicalOperationId !== next.logicalOperationId) ||
             (prior.correctionBudget.spent && !next.correctionBudget.spent)) {
@@ -1992,7 +2157,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
             throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
         }
-        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered'], 'runtime recoveryCheckpoint');
+        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
         const stateId = requireNonEmptyString(checkpoint.stateId, 'recoveryCheckpoint.stateId');
         const prompt = requireNonEmptyString(checkpoint.prompt, 'recoveryCheckpoint.prompt');
         const boundaryPrefix = checkpoint.boundaryPrefix;
@@ -2005,7 +2170,30 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         if (own(checkpoint, 'delivered') && checkpoint.delivered !== true) {
             throw new TypeError('recoveryCheckpoint.delivered must be true');
         }
-        recoveryCheckpoint = Object.freeze({ stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true } : {}) });
+        // recovery-2: a player invocation's call — its stable UUID and the
+        // count of its exchanges started, zero until its host admits the first.
+        let call;
+        if (own(checkpoint, 'call')) {
+            const value = checkpoint.call;
+            if (!isRecord(value))
+                throw new TypeError('recoveryCheckpoint.call must be an object');
+            rejectUnknownKeys(value, ['operationId', 'exchanges', 'held'], 'recoveryCheckpoint.call');
+            const exchanges = value.exchanges;
+            if (typeof exchanges !== 'number' || !Number.isSafeInteger(exchanges) || exchanges < 0) {
+                throw new TypeError('recoveryCheckpoint.call.exchanges must be a nonnegative integer');
+            }
+            const children = checkpoint.machine.children;
+            if (!isRecord(children) || !Object.values(children).some((child) => isRecord(child) && child.src === 'player')) {
+                throw new TypeError('recoveryCheckpoint.call requires a player invocation');
+            }
+            // call-continuation-3: the cause of a hold found before the call's
+            // next exchange, kept with the call it holds.
+            const held = own(value, 'held')
+                ? assertPlaybookFailureCause(snapshotJsonValue(value.held))
+                : undefined;
+            call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges, ...(held === undefined ? {} : { held: Object.freeze(held) }) });
+        }
+        recoveryCheckpoint = Object.freeze({ stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true } : {}), ...(call === undefined ? {} : { call }) });
     }
     // DR-090 §1: the run's Boss exchanges, present only when there is one.
     let bossExchanges;
@@ -2019,9 +2207,13 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
             if (!isRecord(exchange))
                 throw new TypeError(`${path} must be an object`);
             rejectUnknownKeys(exchange, ['question', 'reply'], path);
-            const question = requireNonEmptyString(exchange.question, `${path}.question`);
+            // call-continuation-11: Boss's words routed to a call that asked
+            // nothing hold no question.
+            const question = own(exchange, 'question')
+                ? requireNonEmptyString(exchange.question, `${path}.question`)
+                : undefined;
             const reply = requireNonEmptyString(exchange.reply, `${path}.reply`);
-            return Object.freeze({ question, reply });
+            return Object.freeze(question === undefined ? { reply } : { question, reply });
         }));
     }
     const fields = {
@@ -2153,7 +2345,7 @@ export function validatePlayerResult(value, path = 'player result') {
     if (!isRecord(result)) {
         throw new TypeError(`${path} must be an object`);
     }
-    rejectUnknownKeys(result, ['status', 'resumeToken', 'finalText', 'error'], path);
+    rejectUnknownKeys(result, ['status', 'resumeToken', 'finalText', 'error', 'backgroundTasks'], path);
     validateRunStatus(result.status, `${path}.status`);
     validateOptionalString(result, 'resumeToken', path);
     if (result.resumeToken !== undefined) {
@@ -2161,7 +2353,31 @@ export function validatePlayerResult(value, path = 'player result') {
     }
     validateOptionalString(result, 'finalText', path);
     validateOptionalString(result, 'error', path);
+    if (own(result, 'backgroundTasks')) {
+        validatePlayerBackgroundTasks(result.backgroundTasks, `${path}.backgroundTasks`);
+    }
     return result;
+}
+// call-continuation-19: the optional observation of work a player's turn
+// left running, admitted as reported and used for nothing else here.
+function validatePlayerBackgroundTasks(value, path) {
+    if (!Array.isArray(value) || value.length === 0) {
+        throw new TypeError(`${path} must be a non-empty array`);
+    }
+    value.forEach((task, index) => {
+        const taskPath = `${path}[${index}]`;
+        if (!isRecord(task)) {
+            throw new TypeError(`${taskPath} must be an object`);
+        }
+        rejectUnknownKeys(task, ['kind', 'description', 'subagentType'], taskPath);
+        requireNonEmptyString(task.kind, `${taskPath}.kind`);
+        if (typeof task.description !== 'string') {
+            throw new TypeError(`${taskPath}.description must be a string`);
+        }
+        if (own(task, 'subagentType')) {
+            requireNonEmptyString(task.subagentType, `${taskPath}.subagentType`);
+        }
+    });
 }
 function validateNormalizedError(error, path) {
     if (!isRecord(error)) {

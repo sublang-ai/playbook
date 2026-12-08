@@ -229,6 +229,7 @@ interface PlaybookAdoptionContext {
   readonly sourceSessionId: string;
   readonly sourceGenerationId: string;
   readonly targetChildSessionId?: string;
+  readonly sourceSequence?: number;
 }
 
 interface PlaybookSession {
@@ -387,6 +388,9 @@ interface PlaybookEffectBoundary {
   readonly correctionBudget: { readonly limit: 1; readonly spent: boolean };
   readonly cohortId?: string;
   readonly logicalOperationId?: string;
+  readonly check?: 'passed' | 'failed';
+  readonly callReceipt?: PlaybookRepositoryReceipt;
+  readonly namedCommit?: string;
 }
 
 interface PlaybookEffectLogicalOperation {
@@ -421,6 +425,9 @@ type PlaybookEffectBoundaryStart = Omit<
   | 'semanticCandidate'
   | 'initialSemanticCandidate'
   | 'restored'
+  | 'check'
+  | 'callReceipt'
+  | 'namedCommit'
 >;
 
 type PlaybookEffectLogicalOperationStart = Omit<
@@ -490,6 +497,11 @@ interface PlaybookRecoveryCheckpoint {
   readonly boundaryPrefix: number;
   readonly result?: JsonValue;
   readonly delivered?: true;
+  readonly call?: {
+    readonly operationId: string;
+    readonly exchanges: number;
+    readonly held?: PlaybookFailureCause;
+  };
 }
 
 interface PlaybookStepRecord {
@@ -497,6 +509,11 @@ interface PlaybookStepRecord {
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
+  readonly exchange?: {
+    readonly operationId: string;
+    readonly ordinal: number;
+    readonly allowance: boolean;
+  };
 }
 
 interface PlaybookRuntimeSnapshot {
@@ -537,7 +554,7 @@ interface PlaybookRuntimeSnapshot {
 }
 
 interface PlaybookBossExchange {
-  readonly question: string;
+  readonly question?: string;
   readonly reply: string;
 }
 
@@ -622,11 +639,12 @@ interface XStatePlaybookRuntimeConstruction<
 
 The shared type-only contract module shall export `PlaybookRepositoryDisposition`, `PlaybookRepositoryObservation`, `PlaybookRepositoryReceipt`, `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, and `PlaybookEffectLedgerCapability`; the executable `@sublang/playbook/xstate-runtime` module shall export `assertPlaybookEffectLedger`, `emptyPlaybookEffectLedger`, and `isPlaybookEffectLedgerMonotonicExtension` over those types.
 That executable module shall also export the centralized schema-3 semantic surface: `PlaybookSemanticFieldAuthority`, `PlaybookSemanticOutcomeSpec`, `PlaybookSemanticEvidenceInput`, `PlaybookReconciledSemanticOutput`, `PlaybookRetainedSemanticEvidence`, `PlaybookSemanticReconciliationReason`, `PlaybookSemanticReconciliation`, `PlaybookSemanticCandidateStructureError`, and `reconcilePlaybookSemanticEvidence`.
-The pure reconciler shall accept the declared state-local outcomes, an unknown semantic candidate, and optional unknown `finalText`, repository receipt, and runtime-field evidence; shall return a detached frozen `resolved` or `deferred` decision with exact output and retained evidence, or an `unresolved` decision with retained evidence and one closed reason from `no-matching-outcome`, `missing-presentation-evidence`, `missing-repository-receipt`, `invalid-repository-receipt`, `repository-disposition-mismatch`, `missing-effect-evidence`, `missing-runtime-evidence`, and `inconsistent-runtime-evidence`; and shall reserve `PlaybookSemanticCandidateStructureError` for candidate defects eligible for the bounded correction path rather than effect-evidence disagreement.
+The pure reconciler shall accept the declared state-local outcomes, an unknown semantic candidate, and optional unknown `finalText`, repository receipt, runtime-field evidence, and the exchange's recorded `check`; shall return a detached frozen `resolved` or `deferred` decision with exact output and retained evidence, a `reading` decision with the retained candidate and its reading, or an `unresolved` decision with retained evidence and one closed reason from `missing-presentation-evidence`, `missing-repository-receipt`, `invalid-repository-receipt`, `repository-disposition-mismatch`, `missing-effect-evidence`, `missing-runtime-evidence`, and `inconsistent-runtime-evidence`; and shall reserve `PlaybookSemanticCandidateStructureError` for candidate defects eligible for the bounded correction path rather than effect-evidence disagreement.
 The empty ledger shall be exactly `{ schemaVersion: 1, revision: 0, boundaries: [], logicalOperations: [] }`, and revision shall be zero if and only if both ordered ledgers are empty.
 The validator shall capture the complete supplied ledger once as detached frozen JSON and enforce every closed member, identity, ordering, receipt, cross-reference, correction-budget, and logical-operation invariant represented above.
-One optional host-owned UUID `cohortId` shall identify every member of exactly one contiguous, distinct-role, all-`unchanged` physical cohort in declared role order; every member shall share attempt, playbook, runtime-session, turn, canonical-worktree, and baseline identity and shall be uniformly started or uniformly complete, complete members shall carry the identical after observation and receipt, and the id shall never be reused by another group.
-Within a logical operation, `checkpoint`, `pendingQuestion`, and `playerContinuation` shall be all present or all absent; the pending question shall preserve its exact nonempty authored identity and nonblank content, and `checkpointRestorationEligible: true` shall require that complete bound group.
+One optional host-owned UUID `cohortId` shall identify every member of exactly one contiguous, distinct-role, all-`unchanged` physical cohort in declared role order; every member shall share attempt, playbook, runtime-session, turn, canonical-worktree, and baseline identity and shall be uniformly started or uniformly complete, complete members shall carry the identical after observation, receipt, and `check`, and the id shall never be reused by another group.
+A boundary's optional `check` (`passed` or `failed`) and optional `callReceipt` shall occur only with its `physicalReceipt`, be written in the same replacement, and never change after it; a `callReceipt` shall occur only on a non-first boundary of a logical operation, reconciling that operation's original baseline with the boundary's own after observation; an optional `namedCommit` shall equal the after HEAD of a complete boundary whose dispositions include `one-descendant-commit` and not `unchanged`, may be added once, and shall never change after it.
+Within a logical operation, `checkpoint` and `playerContinuation` shall be both present or both absent and `pendingQuestion` shall occur only with them; the pending question shall preserve its exact nonempty authored identity and nonblank content, `checkpointRestorationEligible: true` shall require the checkpoint and player continuation, and the checkpoint shall equal the latest boundary's after observation, or that boundary's baseline where its `check` is `failed`.
 Each logical operation shall reciprocally name every and only boundary carrying its operation id, share those boundaries' playbook and runtime-session identity, and use its first boundary's exact baseline as `originalBaseline`; every linked boundary shall use that baseline's canonical worktree and, after the first, start from the preceding boundary's complete after checkpoint, while a logical receipt shall require every linked physical receipt.
 `isPlaybookEffectLedgerMonotonicExtension(checkpoint, current)` shall accept exact equality and only a ledger reachable through the typed append-or-replace transitions without boundary or operation deletion, identity or original-baseline reassignment, correction-budget replenishment, completed-receipt or evidence loss, or removal or reordering of an earlier boundary-id prefix. A spent correction may replace `semanticCandidate` exactly once only while adding `initialSemanticCandidate` equal to the prior candidate; that initial candidate then remains immutable. A replacement may append boundary ids and replace or clear the complete current checkpoint, pending-question, and player-continuation group together with its eligibility, while an existing logical receipt remains immutable ([DR-040](../specs/decisions/040-outcome-authority-effect-reconciliation.md)).
 Every accepted non-idempotent command batch shall increment revision once; an exact start or append replay under the same boundary or operation identities and payload shall return the same acknowledged ledger, while conflicting identity reuse shall reject without mutation.
@@ -728,11 +746,18 @@ interface CaptainCallOptions {
   allowedTools?: readonly string[];
 }
 
+interface PlayerBackgroundTask {
+  readonly kind: string;
+  readonly description: string;
+  readonly subagentType?: string;
+}
+
 interface PlayerResult {
   status: 'ok' | 'aborted' | 'error';
   resumeToken?: string;
   finalText?: string;
   error?: string;
+  backgroundTasks?: readonly PlayerBackgroundTask[];
 }
 
 interface CaptainResult {
@@ -954,11 +979,15 @@ Direct-Captain start and finish payloads shall carry `allowedTools` exactly when
 the originating `CaptainCallOptions` selects it and shall omit the member when
 the call preserves the host Captain's configured tools.
 `session.started` and `session.disposed` carry their descriptor as top-level
-`state` and its singular `stateId` when present. An adopted runtime begins its
+`state` and its singular `stateId` when present. `session.started` also
+carries optional `stateDescriptions`, an object giving by state id the
+nonempty description each state of the machine declares, omitted where no
+state declares one. An adopted runtime begins its
 fresh target trace with `session.started` at sequence `1`; that event also
 carries an exact nested `adoption` object with `sourceSessionId` and
 `sourceGenerationId`, plus the source/target call and child-session identities
-when a suspended edge was rebased. The suspended form carries the fresh target
+when a suspended edge was rebased, plus the optional `sourceSequence` the
+adoption context supplied. The suspended form carries the fresh target
 call id as top-level `callId` and carries no source `turnId`. Every judge start
 and finish carries the working snapshot's singular `stateId` when one exists;
 classification uses the current descriptor and adjudication uses the invoking
@@ -1106,7 +1135,7 @@ The shared runtime hands a composer the call's input without `pendingBossQuestio
 Before the composer's result it places, in order:
 
 - `Role: <roleId> · Model: <promptIdentity>`, naming the call's local role and its current binding's prompt identity, or `Role: <roleId>` alone without bindings;
-- once the run has heard a Boss reply, the run's Boss exchanges so far, each a `? ⟶` line and the verbatim question, then a `Boss ⟶` line and the verbatim reply, whatever the role and whether or not the Source retains them, leaving out the one exchange the call's own continuation carries;
+- once the run has heard a Boss reply, the run's Boss exchanges so far, each a `? ⟶` line and the verbatim question, then a `Boss ⟶` line and the verbatim reply, an exchange for Boss's words routed to a call that asked nothing reading as its reply block alone, whatever the role and whether or not the Source retains them, leaving out the one exchange the call's own continuation carries;
 - for a call after a Boss reply, the marked verbatim question, only for a fresh conversation, and the marked verbatim reply.
 
 A run begins at a deterministic entry or an event declared on the initial parked state itself, including a classified entry from recoverable failure, or at a finished machine's restart; a reply, global interrupt alone, or refused event starts no run. Its exchanges travel in the runtime snapshot as `bossExchanges`.
@@ -1172,7 +1201,8 @@ The runtime receives Boss input as a free-form string
 (`handleBossInput.text`).
 Where the current ready, recoverable-failure (`failed`), or reconstructed
 terminal machine accepts exactly one
-ordinary textual entry event and no Boss question is pending, the runtime
+ordinary textual entry event, no Boss question is pending, and no call is
+parked open there, the runtime
 shall send that event deterministically and attach the exact original text to
 its declared textual payload field without invoking `callJudge`: each of the
 three is an entry awaiting a fresh intent, so delivered text has exactly one
@@ -1269,6 +1299,16 @@ shall not be serialized into the judge prompt.
 The allowed fresh directives while parked include every applicable root entry
 event and `BOSS_INTERRUPT`; accepting one shall abandon and clear the pending
 question and reply context before new work begins.
+At a failure state where a player step's call is parked open — exactly where
+the failure state advertises the retry that continues that call — nonempty
+text enters through no deterministic event: the classifier prompt names the
+parked call by its step's published description and offers the
+runtime-owned `{ type: 'CONTINUE_CALL' }`, the fresh directives only where
+the automatic-replay fence admits an entry, and `NO_ACTION`.
+`CONTINUE_CALL` is no FSM event: the runtime continues the call by the
+applied retry's path, Boss's exact text its next exchange under a `Boss ⟶`
+mark in place of the follow-up, recorded as a run exchange with no question;
+a fresh directive past the call ends it.
 
 A playbook runtime shall not define slash-prefix commands for states or features inside that playbook.
 The `/command` namespace is reserved for host-level or playbook-selection UX before a turn reaches `handleBossInput`.
@@ -1352,11 +1392,18 @@ field.
 It shall reject an absent required field, an undeclared or extra field, a
 field supplied by the wrong authority, an invalid value, or any mutually
 inconsistent candidate before FSM delivery.
-When no outcome matches, a governed judge may instead return exactly
-`{ blocked: <nonempty explanation> }`.
-The shared reconciler retains this candidate and returns `no-matching-outcome`
-with its explanation as a `runtime-defect` cause; it authorizes neither a
-corrective judge nor an FSM outcome.
+When the player output is no declared outcome, a governed judge may instead
+return a reading: exactly
+`{ reading: 'not-yet', account: <nonblank text>, followUp?: <nonblank text> }`
+for a reply that is not yet an outcome, with the follow-up it writes for the
+player where one would move the step, or exactly
+`{ reading: 'none-can-fit', account: <nonblank text> }` for one no declared
+outcome can fit. Any other object carrying `reading`, and a `{ blocked: … }`
+reply, is a structurally invalid candidate.
+The shared reconciler retains a valid reading as the candidate and returns it
+as a `reading` decision; it authorizes neither a corrective judge nor an FSM
+outcome, and the runtime settles the exchange by it — a follow-up as the
+call's next exchange, or a `no-outcome` cause carrying the reading's account.
 Both shared and bespoke judge prompts shall state this alternative explicitly
 instead of forcing a match when the declared results are incomplete.
 
@@ -1377,13 +1424,17 @@ full OID or an abbreviation of at least seven leading hex digits; its
 effect-owned fields then take that HEAD OID.
 A `deferred` candidate shall be admissible only for its already-validated
 effect-authorized `needsBossReply` outcome and only from a complete after
-observation whose HEAD equals the logical operation's original baseline HEAD
-and whose classification is exactly `unchanged` or `worktree-only-change`.
+observation that passed the exchange's repository check, supplied to the
+reconciler as `check: 'passed'` — a commit the call made, with work left
+beside it, included; a boundary recorded before the check, with no `check`,
+shall instead require a HEAD equal to the logical operation's original
+baseline HEAD and a classification of exactly `unchanged` or
+`worktree-only-change`.
 It shall become deliverable only after the current host durably acknowledges
 the exact checkpoint, question, continuation, and logical-operation binding
-defined above; a missing checkpoint, changed HEAD, multiple or rewritten
-history, detected concurrent or foreign change, or ambiguous observation
-shall leave it unresolved.
+defined above; a missing checkpoint, a failed check, or, without a check, a
+changed HEAD, multiple or rewritten history, detected concurrent or foreign
+change, or ambiguous observation shall leave it unresolved.
 
 The first structurally invalid schema-3 semantic reply shall make at most one
 corrective hidden adjudication eligible over the identical retained
@@ -1444,7 +1495,7 @@ Two default adjudication strategies, in selection order:
   answer keyed to exactly one of the declared guards: a nongoverned player uses
   `{ guard, …structuralPayloadFields }`, while a governed schema-3 player uses
   `{ guard, …semanticOwnedPayloadFields }` and explicitly forbids every other
-  payload field. The governed form also permits the blocked report above when no outcome matches.
+  payload field. The governed form also permits the reading above when no outcome matches.
   Both forms exclude the runtime-injected direct-Captain
   `question` and `response` fields above. A direct-Captain prompt keeps each
   description and states under it the exact reply that key takes — `guard`
@@ -2066,7 +2117,7 @@ At a safe capture point it shall return a JSON-safe
   parked state awaits no reply. This list exists so hosts can surface the
   question without parsing status lines or telemetry.
 - `bossExchanges`: omitted when the run has heard no Boss reply; otherwise
-  every `{ question, reply }` exchange of the run so far, in order, which
+  every `{ question?, reply }` exchange of the run so far, in order, which
   `restore` and adoption take back.
 - `suspendedCall`: omitted when no nested call is pending; otherwise the
   shared nested bridge's complete `callId`, source `stateId`, target
@@ -2135,8 +2186,10 @@ or telemetry effect, `adopt` shall validate and detach the target session, the
 snapshot, and an exact closed-schema `PlaybookAdoptionContext` whose nonempty
 `sourceSessionId` names the retained frame's source runtime session, whose
 nonempty `sourceGenerationId` names the retained stack root's source
-`rootSessionId`, and whose optional nonempty `targetChildSessionId` is present
-exactly when the snapshot carries a suspended call. The source session and
+`rootSessionId`, whose optional nonempty `targetChildSessionId` is present
+exactly when the snapshot carries a suspended call, and whose optional
+`sourceSequence` is a positive safe integer: the source session's trace
+sequence at which the retained generation was captured. The source session and
 generation ids shall coincide exactly for a root frame. The target session and
 root ids shall each differ from their source counterparts, and a supplied
 target child id shall differ from every source and target identity visible to
@@ -2174,7 +2227,9 @@ top-level `state` and optional `stateId` plus an exact `adoption` object:
 - with a suspended call, `{ sourceSessionId, sourceGenerationId,
   sourceCallId, sourceChildSessionId, targetCallId: 'playbook-1',
   targetChildSessionId }`, while the event also carries top-level
-  `callId: 'playbook-1'` and no `turnId`.
+  `callId: 'playbook-1'` and no `turnId`;
+- either form also carries `sourceSequence` exactly where the adoption
+  context supplied it.
 
 The runtime shall then start the actor with inspection effects suppressed,
 claim the rebased descriptor, require the reconstructed active normalized
@@ -2273,7 +2328,7 @@ type PlaybookControlReceipt =
 
 // Optional PlaybookRuntime members — both or neither:
 describe?(): PlaybookControlView;
-apply?(input: { actionId: string; key: string; signal: AbortSignal }): Promise<PlaybookControlReceipt>;
+apply?(input: { actionId: string; key: string; signal: AbortSignal; followUp?: string; automatic?: true }): Promise<PlaybookControlReceipt>;
 
 // Independent optional host-only unresolved-envelope identity seam:
 unresolvedEffectEnvelopes?(): readonly (
@@ -2690,12 +2745,15 @@ The thin emitted module:
   weaken, runtime-derived entry text ownership or closed interrupt targets.
   A conflicting duplicate field contract is a linker/runtime construction
   error.
-  `NO_ACTION` and `BOSS_REPLY` are runtime-owned event types the factory
-  supplies itself — `NO_ACTION` as exactly `{ type: 'NO_ACTION' }`, and
-  `BOSS_REPLY` as a judge-selected `questionId` — optional while one question
-  is pending and required, from the pending ids, while several are — plus the
-  exact-text `answer` the runtime attaches. `bossEvents` shall carry no entry for either
-  type; supplying one is a construction error, so a linker that judges a
+  `NO_ACTION`, `BOSS_REPLY` and `CONTINUE_CALL` are runtime-owned event
+  types the factory supplies itself — `NO_ACTION` as exactly
+  `{ type: 'NO_ACTION' }`, `BOSS_REPLY` as a judge-selected `questionId` —
+  optional while one question is pending and required, from the pending ids,
+  while several are — plus the exact-text `answer` the runtime attaches, and
+  `CONTINUE_CALL` as exactly `{ type: 'CONTINUE_CALL' }`, offered only past a
+  call parked open and never an FSM event, so a machine that declares it is a
+  construction error. `bossEvents` shall carry no entry for any of these
+  types; supplying one is a construction error, so a linker that judges a
   runtime-owned arm to have lost payload detail under erasure shall report
   that gap rather than emit the entry.
 - Supplies `spec.compat` with the compatibility values current at link time:

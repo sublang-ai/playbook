@@ -786,6 +786,7 @@ function carriedPreExistingTestLedger(
             lost: [],
           },
         },
+        check: 'passed',
         correctionBudget: { limit: 1, spent: false },
       },
     ],
@@ -850,6 +851,7 @@ function committedBeforeFailureTestLedger(
           commitOid: after.head,
           ...(commits === undefined ? {} : { commits }),
         },
+        check: 'passed',
         finalText: 'Committed the four intent records.',
         semanticCandidate: { guard: 'committed' },
         correctionBudget: { limit: 1, spent: false },
@@ -924,6 +926,8 @@ function stepCommitTestLedger(
       physicalReceipt: unchanged,
       guard: 'committed',
       finalText: `The design was already committed as ${STEP_LAST_COMMIT.slice(0, 7)}.`,
+      // DR-115 §1: the reconciler recorded the commit it resolved by.
+      namedCommit: STEP_LAST_COMMIT,
     },
     {
       dispositions: ['one-descendant-commit', 'unchanged', 'deferred'],
@@ -962,6 +966,8 @@ function stepCommitTestLedger(
       baseline: row.baseline,
       after: row.after,
       physicalReceipt: row.physicalReceipt,
+      check: 'passed',
+      ...('namedCommit' in row ? { namedCommit: row.namedCommit } : {}),
       finalText: row.finalText,
       semanticCandidate: { guard: row.guard },
       correctionBudget: { limit: 1, spent: false },
@@ -994,6 +1000,7 @@ function everyClassificationUnresolvedEffectTestLedger(
     multiple: 'c'.repeat(40),
     rewritten: 'd'.repeat(40),
     foreign: 'e'.repeat(40),
+    ambiguous: 'f'.repeat(40),
   };
   const rows: readonly {
     readonly classification: PlaybookCaptainUnresolvedEffect['classification'];
@@ -1012,6 +1019,7 @@ function everyClassificationUnresolvedEffectTestLedger(
     },
     { classification: 'concurrent-or-foreign-change', after: observation(heads.foreign), receipt: true, dispositions: ['unchanged'] },
     { classification: 'observation-ambiguous', receipt: true, dispositions: ['one-descendant-commit'] },
+    { classification: 'observation-ambiguous', after: observation(heads.ambiguous), receipt: true, dispositions: ['one-descendant-commit'] },
     { classification: 'incomplete', receipt: false, dispositions: ['one-descendant-commit'] },
   ];
   const boundaries = rows.map((row, index) => ({
@@ -1646,6 +1654,8 @@ function makeShell(
     continuity?: PlaybookCaptainDeps['continuity'];
     recordProgress?: PlaybookCaptainDeps['recordProgress'];
     resolveAttachments?: PlaybookCaptainDeps['resolveAttachments'];
+    readRunRecord?: PlaybookCaptainDeps['readRunRecord'];
+    abortPreparation?: PlaybookCaptainDeps['abortPreparation'];
   } = {},
 ) {
   const list = Array.isArray(entries) ? entries : [entries];
@@ -1763,6 +1773,8 @@ function makeShell(
       hostCapabilities,
       ...(opts.recordProgress ? { recordProgress: opts.recordProgress } : {}),
       ...(opts.resolveAttachments ? { resolveAttachments: opts.resolveAttachments } : {}),
+      ...(opts.readRunRecord ? { readRunRecord: opts.readRunRecord } : {}),
+      ...(opts.abortPreparation ? { abortPreparation: opts.abortPreparation } : {}),
       ...(opts.continuity ? { continuity: opts.continuity } : {}),
       ...(opts.unresolvedEffectSettlement
         ? {
@@ -2673,6 +2685,106 @@ describe('createPlaybookCaptainShell internal Captain and lifecycle routing', ()
     ]);
   });
 
+  // troubleshooting-1, -5: the engaged run's outline in every decision digest,
+  // drawn from the record the host supplies, and none without it.
+  describe('the run outline in the decision digest', () => {
+    const ROOT_ID = '20000000-0000-4000-8000-000000000001';
+    const traceEntry = (seq: number, sequence: number, type: string, payload: object, callId?: string) => ({
+      seq,
+      record: {
+        type: 'captain_telemetry',
+        topic: 'playbook.trace',
+        payload: {
+          schemaVersion: 4,
+          sessionId: ROOT_ID,
+          playbookId: 'code',
+          rootSessionId: ROOT_ID,
+          depth: 0,
+          sequence,
+          timestamp: 0,
+          type,
+          ...(callId === undefined ? {} : { callId }),
+          payload,
+        },
+      },
+    });
+    const RECORD = [
+      traceEntry(1, 1, 'session.started', {
+        state: { stateId: 'editing' },
+        stateDescriptions: { editing: 'Edit the code for the intent' },
+      }),
+      traceEntry(2, 2, 'player.call.started', { stateId: 'editing', sourceItem: 'code-3', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: 'PLANTED PROMPT' }, 'player-1'),
+      traceEntry(3, 3, 'player.call.finished', { stateId: 'editing', sourceItem: 'code-3', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: 'PLANTED FINAL' }, 'player-1'),
+      traceEntry(4, 4, 'fsm.transition', { from: 'editing', to: 'reviewing', event: null, previousState: null, state: { stateId: 'reviewing' } }),
+      traceEntry(5, 5, 'outcome.accepted', { source: 'editing', target: 'reviewing', acceptedOutcome: 'committed' }),
+      traceEntry(6, 6, 'status.emitted', { message: 'Executed script for checking (exit 2).', state: { stateId: 'checking' }, stateId: 'checking' }),
+      { seq: 7, record: { type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'checking', sourceItem: 'code-5', command: 'npm run check', exitStatus: 2, durationMs: 4, output: 'PLANTED OUTPUT', outputTruncated: false } } },
+    ];
+    const OUTLINE = [
+      '[Run outline]',
+      '- Edit the code for the intent — role coder, player code-coder; result committed',
+      '- a step with no published description — script `npm run check` exited 2',
+    ].join('\n');
+
+    const runTurns = async (readRunRecord?: PlaybookCaptainDeps['readRunRecord']) => {
+      const registry = fakeCodeEntry();
+      const shell = makeShell(registry, {
+        sessionIds: [ROOT_ID],
+        ...(readRunRecord === undefined ? {} : { readRunRecord }),
+      });
+      await shell.init!(stubSession().session);
+      const context = stubContext([
+        { status: 'ok', turnId: 1, finalText: 'Started CODE.' },
+        captainJson({ action: 'deliver' }),
+        { status: 'ok', turnId: 2, finalText: 'Handed it over.' },
+        captainJson({ action: 'deliver' }),
+        { status: 'ok', turnId: 3, finalText: 'Handed it over again.' },
+      ]);
+      await shell.handleBossTurn(turn('/code coordinate first'), context.context);
+      await shell.handleBossTurn(turn('continue coordinating', 2), context.context);
+      await shell.handleBossTurn(turn('and once more', 3), context.context);
+      await shell.dispose?.();
+      return context.captainCalls.map(({ prompt }) => prompt);
+    };
+
+    it('carries the engaged run\'s outline after the ControlView digest in every decision, read incrementally', async () => {
+      const reads: (number | undefined)[] = [];
+      const prompts = await runTurns(async (options) => {
+        reads.push(options?.afterSeq);
+        return { entries: RECORD.filter(({ seq }) => seq > (options?.afterSeq ?? 0)) };
+      });
+      const decisions = prompts.filter(isDecisionPrompt);
+      expect(decisions).toHaveLength(2);
+      for (const prompt of decisions) {
+        expect(prompt).toContain(`${OUTLINE}\n\n[Catalog digest]`);
+        expect(prompt.indexOf('[ControlView digest]')).toBeLessThan(prompt.indexOf('[Run outline]'));
+        for (const planted of ['PLANTED', ROOT_ID, 'player-1', 'code-3', 'code-5']) {
+          expect(prompt.split('[Run outline]')[1]!.split('[Catalog digest]')[0]).not.toContain(planted);
+        }
+      }
+      // troubleshooting-6: folded at installation, before each decision,
+      // before each settlement's report is frozen, and once each turn has
+      // settled, each read from the last entry folded.
+      expect(reads).toEqual([0, 7, 7, 7, 7, 7, 7, 7, 7]);
+      // No closing reply, and no prompt while the shell was idle, carries one.
+      for (const prompt of prompts.filter((prompt) => !isDecisionPrompt(prompt))) {
+        expect(prompt).not.toContain('[Run outline]');
+      }
+    });
+
+    it('carries none without the dependency or when the read fails', async () => {
+      for (const prompts of [
+        await runTurns(),
+        await runTurns(async () => {
+          throw new Error('replay unavailable');
+        }),
+      ]) {
+        expect(prompts.filter(isDecisionPrompt)).toHaveLength(2);
+        for (const prompt of prompts) expect(prompt).not.toContain('[Run outline]');
+      }
+    });
+  });
+
   it('treats an unregistered slash near-miss as internal Captain input', async () => {
     const registry = fakeCodeEntry();
     const internal = fakeSessionCaptain();
@@ -3529,6 +3641,60 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     await shell.dispose?.();
   });
 
+  it('reports no delivery and records no input for words a runtime refuses without accepting them', async () => {
+    let run = 0;
+    const registry = fakePlaybookEntry('notes', 'notes', async (runtime) => {
+      run += 1;
+      // The runtime refuses the second text in its failure state and never
+      // calls onAccepted.
+      const result: PlaybookRunResult = run === 2
+        ? { outcome: 'no-action', state: playbookState('failed') }
+        : quiescentResult();
+      runtime.snapshot = runtimeSnapshot('notes', result.state, { turn: run });
+      return result;
+    });
+    const shell = makeShell(registry);
+    const context = stubContext();
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/notes begin'), context.context);
+    await shell.handleBossTurn(turn('commit it', 2), context.context);
+    expect(registry.runtimes[0]?.inputs.map(({ text }) => text)).toEqual(['begin', 'commit it']);
+    const summary = turnSummaryCalls(context)[1]!.prompt;
+    expect(summary).toContain('The playbook did not accept the Boss text; no delivery is confirmed.');
+    expect(summary).not.toContain('Delivered the Boss text');
+    // Words the runtime accepts are recorded; the refused ones are not.
+    await shell.handleBossTurn(turn('go on', 3), context.context);
+    expect(turnSummaryCalls(context)[2]!.prompt).toContain('Delivered the Boss text');
+    expect(shell.exportSnapshot()!.frames[0]!.inputs).toEqual(['go on']);
+    await shell.dispose?.();
+  });
+
+  // playbook-runtime-34 / call-continuation-16: the runtime's onAccepted is
+  // what makes Boss's words delivered; a runtime that accepts them and then
+  // fails the call settles `failed`, and the words stand as delivered.
+  it('reports delivery and records the input for words a runtime accepts before its call fails', async () => {
+    let run = 0;
+    const registry = fakePlaybookEntry('notes', 'notes', async (runtime, input) => {
+      run += 1;
+      if (run === 2) (input as { onAccepted?: () => void }).onAccepted?.();
+      const result: PlaybookRunResult = run === 2
+        ? { outcome: 'failed', state: playbookState('failed') }
+        : quiescentResult();
+      runtime.snapshot = runtimeSnapshot('notes', result.state, { turn: run });
+      return result;
+    });
+    const shell = makeShell(registry);
+    const context = stubContext();
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/notes begin'), context.context);
+    await shell.handleBossTurn(turn('commit it', 2), context.context);
+    const summary = turnSummaryCalls(context)[1]!.prompt;
+    expect(summary).toContain('Delivered the Boss text to /notes.');
+    expect(summary).not.toContain('The playbook did not accept the Boss text');
+    expect(shell.exportSnapshot()!.frames[0]!.inputs).toEqual(['commit it']);
+    await shell.dispose?.();
+  });
+
   it('exports the restored unresolved-effect projection after a safe no-action turn', async () => {
     const rootSessionId = '21000000-0000-4000-8000-000000000011';
     const authoritativeLedger = unresolvedEffectTestLedger(
@@ -3791,10 +3957,10 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     const rendered = context.replies[0] ?? '';
     // Each classification in Boss words, never its code (CAPTAIN-58).
     expect(rendered).toContain(
-      `1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
+      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
     );
     expect(rendered).toContain(
-      `2. Observed repository change: the step made one new commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
+      `2. Observed repository change: the repository gained one new commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
     );
     expect(rendered).not.toMatch(/\((?:multiple-commits|one-descendant-commit)\)/);
     expect(rendered).not.toContain('/current/worktree');
@@ -3841,13 +4007,14 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
 
     const base = UNRESOLVED_EFFECT_BASELINE_HEAD;
     const lines = [
-      `1. Observed repository change: the step made one new commit; HEAD moved from ${base} to the proven commit ${heads.proven}.`,
-      `2. Observed repository change: the step made more than one commit; HEAD moved from ${base} to ${heads.multiple}.`,
+      `1. Observed repository change: the repository gained one new commit; HEAD moved from ${base} to the proven commit ${heads.proven}.`,
+      `2. Observed repository change: the repository gained more than one commit; HEAD moved from ${base} to ${heads.multiple}.`,
       `3. Observed repository change: the repository history was rewritten; HEAD moved from ${base} to ${heads.rewritten}.`,
-      `4. Observed repository change: the step left changes uncommitted; HEAD stayed at ${base}.`,
-      `5. Observed repository change: the repository changed outside this step; HEAD moved from ${base} to ${heads.foreign}.`,
+      `4. Observed repository change: changes were left uncommitted; HEAD stayed at ${base}.`,
+      `5. Observed repository change: the repository changed during a step that required no changes; HEAD moved from ${base} to ${heads.foreign}.`,
       `6. Possible repository effect, which could not be excluded: the repository could not be observed after the step; the repository stood at ${base} before it; no HEAD was available after it.`,
-      `7. Possible repository effect, which could not be excluded: the step's effect on the repository was not fully recorded; the repository stood at ${base} before it; no HEAD was available after it.`,
+      `7. Possible repository effect, which could not be excluded: what changed in the repository could not be attributed; HEAD moved from ${base} to ${heads.ambiguous}.`,
+      `8. Possible repository effect, which could not be excluded: the step's effect on the repository was not fully recorded; the repository stood at ${base} before it; no HEAD was available after it.`,
     ];
     const reply = context.replies[0] ?? '';
     expect(reply).toContain(
@@ -4029,32 +4196,28 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
 
     expect(context.replies).toHaveLength(1);
     const reply = context.replies[0]!;
-    const report = [
-      `Pre-existing changes carried by commit ${CARRIED_COMMIT_OID}:`,
-      '- absorbed as found: boss.txt',
-      '- altered before committing: notes/draft.md',
-      'These changes were uncommitted before the step.',
-    ].join('\n');
-    expect(reply).toContain(report);
-    expect(reply.split(report)).toHaveLength(2);
+    // CAPTAIN-65: the carried-change statement is also its line, after the
+    // commit fact of the same boundary (CAPTAIN-97).
+    const fact =
+      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`;
+    expect(reply).toContain(`✓ ${CARRIED_COMMIT_OID}\n${fact}`);
+    expect(reply.split(fact)).toHaveLength(2);
     expect(reply).not.toContain('fresh.txt');
     // The closing-reply prompt reads the same information as a settlement fact.
-    const fact =
-      `The commit ${CARRIED_COMMIT_OID} carries changes that were uncommitted before the step: absorbed as found boss.txt; altered before committing notes/draft.md.`;
     expect(
       context.captainCalls.some(({ prompt }) => prompt.includes(fact)),
     ).toBe(true);
-    // The report supplements the unresolved-effect list and never joins it,
-    // and the settlement the runtime published carries neither it nor the
-    // fact — the journaled reply is its one appearance.
+    // The fact supplements the unresolved-effect list and never joins it;
+    // the journaled reply is its one appearance in the settlement, which
+    // names its boundary as reported.
     const settlement = shell.exportSettlement();
     expect(settlement?.unresolvedEffects).toEqual([]);
-    expect(
-      JSON.stringify(settlement).split('Pre-existing changes carried by commit'),
-    ).toHaveLength(2);
-    expect(JSON.stringify(settlement)).not.toContain(
-      'changes that were uncommitted before the step',
-    );
+    expect(JSON.stringify(settlement).split(fact)).toHaveLength(2);
+    expect(settlement?.snapshot.reportedEvidence).toEqual({
+      boundaries: [settled.boundaries[0]!.boundaryId],
+      operations: [],
+      named: [],
+    });
     await shell.dispose?.();
   });
 
@@ -4114,7 +4277,8 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
   });
 
   // DR-090 §4 (CAPTAIN-87): a step's one new commit reaches the closing
-  // reply's facts with its branch, and the reply carries no line for it.
+  // reply's facts with its branch, and the reply carries its line once
+  // whatever its model wrote (DR-115 §4).
   it('gives the closing reply a one-commit step\'s hash and branch as a fact (DR-090)', async () => {
     const rootSessionId = '21000000-0000-4000-8000-000000000049';
     const settled = stepCommitTestLedger('code', rootSessionId, true);
@@ -4150,8 +4314,9 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     );
     expect(closing?.prompt.split('\n')).toContain(`- ${fact}`);
     expect(context.replies).toHaveLength(1);
-    expect(context.replies[0]).not.toContain(STEP_SINGLE_COMMIT);
-    expect(context.replies[0]).not.toContain('✓');
+    const line = `✓ ${STEP_SINGLE_COMMIT} ⎇ ${STEP_BRANCH}`;
+    expect(context.replies[0]!.split(line)).toHaveLength(2);
+    expect(context.replies[0]!.split('✓')).toHaveLength(2);
     await shell.dispose?.();
   });
 
@@ -4199,7 +4364,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
       },
     ]);
     expect(context.replies[0]).toContain(
-      `1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${STEP_LAST_COMMIT}.`,
+      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${STEP_LAST_COMMIT}.`,
     );
     await shell.dispose?.();
   });
@@ -4264,7 +4429,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
       },
     ]);
     expect(context.replies[0]).toContain(
-      `1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
+      `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${UNRESOLVED_EFFECT_AFTER_HEAD}.`,
     );
     await shell.dispose?.();
   });
@@ -4304,7 +4469,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     );
 
     expect(context.replies).toHaveLength(1);
-    expect(context.replies[0]).not.toContain('Pre-existing changes carried');
+    expect(context.replies[0]).not.toContain('carried changes the player did not make');
     await shell.dispose?.();
   });
 
@@ -4314,7 +4479,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
   const unusableClosing = {
     status: 'ok' as const,
     turnId: 1,
-    finalText: 'Pick the actionId you want.',
+    finalText: 'Pick one: {"action": "dismiss"}',
   };
 
   it('omits a carried-changes report its listed facts state (CAPTAIN-69)', async () => {
@@ -4351,9 +4516,10 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
         'I could not finish reporting that turn, but the reported action completed — please do not send it again.',
         'Here is what happened:',
         '- Started /code with the selected request.',
-        `- The commit ${CARRIED_COMMIT_OID} carries changes that were uncommitted before the step: absorbed as found boss.txt; altered before committing notes/draft.md.`,
-        // DR-090 §4: the step's one new commit is a fact the reply lists.
+        // CAPTAIN-97: a boundary's commit fact, then its carried-change
+        // fact, each listed in place of its line.
         `- The step made one new commit, ${CARRIED_COMMIT_OID}.`,
+        `- The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`,
         'Ask me where things stand and I will report the current state.',
       ].join('\n'),
     ]);
@@ -4402,7 +4568,7 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     expect(reply).toMatch(/^I could not finish reporting that turn/);
     expect(reply.split('Repository-effect evidence:')).toHaveLength(2);
     expect(reply).toContain(
-      `- 1. Observed repository change: the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
+      `- 1. Observed repository change: the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${'c'.repeat(40)}.`,
     );
     await shell.dispose?.();
   });
@@ -4439,13 +4605,697 @@ describe('createPlaybookCaptainShell lifecycle and telemetry (CAPTAIN-11/14)', (
     await shell.init!(stubSession().session);
     const first = stubContext();
     await shell.handleBossTurn(turn('/code carry the dirt'), first.context);
-    expect(first.replies[0]).toContain('Pre-existing changes carried by commit');
+    expect(first.replies[0]).toContain('carried changes the player did not make');
+    // CAPTAIN-97: the turn's settlement names what its reply carried.
+    shell.exportSettlement();
 
     const second = stubContext();
     await shell.handleBossTurn(turn('/code keep going'), second.context);
     expect(second.replies).toHaveLength(1);
-    expect(second.replies[0]).not.toContain('Pre-existing changes carried');
+    expect(second.replies[0]).not.toContain('carried changes the player did not make');
+    expect(second.replies[0]).not.toContain(CARRIED_COMMIT_OID);
     await shell.dispose?.();
+  });
+
+  describe('Boss is told what the ledger proves (CAPTAIN-97, CAPTAIN-98)', () => {
+    const CARRIED_FACT =
+      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found boss.txt; altered before committing notes/draft.md.`;
+    const COMMIT_LINE = `✓ ${CARRIED_COMMIT_OID}`;
+    const EMPTY = { boundaries: [], operations: [], named: [] };
+    const count = (text: string | undefined, part: string): number =>
+      (text ?? '').split(part).length - 1;
+    // The turn's whole reply carries each line exactly once.
+    const carriesBoth = (reply: string | undefined): void => {
+      expect(count(reply, `${COMMIT_LINE}\n`)).toBe(1);
+      expect(count(reply, CARRIED_FACT)).toBe(1);
+      expect(reply!.indexOf(COMMIT_LINE)).toBeLessThan(reply!.indexOf(CARRIED_FACT));
+    };
+    const carriesNeither = (reply: string | undefined): void => {
+      expect(reply ?? '').not.toContain(CARRIED_COMMIT_OID);
+      expect(reply ?? '').not.toContain('carried changes the player did not make');
+    };
+
+    // One CODE leaf whose `/code` turn completes the carried-change boundary;
+    // a turn whose text asks parks it on a Boss question.
+    function harness(rootSessionId: string, finish: 'parked' | 'terminal' = 'parked') {
+      const settled = carriedPreExistingTestLedger('code', rootSessionId);
+      const state: { current: ReturnType<typeof assertPlaybookEffectLedger> } = {
+        current: emptyPlaybookEffectLedger(),
+      };
+      const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
+        if (runtimeTurn.text.includes('commit')) state.current = settled;
+        runtime.snapshot = runtimeSnapshot('code', playbookState('editing'), {
+          turn: 1,
+          effectLedger: state.current,
+        });
+        if (runtimeTurn.text.includes('ask')) {
+          await runtime.ports!.emitTelemetry(
+            stateTelemetry('awaitBossReply', {
+              pendingBossQuestions: [{
+                resumeStateId: 'review',
+                sourceItem: 'CODE-7',
+                player: 'Coder',
+                question: 'Which branch should I use?',
+              }],
+            }),
+          );
+          return undefined;
+        }
+        return finish === 'terminal' ? terminalResult() : quiescentResult('editing');
+      });
+      const capabilities: PlaybookHostConstructionCapabilities = {
+        ...fakeHostCapabilities(registry.entry, `reported-${rootSessionId}`),
+        effectLedger: {
+          snapshot: vi.fn(() => state.current),
+          writeAhead: vi.fn(async () => state.current),
+        },
+      };
+      const shell = (restoredSession = false) =>
+        makeShell(registry, {
+          ...(restoredSession ? { restoredSession } : { sessionIds: [rootSessionId] }),
+          hostCapabilities: { code: capabilities },
+        });
+      return { settled, state, registry, capabilities, shell };
+    }
+
+    it('starts a fresh shell with nothing reported', async () => {
+      const { shell } = harness('21000000-0000-4000-8000-000000000101');
+      const fresh = shell();
+      await fresh.init!(stubSession().session);
+      const first = stubContext([
+        captainJson({ action: 'respond', text: 'Nothing is running yet.' }),
+      ]);
+      await fresh.handleBossTurn(turn('hello'), first.context);
+      expect(fresh.exportSettlement()?.snapshot.reportedEvidence).toEqual(EMPTY);
+      await fresh.dispose?.();
+    });
+
+    it('names a settled reply\'s evidence and never carries it again, here or restored', async () => {
+      const { settled, shell } = harness('21000000-0000-4000-8000-000000000102');
+      const source = shell();
+      await source.init!(stubSession().session);
+      const first = stubContext();
+      await source.handleBossTurn(turn('/code commit the dirt'), first.context);
+      carriesBoth(first.replies.at(-1));
+      const settlement = source.exportSettlement()!;
+      expect(settlement.snapshot.reportedEvidence).toEqual({
+        ...EMPTY,
+        boundaries: [settled.boundaries[0]!.boundaryId],
+      });
+      const later = stubContext();
+      await source.handleBossTurn(turn('keep going', 2), later.context);
+      carriesNeither(later.replies.at(-1));
+
+      const target = shell(true);
+      await target.restore(stubSession().session, settlement.snapshot);
+      const restored = stubContext([
+        captainJson({ action: 'respond', text: 'Still parked.' }),
+      ]);
+      await target.handleBossTurn(turn('where are we?', 3), restored.context);
+      expect(restored.replies).toHaveLength(1);
+      carriesNeither(restored.replies[0]);
+      await source.dispose?.();
+      await target.dispose?.();
+    });
+
+    const disruptions = [
+      'closing reply cancelled',
+      'reply threw',
+      'cancelled after the reply',
+      'cancelled after it returned',
+    ] as const;
+    const nextReplies = ['bare command reply', 'direct answer', 'failed decision call', 'twice-malformed decision', 'question relay'] as const;
+    it.each(disruptions.flatMap((disruption) => nextReplies.map((next) => [disruption, next] as const)))(
+      'keeps the evidence of a turn whose %s owed, and the next %s carries it once',
+      async (disruption, next) => {
+        const { shell } = harness(
+          '21000000-0000-4000-8000-000000000103',
+          next === 'question relay' ? 'parked' : 'terminal',
+        );
+        const live = shell();
+        await live.init!(stubSession().session);
+        let first: StubContext;
+        first = stubContext([], (prompt) => {
+          if (disruption === 'closing reply cancelled' && isClosingReplyPrompt(prompt)) {
+            first.controller.abort();
+          }
+        });
+        if (disruption === 'reply threw' || disruption === 'cancelled after the reply') {
+          const emit = first.context.emitReply;
+          first.context.emitReply = async (text) => {
+            await emit(text);
+            if (disruption === 'reply threw') throw new Error('the host lost the reply');
+            first.controller.abort();
+          };
+        }
+        await live
+          .handleBossTurn(turn('/code commit the dirt'), first.context)
+          .catch(() => undefined);
+        // Settled without the reply: the signal aborts before its export.
+        if (disruption === 'cancelled after it returned') {
+          carriesBoth(first.replies.at(-1));
+          first.controller.abort();
+        }
+        expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(EMPTY);
+
+        const scripted: CaptainReply[] = {
+          'bare command reply': [],
+          'direct answer': [captainJson({ action: 'respond', text: 'Here is the answer.' })],
+          'failed decision call': [{ status: 'error', turnId: 1, error: 'decision unavailable' }],
+          'twice-malformed decision': [
+            { status: 'ok', turnId: 1, finalText: 'not json' },
+            { status: 'ok', turnId: 1, finalText: 'still not json' },
+          ],
+          'question relay': [],
+        }[next];
+        const text = {
+          'bare command reply': '/code',
+          'direct answer': 'what happened?',
+          'failed decision call': 'what happened?',
+          'twice-malformed decision': 'what happened?',
+          'question relay': '/code ask which branch',
+        }[next];
+        const second = stubContext(scripted);
+        await live.handleBossTurn(turn(text, 2), second.context);
+        expect(second.replies).toHaveLength(1);
+        carriesBoth(second.replies[0]);
+        live.exportSettlement();
+        const third = stubContext([
+          captainJson({ action: 'respond', text: 'Nothing more.' }),
+        ]);
+        await live.handleBossTurn(turn('anything else?', 3), third.context);
+        carriesNeither(third.replies.at(-1));
+        await live.dispose?.();
+      },
+    );
+
+    it('adds nothing to a snapshot or progress write before the settlement export', async () => {
+      const progress: unknown[] = [];
+      const { settled, registry, capabilities } = harness('21000000-0000-4000-8000-000000000104');
+      const live = makeShell(registry, {
+        sessionIds: ['21000000-0000-4000-8000-000000000104'],
+        hostCapabilities: { code: capabilities },
+        recordProgress: async (change) => {
+          progress.push(JSON.parse(JSON.stringify(change)));
+        },
+      });
+      await live.init!(stubSession().session);
+      const context = stubContext();
+      await live.handleBossTurn(turn('/code commit the dirt'), context.context);
+      carriesBoth(context.replies.at(-1));
+      const boundaryId = settled.boundaries[0]!.boundaryId;
+      expect(live.exportSnapshot()?.reportedEvidence).toEqual(EMPTY);
+      expect(progress.length).toBeGreaterThan(0);
+      expect(JSON.stringify(progress)).not.toContain(`"boundaries":["${boundaryId}"]`);
+      const named = { ...EMPTY, boundaries: [boundaryId] };
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
+      expect(live.exportSnapshot()?.reportedEvidence).toEqual(named);
+      await live.dispose?.();
+    });
+
+    it('holds the reply\'s evidence in both settlement exports when the signal aborts between them', async () => {
+      const { settled, shell } = harness('21000000-0000-4000-8000-000000000105');
+      const live = shell();
+      await live.init!(stubSession().session);
+      const context = stubContext();
+      await live.handleBossTurn(turn('/code commit the dirt'), context.context);
+      const named = { ...EMPTY, boundaries: [settled.boundaries[0]!.boundaryId] };
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
+      context.controller.abort();
+      const again = live.exportSettlement()!;
+      expect(again.snapshot.reportedEvidence).toEqual(named);
+      const next = stubContext([captainJson({ action: 'respond', text: 'Done.' })]);
+      await live.handleBossTurn(turn('and now?', 2), next.context);
+      carriesNeither(next.replies.at(-1));
+
+      const target = shell(true);
+      await target.restore(stubSession().session, again.snapshot);
+      const restored = stubContext([captainJson({ action: 'respond', text: 'Done.' })]);
+      await target.handleBossTurn(turn('and now?', 3), restored.context);
+      carriesNeither(restored.replies.at(-1));
+      await live.dispose?.();
+      await target.dispose?.();
+    });
+
+    it('carries the lines once after a failed settlement write and never after a failed write that reported success', async () => {
+      const { shell } = harness('21000000-0000-4000-8000-000000000106');
+      const live = shell();
+      await live.init!(stubSession().session);
+      await live.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      // The record the failed write left: the settlement before the turn.
+      const earlier = live.exportSettlement()!.snapshot;
+      const context = stubContext();
+      await live.handleBossTurn(turn('/code commit the dirt', 2), context.context);
+      carriesBoth(context.replies.at(-1));
+      // The record a write left that reported failure after it landed.
+      const later = live.exportSettlement()!.snapshot;
+
+      // The store recovers the record against the durable ledger it reads.
+      const fromEarlier = shell(true);
+      await fromEarlier.restore(stubSession().session, {
+        ...earlier,
+        effectLedger: later.effectLedger,
+      });
+      const first = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
+      await fromEarlier.handleBossTurn(turn('where are we?', 3), first.context);
+      carriesBoth(first.replies.at(-1));
+
+      const fromLater = shell(true);
+      await fromLater.restore(stubSession().session, later);
+      const second = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
+      await fromLater.handleBossTurn(turn('where are we?', 3), second.context);
+      carriesNeither(second.replies.at(-1));
+      await live.dispose?.();
+      await fromEarlier.dispose?.();
+      await fromLater.dispose?.();
+    });
+
+    it('carries in a successor\'s first reply a receipt saved by a process that ended before any reply', async () => {
+      const { settled, state, shell } = harness('21000000-0000-4000-8000-000000000107');
+      const ended = shell();
+      await ended.init!(stubSession().session);
+      await ended.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      const record = ended.exportSettlement()!.snapshot;
+      // The process saved the receipt to the durable ledger, then ended.
+      state.current = settled;
+      await ended.dispose?.();
+
+      // The store recovers the record against the durable ledger it reads.
+      const successor = shell(true);
+      await successor.restore(stubSession().session, {
+        ...record,
+        effectLedger: settled,
+      });
+      const first = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
+      await successor.handleBossTurn(turn('where are we?', 2), first.context);
+      carriesBoth(first.replies.at(-1));
+      await successor.dispose?.();
+    });
+
+    it('carries a boundary completed in place by recovery after a settled reply left it incomplete', async () => {
+      const { settled, state, shell } = harness('21000000-0000-4000-8000-000000000108');
+      const {
+        after: _after,
+        physicalReceipt: _receipt,
+        check: _check,
+        ...incomplete
+      } = settled.boundaries[0]! as typeof settled.boundaries[0] & Record<string, unknown>;
+      state.current = assertPlaybookEffectLedger({
+        ...settled,
+        boundaries: [incomplete],
+      });
+      const live = shell();
+      await live.init!(stubSession().session);
+      const first = stubContext([captainJson({ action: 'respond', text: 'Waiting.' })]);
+      await live.handleBossTurn(turn('hello'), first.context);
+      carriesNeither(first.replies.at(-1));
+      live.exportSettlement();
+      // Recovery completes the same boundary in place.
+      state.current = settled;
+      const second = stubContext([captainJson({ action: 'respond', text: 'Recovered.' })]);
+      await live.handleBossTurn(turn('where are we?', 2), second.context);
+      carriesBoth(second.replies.at(-1));
+      await live.dispose?.();
+    });
+
+    it.each([
+      ['presentedEffectPrefix alone', 4, false],
+      ['presentedEffectPrefix of zero', 0, true],
+      ['neither member', undefined, false],
+    ] as const)(
+      'restores a snapshot holding %s by the legacy reading',
+      async (_label, prefix, carried) => {
+        const rootSessionId = '21000000-0000-4000-8000-000000000109';
+        const { state, shell } = harness(rootSessionId);
+        const live = shell();
+        await live.init!(stubSession().session);
+        await live.handleBossTurn(
+          turn('hello'),
+          stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+        );
+        // Four boundaries an earlier release ran, the second naming the commit
+        // already at HEAD that its outcome resolved by.
+        state.current = stepCommitTestLedger('code', rootSessionId);
+        const exported = JSON.parse(
+          JSON.stringify(live.exportSnapshot()),
+        ) as Record<string, unknown>;
+        delete exported.reportedEvidence;
+        if (prefix !== undefined) exported.presentedEffectPrefix = prefix;
+        const target = shell(true);
+        await target.restore(
+          stubSession().session,
+          exported as unknown as PlaybookCaptainShellSnapshot,
+        );
+        const restored = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
+        await target.handleBossTurn(turn('where are we?', 2), restored.context);
+        const reply = restored.replies.at(-1);
+        const twoCommits = `✓ ${STEP_FIRST_COMMIT} · ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`;
+        const alreadyAt = `✓ = ${STEP_LAST_COMMIT} ⎇ ${STEP_BRANCH}`;
+        // A `namedCommit` is its own evidence: a boundary the legacy reading
+        // takes as reported still owes its already-at line.
+        expect(count(reply, alreadyAt)).toBe(1);
+        expect(count(reply, twoCommits)).toBe(carried ? 1 : 0);
+        const ids = state.current.boundaries.map(({ boundaryId }) => boundaryId);
+        expect(target.exportSettlement()?.snapshot.reportedEvidence).toEqual({
+          boundaries: carried ? [ids[0]] : ids,
+          operations: [],
+          named: [ids[1]],
+        });
+        await live.dispose?.();
+        await target.dispose?.();
+      },
+    );
+
+    // playbook-captain-98: the legacy reading names no boundary of a logical
+    // operation it does not read as reported, nor one the snapshot's writer
+    // left incomplete that recovery completed after the restore.
+    it.each(
+      (['presentedEffectPrefix alone', 'neither member'] as const).flatMap((label) =>
+        (['an open logical operation', 'a boundary recovery completed'] as const).map(
+          (owed) => [label, owed] as const,
+        ),
+      ),
+    )(
+      'restores a snapshot holding %s and carries the lines of %s on its next reply',
+      async (label, owed) => {
+        const rootSessionId = '21000000-0000-4000-8000-000000000111';
+        const { settled, state, shell } = harness(rootSessionId);
+        const boundary = settled.boundaries[0]!;
+        const operationId = 'c3000000-0000-4000-8000-000000000003';
+        const {
+          after: _after,
+          physicalReceipt: _receipt,
+          check: _check,
+          ...incomplete
+        } = boundary as typeof boundary & Record<string, unknown>;
+        const written =
+          owed === 'an open logical operation'
+            ? assertPlaybookEffectLedger({
+                ...settled,
+                boundaries: [{ ...boundary, logicalOperationId: operationId }],
+                logicalOperations: [
+                  {
+                    sequence: 1,
+                    operationId,
+                    playbookId: 'code',
+                    runtimeSessionId: rootSessionId,
+                    boundaryIds: [boundary.boundaryId],
+                    originalBaseline: boundary.baseline,
+                    checkpointRestorationEligible: false,
+                  },
+                ],
+              })
+            : assertPlaybookEffectLedger({ ...settled, boundaries: [incomplete] });
+        const live = shell();
+        await live.init!(stubSession().session);
+        await live.handleBossTurn(
+          turn('hello'),
+          stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+        );
+        state.current = written;
+        const exported = JSON.parse(
+          JSON.stringify(live.exportSnapshot()),
+        ) as Record<string, unknown>;
+        delete exported.reportedEvidence;
+        if (label === 'presentedEffectPrefix alone') exported.presentedEffectPrefix = 1;
+        const target = shell(true);
+        await target.restore(
+          stubSession().session,
+          exported as unknown as PlaybookCaptainShellSnapshot,
+        );
+        // Recovery completes the boundary in place after the restore.
+        if (owed === 'a boundary recovery completed') state.current = settled;
+        const restored = stubContext([captainJson({ action: 'respond', text: 'Back.' })]);
+        await target.handleBossTurn(turn('where are we?', 2), restored.context);
+        carriesBoth(restored.replies.at(-1));
+        const later = stubContext([captainJson({ action: 'respond', text: 'Nothing more.' })]);
+        target.exportSettlement();
+        await target.handleBossTurn(turn('anything else?', 3), later.context);
+        carriesNeither(later.replies.at(-1));
+        await live.dispose?.();
+        await target.dispose?.();
+      },
+    );
+
+    // playbook-captain-98: a boundary and a logical operation that share one
+    // UUID are reported under their own kinds.
+    it('leaves a logical operation owed after reporting a boundary that shares its UUID', async () => {
+      const rootSessionId = '21000000-0000-4000-8000-000000000112';
+      const { settled, state, shell } = harness(rootSessionId);
+      const template = settled.boundaries[0]!;
+      const shared = 'c4000000-0000-4000-8000-000000000004';
+      const laterId = 'c5000000-0000-4000-8000-000000000005';
+      const first = 'f1'.repeat(20);
+      const second = 'f2'.repeat(20);
+      const base = { ...template.baseline, projection: {}, projectionDigest: template.after!.projectionDigest };
+      const beside = {
+        ...base,
+        head: first,
+        projection: { 'left.txt': 'left' },
+        projectionDigest: `sha256:${createHash('sha256')
+          .update(JSON.stringify({ 'left.txt': 'left' }))
+          .digest('hex')}`,
+      };
+      const done = { ...base, head: second };
+      // The operation's first boundary commits beside work it leaves; its
+      // second, run by an earlier release, holds no call receipt, so the
+      // operation's own receipt alone names the first commit.
+      const opening = {
+        ...template,
+        boundaryId: shared,
+        baseline: base,
+        after: beside,
+        physicalReceipt: { classification: 'observation-ambiguous' as const, baseline: base, after: beside },
+        check: 'passed' as const,
+        logicalOperationId: shared,
+      };
+      const closing = {
+        ...template,
+        sequence: 2,
+        boundaryId: laterId,
+        attemptId: 'c6000000-0000-4000-8000-000000000006',
+        attemptNumber: 2,
+        baseline: beside,
+        after: done,
+        physicalReceipt: {
+          classification: 'one-descendant-commit' as const,
+          baseline: beside,
+          after: done,
+          commitOid: second,
+          // That release took the call's own work as found at this exchange.
+          preExisting: { absorbed: ['left.txt'], altered: [], lost: [] },
+        },
+        check: 'passed' as const,
+        logicalOperationId: shared,
+      };
+      const operation = {
+        sequence: 1,
+        operationId: shared,
+        playbookId: 'code',
+        runtimeSessionId: rootSessionId,
+        boundaryIds: [shared],
+        originalBaseline: base,
+        checkpointRestorationEligible: false,
+      };
+      const live = shell();
+      await live.init!(stubSession().session);
+      state.current = assertPlaybookEffectLedger({
+        ...settled,
+        boundaries: [opening],
+        logicalOperations: [operation],
+      });
+      const movement = `✓ ${base.head} ⟶ ${first}`;
+      const one = stubContext([captainJson({ action: 'respond', text: 'Working.' })]);
+      await live.handleBossTurn(turn('hello'), one.context);
+      expect(count(one.replies.at(-1), movement)).toBe(1);
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual({
+        ...EMPTY,
+        boundaries: [shared],
+      });
+      state.current = assertPlaybookEffectLedger({
+        ...settled,
+        revision: 2,
+        boundaries: [opening, closing],
+        logicalOperations: [
+          {
+            ...operation,
+            boundaryIds: [shared, laterId],
+            logicalReceipt: {
+              classification: 'one-descendant-commit' as const,
+              baseline: base,
+              after: done,
+              commitOid: second,
+              commits: [first, second],
+            },
+          },
+        ],
+      });
+      const two = stubContext([captainJson({ action: 'respond', text: 'Finished.' })]);
+      await live.handleBossTurn(turn('where are we?', 2), two.context);
+      const reply = two.replies.at(-1)!;
+      const lines = reply.split('\n').filter((line) => /^[✓~] /.test(line));
+      // The boundary's evidence is reported; the operation's is still owed.
+      expect(lines).toEqual([`✓ ${second}`, `✓ ${first}`]);
+      expect(live.exportSettlement()?.snapshot.reportedEvidence).toEqual({
+        boundaries: [shared, laterId],
+        operations: [shared],
+        named: [],
+      });
+      await live.dispose?.();
+    });
+
+    // playbook-captain-43 (verifying playbook-captain-41): a `reportedEvidence`
+    // that repeats an identity, names a boundary without a complete receipt,
+    // an operation without a complete `logicalReceipt`, or under `named` a
+    // boundary without `namedCommit` rejects through restore before a module
+    // import, runtime construction, or host operation.
+    it('rejects reported evidence of a repeated, incomplete, or unnamed identity before any import', async () => {
+      const rootSessionId = '21000000-0000-4000-8000-000000000113';
+      const { settled, state, registry, capabilities } = harness(rootSessionId);
+      const boundary = settled.boundaries[0]!;
+      const operationId = 'c3000000-0000-4000-8000-000000000003';
+      const {
+        after: _after,
+        physicalReceipt: _receipt,
+        check: _check,
+        ...incomplete
+      } = boundary as typeof boundary & Record<string, unknown>;
+      const steps = stepCommitTestLedger('code', rootSessionId);
+      const [first, namedId] = steps.boundaries.map(({ boundaryId }) => boundaryId);
+      const open = assertPlaybookEffectLedger({
+        ...settled,
+        boundaries: [{ ...boundary, logicalOperationId: operationId }],
+        logicalOperations: [{
+          sequence: 1,
+          operationId,
+          playbookId: 'code',
+          runtimeSessionId: rootSessionId,
+          boundaryIds: [boundary.boundaryId],
+          originalBaseline: boundary.baseline,
+          checkpointRestorationEligible: false,
+        }],
+      });
+      const unfinished = assertPlaybookEffectLedger({ ...settled, boundaries: [incomplete] });
+      const live = makeShell(registry, {
+        sessionIds: [rootSessionId],
+        hostCapabilities: { code: capabilities },
+      });
+      await live.init!(stubSession().session);
+      await live.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      const exportOver = (ledger: typeof settled): Record<string, unknown> => {
+        state.current = ledger;
+        return JSON.parse(JSON.stringify(live.exportSnapshot())) as Record<string, unknown>;
+      };
+      const rows: readonly [string, typeof settled, unknown, unknown][] = [
+        ['a repeated boundary', steps, { ...EMPTY, boundaries: [first, first] }, { ...EMPTY, boundaries: [first] }],
+        ['a repeated named boundary', steps, { ...EMPTY, named: [namedId, namedId] }, { ...EMPTY, named: [namedId] }],
+        ['a boundary without a complete receipt', unfinished, { ...EMPTY, boundaries: [boundary.boundaryId] }, EMPTY],
+        ['an operation without a complete logical receipt', open, { ...EMPTY, operations: [operationId] }, { ...EMPTY, boundaries: [boundary.boundaryId] }],
+        ['a named boundary without a named commit', steps, { ...EMPTY, named: [first] }, { ...EMPTY, named: [namedId] }],
+      ];
+      for (const [name, ledger, invalid, valid] of rows) {
+        const exported = exportOver(ledger);
+        const loadModule = vi.fn(async () => {
+          throw new Error('intrinsic validation must precede import');
+        });
+        const statuses = stubSession();
+        const target = makeShell(registry, {
+          restoredSession: true,
+          hostCapabilities: { code: capabilities },
+          loadModule,
+        });
+        const created = registry.createRuntime.mock.calls.length;
+        await expect(
+          target.restore(statuses.session, { ...exported, reportedEvidence: invalid } as unknown as PlaybookCaptainShellSnapshot),
+          name,
+        ).rejects.toThrow(/reported evidence|reportedEvidence/);
+        expect(loadModule, name).not.toHaveBeenCalled();
+        expect(registry.createRuntime.mock.calls.length, name).toBe(created);
+        expect(statuses.statuses, name).toEqual([]);
+        expect(statuses.telemetry, name).toEqual([]);
+        // The same snapshot naming lawful evidence of that ledger restores.
+        const accepted = makeShell(registry, {
+          restoredSession: true,
+          hostCapabilities: { code: capabilities },
+        });
+        await expect(
+          accepted.restore(stubSession().session, { ...exported, reportedEvidence: valid } as unknown as PlaybookCaptainShellSnapshot),
+          name,
+        ).resolves.toBeUndefined();
+        await accepted.dispose?.();
+        await target.dispose?.();
+      }
+      await live.dispose?.();
+    });
+
+    // playbook-captain-48 (verifying playbook-captain-46): a fresh shell given
+    // `reported` at installation takes it as its own; an invalid one rejects,
+    // and a restored shell rejects any.
+    it('takes the reported evidence given at installation as its own, and only in a fresh shell', async () => {
+      const rootSessionId = '21000000-0000-4000-8000-000000000114';
+      const { settled, state, shell } = harness(rootSessionId);
+      // The transferred ledger already holds the boundary a source reply told.
+      state.current = settled;
+      const named = { ...EMPTY, boundaries: [settled.boundaries[0]!.boundaryId] };
+
+      // Without `reported`, the fresh shell owes the ledger's evidence.
+      const owed = shell();
+      await owed.init!(stubSession().session);
+      await owed.installRetainedGenerations({});
+      const owedReply = stubContext([captainJson({ action: 'respond', text: 'Hello.' })]);
+      await owed.handleBossTurn(turn('hello'), owedReply.context);
+      carriesBoth(owedReply.replies.at(-1));
+      await owed.dispose?.();
+
+      const fresh = shell();
+      await fresh.init!(stubSession().session);
+      await fresh.installRetainedGenerations({}, named);
+      const first = stubContext([captainJson({ action: 'respond', text: 'Hello.' })]);
+      await fresh.handleBossTurn(turn('hello'), first.context);
+      expect(first.replies).toHaveLength(1);
+      carriesNeither(first.replies[0]);
+      expect(fresh.exportSettlement()?.snapshot.reportedEvidence).toEqual(named);
+      await fresh.dispose?.();
+
+      for (const invalid of [
+        { ...EMPTY, boundaries: ['91000000-0000-4000-8000-000000000001'] },
+        { ...EMPTY, named: [settled.boundaries[0]!.boundaryId] },
+        { boundaries: [], operations: [] },
+      ]) {
+        const rejected = shell();
+        await rejected.init!(stubSession().session);
+        await expect(
+          rejected.installRetainedGenerations({}, invalid as typeof named),
+        ).rejects.toThrow(/reported evidence/);
+        await rejected.dispose?.();
+      }
+
+      const source = shell();
+      await source.init!(stubSession().session);
+      await source.handleBossTurn(
+        turn('hello'),
+        stubContext([captainJson({ action: 'respond', text: 'Hello.' })]).context,
+      );
+      const snapshot = source.exportSettlement()!.snapshot;
+      for (const any of [named, EMPTY]) {
+        const restored = shell(true);
+        await restored.restore(stubSession().session, snapshot);
+        await expect(
+          restored.installRetainedGenerations({}, any),
+        ).rejects.toThrow(/restored Captain shell keeps its own reported evidence/);
+        await restored.dispose?.();
+      }
+      await source.dispose?.();
+    });
   });
 
   it.each(
@@ -6036,7 +6886,7 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
       'claim no work the report does not contain',
     );
     expect(summary?.prompt).toContain(
-      'Write concise human chat prose with no guard names',
+      'Outside a quote of evidence supplied with this call, name no guard or result property',
     );
     expect(summary?.prompt).toContain(
       'Do not mention counts for states the report does not name',
@@ -11194,7 +12044,26 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
     const mutations: readonly [string, () => unknown][] = [
       ['schema version', () => Object.assign(clone(), { schemaVersion: 9 })],
-      ...[-1, 1.5, null, 999].map((presentedEffectPrefix): [string, () => any] => ['presented prefix', () => Object.assign(clone(), { presentedEffectPrefix })]),
+      ...[-1, 1.5, null, 999].map((presentedEffectPrefix): [string, () => any] => ['presented prefix', () => {
+        const value = Object.assign(clone(), { presentedEffectPrefix });
+        delete value.reportedEvidence;
+        return value;
+      }]),
+      // CAPTAIN-41: `reportedEvidence` and the legacy prefix never together,
+      // three lists of unique identities its ledger holds, kinds apart.
+      ['presented prefix beside reported evidence', () => Object.assign(clone(), { presentedEffectPrefix: 0 })],
+      ...([
+        null,
+        [],
+        'reported',
+        { boundaries: [], operations: [] },
+        { boundaries: [], operations: [], named: [], extra: [] },
+        { boundaries: {}, operations: [], named: [] },
+        { boundaries: [7], operations: [], named: [] },
+        { boundaries: ['91000000-0000-4000-8000-000000000001'], operations: [], named: [] },
+        { boundaries: [], operations: ['91000000-0000-4000-8000-000000000001'], named: [] },
+        { boundaries: [], operations: [], named: ['91000000-0000-4000-8000-000000000001'] },
+      ] as const).map((reportedEvidence): [string, () => any] => ['reported evidence', () => Object.assign(clone(), { reportedEvidence })]),
       ['unknown field', () => Object.assign(clone(), { ledger: {} })],
       ['chat with engagement members', () => Object.assign(clone(), { mode: 'chat' })],
       ['conversation/history mismatch', () => {
@@ -12146,7 +13015,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
         ? [1, 2].map(() => ({
             status: 'ok' as const,
             turnId: 1,
-            finalText: 'Pick the actionId you want.',
+            finalText: 'Pick one: {"action": "dismiss"}',
           }))
         : [
             {
@@ -12603,6 +13472,104 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     ).rejects.toThrow(/marked generation capture mirror/);
     expect(code.runtimes).toHaveLength(0);
     expect(review.runtimes).toHaveLength(0);
+    await shell.dispose?.();
+  });
+
+  // CAPTAIN-67: behind the fence, where the leaf publishes no cause and no
+  // entry is incomplete, the report holds no failure line and still lists
+  // every control; the unresolved-effect entry states what was observed.
+  it('lists every control and no failure line for a fenced run whose effects are all complete', async () => {
+    const committed = 'b'.repeat(40);
+    const incomplete = incompleteRetainedLedger();
+    const after = { ...retainedObservation, head: committed };
+    const authoritativeLedger = assertPlaybookEffectLedger({
+      ...incomplete,
+      boundaries: [
+        {
+          ...incomplete.boundaries[0]!,
+          after,
+          physicalReceipt: {
+            classification: 'one-descendant-commit',
+            baseline: retainedObservation,
+            after,
+            commitOid: committed,
+          },
+        },
+      ],
+    });
+    const code = fakeCodeEntry();
+    enableGenerationRetention(
+      code,
+      [],
+      async (runtime, _session, snapshot, context) => {
+        runtime.snapshot = {
+          ...runtime.snapshot!,
+          effectLedger: authoritativeLedger,
+          retainedEffectSourceSessionId: context.sourceSessionId,
+          retainedEffectReconciliation: {
+            sourceSessionId: context.sourceSessionId,
+            checkpoint: snapshot.effectLedger,
+          },
+        };
+        runtime.describe = () => ({
+          state: runtime.snapshot!.state,
+          pendingQuestions: [],
+          actions: [
+            {
+              id: 'reconcile:unresolved-effect',
+              label: 'Retry unresolved effect reconciliation',
+              standing: 'ready',
+            },
+            {
+              id: 'abandon:unresolved-effect',
+              label: 'Abandon unresolved workflow attempt',
+              standing: 'ready',
+            },
+          ],
+        });
+        runtime.unresolvedEffectEnvelopes = () => [
+          {
+            kind: 'boundary',
+            boundaryId: authoritativeLedger.boundaries[0]!.boundaryId,
+          },
+        ];
+      },
+    );
+    const capabilities: PlaybookHostConstructionCapabilities = Object.freeze({
+      ...fakeHostCapabilities(code.entry, 'retained-complete-effect-lease'),
+      effectLedger: Object.freeze({
+        snapshot: vi.fn(() => authoritativeLedger),
+        writeAhead: vi.fn(async () => authoritativeLedger),
+      }),
+    });
+    const shell = makeShell(code, {
+      sessionIds: [TARGET_ROOT_ID],
+      hostCapabilities: { code: capabilities },
+    });
+    await shell.init!(stubSession(roster).session);
+    await shell.installRetainedGenerations({
+      code: retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode'),
+    });
+    const resumed = stubContext([
+      captainJson({ action: 'resume', playbookId: 'code' }),
+      {
+        status: 'ok',
+        turnId: 1,
+        finalText: 'The retained edit remains parked for reconciliation.',
+      },
+    ]);
+    await shell.handleBossTurn(turn('continue safely'), resumed.context);
+
+    const reply = resumed.replies[0]!;
+    expect(reply).toContain(
+      `- 1. Observed repository change: the repository gained one new commit; HEAD moved from ${retainedObservation.head} to the proven commit ${committed}.`,
+    );
+    expect(reply).not.toMatch(/^✕ /m);
+    expect(reply).toMatch(
+      /\n\n▸ Retry unresolved effect reconciliation\n▸ Abandon unresolved workflow attempt\n▸ Stop \/code$/,
+    );
+    // No cause is made up for the settlement facts either.
+    expect(turnSummaryCalls(resumed)[0]?.prompt).not.toContain('/code failed');
     await shell.dispose?.();
   });
 
@@ -13275,6 +14242,40 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     });
     await target.dispose?.();
     await source.dispose?.();
+  });
+
+  it('supplies each retained frame\'s capture point as the adoption sourceSequence (troubleshooting-2)', async () => {
+    const code = fakeCodeEntry();
+    enableGenerationRetention(code);
+    const shell = makeShell(code, { sessionIds: [TARGET_ROOT_ID] });
+    await shell.init!(stubSession(roster).session);
+    const generation = retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode');
+    const frame = generation.frames[0]!;
+    await shell.installRetainedGenerations({
+      code: {
+        ...generation,
+        frames: [
+          {
+            ...frame,
+            runtime: {
+              ...frame.runtime,
+              sequences: { ...frame.runtime.sequences, trace: 42 },
+            },
+          },
+        ],
+      },
+    });
+    const resumed = stubContext([
+      captainJson({ action: 'resume', playbookId: 'code' }),
+      { status: 'ok', turnId: 1, finalText: 'The retained edit resumed.' },
+    ]);
+    await shell.handleBossTurn(turn('continue the retained root'), resumed.context);
+    expect(code.runtimes[0]?.adoptions[0]?.context).toEqual({
+      sourceSessionId: SOURCE_ROOT_ID,
+      sourceGenerationId: SOURCE_ROOT_ID,
+      sourceSequence: 42,
+    });
+    await shell.dispose?.();
   });
 
   it('defers offers on an active restored shell and adopts a root from the current ledger', async () => {
@@ -14481,29 +15482,21 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   });
 
   it.each([
-    [
-      'one commit',
-      undefined,
-      false,
-      'made one new commit',
-    ],
+    ['one commit', undefined, false],
     [
       'two commits, listed oldest first (DR-088)',
       [COMMITTED_BEFORE_FAILURE_FIRST_OID, COMMITTED_BEFORE_FAILURE_OID],
       false,
-      `made 2 new commits, oldest first: ${COMMITTED_BEFORE_FAILURE_FIRST_OID}, ${COMMITTED_BEFORE_FAILURE_OID}`,
     ],
     [
-      'two commits an unresolved entry already names (DR-088)',
+      'two commits an unresolved entry also names (DR-088)',
       [COMMITTED_BEFORE_FAILURE_FIRST_OID, COMMITTED_BEFORE_FAILURE_OID],
       true,
-      undefined,
     ],
   ] as const)('states as fact the commits a turn proved before its leaf parked: %s (DR-089)', async (
     _label,
     commits,
     unresolved,
-    made,
   ) => {
     // W-23: the step committed, the run then failed, and the closing reply
     // told the Boss nothing was written. The receipt's commits now join the
@@ -14579,44 +15572,129 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     );
 
     const reply = context.replies.at(-1)!;
-    const heads = `HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to the proven commit ${COMMITTED_BEFORE_FAILURE_OID} on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}.`;
-    if (made === undefined) {
-      // The unresolved entry already names the commits, so the report does
-      // not state them again.
-      expect(reply).toMatch(/^✕ /m);
-      expect(reply).toContain(
-        `the step made more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
-      );
-      expect(reply).not.toContain(`✓ ${UNRESOLVED_EFFECT_BASELINE_HEAD} ⟶`);
-      expect(shell.exportSettlement()?.unresolvedEffects).toEqual([
-        {
-          classification: 'multiple-commits',
-          baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
-          afterHead: COMMITTED_BEFORE_FAILURE_OID,
-        },
-      ]);
-      await shell.dispose?.();
-      return;
-    }
-    // DR-090 §5: one marked line per receipt, before the failure line.
-    const report = `✓ ${UNRESOLVED_EFFECT_BASELINE_HEAD} ⟶ ${(commits ?? [COMMITTED_BEFORE_FAILURE_OID]).join(' · ')} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`;
+    // CAPTAIN-85: one marked line per receipt, before every unresolved
+    // entry and the failure line, whether or not an entry names its commit.
+    const report = `✓ ${(commits ?? [COMMITTED_BEFORE_FAILURE_OID]).join(' · ')} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`;
     expect(reply).toContain(report);
     expect(reply.split(report)).toHaveLength(2);
     expect(reply.indexOf(report)).toBeLessThan(reply.indexOf('✕ '));
-    expect(reply).not.toContain('Repository changes made before the failure');
-    // The closing-reply prompt reads the commits as a settlement fact, and
-    // the step's one-commit statement does not say them twice (DR-090 §4).
-    const fact = `Before the failure, a step ${made}; ${heads}`;
-    expect(
-      context.captainCalls.some(({ prompt }) => prompt.includes(fact)),
-    ).toBe(true);
-    expect(
-      context.captainCalls.some(({ prompt }) =>
-        prompt.includes('The step made one new commit'),
-      ),
-    ).toBe(false);
-    // The commits are reported beside the failure, never as an unresolved effect.
-    expect(shell.exportSettlement()?.unresolvedEffects).toEqual([]);
+    if (unresolved) {
+      expect(reply).toContain(
+        `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
+      );
+      expect(reply.indexOf(report)).toBeLessThan(
+        reply.indexOf('Repository-effect evidence:'),
+      );
+    }
+    // The closing-reply prompt reads the commits as one settlement fact.
+    const fact =
+      commits === undefined
+        ? `The step made one new commit, ${COMMITTED_BEFORE_FAILURE_OID}, on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}.`
+        : `The step made 2 new commits on branch ${COMMITTED_BEFORE_FAILURE_BRANCH}, oldest first: ${commits.join(', ')}.`;
+    const closing = context.captainCalls.filter(({ prompt }) => prompt.includes(fact));
+    expect(closing.length).toBeGreaterThan(0);
+    for (const { prompt } of closing) expect(prompt.split(fact)).toHaveLength(2);
+    // The commits are reported beside the failure, never as an unresolved
+    // effect of their own.
+    expect(shell.exportSettlement()?.unresolvedEffects).toEqual(
+      unresolved
+        ? [
+            {
+              classification: 'multiple-commits',
+              baselineHead: UNRESOLVED_EFFECT_BASELINE_HEAD,
+              afterHead: COMMITTED_BEFORE_FAILURE_OID,
+            },
+          ]
+        : [],
+    );
+    // CAPTAIN-98: a later reply states the failure line and any entry naming
+    // the reported commits again as state, and none carries their line.
+    for (const id of [2, 3]) {
+      const later = stubContext([
+        captainJson({ action: 'respond', text: 'It is still parked.' }),
+      ]);
+      await shell.handleBossTurn(turn('where does it stand?', id), later.context);
+      const again = later.replies.at(-1)!;
+      expect(again.split('✕ ')).toHaveLength(2);
+      if (unresolved) {
+        expect(again).toContain(
+          `the repository gained more than one commit; HEAD moved from ${UNRESOLVED_EFFECT_BASELINE_HEAD} to ${COMMITTED_BEFORE_FAILURE_OID}.`,
+        );
+      }
+      expect(again).not.toContain(report);
+      shell.exportSettlement();
+    }
+    await shell.dispose?.();
+  });
+
+  it('orders two boundaries\' facts before the unresolved-effect entries (CAPTAIN-98)', async () => {
+    const rootSessionId = '21000000-0000-4000-8000-0000000000a9';
+    const carried = carriedPreExistingTestLedger('code', rootSessionId);
+    const committed = committedBeforeFailureTestLedger('code', rootSessionId);
+    const ledger = assertPlaybookEffectLedger({
+      ...committed,
+      boundaries: [
+        { ...carried.boundaries[0]!, sequence: 1 },
+        { ...committed.boundaries[0]!, sequence: 2 },
+      ],
+    });
+    let current = emptyPlaybookEffectLedger();
+    let parked = false;
+    const malformed = {
+      name: 'MalformedActorOutput',
+      message: 'The acting player returned an unrecognized or incomplete result.',
+    };
+    const code = fakeCodeEntry(async (runtime) => {
+      current = ledger;
+      parked = true;
+      runtime.snapshot = runtimeSnapshot('code', playbookState('failed'), {
+        turn: 1,
+        effectLedger: ledger,
+      });
+      return { outcome: 'failed', state: playbookState('failed'), error: malformed };
+    });
+    delete code.entry.summaryPolicy;
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (options, hostCapabilities) => {
+      const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
+      runtime.describe = () => ({
+        state: playbookState(parked ? 'failed' : 'ready'),
+        stateDescription: 'The step is waiting for Boss.',
+        pendingQuestions: [],
+        actions: parked ? [RETRY] : [],
+        ...(parked ? { lastError: malformed } : {}),
+      });
+      runtime.unresolvedEffectEnvelopes = () =>
+        parked ? [{ kind: 'boundary', boundaryId: committed.boundaries[0]!.boundaryId }] : [];
+      return runtime;
+    };
+    const capabilities: PlaybookHostConstructionCapabilities = {
+      ...fakeHostCapabilities(code.entry, 'two-boundaries-lease'),
+      effectLedger: {
+        snapshot: vi.fn(() => current),
+        writeAhead: vi.fn(async () => current),
+      },
+    };
+    const shell = makeShell(code, {
+      sessionIds: [rootSessionId],
+      hostCapabilities: { code: capabilities },
+    });
+    await shell.init!(stubSession().session);
+    const context = stubContext();
+    await shell.handleBossTurn(turn('/code commit both'), context.context);
+
+    const reply = context.replies.at(-1)!;
+    const lines = [
+      `✓ ${CARRIED_COMMIT_OID}\n`,
+      `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make`,
+      `✓ ${COMMITTED_BEFORE_FAILURE_OID} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`,
+      'Repository-effect evidence:',
+    ];
+    const at = lines.map((line) => {
+      expect(reply.split(line)).toHaveLength(2);
+      return reply.indexOf(line);
+    });
+    expect(at).toEqual([...at].sort((a, b) => a - b));
     await shell.dispose?.();
   });
 
@@ -14769,7 +15847,36 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
           paths: { changed: ['README.md'] },
         },
       },
-      sentence: 'the repository changed outside this step: README.md.',
+      sentence: 'the repository changed during a step that required no changes: README.md.',
+    },
+    {
+      // call-continuation-3: a kept call found its repository changed
+      // before its next exchange.
+      cause: {
+        code: 'foreign-change',
+        evidence: {
+          required: 'one-descendant-commit',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_BEFORE,
+          paths: { changed: ['README.md'] },
+        },
+      },
+      sentence: "the repository was changed while the step's call was stopped: README.md.",
+    },
+    {
+      // A branch switched at the same commit names no path.
+      cause: {
+        code: 'foreign-change',
+        evidence: {
+          required: 'one-descendant-commit',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_BEFORE,
+          paths: { changed: [] },
+        },
+      },
+      sentence: "the repository was changed while the step's call was stopped.",
     },
     {
       cause: {
@@ -14794,6 +15901,60 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       sentence:
         'the repository change could not be attributed to this step: it should have left one new commit but left a state that could not be read.',
     },
+    {
+      cause: {
+        code: 'attribution-ambiguous',
+        evidence: {
+          required: 'one-descendant-commit',
+          observed: 'observation-ambiguous',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_AFTER,
+        },
+      },
+      sentence:
+        'the repository change could not be attributed to this step: it should have left one new commit but left a change that could not be attributed.',
+    },
+    {
+      cause: {
+        code: 'attribution-ambiguous',
+        evidence: {
+          required: 'unchanged',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: HEAD_BEFORE,
+          afterHead: HEAD_AFTER,
+        },
+      },
+      sentence:
+        'the repository change could not be attributed to this step: it should have left no change but left a change where the step required none.',
+    },
+    // A `no-outcome` cause says what the reply was, then the reading's
+    // account quoted as prose or shown once as recorded (CAPTAIN-71).
+    ...(
+      [
+        ['empty', 'the player returned nothing.'],
+        ['not-yet', "the player's reply is not yet a result of the step."],
+        ['none-can-fit', "no result the step allows fits the player's reply."],
+      ] as const
+    ).flatMap(([reply, phrase]) => [
+      {
+        cause: { code: 'no-outcome' as const, evidence: { reply } },
+        sentence: phrase,
+      },
+      {
+        cause: {
+          code: 'no-outcome' as const,
+          evidence: { reply, account: 'The coder only described a plan.' },
+        },
+        sentence: `${phrase} The coder only described a plan.`,
+      },
+      {
+        cause: {
+          code: 'no-outcome' as const,
+          evidence: { reply, account: 'plan_only' },
+        },
+        sentence: `${phrase} \`plan_only\`.`,
+      },
+    ]),
     {
       cause: { code: 'receipt-missing', evidence: { baselineHead: HEAD_BEFORE } },
       sentence: `the step's effect on the repository was not fully recorded; the repository stood at ${HEAD_BEFORE} before it.`,
@@ -14896,10 +16057,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       sentence: "the step's outcome could not be decided.",
     })),
     ...[
-      {
-        reason: 'no-matching-outcome',
-        sentence: 'the playbook has no next step for this result.',
-      },
       {
         reason: 'No declared outcome matches: The request needs a choice Boss has not made.',
         sentence: 'No declared outcome matches: The request needs a choice Boss has not made.',
@@ -15337,7 +16494,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
   const unusableClosing = (turnId: number) => ({
     status: 'ok' as const,
     turnId,
-    finalText: 'Pick the actionId you want.',
+    finalText: 'Pick one: {"action": "dismiss"}',
   });
   /** Drives `path` to its settlement; the reply and the prompt's facts. */
   async function settleFailure(
@@ -15610,7 +16767,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     }
     if (path === 'a failed run beside unresolved repository effects') {
       expect(reply).toContain(
-        `- 1. Observed repository change: the step made more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`,
+        `- 1. Observed repository change: the repository gained more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`,
       );
     }
     // A parked leaf's controls stay whatever the statements said.
@@ -15623,8 +16780,8 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
 
   // CAPTAIN-69/76: probe rows beside the matrix — a reason whose words
   // CAPTAIN-9 withholds, a runtime's refusal, a label or subject CAPTAIN-9
-  // refuses, and a repository failure beside the unresolved-effect entry that
-  // carries its reason — each stated exactly once, nothing raw outside a code
+  // refuses, and a repository failure beside an unresolved-effect entry —
+  // each stated exactly once, nothing raw outside a code
   // span, and never zero times.
   const MORE_THAN_ONE_COMMIT: PlaybookFailureCause = {
     code: 'commits-more-than-one',
@@ -15636,6 +16793,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     },
   };
   const MORE_THAN_ONE_COMMIT_REASON = `the step made more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}`;
+  const MORE_THAN_ONE_COMMIT_ENTRY = `1. Observed repository change: the repository gained more than one commit; HEAD moved from ${HEAD_BEFORE} to ${'c'.repeat(40)}.`;
   const ADJUDICATOR_PATH_CAUSE: PlaybookFailureCause = {
     code: 'commit-missing',
     evidence: {
@@ -15840,34 +16998,33 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       withheld: ['adjudicator'],
     },
     {
-      // The entry carries the failure's reason, so it stays alone and names
-      // the reason and the baseline once.
-      row: 'a repository failure beside the unresolved-effect entry carrying its reason',
+      // The entry names what was observed, never who made it (CAPTAIN-58),
+      // so it carries no failure's reason: the failure's fact stays beside
+      // it, and the entry is never dropped or merged.
+      row: 'a repository failure beside the unresolved-effect entry',
       path: 'a failed run beside unresolved repository effects',
       message: 'the step made more than one commit',
       cause: MORE_THAN_ONE_COMMIT,
       marks: 'more than one commit',
-      boss: [`1. Observed repository change: ${MORE_THAN_ONE_COMMIT_REASON}.`],
+      boss: [`/code failed: ${MORE_THAN_ONE_COMMIT_REASON}.`, MORE_THAN_ONE_COMMIT_ENTRY],
       prompt: [`/code failed: ${MORE_THAN_ONE_COMMIT_REASON}.`],
     },
     {
-      // An entry is never dropped for a fact that says more: the delivery's
-      // statement goes, whatever else it says, parked leaf or not.
-      row: 'a thrown delivery beside the unresolved-effect entry carrying its reason',
+      row: 'a thrown delivery beside the unresolved-effect entry',
       path: 'a thrown delivery beside unresolved repository effects',
       message: 'the step made more than one commit',
       cause: MORE_THAN_ONE_COMMIT,
       marks: 'more than one commit',
-      boss: [`1. Observed repository change: ${MORE_THAN_ONE_COMMIT_REASON}.`],
+      boss: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`, MORE_THAN_ONE_COMMIT_ENTRY],
       prompt: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`],
     },
     {
-      row: 'a thrown delivery beside the unresolved-effect entry carrying its reason on a ready leaf',
+      row: 'a thrown delivery beside the unresolved-effect entry on a ready leaf',
       path: 'a thrown delivery beside unresolved repository effects on a ready leaf',
       message: 'the step made more than one commit',
       cause: MORE_THAN_ONE_COMMIT,
       marks: 'more than one commit',
-      boss: [`1. Observed repository change: ${MORE_THAN_ONE_COMMIT_REASON}.`],
+      boss: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`, MORE_THAN_ONE_COMMIT_ENTRY],
       prompt: [`The deliver action failed: ${MORE_THAN_ONE_COMMIT_REASON}. ${UNCONFIRMED}`],
     },
   ];
@@ -15897,7 +17054,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     if (row.path.includes('beside unresolved repository effects')) {
       expect(reply.split(MORE_THAN_ONE_COMMIT_REASON)).toHaveLength(2);
       expect(reply).toContain(
-        `- 2. Observed repository change: the step made one new commit; HEAD moved from ${HEAD_BEFORE} to the proven commit ${'b'.repeat(40)}.`,
+        `- 2. Observed repository change: the repository gained one new commit; HEAD moved from ${HEAD_BEFORE} to the proven commit ${'b'.repeat(40)}.`,
       );
       expect(reply).toContain(
         'This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.',
@@ -16702,6 +17859,46 @@ describe('portable provider continuity (session-storage-8)', () => {
   );
 });
 
+describe('delegated player results carrying work left running', () => {
+  const task = { kind: 'local_agent', description: 'Index the docs', subagentType: 'Explore' };
+  it.each([
+    ['a valid list', [task, { kind: 'local_bash', description: '' }], true],
+    ['an own-undefined member', undefined, true],
+    ['an empty list', [], false],
+    ['an entry with an unknown member', [{ ...task, taskId: 't-1' }], false],
+    ['an entry without a kind', [{ description: 'Index the docs' }], false],
+    ['an entry with an empty subagent type', [{ ...task, subagentType: '' }], false],
+  ] as const)('admits or rejects %s', async (_case, backgroundTasks, admitted) => {
+    const outcomes: unknown[] = [];
+    const registry = fakeCodeEntry(async (runtime, runtimeTurn) => {
+      try {
+        outcomes.push(await runtime.ports!.callPlayer('coder', 'work', runtimeTurn.signal, { resume: false }));
+      } catch (error) {
+        outcomes.push(error);
+      }
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return quiescentResult();
+    });
+    registry.entry.requiredRoleIds = ['coder'];
+    const shell = makeShell(registry);
+    await shell.init!(stubSession().session);
+    const context = stubContext();
+    context.context.callPlayer = async (playerId) =>
+      ({ status: 'ok', playerId, turnId: 1, finalText: 'done', backgroundTasks }) as never;
+    await shell.handleBossTurn(turn('/code work'), context.context);
+    const [outcome] = outcomes;
+    if (!admitted) {
+      expect(outcome).toBeInstanceOf(TypeError);
+      expect(String(outcome)).toContain('backgroundTasks');
+    } else if (backgroundTasks === undefined) {
+      expect(outcome).toEqual({ status: 'ok', finalText: 'done' });
+    } else {
+      expect(outcome).toEqual({ status: 'ok', finalText: 'done', backgroundTasks });
+    }
+    await shell.dispose?.();
+  });
+});
+
 describe('attachment scope across Captain engagement boundaries (playbook-captain-77)', () => {
   const asset = (digit: string) => ({ assetId: `sha256:${digit.repeat(64)}` as const, byteLength: 4, mimeType: 'image/png' });
   const materialize: NonNullable<PlaybookCaptainDeps['resolveAttachments']> = async references => references.map(reference => ({ path: `/owned/${reference.assetId.slice(7)}`, mimeType: reference.mimeType }));
@@ -16842,4 +18039,2057 @@ describe('attachment scope across Captain engagement boundaries (playbook-captai
   for (const adapter of ['claude', 'claude-code', 'codex', 'gemini', 'kimi', 'opencode'] as const) {
     expect(facade.isUltracodeSupported(adapter)).toBe(runtime.isUltracodeSupported(adapter));
   }
+});
+
+// troubleshooting-6 to -11 (DR-112): the shell's own read-only investigation
+// of the run within reach, over a fake Captain and a hand-built record.
+describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () => {
+  const RUN = '30000000-0000-4000-8000-000000000001';
+  const EARLIER = '30000000-0000-4000-8000-000000000002';
+  const ADOPTER = '30000000-0000-4000-8000-000000000003';
+  const PROMPT = 'Install the lint tool, then run the check.';
+  const FINAL = 'The tool is missing at stImplement; I stopped.';
+  const OUTPUT = 'npm ERR! planted script output: lint tool not found';
+  const JUDGE_REPLY = 'planted judge reply naming no outcome';
+  const JUDGE_NO_REPLY = 'planted judge transport failure at stImplement';
+  const HIDDEN = 'planted hidden controller text';
+  const JUDGE_CAUSE: PlaybookFailureCause = {
+    code: 'judge-failed',
+    evidence: { reason: 'the judge reply named no outcome' },
+  } as PlaybookFailureCause;
+  const RETRY = Object.freeze({ id: 'retry:step', label: 'Retry: run the failing step again', standing: 'ready' as const });
+  const GIVE_UP = Object.freeze({ id: 'give-up', label: 'Stop /code', standing: 'ready' as const });
+  const INVESTIGATE = Object.freeze({ id: 'investigate:1', label: 'Investigate /code', standing: 'ready' as const });
+  const DIAGNOSIS = `The check stopped because the lint tool is missing: the coder said "${FINAL}" and the script printed "${OUTPUT}". Install the tool, then retry.`;
+
+  class Rec {
+    readonly entries: { seq: number; record: unknown }[] = [];
+    private readonly sequences = new Map<string, number>();
+    push(record: unknown): void {
+      this.entries.push({ seq: this.entries.length + 1, record });
+    }
+    trace(sessionId: string, playbookId: string, type: string, payload: object, callId?: string): void {
+      const sequence = (this.sequences.get(sessionId) ?? 0) + 1;
+      this.sequences.set(sessionId, sequence);
+      this.push({
+        type: 'captain_telemetry',
+        topic: 'playbook.trace',
+        payload: {
+          schemaVersion: 4, sessionId, playbookId, rootSessionId: sessionId, depth: 0, sequence, timestamp: 0, type,
+          ...(callId === undefined ? {} : { callId }),
+          payload,
+        },
+      });
+    }
+    // One stopped run: Boss's words, a player step, a failed script step, a
+    // judge's failed adjudication, hidden controller traffic, and its failure.
+    // `secondCall` names the second player call: `player-1` again records a
+    // second exchange of the first call. `calls` gives each player start, and
+    // its finish, the call identity the runtime traces (troubleshooting-5);
+    // where it names none, the record carries none. `links` gives each player
+    // start, and its finish, the effect boundary the runtime traces it ran
+    // under (troubleshooting-2); where it names none, the record carries none.
+    run(sessionId: string, settled?: { kind: 'success' | 'failure' }, adoption?: object, judgeReply = true, secondCall = 'player-2', calls: { readonly first?: string; readonly second?: string } = {}, links: { readonly first?: string; readonly second?: string } = {}): void {
+      const t = (type: string, payload: object, callId?: string) => this.trace(sessionId, 'code', type, payload, callId);
+      const first = {
+        ...(calls.first === undefined ? {} : { call: calls.first }),
+        ...(links.first === undefined ? {} : { boundary: links.first }),
+      };
+      const second = {
+        ...(calls.second === undefined ? {} : { call: calls.second }),
+        ...(links.second === undefined ? {} : { boundary: links.second }),
+      };
+      t('session.started', {
+        state: { stateId: 'ready' },
+        stateDescriptions: { stImplement: 'Implement the intent', stCheck: 'Check the change' },
+        ...(adoption === undefined ? {} : { adoption }),
+      });
+      t('boss.input.received', { text: 'first task' });
+      t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT, ...first }, 'player-1');
+      t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL, ...first }, 'player-1');
+      t('fsm.transition', { from: 'stImplement', to: 'stCheck', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'stCheck' } });
+      t('outcome.accepted', { source: 'stImplement', target: 'stCheck', acceptedOutcome: 'committed' });
+      t('status.emitted', { message: 'Executed script for stCheck (exit 1).', state: { stateId: 'stCheck' }, stateId: 'stCheck' });
+      this.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'stCheck', sourceItem: 'code-9', command: 'npm run lint', exitStatus: 1, durationMs: 3, output: OUTPUT, outputTruncated: false } });
+      t('fsm.transition', { from: 'stCheck', to: 'stImplement', event: null, previousState: { stateId: 'stCheck' }, state: { stateId: 'stImplement' } });
+      t('player.call.started', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', resume: false, prompt: PROMPT, ...second }, secondCall);
+      t('player.call.finished', { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder', status: 'ok', finalText: FINAL, ...second }, secondCall);
+      t('judge.call.started', { purpose: 'player-output-adjudication', stateId: 'stImplement', prompt: 'judge prompt' }, 'judge-1');
+      t('judge.call.finished', judgeReply
+        ? { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'ok', reply: JUDGE_REPLY }
+        : { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'error', error: { name: 'Error', message: JUDGE_NO_REPLY } }, 'judge-1');
+      t('captain.call.started', { stateId: 'stImplement', sourceItem: 'code-5', visibility: 'hidden', prompt: 'hidden prompt' }, 'captain-1');
+      t('captain.call.finished', { stateId: 'stImplement', sourceItem: 'code-5', visibility: 'hidden', status: 'ok', finalText: HIDDEN }, 'captain-1');
+      t('fsm.transition', {
+        from: 'stImplement', to: 'failed', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'failed' },
+        lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: JUDGE_CAUSE },
+      });
+      if (settled !== undefined) {
+        const stateId = settled.kind === 'success' ? 'done' : 'gateFailed';
+        t('boss.input.settled', { outcome: 'terminal', state: { stateId, status: 'done' }, terminal: { stateId, kind: settled.kind }, stateId });
+      }
+    }
+    captain(): void {
+      this.trace(SESSION_CAPTAIN_ID, 'captain', 'session.started', { state: { stateId: 'deciding' } });
+      this.trace(SESSION_CAPTAIN_ID, 'captain', 'captain.call.started', { stateId: 'deciding', visibility: 'hidden', prompt: 'decide' }, 'captain-9');
+    }
+    read = async (options?: { afterSeq?: number }) => ({
+      entries: this.entries.filter(({ seq }) => seq > (options?.afterSeq ?? 0)),
+    });
+  }
+
+  // One engaged CODE leaf parked on the judge's failure, optionally waiting on
+  // a question; `apply` is recorded and never expected.
+  function stoppedCode(options: { pending?: boolean; recovery?: boolean; cause?: PlaybookFailureCause } = {}) {
+    const applied: string[] = [];
+    const code = fakeCodeEntry();
+    delete code.entry.summaryPolicy;
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (o, h) => {
+      const runtime = createRuntime(o, h) as FakeRuntime;
+      runtime.describe = () => ({
+        state: playbookState('failed'),
+        stateDescription: 'The step failed and is waiting for Boss.',
+        pendingQuestions: options.pending
+          ? [{ questionId: 'q-1', asker: { kind: 'role', roleId: 'coder' }, question: 'Which lint tool should I install?' }]
+          : [],
+        actions: [{ ...RETRY }],
+        lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: options.cause ?? JUDGE_CAUSE },
+        ...(options.recovery ? { recovery: { prompt: PROMPT, continuation: { kind: 'runtime' as const, actionId: RETRY.id } } } : {}),
+      });
+      runtime.apply = async ({ actionId }) => {
+        applied.push(actionId);
+        return { disposition: 'executed', run: quiescentResult() };
+      };
+      // The position the shell recorded for the frame, so a turn can save progress.
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return runtime;
+    };
+    return { code, applied };
+  }
+
+  const { INVESTIGATION_INSTRUCTION } = _internal;
+  const isInvestigationPrompt = (prompt: string) => prompt.startsWith(INVESTIGATION_INSTRUCTION[0]!);
+
+  // Every Captain call answered by its kind: a decision by `decide`, the
+  // investigation by `investigate`, any reply in plain prose.
+  function routed(
+    decide: (prompt: string) => unknown,
+    investigate: (prompt: string, options: unknown) => CaptainRunResult | Promise<CaptainRunResult> = () => ({ status: 'ok', turnId: 1, finalText: DIAGNOSIS }),
+    reply: (prompt: string) => CaptainRunResult = () => ({ status: 'ok', turnId: 1, finalText: 'The investigation found the lint tool missing; here is its diagnosis.' }),
+  ) {
+    return stubContext(
+      Array.from({ length: 40 }, () => (prompt: string, options: unknown) =>
+        isDecisionPrompt(prompt)
+          ? captainJson(decide(prompt))
+          : isInvestigationPrompt(prompt)
+            ? (investigate(prompt, options) as CaptainRunResult)
+            : reply(prompt)),
+    );
+  }
+
+  async function engaged(
+    options: { readRunRecord?: boolean | PlaybookCaptainDeps['readRunRecord']; abortPreparation?: PlaybookCaptainDeps['abortPreparation'] | false; pending?: boolean; captainAdapter?: string; recordProgress?: PlaybookCaptainDeps['recordProgress']; recovery?: boolean; cause?: PlaybookFailureCause; judgeReply?: boolean; resolveAttachments?: PlaybookCaptainDeps['resolveAttachments']; attachments?: Parameters<NonNullable<PlaybookCaptainDeps['resolveAttachments']>>[0] } = {},
+  ) {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, undefined, undefined, options.judgeReply ?? true);
+    const { code, applied } = stoppedCode({ pending: options.pending, recovery: options.recovery, ...(options.cause === undefined ? {} : { cause: options.cause }) });
+    // A preparation holds the worktree's claim (recovery-7).
+    const caps = fakeHostCapabilities(code.entry, 'default-code-lease');
+    const hostCapabilities = options.recovery
+      ? {
+          hostCapabilities: {
+            code: { ...caps, repository: { ...caps.repository, acquire: vi.fn(async () => ({ assertOwner: async () => undefined, release: async () => undefined })) } },
+          } as PlaybookCaptainDeps['hostCapabilities'],
+        }
+      : {};
+    const aborts: (string | undefined)[] = [];
+    const shell = makeShell(code, {
+      sessionIds: [RUN],
+      ...(options.readRunRecord === false ? {} : { readRunRecord: typeof options.readRunRecord === 'function' ? options.readRunRecord : record.read }),
+      ...hostCapabilities,
+      ...(options.abortPreparation === false
+        ? {}
+        : { abortPreparation: options.abortPreparation ?? ((reason) => { aborts.push(reason); }) }),
+      ...(options.captainAdapter === undefined ? {} : { captainAdapter: options.captainAdapter }),
+      ...(options.recordProgress === undefined ? {} : { recordProgress: options.recordProgress }),
+      ...(options.resolveAttachments === undefined ? {} : { resolveAttachments: options.resolveAttachments }),
+    });
+    await shell.init!(stubSession().session);
+    if (options.attachments !== undefined) shell.setTurnAttachments(options.attachments);
+    const started = stubContext();
+    await shell.handleBossTurn(turn('/code first task'), started.context);
+    return { shell, code, applied, record, aborts, started };
+  }
+
+  const markedLines = (reply: string) => reply.split('\n').filter((line) => /^[✕▸▹] /.test(line));
+
+  it('is available only where the host supplies both the record and a deadline', async () => {
+    for (const options of [{ readRunRecord: false as const }, { abortPreparation: false as const }, { readRunRecord: false as const, abortPreparation: false as const }]) {
+      const { shell, applied } = await engaged(options);
+      expect(shell.describeShellActions!()).toEqual([GIVE_UP]);
+      const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      expect(asked.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+      expect(asked.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt).not.toContain('investigate:');
+      expect(asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
+      expect(applied).toEqual([]);
+      await shell.dispose?.();
+    }
+  });
+
+  it('advertises the engaged run in every state, a question pending, beside the give-up, and lists it in the digest', async () => {
+    const { shell } = await engaged({ pending: true });
+    expect(shell.describeShellActions!()).toEqual([GIVE_UP, INVESTIGATE]);
+    expect(Object.isFrozen(shell.describeShellActions!())).toBe(true);
+    expect(() => shell.submitRuntimeAction!(INVESTIGATE.id)).toThrow(/does not advertise/);
+    const chat = routed(() => ({ action: 'respond', text: 'It is waiting for you.' }));
+    await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
+    const decision = chat.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt;
+    expect(decision).toContain([
+      'Shell investigation (the shell\'s own action; it needs no engaged leaf):',
+      '- investigate:1: Investigate /code',
+    ].join('\n'));
+    // The give-up is the shell's control, never a digest action.
+    expect(decision).not.toContain('give-up');
+    await shell.dispose?.();
+  });
+
+  it('runs one hidden read-only call through no leaf, keeps the question pending, records it, and relays the diagnosis beside the unchanged failure line', async () => {
+    const steps: unknown[] = [];
+    const { shell, code, applied } = await engaged({
+      pending: true,
+      recordProgress: async (change) => {
+        if (change.step?.kind === 'investigation') steps.push(change.step);
+      },
+    });
+    const chat = routed(() => ({ action: 'respond', text: 'It is waiting for your answer.' }));
+    await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
+    const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 3), asked.context);
+
+    const investigations = asked.captainCalls.filter(({ prompt }) => isInvestigationPrompt(prompt));
+    expect(investigations).toHaveLength(1);
+    const { prompt, options } = investigations[0]!;
+    expect(options).toMatchObject({
+      visibility: 'hidden',
+      resume: false,
+      allowedTools: ['Read', 'Glob', 'Grep'],
+      settings: {
+        browser: false,
+        skills: [],
+        mcpServers: {},
+        permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' },
+      },
+    });
+    expect((options as { settings: object }).settings).not.toHaveProperty('subagentModel');
+    // The nine authored lines first, then each block in order.
+    expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
+    const labels = [...prompt.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label);
+    expect(labels).toEqual(['Run outline', 'Run record', 'Failure', 'Receipts', 'Pending questions', 'Boss', 'Attachments', 'Earlier diagnoses']);
+    expect(prompt).toContain(`Script output: ${JSON.stringify(OUTPUT)}`);
+    expect(prompt).toContain('✕ judge-failed'.slice(2));
+    expect(prompt).toContain('▸ Retry: run the failing step again\n▸ Stop /code');
+    expect(prompt).toContain('Which lint tool should I install?');
+    expect(prompt).toContain('- "first task"');
+    expect(prompt).toContain('None: this run has not been investigated before in this session.');
+    // playbook-captain's script-output rule: no other Captain call reads it,
+    // but within the diagnosis's quote.
+    for (const call of [...chat.captainCalls, ...asked.captainCalls]) {
+      if (!isInvestigationPrompt(call.prompt)) {
+        expect(call.prompt.replaceAll(JSON.stringify(DIAGNOSIS), '')).not.toContain('planted script output');
+      }
+    }
+    // Nothing of the run changed: no apply, no delivery, the question pending.
+    expect(applied).toEqual([]);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task']);
+    expect(code.runtimes[0]!.describe!().pendingQuestions).toHaveLength(1);
+    // Recorded before it starts and again with its result (recovery-18).
+    expect(steps).toEqual([
+      { id: expect.any(String), kind: 'investigation', stateId: 'ready', runtimeSessionId: RUN, playbookId: 'code' },
+      { id: (steps[0] as { id: string }).id, kind: 'investigation', stateId: 'ready', runtimeSessionId: RUN, playbookId: 'code', result: { diagnosis: DIAGNOSIS } },
+    ]);
+    // The closing reply relays the diagnosis; the failure line and controls stand unchanged.
+    const closing = asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+    expect(closing).toContain(`[Investigation diagnosis]\nThis is the investigation's diagnosis of the run. Relay it to Boss as it stands, attributed to the investigation, and say so where it is marked truncated. It carried out nothing.\n${JSON.stringify(DIAGNOSIS)}`);
+    expect(closing).toContain('Settlement status: ok');
+    expect(closing).not.toContain('Runtime action receipt');
+    expect(closing.replaceAll(JSON.stringify(DIAGNOSIS), '')).not.toContain('planted script output');
+    expect(markedLines(asked.replies.at(-1)!)).toEqual(markedLines(chat.replies.at(-1)!));
+    expect(markedLines(asked.replies.at(-1)!)).toEqual(['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+    // The next turn's advertised actions are still selectable.
+    expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
+    expect(shell.describeShellActions!()).toEqual([GIVE_UP, INVESTIGATE]);
+    await shell.dispose?.();
+  });
+
+  it('is selected by a host as the next turn\'s decision, with no decision call', async () => {
+    const { shell } = await engaged();
+    const text = shell.submitShellAction!(INVESTIGATE.id);
+    expect(text).toBe(INVESTIGATE.label);
+    const host = routed(() => {
+      throw new Error('no decision call is expected');
+    });
+    await shell.handleBossTurn(turn(text, 2), host.context);
+    expect(host.captainCalls.filter(({ prompt }) => isDecisionPrompt(prompt))).toHaveLength(0);
+    expect(host.captainCalls.filter(({ prompt }) => isInvestigationPrompt(prompt))).toHaveLength(1);
+    expect(host.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('[Investigation diagnosis]');
+    await shell.dispose?.();
+  });
+
+  it('limits each adapter kind\'s tools by the policy or tool list it enforces', async () => {
+    const expected: Record<string, object> = {
+      codex: { permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+      gemini: { allowedTools: ['read_file', 'read_many_files', 'list_directory', 'glob', 'grep_search', 'search_file_content'], permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+      kimi: {},
+      opencode: { permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+    };
+    for (const [adapter, tools] of Object.entries(expected)) {
+      const { shell } = await engaged({ captainAdapter: adapter });
+      const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      const options = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.options as {
+        allowedTools?: readonly string[];
+        settings: { permissions?: object };
+      };
+      expect({
+        ...(options.allowedTools === undefined ? {} : { allowedTools: options.allowedTools }),
+        ...(options.settings.permissions === undefined ? {} : { permissions: options.settings.permissions }),
+      }).toEqual(tools);
+      await shell.dispose?.();
+    }
+  });
+
+  it('bounds a long diagnosis with its label, and withholds one naming an identifier outside an admitted quote', async () => {
+    const cases: { finalText: string; outcome: { diagnosis?: unknown; failure?: string } }[] = [
+      { finalText: 'x'.repeat(9000), outcome: { diagnosis: `${'x'.repeat(8192 - 22)} (diagnosis truncated)` } },
+      // A player's text quoted whole stands as evidence, its state id included.
+      { finalText: `The coder reported "${FINAL}".`, outcome: { diagnosis: `The coder reported "${FINAL}".` } },
+      // So does the script's output, and the judge's reply behind the judge's failure.
+      { finalText: `It printed \`${OUTPUT}\` and the judge said "${JUDGE_REPLY} at stImplement".`, outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: `The judge said "${JUDGE_REPLY}".`, outcome: { diagnosis: `The judge said "${JUDGE_REPLY}".` } },
+      // A state id in the Captain's own words, or inside quoted hidden traffic, is withheld.
+      { finalText: 'It stopped at stImplement.', outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: `The controller said "${HIDDEN} stImplement".`, outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: `The session ${RUN} stopped.`, outcome: { failure: "the investigation's diagnosis named internal identifiers and was withheld" } },
+      { finalText: '   ', outcome: { failure: 'the investigation returned no diagnosis' } },
+    ];
+    for (const { finalText, outcome } of cases) {
+      const steps: { result?: unknown }[] = [];
+      const { shell } = await engaged({
+        recordProgress: async (change) => {
+          if (change.step?.kind === 'investigation') steps.push(change.step);
+        },
+      });
+      const asked = routed(
+        () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+        () => ({ status: 'ok', turnId: 1, finalText }),
+      );
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      expect(steps.at(-1)?.result).toEqual(outcome);
+      const closing = asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+      if (outcome.diagnosis === undefined) {
+        expect(closing).not.toContain('[Investigation diagnosis]');
+        expect(closing).toContain('Settlement status: failed');
+        expect(closing).toContain(`The investigation of the /code run failed: ${outcome.failure}. Nothing of the run changed.`);
+        expect(markedLines(asked.replies.at(-1)!)).toEqual(['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+      } else {
+        expect((outcome.diagnosis as string).length).toBeLessThanOrEqual(8192);
+        expect(closing).toContain(JSON.stringify(outcome.diagnosis));
+      }
+      await shell.dispose?.();
+    }
+  });
+
+  it('admits a judge reply only behind a judge\'s failure', async () => {
+    const record = new Rec();
+    record.run(RUN);
+    const code = fakeCodeEntry();
+    delete code.entry.summaryPolicy;
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (o, h) => {
+      const runtime = createRuntime(o, h) as FakeRuntime;
+      runtime.describe = () => ({
+        state: playbookState('failed'),
+        pendingQuestions: [],
+        actions: [],
+        lastError: { name: 'Error', message: 'The coder is down.', cause: { code: 'player-failed', evidence: { roleId: 'coder', error: { name: 'Error', message: 'The coder is down.' } } } as PlaybookFailureCause },
+      });
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return runtime;
+    };
+    const steps: { result?: unknown }[] = [];
+    const shell = makeShell(code, {
+      sessionIds: [RUN],
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      recordProgress: async (change) => {
+        if (change.step?.kind === 'investigation') steps.push(change.step);
+      },
+    });
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/code first task'), stubContext().context);
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: `The judge said "${JUDGE_REPLY} at stImplement".` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    expect(steps.at(-1)?.result).toEqual({ failure: "the investigation's diagnosis named internal identifiers and was withheld" });
+    await shell.dispose?.();
+  });
+
+  it('aborts the turn at its deadline and records that it returned nothing', async () => {
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => original(ms === 150_000 ? 20 : ms));
+    try {
+      const steps: { result?: unknown }[] = [];
+      let asked!: ReturnType<typeof routed>;
+      const { shell, applied, aborts } = await engaged({
+        abortPreparation: (reason) => {
+          aborts.push(reason);
+          asked.controller.abort(new Error(reason));
+        },
+        recordProgress: async (change) => {
+          if (change.step?.kind === 'investigation') steps.push(change.step);
+        },
+      });
+      asked = routed(
+        () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+        () => new Promise<CaptainRunResult>((_resolve, reject) => {
+          asked.context.signal.addEventListener('abort', () => reject(asked.context.signal.reason), { once: true });
+        }),
+      );
+      await expect(shell.handleBossTurn(turn('why did it stop?', 2), asked.context)).rejects.toThrow(/150-second/);
+      expect(aborts).toEqual(['Captain investigation exceeded its 150-second limit']);
+      expect(steps.map(({ result }) => result)).toEqual([undefined, { failure: 'the investigation was aborted before it returned a diagnosis' }]);
+      expect(applied).toEqual([]);
+      expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
+      await shell.dispose?.();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  // troubleshooting-11 / troubleshooting-20: a control object outside an
+  // admitted quote withholds the diagnosis from every reply, the fallback
+  // included; one inside a quote of an entry the record admits passes.
+  it('withholds a diagnosis carrying a control object outside an admitted quote, and passes one quoted from the record', async () => {
+    const steps: { result?: unknown }[] = [];
+    const recordProgress: PlaybookCaptainDeps['recordProgress'] = async (change) => {
+      if (change.step?.kind === 'investigation') steps.push(change.step);
+    };
+    const { shell } = await engaged({ recordProgress });
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: '{"guard":"ok"}' }),
+      // The closing reply is refused twice, so the fallback reply is shown.
+      () => ({ status: 'ok', turnId: 1, finalText: `See ${SESSION_CAPTAIN_ID}.` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    expect(steps.at(-1)?.result).toEqual({ failure: "the investigation's diagnosis carried a control object and was withheld" });
+    const closings = asked.captainCalls.filter(({ prompt }) => isClosingReplyPrompt(prompt));
+    expect(closings.length).toBeGreaterThan(0);
+    for (const { prompt } of closings) expect(prompt).not.toContain('[Investigation diagnosis]');
+    expect(closings[0]!.prompt).toContain("The investigation of the /code run failed: the investigation's diagnosis carried a control object and was withheld. Nothing of the run changed.");
+    expect(asked.replies.at(-1)).not.toContain('{"guard"');
+    await shell.dispose?.();
+
+    // The same object inside a quote of the script's output, which the record admits.
+    const output = 'npm ERR! the lint tool printed {"guard":"ok"} and stopped';
+    const record = new Rec();
+    record.captain();
+    record.run(RUN);
+    for (const { record: entry } of record.entries) {
+      const payload = (entry as { topic?: string; payload?: { output?: string } }).payload;
+      if ((entry as { topic?: string }).topic === 'playbook.script') payload!.output = output;
+    }
+    const quoted = `The script printed \`${output}\`.`;
+    const admitted = await engaged({ recordProgress, readRunRecord: record.read });
+    const again = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: quoted }),
+    );
+    await admitted.shell.handleBossTurn(turn('why did it stop?', 2), again.context);
+    expect(steps.at(-1)?.result).toEqual({ diagnosis: quoted });
+    await admitted.shell.dispose?.();
+  });
+
+  it('carries the diagnosis in the fallback reply when the closing reply is refused', async () => {
+    const { shell } = await engaged();
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      undefined,
+      () => ({ status: 'ok', turnId: 1, finalText: `See ${SESSION_CAPTAIN_ID}.` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    const reply = asked.replies.at(-1)!;
+    expect(reply).toContain(`The investigation found:\n\n${DIAGNOSIS}`);
+    // The fallback states the parked failure once, as a fact (CAPTAIN-69), and
+    // keeps every control.
+    expect(reply).toContain("- /code failed: the step's outcome could not be decided.");
+    expect(markedLines(reply)).toEqual([`▸ ${RETRY.label}`, '▸ Stop /code', '▸ Investigate /code']);
+    await shell.dispose?.();
+  });
+
+  it('gives a later investigation of the same run its earlier diagnoses, and recaps none of its identity', async () => {
+    const { shell } = await engaged();
+    const first = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 2), first.context);
+    const again = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: 'Still the missing tool.' }),
+    );
+    await shell.handleBossTurn(turn('look again', 3), again.context);
+    const prompt = again.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(`[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`);
+    const journal = shell.exportSnapshot()!.journal;
+    expect(journal.filter(({ kind }) => kind === 'outcome').map(({ payload }) => (payload as { investigation?: unknown }).investigation).filter(Boolean)).toEqual([
+      { investigatedRoot: RUN, diagnosis: DIAGNOSIS },
+      { investigatedRoot: RUN, diagnosis: 'Still the missing tool.' },
+    ]);
+    await shell.dispose?.();
+  });
+
+  it('reaches, while idle, the run that last ended short of success and refuses an id for another run', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(RUN, { kind: 'success' });
+    const shell = makeShell(fakeCodeEntry(), { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    // The success is not short of success: the earlier failure is the one within reach.
+    const ended = { id: 'investigate:1', label: 'Investigate the ended /code run', standing: 'ready' };
+    expect(shell.describeShellActions!()).toEqual([ended]);
+    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
+    await shell.handleBossTurn(turn('why did the earlier run end?', 1), asked.context);
+    const decision = asked.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt;
+    expect(decision).toContain('- investigate:1: Investigate the ended /code run');
+    expect(decision).toContain('[Run outline]\n- Implement the intent');
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain('No action on this run remains but a fresh run.');
+    expect(prompt).toContain('None: the run has ended.');
+    expect(prompt).toContain('This run has ended, and the shell keeps no attachment references of an ended run: what it held is no longer known here.');
+    expect(prompt).toContain('judge-failed');
+    expect(asked.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('[Investigation diagnosis]');
+
+    // An id for another run is refused, and nothing is investigated.
+    const other = routed(() => ({ action: 'runtime', actionId: 'investigate:2' }));
+    await shell.handleBossTurn(turn('and the one that succeeded?', 2), other.context);
+    expect(other.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(other.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
+
+    // A host selection made for one run is refused once another is within reach.
+    const text = shell.submitShellAction!('investigate:1');
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 3 });
+    const late = routed(() => ({ action: 'respond', text: 'unused' }));
+    await shell.handleBossTurn(turn(text, 3), late.context);
+    expect(late.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(late.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt).toContain('Settlement status: rejected');
+    // The adoption's source went on under its adopter: the adopter is within reach.
+    expect(shell.describeShellActions!()).toEqual([{ id: 'investigate:3', label: 'Investigate the ended /code run', standing: 'ready' }]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-2 / troubleshooting-17: an adopted run's receipts are its
+  // own boundaries' — the source's up to the capture point and the adopter's —
+  // never the commit the source made after that point; under the session the
+  // two runs share, a receipt no call start names is placed with neither, and
+  // the shell says how many receipts it leaves out.
+  it('leaves out of an adopted run\'s receipts the commit its source made after the capture point', async () => {
+    const record = new Rec();
+    record.captain();
+    const id = (n: number) => `9${n}000000-0000-4000-8000-00000000000${n}`;
+    // EARLIER: player-1 starts at sequence 3, its outcome is accepted at 6, player-2 starts at 9.
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: id(1), second: id(2) });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: id(3) });
+    const baseline = {
+      worktree: '/current/worktree', gitDir: '/current/worktree/.git', head: 'a'.repeat(40), projection: {},
+      projectionDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+    };
+    const committed = (n: number, callId: string, head: string) => ({
+      sequence: n,
+      boundaryId: `9${n}000000-0000-4000-8000-00000000000${n}`,
+      attemptId: `8${n}000000-0000-4000-8000-00000000000${n}`,
+      attemptNumber: 1,
+      playbookId: 'code',
+      runtimeSessionId: EARLIER, // an adopted runtime's boundaries keep the source as effect owner
+      turnId: 1,
+      callId,
+      roleId: 'coder',
+      sourceStateId: 'stImplement',
+      sourceOutcomeSchema: { committed: {} },
+      dispositions: ['one-descendant-commit'],
+      canonicalWorktree: { worktree: baseline.worktree, gitDir: baseline.gitDir },
+      baseline,
+      after: { ...baseline, head, branch: 'main' },
+      physicalReceipt: { classification: 'one-descendant-commit', baseline, after: { ...baseline, head, branch: 'main' }, commitOid: head },
+      check: 'passed',
+      correctionBudget: { limit: 1, spent: false },
+    });
+    const PRE = '1'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const ledger = assertPlaybookEffectLedger({
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        committed(1, 'player-1', PRE), // the source's, started before the capture point
+        committed(2, 'player-2', POST), // the source's, started after the capture point
+        committed(3, 'player-1', OWN), // the adopter's own first call
+        committed(4, 'player-7', UNSTARTED), // a receipt no start names, under the shared owner
+      ],
+      logicalOperations: [],
+    });
+    const code = fakeCodeEntry();
+    const caps = fakeHostCapabilities(code.entry, 'tok');
+    const shell = makeShell(code, {
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:2' }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    const receipts = prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
+    expect(receipts).not.toContain(POST);
+    expect(receipts).toContain(PRE);
+    expect(receipts).toContain(OWN);
+    expect(receipts).not.toContain(UNSTARTED);
+    // The source's start after the capture point is another run's, not unplaced.
+    expect(receipts).toContain(
+      "- 1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
+    );
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-2 / troubleshooting-17: shared builders for the receipt
+  // scoping below — a hand-built ledger whose boundaries name `owner` as their
+  // effect owner, and the investigation prompt's `[Receipts]` block.
+  const scopeBaseline = {
+    worktree: '/current/worktree', gitDir: '/current/worktree/.git', head: 'a'.repeat(40), projection: {},
+    projectionDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+  };
+  const scopeId = (n: number) => `9${n}000000-0000-4000-8000-00000000000${n}`;
+  const scopeCommitted = (n: number, owner: string, callId: string, head: string) => ({
+    sequence: n,
+    boundaryId: scopeId(n),
+    attemptId: `8${n}000000-0000-4000-8000-00000000000${n}`,
+    attemptNumber: 1,
+    playbookId: 'code',
+    runtimeSessionId: owner,
+    turnId: 1,
+    callId,
+    roleId: 'coder',
+    sourceStateId: 'stImplement',
+    sourceOutcomeSchema: { committed: {} },
+    dispositions: ['one-descendant-commit'],
+    canonicalWorktree: { worktree: scopeBaseline.worktree, gitDir: scopeBaseline.gitDir },
+    baseline: scopeBaseline,
+    after: { ...scopeBaseline, head, branch: 'main' },
+    physicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: { ...scopeBaseline, head, branch: 'main' }, commitOid: head },
+    check: 'passed',
+    correctionBudget: { limit: 1, spent: false },
+  });
+  const UNPLACED_LINE = /^- \d+ receipts? on the ledger may be this run's/m;
+  async function receiptsOf(record: Rec, ledgerValue: object): Promise<string> {
+    const ledger = assertPlaybookEffectLedger(ledgerValue);
+    const code = fakeCodeEntry();
+    const caps = fakeHostCapabilities(code.entry, 'tok');
+    const shell = makeShell(code, {
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      hostCapabilities: { code: { ...caps, effectLedger: { snapshot: () => ledger, writeAhead: async () => ledger } } } as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    const [action] = shell.describeShellActions!();
+    expect(action).toBeDefined();
+    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    await shell.dispose?.();
+    return prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]'));
+  }
+  // The run outline and the `[Receipts]` block of one investigation prompt,
+  // so a test asserts the two surfaces agree [troubleshooting-2]; `others`
+  // registers further playbooks beside CODE, so their runs are within reach.
+  async function evidenceOf(record: Rec, ledgerValue: object, others: ReturnType<typeof fakeCodeEntry>[] = []): Promise<{ outline: string; receipts: string }> {
+    const ledger = assertPlaybookEffectLedger(ledgerValue);
+    const code = fakeCodeEntry();
+    const caps = fakeHostCapabilities(code.entry, 'tok');
+    const effectLedger = { snapshot: () => ledger, writeAhead: async () => ledger };
+    const shell = makeShell(others.length === 0 ? code : [code, ...others], {
+      readRunRecord: record.read,
+      abortPreparation: () => undefined,
+      hostCapabilities: Object.fromEntries([
+        ['code', { ...caps, effectLedger }],
+        ...others.map((other) => [other.entry.id, { ...fakeHostCapabilities(other.entry, 'tok'), effectLedger }]),
+      ]) as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    const [action] = shell.describeShellActions!();
+    expect(action).toBeDefined();
+    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    await shell.dispose?.();
+    return {
+      outline: prompt.slice(prompt.indexOf('[Run outline]'), prompt.indexOf('[Run record]')),
+      receipts: prompt.slice(prompt.indexOf('[Receipts]'), prompt.indexOf('[Pending questions]')),
+    };
+  }
+  const unplacedStatement = (count: number) =>
+    `${count === 1 ? '1 receipt' : `${count} receipts`} on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what ${count === 1 ? 'it proves' : 'they prove'} is not listed here.`;
+
+  // troubleshooting-2: a fact a call's exchanges prove together counts by the
+  // start of its last exchange — so an adopted run does not inherit the
+  // commit an operation of its source proved after the capture point, and
+  // does where that last exchange started within its bounds.
+  it.each([
+    ['after the capture point, is not the adopter\'s', 6, false],
+    ['within the capture point, is the adopter\'s', 10, true],
+  ] as const)('counts a logical operation\'s fact by its last exchange, which, %s', async (_name, sourceSequence, listed) => {
+    const record = new Rec();
+    record.captain();
+    // EARLIER: one call, `player-1`, with exchanges starting at sequences 3 and
+    // 9 — the logical operation below — which the trace names as one call. The
+    // adopter's two calls are calls of their own [troubleshooting-5].
+    const SOURCE_CALL = '60000000-0000-4000-8000-000000000001';
+    // Each start names the boundary it ran under: the operation's exchanges
+    // the source's two, the adopter's own call its first.
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-1', { first: SOURCE_CALL, second: SOURCE_CALL }, { first: scopeId(1), second: scopeId(2) });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence }, true, 'player-2', {
+      first: '60000000-0000-4000-8000-000000000002',
+      second: '60000000-0000-4000-8000-000000000003',
+    }, { first: scopeId(3) });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const OP_COMMIT = '5'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const opAfter = { ...scopeBaseline, head: OP_COMMIT, branch: 'main' };
+    const exchange = (n: number) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, 'player-1', OP_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 3,
+      boundaries: [
+        // The operation's first exchange changed nothing it can prove.
+        { ...exchange(1), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
+        // Its last exchange's own receipt proves no commit; the operation's does.
+        { ...exchange(2), after: opAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: opAfter } },
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's own first call
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(2)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: opAfter, commitOid: OP_COMMIT },
+      }],
+    });
+    // In ledger order: the operation's fact follows its last boundary, before the adopter's own.
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      ...(listed
+        ? [`- The repository gained one new commit, ${OP_COMMIT} on branch main, after the step started; its record does not show who made it.`]
+        : []),
+      `- The step made one new commit, ${OWN}, on branch main.`,
+    ].join('\n'));
+    expect(receipts).not.toMatch(UNPLACED_LINE);
+    // The outline agrees: the operation's commit stands on the step of its
+    // call, whose last exchange (the source's start at 9) is within the run's
+    // bounds, only where that exchange is. Both of the source's exchanges are
+    // that one step; the adopter's calls are steps of their own.
+    const implement = '- Implement the intent — role coder, player code-coder';
+    const check = '- Check the change — script `npm run lint` exited 1';
+    expect(outline.trimEnd()).toBe((listed
+      ? [
+          '[Run outline]',
+          `${implement}, 2 exchanges; no result recorded; commits ~ ${OP_COMMIT} ⎇ main`,
+          check,
+          `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+          check,
+          `${implement}; failed: judge-failed`,
+        ]
+      : [
+          '[Run outline]',
+          `${implement}; result committed`,
+          `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+          check,
+          `${implement}; failed: judge-failed`,
+        ]).join('\n'));
+    expect(outline.split(OP_COMMIT)).toHaveLength(listed ? 2 : 1);
+  });
+
+  // troubleshooting-2: in a session no adoption shares, a call id started
+  // twice names two steps; each receipt is that of the start naming its
+  // boundary, so a commit only the second exchange proves — alone or as the
+  // logical operation both exchanges make — stands on the second step only.
+  it.each([
+    ['its own receipt', false],
+    ['a logical operation spanning both exchanges', true],
+  ] as const)('lists a commit a call id\'s second start proves, by %s, on that step alone in a run that adopted nothing', async (_name, operation) => {
+    const record = new Rec();
+    record.captain();
+    // RUN: `player-1` starts at 3 (a step), the script runs, then `player-1` starts again at 9.
+    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-1', {}, { first: scopeId(1), second: scopeId(2) });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const SECOND = '5'.repeat(40);
+    const secondAfter = { ...scopeBaseline, head: SECOND, branch: 'main' };
+    const exchange = (n: number) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, RUN, 'player-1', SECOND);
+      return operation ? { ...rest, logicalOperationId: OPERATION } : rest;
+    };
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: operation ? 3 : 2,
+      boundaries: [
+        // The first start's exchange proved nothing new.
+        { ...exchange(1), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
+        // The second start's exchange proved the commit (or, in an operation, saw it).
+        operation
+          ? { ...exchange(2), after: secondAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: secondAfter } }
+          : scopeCommitted(2, RUN, 'player-1', SECOND),
+      ],
+      logicalOperations: operation
+        ? [{
+            sequence: 1,
+            operationId: OPERATION,
+            playbookId: 'code',
+            runtimeSessionId: RUN,
+            boundaryIds: [scopeId(1), scopeId(2)],
+            originalBaseline: scopeBaseline,
+            checkpointRestorationEligible: false,
+            logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: secondAfter, commitOid: SECOND },
+          }]
+        : [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed; commits ${operation ? '~' : '✓'} ${SECOND} ⎇ main`,
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      operation
+        ? `- The repository gained one new commit, ${SECOND} on branch main, after the step started; its record does not show who made it.`
+        : `- The step made one new commit, ${SECOND}, on branch main.`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: what the exchanges of one logical operation prove
+  // together is no run's while any of its receipts cannot be placed — even
+  // where its last exchange, under a fresh call id, is placed in the adopter —
+  // and the outline and `[Receipts]` say so alike. The operation's first
+  // exchange cannot be placed where no start names its boundary, which the
+  // source and its adopter share as effect owner.
+  it.each([
+    ['one of its receipts cannot be placed, is listed on neither surface', true],
+    ['every receipt is placed, is listed on both', false],
+  ] as const)('treats an operation continued under a fresh call id whose first exchange, where %s', async (_name, unlinked) => {
+    const record = new Rec();
+    record.captain();
+    // Each run starts `player-1` at 3 and `player-2` at 9; the adopter captures the source at 6.
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, {
+      ...(unlinked ? {} : { first: scopeId(1) }),
+      second: scopeId(2),
+    });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const OP_COMMIT = '5'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const opAfter = { ...scopeBaseline, head: OP_COMMIT, branch: 'main' };
+    const exchange = (n: number, callId: string) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, OP_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        // The operation's first exchange: the source's `player-1`, which changed nothing it can prove.
+        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline } },
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        // The operation's last exchange: the adopter's `player-2`.
+        { ...exchange(4, 'player-2'), after: opAfter, physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: opAfter } },
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(4)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: opAfter, commitOid: OP_COMMIT },
+      }],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    if (unlinked) {
+      // The first exchange's receipt is counted; the operation's commit is nowhere.
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed`,
+        unplacedStatement(1),
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        `- The step made one new commit, ${OWN}, on branch main.`,
+        `- ${unplacedStatement(1)}`,
+      ].join('\n'));
+      for (const surface of [outline, receipts]) expect(surface).not.toContain(OP_COMMIT);
+    } else {
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed; commits ~ ${OP_COMMIT} ⎇ main`,
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        `- The step made one new commit, ${OWN}, on branch main.`,
+        `- The repository gained one new commit, ${OP_COMMIT} on branch main, after the step started; its record does not show who made it.`,
+      ].join('\n'));
+    }
+    for (const surface of [outline, receipts]) expect(surface).not.toContain(POST);
+  });
+
+  // troubleshooting-2: a later exchange's receipt carries what its call proved
+  // from the operation's original baseline, so that cumulative fact rests on
+  // every earlier exchange of the call: where the first cannot be placed, the
+  // cumulative commit is listed on neither surface though the last exchange is
+  // placed. The first cannot be placed where no start names its boundary,
+  // which the source and its adopter share as effect owner. What the later exchange's own receipt proves — here the movement
+  // of HEAD between its own observations — is its own fact, listed wherever
+  // that receipt is placed; where its own observations show no change, nothing
+  // of it is listed.
+  it.each([
+    ['its first exchange cannot be placed, lists on both surfaces only the later exchange\'s own HEAD movement', true, true],
+    ['its first exchange cannot be placed and the later exchange\'s own observations show no change, is listed on neither surface', true, false],
+    ['every receipt is placed, is listed on both, on the last exchange\'s step', false, true],
+    ['every receipt is placed and the later exchange\'s own observations show no change, is listed on both, on the last exchange\'s step', false, false],
+  ] as const)('treats the cumulative commit a later exchange\'s own receipt carries, where %s', async (_name, unlinked, moved) => {
+    const record = new Rec();
+    record.captain();
+    // Each run starts `player-1` at 3 and `player-2` at 9; the adopter captures the source at 6.
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, {
+      ...(unlinked ? {} : { first: scopeId(1) }),
+      second: scopeId(2),
+    });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const CALL_COMMIT = '5'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const POST = '2'.repeat(40);
+    const callAfter = { ...scopeBaseline, head: CALL_COMMIT, branch: 'main' };
+    // Where the later exchange moved nothing itself, the first exchange moved
+    // HEAD (its own receipt proving no commit), so the later exchange's own
+    // observations both stand at the commit, which only its call's receipt
+    // proves from the original baseline.
+    const firstAfter = moved ? scopeBaseline : callAfter;
+    const laterBaseline = moved ? scopeBaseline : callAfter;
+    const exchange = (n: number, callId: string) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, CALL_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const ledgerValue = {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        // The call's first exchange: the source's `player-1`, no commit of its own.
+        {
+          ...exchange(1, 'player-1'),
+          after: firstAfter,
+          physicalReceipt: moved
+            ? { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline }
+            : { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter },
+          check: 'passed',
+        },
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        // The call's last exchange: the adopter's `player-2`, checked, its call
+        // receipt proving the commit from the original baseline.
+        {
+          ...exchange(4, 'player-2'),
+          baseline: laterBaseline,
+          after: callAfter,
+          physicalReceipt: moved
+            ? { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter }
+            : { classification: 'unchanged', baseline: laterBaseline, after: callAfter },
+          check: 'passed',
+          callReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
+        },
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(4)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT },
+      }],
+    };
+    // The commit is the last boundary's own fact, not only the operation's.
+    const { readLedgerFacts } = await import('./ledger-facts.js');
+    const carrying = readLedgerFacts(assertPlaybookEffectLedger(ledgerValue)).filter(({ commits }) => commits?.includes(CALL_COMMIT));
+    expect(carrying.map(({ evidence }) => evidence)).toEqual([{ kind: 'boundaries', id: scopeId(4) }]);
+    const { outline, receipts } = await evidenceOf(record, ledgerValue);
+    const implement = '- Implement the intent — role coder, player code-coder';
+    const firstMoved = `✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main`;
+    if (unlinked) {
+      // The cumulative commit line (`✓ 5555… ⎇ main`, "The step made one new
+      // commit") is withheld; the own HEAD movement is not. The clean after
+      // observation leaves nothing uncommitted to state.
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed`,
+        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed${moved ? `; commits ✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main` : ''}`,
+        unplacedStatement(1),
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        `- The step made one new commit, ${OWN}, on branch main.`,
+        ...(moved
+          ? [`- The step moved HEAD from ${scopeBaseline.head} to ${CALL_COMMIT} on branch main.`]
+          : []),
+        `- ${unplacedStatement(1)}`,
+      ].join('\n'));
+      for (const surface of [outline, receipts]) {
+        expect(surface).not.toContain(`✓ ${CALL_COMMIT} ⎇ main`);
+        expect(surface).not.toContain(`The step made one new commit, ${CALL_COMMIT}`);
+        if (!moved) expect(surface).not.toContain(CALL_COMMIT);
+      }
+    } else {
+      // Where the first exchange moved HEAD, that movement is its own fact, on its own step.
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; result committed${moved ? '' : `; commits ${firstMoved}`}`,
+        `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+        '- Check the change — script `npm run lint` exited 1',
+        `${implement}; failed: judge-failed; commits ✓ ${CALL_COMMIT} ⎇ main`,
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        ...(moved
+          ? []
+          : [`- The step moved HEAD from ${scopeBaseline.head} to ${CALL_COMMIT} on branch main.`]),
+        `- The step made one new commit, ${OWN}, on branch main.`,
+        `- The step made one new commit, ${CALL_COMMIT}, on branch main.`,
+      ].join('\n'));
+    }
+    for (const surface of [outline, receipts]) expect(surface).not.toContain(POST);
+  });
+
+  // troubleshooting-2: a run that adopted nothing gives it every receipt under
+  // its session; a commit whose receipt no start names is stated in the
+  // outline's closing words, and listed in `[Receipts]` beside the others.
+  it('states in the outline\'s closing words a commit of the run whose call the record does not hold, and lists it in its receipts', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1) });
+    // A script record no run event places, so the closing words' order shows.
+    record.push({ type: 'captain_telemetry', topic: 'playbook.script', payload: { stateId: 'orphan', sourceItem: 'code-9', command: 'make orphan', exitStatus: 2, durationMs: 3, output: OUTPUT, outputTruncated: false } });
+    const FIRST = '1'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        scopeCommitted(1, RUN, 'player-1', FIRST),
+        scopeCommitted(2, RUN, 'player-7', UNSTARTED), // a call whose start the record does not hold
+      ],
+      logicalOperations: [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed; commits ✓ ${FIRST} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      `Commits of this run whose calls the record does not hold: ✓ ${UNSTARTED} ⎇ main`,
+      '1 record entry could not be attributed to a run.',
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${FIRST}, on branch main.`,
+      `- The step made one new commit, ${UNSTARTED}, on branch main.`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: a named commit and the movement of HEAD between the
+  // exchange's own observations are its boundary's own facts, so they stand
+  // where that boundary is placed even while an earlier exchange of its call
+  // cannot be (no start names its boundary, under the owner the source and
+  // its adopter share); the commit the call proved cumulatively is listed
+  // nowhere. The movement states work left uncommitted only where the
+  // boundary's after observation holds any.
+  it.each([
+    ['a clean', false],
+    ['a dirty', true],
+  ] as const)('lists the named commit and own HEAD movement of a placed later exchange whose earlier exchange cannot be placed, and not the call\'s cumulative commit, after %s worktree', async (_name, dirty) => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { second: scopeId(2) });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
+    const OPERATION = '70000000-0000-4000-8000-000000000001';
+    const CALL_COMMIT = '5'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const POST = '2'.repeat(40);
+    const projection = dirty ? { 'src/left.ts': 'modified' } : {};
+    const callAfter = {
+      ...scopeBaseline,
+      head: CALL_COMMIT,
+      branch: 'main',
+      projection,
+      projectionDigest: `sha256:${createHash('sha256').update(JSON.stringify(projection)).digest('hex')}`,
+    };
+    // A commit beside work left uncommitted proves no single commit by itself.
+    const cumulative = dirty
+      ? { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter }
+      : { classification: 'one-descendant-commit', baseline: scopeBaseline, after: callAfter, commitOid: CALL_COMMIT };
+    const exchange = (n: number, callId: string) => {
+      const { after: _after, physicalReceipt: _receipt, check: _check, ...rest } = scopeCommitted(n, EARLIER, callId, CALL_COMMIT);
+      return { ...rest, logicalOperationId: OPERATION };
+    };
+    const ledgerValue = {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        // The call's first exchange: the source's `player-1`, no commit of its own, its start naming no boundary.
+        { ...exchange(1, 'player-1'), after: scopeBaseline, physicalReceipt: { classification: 'unchanged', baseline: scopeBaseline, after: scopeBaseline }, check: 'passed' },
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`, after the capture point
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        // The call's last exchange: the adopter's `player-2`, naming the commit at HEAD.
+        {
+          ...exchange(4, 'player-2'),
+          after: callAfter,
+          physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: callAfter },
+          check: 'passed',
+          callReceipt: cumulative,
+          namedCommit: CALL_COMMIT,
+        },
+      ],
+      logicalOperations: [{
+        sequence: 1,
+        operationId: OPERATION,
+        playbookId: 'code',
+        runtimeSessionId: EARLIER,
+        boundaryIds: [scopeId(1), scopeId(4)],
+        originalBaseline: scopeBaseline,
+        checkpointRestorationEligible: false,
+        logicalReceipt: cumulative,
+      }],
+    };
+    // Read with every receipt placed, the last boundary states the named
+    // commit, which names its commit, beside a cumulative commit where the
+    // call proves one, and the movement of HEAD where it proves none.
+    const { readLedgerFacts } = await import('./ledger-facts.js');
+    expect(readLedgerFacts(assertPlaybookEffectLedger(ledgerValue)).filter(({ line }) => line.includes(CALL_COMMIT)).map(({ evidence, line, commits }) => [evidence, line, commits])).toEqual([
+      dirty
+        ? [{ kind: 'boundaries', id: scopeId(4) }, `✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main`, undefined]
+        : [{ kind: 'boundaries', id: scopeId(4) }, `✓ ${CALL_COMMIT} ⎇ main`, [CALL_COMMIT]],
+      [{ kind: 'named', id: scopeId(4) }, `✓ = ${CALL_COMMIT} ⎇ main`, [CALL_COMMIT]],
+    ]);
+    const { outline, receipts } = await evidenceOf(record, ledgerValue);
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      `${implement}; result committed; commits ✓ ${OWN} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed; commits ✓ ${scopeBaseline.head} ⟶ ${CALL_COMMIT} ⎇ main; ✓ = ${CALL_COMMIT} ⎇ main`,
+      unplacedStatement(1),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${OWN}, on branch main.`,
+      `- The step moved HEAD from ${scopeBaseline.head} to ${CALL_COMMIT} on branch main${dirty ? ' and left changes uncommitted' : ''}.`,
+      `- The step made no new commit; it named ${CALL_COMMIT}, already at HEAD on branch main, as its work.`,
+      `- ${unplacedStatement(1)}`,
+    ].join('\n'));
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(POST);
+      // The call's cumulative commit fact is withheld.
+      expect(surface).not.toContain(`✓ ${CALL_COMMIT} ⎇ main`);
+      expect(surface).not.toContain(`The step made one new commit, ${CALL_COMMIT}`);
+    }
+  });
+
+  // troubleshooting-2: under a session one run alone records calls under, a
+  // receipt is on the step whose start names its boundary, and on no step by
+  // its call id: a second receipt of a call id that a start names no boundary
+  // of has no call the record holds, though that id's start is on record.
+  it('gives a receipt no start names no step though its call id was started, and states its commit in the closing words', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1) });
+    const FIRST = '1'.repeat(40);
+    const SECOND = '2'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        scopeCommitted(1, RUN, 'player-1', FIRST),
+        scopeCommitted(2, RUN, 'player-1', SECOND), // the `player-1` start names the first boundary only
+      ],
+      logicalOperations: [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed; commits ✓ ${FIRST} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      `Commits of this run whose calls the record does not hold: ✓ ${SECOND} ⎇ main`,
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${FIRST}, on branch main.`,
+      `- The step made one new commit, ${SECOND}, on branch main.`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: the closing words state at most the latest eight
+  // commits whose calls the record does not hold, and how many they leave out.
+  it.each([
+    [10, 2],
+    [8, 0],
+  ] as const)('states at most the latest eight of %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    const oid = (n: number) => `${'c'.repeat(38)}${n.toString(16).padStart(2, '0')}`;
+    const unstarted = Array.from({ length: total }, (_, at) => {
+      const n = at + 1;
+      return {
+        ...scopeCommitted(1, RUN, `player-${20 + n}`, oid(n)),
+        sequence: n,
+        boundaryId: `b${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        attemptId: `a${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      };
+    });
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: total,
+      boundaries: unstarted,
+      logicalOperations: [],
+    });
+    const implement = '- Implement the intent — role coder, player code-coder';
+    const shown = Array.from({ length: total }, (_, at) => `✓ ${oid(at + 1)} ⎇ main`).slice(-8);
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      `Commits of this run whose calls the record does not hold: ${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      ...Array.from({ length: total }, (_, at) => `- The step made one new commit, ${oid(at + 1)}, on branch main.`),
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: an adopted run whose source the record does not hold
+  // places a receipt under the source's session only where one of its own
+  // starts names its boundary; the rest, under the owner the source and the
+  // adopter share, are counted on both surfaces.
+  it('counts on both surfaces the receipts an adopted run cannot place where its source is missing from the record', async () => {
+    const record = new Rec();
+    record.captain();
+    // Only the adopter: `player-1` at 3 and `player-2` at 9; no entry of EARLIER.
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { second: scopeId(3) });
+    const FIRST = '1'.repeat(40);
+    const SECOND = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 3,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', FIRST), // no start in the record names these two
+        scopeCommitted(2, EARLIER, 'player-1', SECOND),
+        scopeCommitted(3, EARLIER, 'player-2', OWN), // named by the adopter's `player-2` start
+      ],
+      logicalOperations: [],
+    });
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      '- Implement the intent — role coder, player code-coder; result committed',
+      '- Check the change — script `npm run lint` exited 1',
+      `- Implement the intent — role coder, player code-coder; failed: judge-failed; commits ✓ ${OWN} ⎇ main`,
+      'The steps before this run was resumed or adopted are missing from the record.',
+      unplacedStatement(2),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${OWN}, on branch main.`,
+      `- ${unplacedStatement(2)}`,
+    ].join('\n'));
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(FIRST);
+      expect(surface).not.toContain(SECOND);
+    }
+  });
+
+  // troubleshooting-2: an adoption with no capture point leaves the receipts
+  // its source's call starts name unplaced, on both surfaces; the adopter's
+  // own calls keep theirs.
+  it('counts on both surfaces the receipts of a source adopted with no capture point', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1), second: scopeId(2) });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
+    const PRE = '1'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const OWN_SECOND = '6'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE), // the source's `player-1`
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's `player-2`
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's `player-1`
+        scopeCommitted(4, EARLIER, 'player-2', OWN_SECOND), // the adopter's `player-2`
+      ],
+      logicalOperations: [],
+    });
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `- Implement the intent — role coder, player code-coder; result committed; commits ✓ ${OWN} ⎇ main`,
+      '- Check the change — script `npm run lint` exited 1',
+      `- Implement the intent — role coder, player code-coder; failed: judge-failed; commits ✓ ${OWN_SECOND} ⎇ main`,
+      'The steps before this run was resumed or adopted are not attributable: its adoption recorded no capture point.',
+      unplacedStatement(2),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step made one new commit, ${OWN}, on branch main.`,
+      `- The step made one new commit, ${OWN_SECOND}, on branch main.`,
+      `- ${unplacedStatement(2)}`,
+    ].join('\n'));
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(PRE);
+      expect(surface).not.toContain(POST);
+    }
+  });
+
+  it('states one receipt it cannot place in an adopted run in the singular', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1) });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(2) });
+    const PRE = '1'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 3,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE),
+        scopeCommitted(2, EARLIER, 'player-1', OWN),
+        scopeCommitted(3, EARLIER, 'player-7', UNSTARTED), // a receipt no start names, under the shared owner
+      ],
+      logicalOperations: [],
+    });
+    expect(receipts).toContain(PRE);
+    expect(receipts).toContain(OWN);
+    expect(receipts).not.toContain(UNSTARTED);
+    expect(receipts).toContain(
+      "- 1 receipt on the ledger may be this run's or the run's that shares its session: the record does not hold the calls that would tell, so what it proves is not listed here.",
+    );
+    expect(receipts.match(new RegExp(UNPLACED_LINE.source, 'gm'))).toHaveLength(1);
+  });
+
+  it('states nothing unplaced where a start names each of an adopted run\'s boundaries', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' }, undefined, true, 'player-2', {}, { first: scopeId(1), second: scopeId(2) });
+    record.run(ADOPTER, { kind: 'failure' }, { sourceSessionId: EARLIER, sourceSequence: 6 }, true, 'player-2', {}, { first: scopeId(3), second: scopeId(4) });
+    const PRE = '1'.repeat(40);
+    const POST = '2'.repeat(40);
+    const OWN = '3'.repeat(40);
+    const OWN_SECOND = '6'.repeat(40);
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE), // the source's, before the capture point
+        scopeCommitted(2, EARLIER, 'player-2', POST), // the source's, after it
+        scopeCommitted(3, EARLIER, 'player-1', OWN), // the adopter's first call
+        scopeCommitted(4, EARLIER, 'player-2', OWN_SECOND), // the adopter's second call
+      ],
+      logicalOperations: [],
+    });
+    expect(receipts).toContain(PRE);
+    expect(receipts).not.toContain(POST);
+    expect(receipts).toContain(OWN);
+    expect(receipts).toContain(OWN_SECOND);
+    expect(receipts).not.toMatch(UNPLACED_LINE);
+  });
+
+  it('lists, for a run whose session no adoption shares, a receipt whose call start the record does not hold, and states nothing unplaced', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    const FIRST = '1'.repeat(40);
+    const UNSTARTED = '4'.repeat(40);
+    const receipts = await receiptsOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        scopeCommitted(1, RUN, 'player-1', FIRST),
+        scopeCommitted(2, RUN, 'player-7', UNSTARTED), // a call whose start the record does not hold
+      ],
+      logicalOperations: [],
+    });
+    expect(receipts).toContain(FIRST);
+    expect(receipts).toContain(UNSTARTED);
+    expect(receipts).not.toMatch(UNPLACED_LINE);
+  });
+
+  // troubleshooting-2 / troubleshooting-17: B adopted A, which adopted S, and
+  // the record holds no trace of A. The ledger names S, the first source of
+  // the adoptions, as the owner of every receipt; the record cannot tell that
+  // owner from B's side, so any session the ledger names may be it and every
+  // start under it — B's included — counts toward the one-to-one pairing.
+  // No owner is inferred: none of B's commits is silently dropped from B's
+  // investigation, and S is not credited with them.
+  it.each(['the latest adopter', 'the first source'] as const)('neither drops nor credits elsewhere a commit made after the newest of two adoptions whose middle trace is missing, from %s', async (view) => {
+    const MIDDLE = '30000000-0000-4000-8000-000000000004';
+    const record = new Rec();
+    record.captain();
+    // S (EARLIER): `player-1` at 3, `player-2` at 9. B (ADOPTER) adopted
+    // MIDDLE, of which the record holds nothing, and starts the same two
+    // call ids. The run investigated is the one that ended short of success.
+    record.run(EARLIER, { kind: 'failure' });
+    record.run(ADOPTER, { kind: view === 'the latest adopter' ? 'failure' : 'success' }, { sourceSessionId: MIDDLE, sourceSequence: 4 });
+    const PRE = '1'.repeat(40);
+    const MID = '7'.repeat(40);
+    const B_FIRST = '3'.repeat(40);
+    const B_SECOND = '6'.repeat(40);
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 4,
+      boundaries: [
+        scopeCommitted(1, EARLIER, 'player-1', PRE), // S's `player-1`
+        scopeCommitted(2, EARLIER, 'player-1', MID), // MIDDLE's `player-1`, whose start the record lacks
+        scopeCommitted(3, EARLIER, 'player-1', B_FIRST), // B's `player-1`
+        // B's `player-2`, after the newest adoption; S's `player-2` left no receipt,
+        // so S's start alone would seem to pair with it one to one.
+        scopeCommitted(4, EARLIER, 'player-2', B_SECOND),
+      ],
+      logicalOperations: [],
+    });
+    // Three `player-1` receipts against two starts, one `player-2` receipt
+    // against two: none can be placed one to one, so all four are counted.
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(outline.trimEnd()).toBe([
+      '[Run outline]',
+      `${implement}; result committed`,
+      '- Check the change — script `npm run lint` exited 1',
+      `${implement}; failed: judge-failed`,
+      ...(view === 'the latest adopter' ? ['The steps before this run was resumed or adopted are missing from the record.'] : []),
+      unplacedStatement(4),
+    ].join('\n'));
+    expect(receipts.trimEnd()).toBe(['[Receipts]', `- ${unplacedStatement(4)}`].join('\n'));
+    for (const surface of [outline, receipts]) {
+      for (const commit of [PRE, MID, B_FIRST, B_SECOND]) expect(surface).not.toContain(commit);
+    }
+  });
+
+  // The investigation prompt of the run within reach while idle, read from the
+  // record alone.
+  async function investigationPromptOf(record: Rec): Promise<string> {
+    const shell = makeShell(fakeCodeEntry(), { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    const [action] = shell.describeShellActions!();
+    expect(action).toMatchObject({ label: 'Investigate the ended /code run' });
+    const asked = routed(() => ({ action: 'runtime', actionId: action!.id }));
+    await shell.handleBossTurn(turn('why did it end?', 1), asked.context);
+    await shell.dispose?.();
+    return asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+  }
+  const blockOf = (prompt: string, label: string, next: string) =>
+    prompt.slice(prompt.indexOf(`[${label}]`), prompt.indexOf(`[${next}]`)).trimEnd();
+  const IMPLEMENT_PLAYER = { stateId: 'stImplement', sourceItem: 'code-4', roleId: 'coder', playerId: 'code-coder' };
+  const failedTransition = {
+    from: 'stImplement', to: 'failed', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'failed' },
+    lastError: { name: 'Error', message: 'The judge could not read the reply.', cause: JUDGE_CAUSE },
+  };
+
+  // troubleshooting-8: the failure cause an ended run's investigation is given
+  // is that of the run's latest transition, where that transition failed. A
+  // failure the run went on from — a judge's failure, then a retry of the
+  // call, a question to Boss, and Boss's Stop — is among its steps and record,
+  // never given as why the run ended.
+  it.each([
+    ['went on from a failure and was stopped while waiting on Boss, is given no failure cause', true],
+    ['stopped on its failure, is given that failure\'s cause', false],
+  ] as const)('an ended run that %s', async (_name, recovered) => {
+    const CALL = '60000000-0000-4000-8000-000000000001';
+    const QUESTION = 'Which lint tool should I install?';
+    const record = new Rec();
+    record.captain();
+    const t = (type: string, payload: object, callId?: string) => record.trace(EARLIER, 'code', type, payload, callId);
+    t('session.started', { state: { stateId: 'ready' }, stateDescriptions: { stImplement: 'Implement the intent' } });
+    t('boss.input.received', { text: 'first task' });
+    t('player.call.started', { ...IMPLEMENT_PLAYER, call: CALL, resume: false, prompt: PROMPT }, 'player-1');
+    t('player.call.finished', { ...IMPLEMENT_PLAYER, call: CALL, status: 'ok', finalText: FINAL }, 'player-1');
+    t('judge.call.started', { purpose: 'player-output-adjudication', stateId: 'stImplement', prompt: 'judge prompt' }, 'judge-1');
+    t('judge.call.finished', { purpose: 'player-output-adjudication', stateId: 'stImplement', status: 'ok', reply: JUDGE_REPLY }, 'judge-1');
+    t('fsm.transition', failedTransition);
+    if (recovered) {
+      // The retry recovers: the machine leaves the failure, the call's next
+      // exchange asks Boss, and Boss's Stop ends the run with nothing traced.
+      t('fsm.transition', { from: 'failed', to: 'stImplement', event: null, previousState: { stateId: 'failed' }, state: { stateId: 'stImplement' } });
+      t('player.call.started', { ...IMPLEMENT_PLAYER, call: CALL, resume: true, prompt: 'Run the failing step again.' }, 'player-1');
+      t('player.call.finished', { ...IMPLEMENT_PLAYER, call: CALL, status: 'ok', finalText: QUESTION }, 'player-1');
+      t('fsm.transition', {
+        from: 'stImplement', to: 'stImplement', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'stImplement' },
+        pendingBossQuestions: [{ questionId: 'stImplement', question: QUESTION }],
+      });
+    }
+    const prompt = await investigationPromptOf(record);
+    const failure = blockOf(prompt, 'Failure', 'Receipts');
+    if (recovered) {
+      expect(failure).toBe([
+        '[Failure]',
+        'The run ended without a recorded failure cause.',
+        'No action on this run remains but a fresh run.',
+      ].join('\n'));
+      expect(failure).not.toContain('judge-failed');
+      expect(failure).not.toContain(JUDGE_CAUSE.evidence.reason);
+      // The failure the run went on from stays its history: the step's two
+      // exchanges, and the judge's call between them, in the record.
+      expect(blockOf(prompt, 'Run outline', 'Run record')).toBe([
+        '[Run outline]',
+        '- Implement the intent — role coder, player code-coder, 2 exchanges; waiting on Boss',
+      ].join('\n'));
+      const history = blockOf(prompt, 'Run record', 'Failure');
+      expect(history).toContain(`Judge judging the player's reply (hidden, not quotable) reply: ${JSON.stringify(JUDGE_REPLY)}`);
+      expect(history).toContain(`Player coder (code-coder), exchange 2 final text: ${JSON.stringify(QUESTION)}`);
+    } else {
+      expect(failure).not.toContain('The run ended without a recorded failure cause.');
+      expect(failure).toContain(`Cause: ${'✕ judge-failed'.slice(2)}`);
+      expect(failure).toContain(`Evidence (quoted): ${JSON.stringify(JUDGE_CAUSE.evidence)}`);
+      expect(blockOf(prompt, 'Run outline', 'Run record')).toBe([
+        '[Run outline]',
+        '- Implement the intent — role coder, player code-coder; failed: judge-failed',
+      ].join('\n'));
+    }
+  });
+
+  // troubleshooting-5: the exchanges of one call are one step by the call's
+  // identity its trace pairs carry — across a question accepted as its
+  // outcome, Boss's answer, and a follow-up — and a call of another identity
+  // is another step. Where the record names no call, an accepted outcome ends
+  // the step, so the exchanges after it are another.
+  it.each([
+    ['one call\'s three exchanges as one step', ['call-a', 'call-a', 'call-a'], ['3 exchanges; failed: judge-failed']],
+    ['a follow-up of another call as a step of its own', ['call-a', 'call-a', 'call-b'], ['2 exchanges; no result recorded', '; failed: judge-failed']],
+    ['exchanges that name no call by state and role until an outcome is accepted', [undefined, undefined, undefined], ['; result question', '2 exchanges; failed: judge-failed']],
+  ] as const)('lists in the outline %s', async (_name, calls, steps) => {
+    const ids: Record<string, string> = { 'call-a': '60000000-0000-4000-8000-00000000000a', 'call-b': '60000000-0000-4000-8000-00000000000b' };
+    const record = new Rec();
+    record.captain();
+    const t = (type: string, payload: object, callId?: string) => record.trace(EARLIER, 'code', type, payload, callId);
+    const exchange = (n: number, prompt: string, finalText: string) => {
+      const call = calls[n - 1] === undefined ? {} : { call: ids[calls[n - 1]!] };
+      t('player.call.started', { ...IMPLEMENT_PLAYER, ...call, resume: n > 1, prompt }, `player-${n}`);
+      t('player.call.finished', { ...IMPLEMENT_PLAYER, ...call, status: 'ok', finalText }, `player-${n}`);
+    };
+    t('session.started', { state: { stateId: 'ready' }, stateDescriptions: { stImplement: 'Implement the intent' } });
+    t('boss.input.received', { text: 'first task' });
+    exchange(1, PROMPT, 'Which lint tool should I install?');
+    // The question is the step's accepted outcome, and waits on Boss.
+    t('outcome.accepted', { source: 'stImplement', target: 'stImplement', acceptedOutcome: 'question' });
+    t('fsm.transition', {
+      from: 'stImplement', to: 'stImplement', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'stImplement' },
+      pendingBossQuestions: [{ questionId: 'stImplement', question: 'Which lint tool should I install?' }],
+    });
+    t('boss.input.received', { text: 'Use eslint.' });
+    t('fsm.transition', { from: 'stImplement', to: 'stImplement', event: null, previousState: { stateId: 'stImplement' }, state: { stateId: 'stImplement' } });
+    exchange(2, 'Boss answered: Use eslint.', 'Installed eslint.');
+    exchange(3, 'Finish the step and verify it.', FINAL);
+    t('fsm.transition', failedTransition);
+    const prompt = await investigationPromptOf(record);
+    const implement = '- Implement the intent — role coder, player code-coder';
+    expect(blockOf(prompt, 'Run outline', 'Run record')).toBe([
+      '[Run outline]',
+      ...steps.map((step) => `${implement}${step.startsWith(';') ? step : `, ${step}`}`),
+    ].join('\n'));
+  });
+
+  // troubleshooting-8: in the detailed record each call start is shown with
+  // its own prompt and its own finish — a finish being that of the latest
+  // start of its call id with none — so two starts of one call id show two
+  // texts each, and a start with no finish shows as unfinished.
+  it.each([
+    ['each with its own finish', true],
+    ['the later one unfinished', false],
+  ] as const)('shows two starts of one call id in the run record, %s', async (_name, finished) => {
+    const CALL = '60000000-0000-4000-8000-000000000001';
+    const record = new Rec();
+    record.captain();
+    const t = (type: string, payload: object, callId?: string) => record.trace(EARLIER, 'code', type, payload, callId);
+    const player = { ...IMPLEMENT_PLAYER, call: CALL };
+    t('session.started', { state: { stateId: 'ready' }, stateDescriptions: { stImplement: 'Implement the intent' } });
+    t('boss.input.received', { text: 'first task' });
+    t('player.call.started', { ...player, resume: false, prompt: 'First exchange prompt.' }, 'player-1');
+    t('player.call.finished', { ...player, status: 'ok', finalText: 'First exchange reply.' }, 'player-1');
+    t('player.call.started', { ...player, resume: true, prompt: 'Second exchange prompt.' }, 'player-1');
+    if (finished) t('player.call.finished', { ...player, status: 'ok', finalText: 'Second exchange reply.' }, 'player-1');
+    t('fsm.transition', failedTransition);
+    const prompt = await investigationPromptOf(record);
+    const who = 'Player coder (code-coder)';
+    expect(blockOf(prompt, 'Run record', 'Failure')).toBe([
+      '[Run record]',
+      '- Implement the intent — role coder, player code-coder, 2 exchanges; failed: judge-failed',
+      `  ${who}, exchange 1 prompt: "First exchange prompt."`,
+      `  ${who}, exchange 1 final text: "First exchange reply."`,
+      `  ${who}, exchange 2 prompt: "Second exchange prompt."`,
+      finished ? `  ${who}, exchange 2 final text: "Second exchange reply."` : `  ${who}, exchange 2: no finish recorded`,
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: a receipt no start names concerns a run only by its
+  // owner and playbook. Two playbooks in one record each call `player-1` in
+  // the same state and role: the first run's owner cannot be named (it
+  // adopted a source the record does not hold, under which the ledger holds
+  // no receipt), so its unlinked receipt of that playbook is counted, for it
+  // alone; the second run's receipt, named by its start, is its own on its
+  // step, and nothing of the first's is counted or listed for it.
+  it.each(['the first', 'the second'] as const)('keeps apart two playbooks\' receipts of one call id, state and role, where only the second\'s are linked, investigating %s', async (view) => {
+    const MIDDLE = '30000000-0000-4000-8000-000000000004';
+    const OWNER = '30000000-0000-4000-8000-000000000005';
+    const UNLINKED = '1'.repeat(40);
+    const LINKED = '3'.repeat(40);
+    const record = new Rec();
+    record.captain();
+    // The run investigated is the one that ended short of success.
+    const runOf = (sessionId: string, playbookId: string, failed: boolean, adoption?: object, boundary?: string) => {
+      const t = (type: string, payload: object, callId?: string) => record.trace(sessionId, playbookId, type, payload, callId);
+      t('session.started', {
+        state: { stateId: 'ready' },
+        stateDescriptions: { stImplement: 'Implement the intent' },
+        ...(adoption === undefined ? {} : { adoption }),
+      });
+      t('boss.input.received', { text: 'first task' });
+      const link = boundary === undefined ? {} : { boundary };
+      t('player.call.started', { ...IMPLEMENT_PLAYER, ...link, resume: false, prompt: PROMPT }, 'player-1');
+      t('player.call.finished', { ...IMPLEMENT_PLAYER, ...link, status: 'ok', finalText: FINAL }, 'player-1');
+      if (failed) t('fsm.transition', failedTransition);
+      else t('boss.input.settled', { outcome: 'terminal', state: { stateId: 'done', status: 'done' }, terminal: { stateId: 'done', kind: 'success' }, stateId: 'done' });
+    };
+    // The first: `code`, adopted from MIDDLE, which the record does not hold.
+    runOf(ADOPTER, 'code', view === 'the first', { sourceSessionId: MIDDLE, sourceSequence: 4 });
+    // The second: `review`, its start naming its receipt's boundary.
+    runOf(RUN, 'review', view === 'the second', undefined, scopeId(2));
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [
+        // The first playbook's receipt under the first source, which no start names.
+        scopeCommitted(1, OWNER, 'player-1', UNLINKED),
+        { ...scopeCommitted(2, RUN, 'player-1', LINKED), playbookId: 'review' },
+      ],
+      logicalOperations: [],
+    }, [fakePlaybookEntry('review', 'review')]);
+    const implement = '- Implement the intent — role coder, player code-coder';
+    if (view === 'the first') {
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; failed: judge-failed`,
+        'The steps before this run was resumed or adopted are missing from the record.',
+        unplacedStatement(1),
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe(['[Receipts]', `- ${unplacedStatement(1)}`].join('\n'));
+    } else {
+      expect(outline.trimEnd()).toBe([
+        '[Run outline]',
+        `${implement}; failed: judge-failed; commits ✓ ${LINKED} ⎇ main`,
+      ].join('\n'));
+      expect(receipts.trimEnd()).toBe([
+        '[Receipts]',
+        `- The step made one new commit, ${LINKED}, on branch main.`,
+      ].join('\n'));
+    }
+    for (const surface of [outline, receipts]) {
+      expect(surface).not.toContain(UNLINKED);
+      if (view === 'the first') expect(surface).not.toContain(LINKED);
+    }
+  });
+
+  // troubleshooting-5 / troubleshooting-8: a call goes on after adoption under
+  // the same call identity with the role bound to a replacement player; it is
+  // one step, whose line names the player of its latest exchange, and the
+  // record labels each exchange with the player its own start names.
+  it('labels each exchange of a call continued by a replacement player after adoption with its own player', async () => {
+    const CALL = '60000000-0000-4000-8000-000000000001';
+    const record = new Rec();
+    record.captain();
+    const s = (type: string, payload: object, callId?: string) => record.trace(EARLIER, 'code', type, payload, callId);
+    s('session.started', { state: { stateId: 'ready' }, stateDescriptions: { stImplement: 'Implement the intent' } });
+    s('boss.input.received', { text: 'first task' });
+    s('player.call.started', { ...IMPLEMENT_PLAYER, call: CALL, resume: false, prompt: 'First exchange prompt.' }, 'player-1');
+    s('player.call.finished', { ...IMPLEMENT_PLAYER, call: CALL, status: 'ok', finalText: 'First exchange reply.' }, 'player-1');
+    // Captured here: its fourth trace entry.
+    const t = (type: string, payload: object, callId?: string) => record.trace(ADOPTER, 'code', type, payload, callId);
+    t('session.started', {
+      state: { stateId: 'stImplement' },
+      stateDescriptions: { stImplement: 'Implement the intent' },
+      adoption: { sourceSessionId: EARLIER, sourceSequence: 4 },
+    });
+    const replacement = { ...IMPLEMENT_PLAYER, playerId: 'code-coder-2' };
+    t('player.call.started', { ...replacement, call: CALL, resume: false, prompt: 'Second exchange prompt.' }, 'player-1');
+    t('player.call.finished', { ...replacement, call: CALL, status: 'ok', finalText: 'Second exchange reply.' }, 'player-1');
+    t('fsm.transition', failedTransition);
+    const prompt = await investigationPromptOf(record);
+    expect(blockOf(prompt, 'Run outline', 'Run record')).toBe([
+      '[Run outline]',
+      '- Implement the intent — role coder, player code-coder-2, 2 exchanges; failed: judge-failed',
+    ].join('\n'));
+    expect(blockOf(prompt, 'Run record', 'Failure')).toBe([
+      '[Run record]',
+      '- Implement the intent — role coder, player code-coder-2, 2 exchanges; failed: judge-failed',
+      '  Player coder (code-coder), exchange 1 prompt: "First exchange prompt."',
+      '  Player coder (code-coder), exchange 1 final text: "First exchange reply."',
+      '  Player coder (code-coder-2), exchange 2 prompt: "Second exchange prompt."',
+      '  Player coder (code-coder-2), exchange 2 final text: "Second exchange reply."',
+    ].join('\n'));
+  });
+
+  // troubleshooting-5: an adopter's nested call ids start afresh. Its finish of
+  // `playbook-1` is that of the source's suspended `playbook-2`, which the
+  // adoption maps to it, and never overwrites the source's own `playbook-1`,
+  // which had already returned.
+  it('gives an adopter\'s return to the suspended child its adoption maps, keeping the earlier child\'s own result', async () => {
+    const record = new Rec();
+    record.captain();
+    const s = (type: string, payload: object, callId?: string) => record.trace(EARLIER, 'code', type, payload, callId);
+    s('session.started', { state: { stateId: 'ready' }, stateDescriptions: { stReview: 'Review the change', stRecheck: 'Review it again' } });
+    s('boss.input.received', { text: 'first task' });
+    s('playbook.call.started', { stateId: 'stReview', playbookId: 'review', text: PROMPT }, 'playbook-1');
+    s('playbook.call.finished', { stateId: 'stReview', playbookId: 'review', text: PROMPT, result: { status: 'ok', playbookId: 'review' } }, 'playbook-1');
+    s('fsm.transition', { from: 'stReview', to: 'stRecheck', event: null, previousState: { stateId: 'stReview' }, state: { stateId: 'stRecheck' } });
+    // Captured while suspended in its second child: its sixth trace entry.
+    s('playbook.call.started', { stateId: 'stRecheck', playbookId: 'review', text: PROMPT }, 'playbook-2');
+    const t = (type: string, payload: object, callId?: string) => record.trace(ADOPTER, 'code', type, payload, callId);
+    t('session.started', {
+      state: { stateId: 'stRecheck' },
+      stateDescriptions: { stReview: 'Review the change', stRecheck: 'Review it again' },
+      adoption: { sourceSessionId: EARLIER, sourceSequence: 6, sourceCallId: 'playbook-2', targetCallId: 'playbook-1' },
+    });
+    t('playbook.call.finished', { stateId: 'stRecheck', playbookId: 'review', text: PROMPT, result: { status: 'failed', playbookId: 'review' } }, 'playbook-1');
+    t('fsm.transition', { ...failedTransition, from: 'stRecheck', previousState: { stateId: 'stRecheck' } });
+    const prompt = await investigationPromptOf(record);
+    expect(blockOf(prompt, 'Run outline', 'Run record')).toBe([
+      '[Run outline]',
+      '- Review the change — nested run of review, returned ok',
+      '- Review it again — nested run of review, returned failed; failed: judge-failed',
+    ].join('\n'));
+  });
+
+  // troubleshooting-2: a movement of HEAD a clean worktree followed states
+  // only the movement; in the closing words it counts as one of the latest
+  // eight, so it is shown beside seven later commits and left out past them.
+  it.each([
+    [7, 0],
+    [8, 1],
+    [9, 2],
+  ] as const)('states a clean movement of HEAD alone and counts it as one of the latest eight beside %i commits whose calls the record does not hold, leaving out %i', async (total, leftOut) => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'failure' });
+    const oid = (n: number) => `${'c'.repeat(38)}${n.toString(16).padStart(2, '0')}`;
+    const MOVED = 'd'.repeat(40);
+    const idOf = (prefix: string, n: number) => `${prefix}${String(n).padStart(7, '0')}-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const movedAfter = { ...scopeBaseline, head: MOVED, branch: 'main' };
+    const { after: _after, physicalReceipt: _receipt, ...base } = scopeCommitted(1, RUN, 'player-20', MOVED);
+    // The earliest receipt: HEAD moved, its receipt proving no commit, the worktree clean.
+    const movement = {
+      ...base,
+      after: movedAfter,
+      physicalReceipt: { classification: 'observation-ambiguous', baseline: scopeBaseline, after: movedAfter },
+    };
+    const commits = Array.from({ length: total }, (_, at) => {
+      const n = at + 2;
+      return {
+        ...scopeCommitted(1, RUN, `player-${20 + n}`, oid(n)),
+        sequence: n,
+        boundaryId: idOf('b', n),
+        attemptId: idOf('a', n),
+      };
+    });
+    const { outline, receipts } = await evidenceOf(record, {
+      schemaVersion: 1,
+      revision: total + 1,
+      boundaries: [{ ...movement, boundaryId: idOf('b', 1), attemptId: idOf('a', 1) }, ...commits],
+      logicalOperations: [],
+    });
+    const shown = Array.from({ length: total }, (_, at) => `✓ ${oid(at + 2)} ⎇ main`).slice(-8);
+    expect(outline.trimEnd().split('\n').at(-1)).toBe(
+      `Commits of this run whose calls the record does not hold: ${leftOut === 0 ? `✓ ${scopeBaseline.head} ⟶ ${MOVED} ⎇ main; ` : ''}${shown.join('; ')}${leftOut === 0 ? '' : `; ${leftOut} earlier left out`}`,
+    );
+    expect(receipts.trimEnd()).toBe([
+      '[Receipts]',
+      `- The step moved HEAD from ${scopeBaseline.head} to ${MOVED} on branch main.`,
+      ...Array.from({ length: total }, (_, at) => `- The step made one new commit, ${oid(at + 2)}, on branch main.`),
+    ].join('\n'));
+  });
+
+  it('is advertised for no run while idle where every run succeeded, and none starts by itself', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(RUN, { kind: 'success' });
+    const shell = makeShell(fakeCodeEntry(), { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    expect(shell.describeShellActions!()).toEqual([]);
+    const chat = routed(() => ({ action: 'respond', text: 'Nothing is running.' }));
+    await shell.handleBossTurn(turn('anything to look at?', 1), chat.context);
+    expect(chat.captainCalls.find(({ prompt }) => isDecisionPrompt(prompt))!.prompt).not.toContain('investigate:');
+    expect(chat.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-19: what an adapter cannot enforce rests on the authored
+  // prompt alone — for an adapter enforcing neither a tool list nor a policy
+  // (kimi), the whole restriction; for the others, what they cannot.
+  it('gives every adapter kind the whole authored restriction ahead of the evidence, the only one where the adapter enforces nothing', async () => {
+    for (const adapter of ['claude', 'codex', 'gemini', 'kimi', 'opencode']) {
+      const { shell } = await engaged({ captainAdapter: adapter });
+      const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+      await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+      const { prompt, options } = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))! as {
+        prompt: string;
+        options: { allowedTools?: unknown; settings: { permissions?: unknown } };
+      };
+      expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
+      expect(INVESTIGATION_INSTRUCTION[1]).toBe(
+        'Change nothing: write, create, move, or delete no file; run no command that changes the repository, the machine, or any service; start no work and delegate to no subagent; use only tools that read. The run stays exactly as it stands, and a pending question stays pending.',
+      );
+      if (adapter === 'kimi') {
+        expect(options.allowedTools).toBeUndefined();
+        expect(options.settings.permissions).toBeUndefined();
+      }
+      await shell.dispose?.();
+    }
+  });
+
+  // troubleshooting-20 (-10): the diagnoses of a failed script step, a failed
+  // adjudication, and a run with no correct transition each reach Boss beside
+  // the unchanged failure line and controls, and the next investigation.
+  it.each([
+    ['a failed script step', { code: 'runtime-defect', evidence: { reason: 'The script for the check could not be started: spawn npm ENOENT' } }],
+    ['a failed adjudication', { code: 'judge-failed', evidence: { reason: 'the judge reply named no outcome' } }],
+    ['a run with no correct transition', { code: 'runtime-defect', evidence: { reason: 'No transition of the check accepts exit status 1.' } }],
+  ] as const)('relays the diagnosis of %s beside the unchanged failure line and controls, into the next investigation', async (_name, value) => {
+    const cause = value as unknown as PlaybookFailureCause;
+    const { shell, applied, code } = await engaged({ cause });
+    const chat = routed(() => ({ action: 'respond', text: 'It stopped.' }));
+    await shell.handleBossTurn(turn('how is it going?', 2), chat.context);
+    const parked = markedLines(chat.replies.at(-1)!);
+    expect(parked[0]).toBe(`✕ ${cause.code}`);
+
+    const first = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 3), first.context);
+    const prompt = first.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(`Evidence (quoted): ${JSON.stringify(cause.evidence)}`);
+    expect(prompt).toContain('▸ Retry: run the failing step again\n▸ Stop /code');
+    const closing = first.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+    expect(closing).toContain(`[Investigation diagnosis]\nThis is the investigation's diagnosis of the run. Relay it to Boss as it stands, attributed to the investigation, and say so where it is marked truncated. It carried out nothing.\n${JSON.stringify(DIAGNOSIS)}`);
+    expect(markedLines(first.replies.at(-1)!)).toEqual(parked);
+
+    const again = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: 'Still the same stop.' }),
+    );
+    await shell.handleBossTurn(turn('look again', 4), again.context);
+    expect(again.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt).toContain(
+      `[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`,
+    );
+    expect(markedLines(again.replies.at(-1)!)).toEqual(parked);
+    const journal = shell.exportSnapshot()!.journal;
+    expect(journal.filter(({ kind }) => kind === 'outcome').map(({ payload }) => (payload as { investigation?: unknown }).investigation).filter(Boolean)).toEqual([
+      { investigatedRoot: RUN, diagnosis: DIAGNOSIS },
+      { investigatedRoot: RUN, diagnosis: 'Still the same stop.' },
+    ]);
+    // Nothing of the run changed.
+    expect(applied).toEqual([]);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task']);
+    expect(shell.describeRuntimeActions!()).toEqual([RETRY]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-11): a judge's call that returned no reply under a
+  // judge's failure gives the diagnosis nothing to quote.
+  it('admits no quote from a judge call that returned no reply, behind the judge\'s failure', async () => {
+    const steps: { result?: unknown }[] = [];
+    const { shell } = await engaged({
+      judgeReply: false,
+      recordProgress: async (change) => {
+        if (change.step?.kind === 'investigation') steps.push(change.step);
+      },
+    });
+    const asked = routed(
+      () => ({ action: 'runtime', actionId: INVESTIGATE.id }),
+      () => ({ status: 'ok', turnId: 1, finalText: `The judge said "${JUDGE_NO_REPLY}".` }),
+    );
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(JUDGE_NO_REPLY);
+    expect(prompt).not.toContain(JUDGE_REPLY);
+    // The error text holds a state id: admitted, it would stand; it is not.
+    expect(steps.at(-1)?.result).toEqual({ failure: "the investigation's diagnosis named internal identifiers and was withheld" });
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-12): a diagnosis carries out nothing; Boss's next
+  // word to the stopped step's player is delivered as his.
+  it('carries out nothing a diagnosis recommends until Boss\'s next word addresses the player, then delivers it as his', async () => {
+    const { shell, applied, code } = await engaged();
+    const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    expect(applied).toEqual([]);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task']);
+    expect(asked.playerCalls).toHaveLength(0);
+    const words = 'Install the lint tool with npm first, then run the check again.';
+    const told = routed(() => ({ action: 'deliver' }));
+    await shell.handleBossTurn(turn(words, 3), told.context);
+    expect(told.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual(['first task', words]);
+    expect(applied).toEqual([]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-12): a fresh run requested from a diagnosis is an
+  // ordinary start of the request the Captain composes, adding nothing.
+  it('starts a fresh run Boss asks for after the diagnosis of an ended run, with only the request', async () => {
+    const record = new Rec();
+    record.captain();
+    record.run(EARLIER, { kind: 'failure' });
+    const code = fakeCodeEntry();
+    const shell = makeShell(code, { readRunRecord: record.read, abortPreparation: () => undefined });
+    await shell.init!(stubSession().session);
+    const asked = routed(() => ({ action: 'runtime', actionId: 'investigate:1' }));
+    await shell.handleBossTurn(turn('why did the earlier run end?', 1), asked.context);
+    expect(asked.captainCalls.filter(({ prompt }) => isInvestigationPrompt(prompt))).toHaveLength(1);
+    expect(code.runtimes).toHaveLength(0);
+    const request = 'Install the lint tool, then make the check pass.';
+    const fresh = routed(() => ({ action: 'start', playbookId: 'code', input: request }));
+    await shell.handleBossTurn(turn('Start a fresh run that installs the lint tool and makes the check pass.', 2), fresh.context);
+    expect(fresh.captainCalls.some(({ prompt }) => isInvestigationPrompt(prompt))).toBe(false);
+    expect(code.runtimes).toHaveLength(1);
+    expect(code.runtimes[0]!.inputs.map(({ text }) => text)).toEqual([request]);
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-20 (-13): the investigation is given the run's attachment
+  // references and the authored line on what was done, what remains, the
+  // uncommitted work a fresh run meets, and attachments that do not carry over.
+  it('gives the investigation the engaged run\'s attachment references and the line on what a fresh run meets', async () => {
+    const reference = { assetId: `sha256:${'a'.repeat(64)}` as const, byteLength: 4, mimeType: 'image/png' };
+    const { shell } = await engaged({
+      attachments: [reference],
+      resolveAttachments: async (references) => references.map((ref) => ({ path: `/owned/${ref.assetId.slice(7)}`, mimeType: ref.mimeType })),
+    });
+    const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
+    await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
+    const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
+    expect(prompt).toContain(`[Attachments]\nAttachment references (metadata only; their bytes are not supplied): ${JSON.stringify([reference])}`);
+    expect(prompt).toContain(INVESTIGATION_INSTRUCTION[8]!);
+    expect(INVESTIGATION_INSTRUCTION[8]).toBe(
+      'Where the run cannot go on — its playbook holds no correct next step for what happened, or contradicts itself — say that this is a defect of the playbook and recommend ending the run and, where work remains, a fresh one. Say what the record shows was done and what remains. Where the run left uncommitted work, say that an ending leaves it in place and that a fresh run meets it as existing changes it may build on or commit but not discard; where you find that work wrong, say so and leave removing it to Boss. Where you recommend a fresh run and the run held attachments, or the attachments block says the shell no longer holds them, say that attachments do not carry over.',
+    );
+    await shell.dispose?.();
+  });
+
+  // troubleshooting-14 / recovery-7: a preparation is given the run's
+  // outline, record and earlier diagnoses, by the investigation's renderers.
+  describe('a preparation given the run\'s record (troubleshooting-14)', () => {
+    const { PREPARATION_RECORD_LINE } = _internal;
+    const isPreparationPrompt = (prompt: string) => prompt.startsWith('You are Captain preparing an interrupted playbook');
+    const READY = JSON.stringify({ status: 'ready', summary: 'Installed the lint tool and checked it.' });
+    const recovering = () => routed(
+      (prompt) => prompt.includes('[Boss message]\nwhy did it stop?')
+        ? { action: 'runtime', actionId: INVESTIGATE.id }
+        : { action: 'recover' },
+      undefined,
+      (prompt) => ({ status: 'ok', turnId: 1, finalText: isPreparationPrompt(prompt) ? READY : 'The step is prepared and continued.' }),
+    );
+    async function prepared(options: Parameters<typeof engaged>[0] = {}, investigateFirst = false) {
+      const { shell, applied } = await engaged({ recovery: true, ...options });
+      if (investigateFirst) {
+        await shell.handleBossTurn(turn('why did it stop?', 2), recovering().context);
+      }
+      const asked = recovering();
+      await shell.handleBossTurn(turn('Install the tool and continue.', 3), asked.context);
+      const preparations = asked.captainCalls.filter(({ prompt }) => isPreparationPrompt(prompt));
+      expect(preparations).toHaveLength(1);
+      expect(applied).toEqual([RETRY.id]);
+      await shell.dispose?.();
+      return { prompt: preparations[0]!.prompt, asked };
+    }
+    const labelsOf = (prompt: string) => [...prompt.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label);
+
+    it('holds the outline, record and earlier diagnoses after its evidence, under one authored line, where the host supplies the record', async () => {
+      const { prompt } = await prepared();
+      expect(labelsOf(prompt)).toEqual(['Run outline', 'Run record', 'Earlier diagnoses']);
+      // The authored line stands before the reply contract.
+      expect(prompt).toContain(`${PREPARATION_RECORD_LINE}\nReturn exactly one JSON object`);
+      // The blocks follow the existing quoted evidence, the failure last of it.
+      const [lines, blocks] = prompt.split('\n\n[Run outline]\n');
+      expect(lines!.split('\n').at(-1)).toMatch(/^Failure \(quoted evidence\): /);
+      expect(blocks).toContain('Implement the intent');
+      expect(prompt).toContain('[Earlier diagnoses]\nNone: this run has not been investigated before in this session.');
+      // Without the record, or where its read throws, the prompt is today's.
+      const today = prompt.replace(`${PREPARATION_RECORD_LINE}\n`, '').split('\n\n[Run outline]\n')[0];
+      const { prompt: unsupplied } = await prepared({ readRunRecord: false });
+      expect(unsupplied).toBe(today);
+      const failing = new Rec();
+      failing.captain();
+      failing.run(RUN);
+      const { prompt: unread } = await prepared({
+        readRunRecord: async (options) => {
+          if (options?.afterSeq === undefined) throw new Error('the record is unreadable');
+          return failing.read(options);
+        },
+      });
+      expect(unread).toBe(today);
+    });
+
+    it('gives an earlier diagnosis of the same run under its block', async () => {
+      const { prompt } = await prepared({}, true);
+      expect(prompt).toContain(`[Earlier diagnoses]\n1. ${JSON.stringify(DIAGNOSIS)}`);
+    });
+
+    it('lets the preparation alone of the turn read a script step\'s recorded output', async () => {
+      const { prompt, asked } = await prepared();
+      expect(prompt.split('[Run record]\n')[1]!.split('\n\n[Earlier diagnoses]')[0]).toContain(`Script output: ${JSON.stringify(OUTPUT)}`);
+      // playbook-captain's script-output rule: no decision, closing, judge or
+      // player call of the scenario gains it.
+      const others = asked.captainCalls.filter(({ prompt }) => !isPreparationPrompt(prompt));
+      expect(others.some(({ prompt }) => isDecisionPrompt(prompt))).toBe(true);
+      expect(others.some(({ prompt }) => isClosingReplyPrompt(prompt))).toBe(true);
+      for (const call of [...others, ...asked.playerCalls]) expect(call.prompt).not.toContain('planted script output');
+    });
+  });
 });

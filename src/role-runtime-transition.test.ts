@@ -34,6 +34,7 @@ import {
   emptyPlaybookEffectLedger,
   inferSemanticValueShapes,
   normalizePlaybookSnapshot,
+  PLAYER_FINISH_INSTRUCTION,
   RUNTIME_ABI,
   SUPPORTED_ARTIFACT_SCHEMAS,
   type XStateOutcomeAuthoritySpec,
@@ -4051,7 +4052,7 @@ describe('DR-032 shared role runtime transition', () => {
     expect(calls).toEqual([
       {
         roleId: 'coder',
-        prompt: 'Role: coder · Model: GPT-5.6 Sol\n\nGPT-5.6 Sol\n\nImplement the change.',
+        prompt: 'Role: coder · Model: GPT-5.6 Sol\n' + PLAYER_FINISH_INSTRUCTION + '\n\nGPT-5.6 Sol\n\nImplement the change.',
         resume: false,
       },
     ]);
@@ -4097,7 +4098,7 @@ describe('DR-032 shared role runtime transition', () => {
     await restored.handleBossInput(bossTurn('the follow-up'));
     expect(calls[1]).toEqual({
       roleId: 'coder',
-      prompt: 'Role: coder · Model: Claude Opus 5\n\nClaude Opus 5\n\nImplement the follow-up.',
+      prompt: 'Role: coder · Model: Claude Opus 5\n' + PLAYER_FINISH_INSTRUCTION + '\n\nClaude Opus 5\n\nImplement the follow-up.',
       resume: 'thread-1',
     });
     expect(JSON.stringify(restored.exportSnapshot?.())).not.toContain(
@@ -4388,6 +4389,45 @@ describe('DR-032 shared role runtime transition', () => {
     );
     await runtime.handleBossInput(bossTurn('later no-action turn'));
     expect(callPlayer).toHaveBeenCalledOnce();
+    await runtime.dispose();
+  });
+
+  // playbook-runtime-72: an absent receipt — a started boundary whose
+  // completion was never acknowledged — permits no further exchange after an
+  // empty first result and settles the FSM in its failure state with the
+  // call still open on its checkpoint.
+  it('settles in the failure state with the call open and no further exchange where an empty result leaves no receipt (playbook-runtime-72)', async () => {
+    const hostCapabilities = emptyLedgerHostCapabilities({
+      failCompletionAt: [0],
+    });
+    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
+      status: 'ok',
+      finalText: '',
+    }));
+    const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
+      retryMachine,
+      retrySchema3Spec(),
+    )({ configuredOptions: {}, hostCapabilities });
+    await runtime.init(session(recordingPorts(callPlayer)));
+
+    await expect(
+      runtime.handleBossInput(bossTurn('the task')),
+    ).rejects.toThrow('completion acknowledgement unavailable');
+    expect(callPlayer).toHaveBeenCalledOnce();
+    expect(hostCapabilities.repository.runExclusive).toHaveBeenCalledOnce();
+    const [boundary] = hostCapabilities.effectLedger.snapshot().boundaries;
+    expect(boundary).not.toHaveProperty('physicalReceipt');
+    const view = runtime.describe?.();
+    expect(view?.state.stateId).toBe('failed');
+    expect(view?.actions.map(({ id }) => id)).toEqual([]);
+    // The call is still open on the step's invocation checkpoint.
+    expect(runtime.exportSnapshot?.()?.recoveryCheckpoint).toMatchObject({
+      stateId: 'work',
+      call: { exchanges: 1 },
+    });
+    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([
+      { kind: 'boundary', boundaryId: boundary!.boundaryId },
+    ]);
     await runtime.dispose();
   });
 

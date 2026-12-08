@@ -1,8 +1,20 @@
+/**
+ * One piece of work a player's turn left running when it ended, as the host's
+ * agent runtime reported it (call-continuation-19). The runtime relays it to
+ * the reading and decides nothing from it.
+ */
+export interface PlayerBackgroundTask {
+    readonly kind: string;
+    readonly description: string;
+    readonly subagentType?: string;
+}
 export interface PlayerResult {
     status: 'ok' | 'aborted' | 'error';
     resumeToken?: string;
     finalText?: string;
     error?: string;
+    /** Present, and nonempty, only where the agent runtime reported any. */
+    backgroundTasks?: readonly PlayerBackgroundTask[];
 }
 export interface PlayerCallOptions {
     resume: string | false;
@@ -32,7 +44,13 @@ export interface CaptainResult {
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-export declare const PLAYBOOK_FAILURE_CODES: readonly ["commit-missing", "commit-residual", "pre-existing-lost", "commits-more-than-one", "history-rewritten", "foreign-change", "observation-unstable", "attribution-ambiguous", "receipt-missing", "judge-failed", "player-failed", "aborted", "child-failed", "runtime-defect"];
+export declare const PLAYBOOK_FAILURE_CODES: readonly ["commit-missing", "commit-residual", "pre-existing-lost", "commits-more-than-one", "history-rewritten", "foreign-change", "observation-unstable", "attribution-ambiguous", "receipt-missing", "judge-failed", "no-outcome", "player-failed", "aborted", "child-failed", "runtime-defect"];
+/**
+ * What a player's last reply was when its call stopped or parked without an
+ * outcome (call-continuation-7).
+ */
+export declare const PLAYBOOK_NO_OUTCOME_REPLIES: readonly ["empty", "not-yet", "none-can-fit"];
+export type PlaybookNoOutcomeReply = (typeof PLAYBOOK_NO_OUTCOME_REPLIES)[number];
 export type PlaybookFailureCode = (typeof PLAYBOOK_FAILURE_CODES)[number];
 /** The bounded path lists one failure code's evidence may carry (DR-063 §1). */
 export interface PlaybookFailurePaths {
@@ -61,6 +79,10 @@ export interface PlaybookFailureEvidence {
     readonly commitOid?: string;
     readonly paths?: PlaybookFailurePaths;
     readonly reason?: string;
+    /** `no-outcome`: what the call's last reply was. */
+    readonly reply?: PlaybookNoOutcomeReply;
+    /** `no-outcome`: the reading's account of that reply, where it was read. */
+    readonly account?: string;
     readonly error?: PlaybookFailureErrorEvidence;
     readonly errorCode?: string;
     readonly roleId?: string;
@@ -175,6 +197,12 @@ export type PlaybookRunResult = {
 export interface PlaybookPorts {
     /** Acknowledge the durable start before work and its result before transition. */
     recordStep?(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>;
+    /**
+     * Acknowledge a position alone, no step started: the runtime saves the
+     * position a player exchange starts from before its host admits it, the
+     * exchange's step being recorded only once admitted (call-continuation-16).
+     */
+    recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>;
     callPlayer(roleId: string, prompt: string, signal: AbortSignal, options: PlayerCallOptions): Promise<PlayerResult>;
     callCaptain(prompt: string, signal: AbortSignal, options: CaptainCallOptions): Promise<CaptainResult>;
     callJudge(prompt: string, signal: AbortSignal): Promise<string>;
@@ -201,6 +229,11 @@ export interface PlaybookAdoptionContext {
     readonly sourceSessionId: string;
     readonly sourceGenerationId: string;
     readonly targetChildSessionId?: string;
+    /**
+     * The source session's trace sequence at which the adopted generation was
+     * captured, a positive safe integer (troubleshooting-2).
+     */
+    readonly sourceSequence?: number;
 }
 export type PlaybookTraceType = 'session.started' | 'boss.input.received' | 'judge.call.started' | 'judge.call.finished' | 'player.call.started' | 'player.call.finished' | 'captain.call.started' | 'captain.call.finished' | 'playbook.call.started' | 'playbook.call.finished' | 'apply.started' | 'apply.finished' | 'fsm.transition' | 'outcome.accepted' | 'status.emitted' | 'boss.input.settled' | 'session.disposed';
 export interface PlaybookTraceEvent {
@@ -238,8 +271,8 @@ export interface PlaybookRepositoryObservation {
     readonly head: string;
     /**
      * The branch HEAD names, absent where HEAD is detached or the worktree is
-     * not a repository yet (DR-090 §4). Evidence for the Boss only: no
-     * comparison of two observations reads it.
+     * not a repository yet (DR-090 §4). No receipt and no ledger validation
+     * reads it; the repository check of a call that keeps a baseline does.
      */
     readonly branch?: string;
     readonly projection: Readonly<Record<string, JsonValue>>;
@@ -301,9 +334,21 @@ export interface PlaybookEffectBoundary {
     };
     readonly cohortId?: string;
     readonly logicalOperationId?: string;
+    /**
+     * What the repository check found at this exchange's end, written with the
+     * physical receipt and never changed after it (DR-115).
+     */
+    readonly check?: 'passed' | 'failed';
+    /**
+     * The receipt from the logical operation's original baseline to this
+     * exchange's after observation, on a non-first boundary of an operation.
+     */
+    readonly callReceipt?: PlaybookRepositoryReceipt;
+    /** The commit already at HEAD that resolved a commit outcome (DR-115). */
+    readonly namedCommit?: string;
 }
 /** One physical boundary before the host assigns attempt and sequence data. */
-export type PlaybookEffectBoundaryStart = Omit<PlaybookEffectBoundary, 'sequence' | 'attemptId' | 'attemptNumber' | 'after' | 'physicalReceipt' | 'restored' | 'finalText' | 'semanticCandidate' | 'initialSemanticCandidate'>;
+export type PlaybookEffectBoundaryStart = Omit<PlaybookEffectBoundary, 'sequence' | 'attemptId' | 'attemptNumber' | 'after' | 'physicalReceipt' | 'restored' | 'finalText' | 'semanticCandidate' | 'initialSemanticCandidate' | 'check' | 'callReceipt' | 'namedCommit'>;
 /** One deferred logical operation spanning its ordered physical boundaries. */
 export interface PlaybookEffectLogicalOperation {
     readonly sequence: number;
@@ -373,9 +418,9 @@ export interface PlaybookEffectLedgerCapability {
     snapshot(): PlaybookEffectLedger;
     writeAhead(commands: PlaybookEffectLedgerCommandBatch): Promise<PlaybookEffectLedger>;
 }
-/** One Boss exchange of a run: the question as asked and the reply verbatim (DR-090 §1). */
+/** One Boss exchange of a run: the question as asked, none for words routed to a call that asked nothing, and the reply verbatim (DR-090 §1). */
 export interface PlaybookBossExchange {
-    readonly question: string;
+    readonly question?: string;
     readonly reply: string;
 }
 export interface PlaybookRuntimeSnapshot {
@@ -425,12 +470,37 @@ export interface PlaybookRecoveryCheckpoint {
     /** Completed actor output supplied by the execution journal on restore. */
     readonly result?: JsonValue;
     readonly delivered?: true;
+    /**
+     * call-continuation-16 / recovery-1: a player invocation's call — its
+     * stable UUID and the count of its exchanges started, zero until its host
+     * admits the first.
+     */
+    readonly call?: {
+        readonly operationId: string;
+        readonly exchanges: number;
+        /**
+         * call-continuation-3: the cause the call is held under where the check
+         * before its next exchange failed while the machine stood in its
+         * failure state, built from the call's last observation and the one
+         * that check made.
+         */
+        readonly held?: PlaybookFailureCause;
+    };
 }
 export interface PlaybookStepRecord {
     readonly id: string;
     readonly kind: 'player' | 'captain' | 'script';
     readonly stateId: string;
     readonly result?: JsonValue;
+    /**
+     * call-continuation-16: the exchange of a player step's call this record
+     * starts, and whether the Captain's side spent its allowance on it.
+     */
+    readonly exchange?: {
+        readonly operationId: string;
+        readonly ordinal: number;
+        readonly allowance: boolean;
+    };
 }
 export type PlaybookControlStanding = 'ready' | 'no-op' | 'blocked';
 export type PlaybookControlActionReason = 'receipt-complete';
@@ -504,7 +574,30 @@ export interface PlaybookRuntime {
         actionId: string;
         key: string;
         signal: AbortSignal;
+        /** call-continuation-15: the follow-up a continued call's next exchange carries. */
+        followUp?: string;
+        /** call-continuation-12: a continuation that automatic recovery starts. */
+        automatic?: true;
     }): Promise<PlaybookControlReceipt>;
+    /**
+     * recovery-7 / call-continuation-4 optional preparation capability: run
+     * `work`, the shell's preparation, under the worktree's exclusive claim at
+     * parked quiescence. Where the parked call keeps a baseline and is not
+     * held, the runtime observes the repository before and after `work`: one
+     * not as the call last observed holds the call and runs nothing
+     * (`refused`); after it, the change is admitted or holds the call, and is
+     * judged also when `work` throws, which then rethrows. A runtime lacking
+     * it leaves the claim to the shell.
+     */
+    prepare?<T>(options: {
+        readonly signal: AbortSignal;
+        readonly work: () => Promise<T>;
+    }): Promise<{
+        readonly status: 'refused';
+    } | {
+        readonly status: 'done';
+        readonly value: T;
+    }>;
     handleBossInput(turn: {
         text: string;
         signal: AbortSignal;

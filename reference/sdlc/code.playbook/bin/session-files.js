@@ -146,6 +146,9 @@ export function createSessionFiles({ sessionsDir, sessionId, fsOps }) {
   const readPrivate = async (path, label, { growing = false, start = 0, identity } = {}) => {
     const before = await fs.lstat(path);
     if (identity !== undefined && !sameFileIdentity(identity, before)) return undefined;
+    // A path stat that races a replacement or a removal can report the entry
+    // just unlinked. No name links it, so it is a change, never an extra link.
+    if (before.nlink === 0) throw changed(`${label} was replaced or removed while opening`);
     assertPrivateEntry(before, false, label, path);
     if (before.size > MAX_SESSION_FILE_BYTES) throw invalid(`${label} exceeds the per-file bound`);
     const handle = await fs.open(path, constants.O_RDONLY | NOFOLLOW | (constants.O_NONBLOCK ?? 0));
@@ -163,8 +166,10 @@ export function createSessionFiles({ sessionsDir, sessionId, fsOps }) {
       if (!growing && (await handle.stat()).size !== opened.size) throw changed(`${label} changed while reading`);
       // A reader never combines generations: the path must still name the
       // entry it read, no shorter than the snapshot taken.
+      // The same path stat can report the entry just unlinked here too: its
+      // identity and size still match the handle, and no name links it.
       const after = await fs.lstat(path);
-      if (!sameFileIdentity(after, opened) || after.size < opened.size) throw changed(`${label} was replaced or truncated while reading`);
+      if (after.nlink === 0 || !sameFileIdentity(after, opened) || after.size < opened.size) throw changed(`${label} was replaced or truncated while reading`);
       return { bytes, stat: opened };
     } finally { await handle.close(); }
   };

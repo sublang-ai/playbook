@@ -14,6 +14,7 @@ import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-c
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
+  PLAYER_FINISH_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 
 import type {
@@ -366,7 +367,7 @@ describe('linked REVIEW runtime', () => {
     // DR-065: the instructions lead, after the role line (DR-090 §3), and
     // the relayed caller input trails.
     expect(playerCalls[0].prompt.startsWith(
-      'Role: reviewer · Model: Claude Opus 5\n\nA new review begins for the review scope.\n',
+      'Role: reviewer · Model: Claude Opus 5\n' + PLAYER_FINISH_INSTRUCTION + '\n\nA new review begins for the review scope.\n',
     )).toBe(true);
     expect(playerCalls[0].prompt.endsWith(
       '\n\n> Original request: Review the feature.\n> Run result: focused suite passed.',
@@ -776,8 +777,20 @@ describe('linked REVIEW runtime', () => {
           resumeToken: 'coder-1',
           repositoryEffect: 'unchanged',
         },
+        // The Captain states the contradiction once; the Coder claims the
+        // commit again and still leaves the repository unchanged.
+        {
+          status: 'ok',
+          finalText: 'Accepted and committed.',
+          resumeToken: 'coder-2',
+          repositoryEffect: 'unchanged',
+        },
       ],
-      judgeReplies: ['{"guard":"hasFindings"}', '{"guard":"committed"}'],
+      judgeReplies: [
+        '{"guard":"hasFindings"}',
+        '{"guard":"committed"}',
+        '{"guard":"committed"}',
+      ],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(session(host.ports));
@@ -794,12 +807,19 @@ describe('linked REVIEW runtime', () => {
     expect(playerCalls.map(({ playerId }) => playerId)).toEqual([
       'reviewer',
       'coder',
+      'coder',
     ]);
+    expect(playerCalls[2]?.prompt).toContain(
+      'Captain ⟶\nThe repository does not bear out your reply:',
+    );
+    expect(playerCalls[2]?.prompt).toContain(
+      'Go on with the step and reply with its result.',
+    );
     expect(
       host.effectLedger
         .snapshot()
         .boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification),
-    ).toEqual(['unchanged', 'unchanged']);
+    ).toEqual(['unchanged', 'unchanged', 'unchanged']);
     expect(host.statuses).not.toContain('→ committed');
     expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     // Besides the ordinary retry, Boss may jump back into any round whose
@@ -836,9 +856,20 @@ describe('linked REVIEW runtime', () => {
             resumeToken: 'coder-1',
             repositoryEffect,
           },
+          // call-continuation-6: the call keeps its baseline, so the
+          // contradiction is stated once before the call stops.
+          {
+            status: 'ok',
+            finalText:
+              guard === 'committed'
+                ? 'Accepted and committed.'
+                : 'Rejected every finding with evidence.',
+            resumeToken: 'coder-1',
+          },
         ],
         judgeReplies: [
           '{"guard":"hasFindings"}',
+          JSON.stringify({ guard }),
           JSON.stringify({ guard }),
         ],
       });
@@ -857,7 +888,11 @@ describe('linked REVIEW runtime', () => {
       expect(playerCalls.map(({ playerId }) => playerId)).toEqual([
         'reviewer',
         'coder',
+        'coder',
       ]);
+      expect(playerCalls[2]?.prompt).toContain(
+        'The repository does not bear out your reply',
+      );
       expect(host.effectLedger.snapshot().boundaries[1]?.physicalReceipt)
         .toMatchObject({ classification });
       expect(acceptedOutcomes(host)).toEqual([
@@ -868,10 +903,12 @@ describe('linked REVIEW runtime', () => {
         },
       ]);
       expect(host.statuses).not.toContain(`→ ${guard}`);
+      // call-continuation-14: the stopped call passed its check, so it parks
+      // open with its continuation and no reconciliation.
       expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
+        'retry:step',
       ]);
+      expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
       await runtime.dispose();
     },
   );
@@ -897,7 +934,7 @@ describe('linked REVIEW runtime', () => {
         '{"guard":"hasFindings"}',
         // The candidate may carry only the guard plus semantic-owned fields;
         // a judge-supplied latestCommit is a structural error, and the one
-        // corrective adjudication repeats it, so the boundary stays parked.
+        // corrective adjudication repeats it, so the call parks open.
         '{"guard":"committed","latestCommit":"deadbeef"}',
         '{"guard":"committed","latestCommit":"deadbeef"}',
       ],
@@ -926,10 +963,12 @@ describe('linked REVIEW runtime', () => {
       },
     ]);
     expect(host.statuses).not.toContain('→ committed');
+    // call-continuation-6 / -14: the unreadable reply stops the call, which
+    // passed its check, so it parks open with its continuation.
     expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
+      'retry:step',
     ]);
+    expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     await runtime.dispose();
   });
 
@@ -1217,11 +1256,10 @@ describe('linked REVIEW runtime', () => {
           resumeToken: 'reviewer-restarted',
         },
       ],
-      // PBRT-1: the failure state is a deterministic entry, so the restart
-      // makes no classifier call — the only judge reply the turn consumes
-      // is the restarted reviewer's adjudication. A classifier call here
-      // would shift this queue and fail loudly on the missing guard.
-      judgeReplies: ['{"guard":"noFindings"}'],
+      // PBRT-2: the stopped reviewer call is parked open, so the failure
+      // state takes no deterministic entry: the classifier selects the fresh
+      // entry past it, then the restarted reviewer's adjudication follows.
+      judgeReplies: ['{"type":"START_REVIEW"}', '{"guard":"noFindings"}'],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(session(host.ports));
@@ -1239,6 +1277,7 @@ describe('linked REVIEW runtime', () => {
       text: 'Review the replacement commit.',
       signal: new AbortController().signal,
     });
+    expect(host.judgePrompts.at(-2)).toContain('{ "type": "CONTINUE_CALL" }');
     expect(completed.outcome).toBe('terminal');
     assertWorkflowTerminal('review', completed);
     expect(playerCalls[1]?.prompt).toContain('> Original request: Review the replacement commit.');
