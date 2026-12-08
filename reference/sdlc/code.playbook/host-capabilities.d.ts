@@ -27,6 +27,35 @@ export interface RepositoryIdentity {
   readonly worktree: string;
   readonly gitDir: string;
 }
+export interface RepositoryEntryOptions {
+  readonly cwd: string;
+  readonly signal?: AbortSignal;
+  readonly mode: 'new-work' | 'existing-work';
+}
+export interface RepositoryEntryEffects {
+  readonly initialized: boolean;
+  readonly worktree?: string;
+  readonly emptyRoot?: string;
+}
+export type RepositoryEntryResult =
+  | {
+      readonly status: 'ready';
+      readonly identity: RepositoryIdentity;
+      readonly head: string;
+      readonly effects: RepositoryEntryEffects;
+    }
+  | {
+      readonly status: 'failed';
+      readonly cause: {
+        readonly phase: 'resolve' | 'claim' | 'init' | 'root' | 'target' | 'cancelled';
+        readonly reason: string;
+      };
+      readonly effects: RepositoryEntryEffects;
+    };
+export declare function prepareRepositoryEntry(
+  options: RepositoryEntryOptions,
+): Promise<RepositoryEntryResult>;
+
 export interface PlaybookRepositoryObservation extends RepositoryIdentity {
   readonly head: string;
   readonly branch?: string;
@@ -248,6 +277,10 @@ interface RepositoryDeferredRestoreResult {
   readonly effectLedger: PlaybookEffectLedger;
 }
 export interface RepositoryCapability {
+  prepareEntry?(
+    mode: RepositoryEntryOptions['mode'],
+    signal: AbortSignal,
+  ): Promise<RepositoryEntryResult>;
   runExclusive<T>(options: {
     readonly signal?: AbortSignal;
     readonly effectBoundary: EffectBoundarySeed;
@@ -288,6 +321,10 @@ export interface HostCapabilities {
 export interface WorktreeRepositoryCapability extends RepositoryCapability {
   acquire(options?: { signal?: AbortSignal }): Promise<{ assertOwner(): Promise<void>; release(): Promise<void> }>;
   readonly identity: RepositoryIdentity;
+  prepareEntry(
+    mode: RepositoryEntryOptions['mode'],
+    signal: AbortSignal,
+  ): Promise<RepositoryEntryResult>;
   observe(): Promise<PlaybookRepositoryObservation>;
 }
 export interface WorktreeHostCapabilities extends HostCapabilities {

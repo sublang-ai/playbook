@@ -939,7 +939,7 @@ Successful replay shall add no diagnostic; with a writable headless sink or succ
 
 Where the package publishes the shared worktree host capabilities, `@sublang/playbook/host-capabilities` shall have exactly the JavaScript named exports `REPOSITORY_RECEIPT_CLASSIFICATIONS`, `captureRepositoryReceipt`, `classifyRepositoryReceipt`, `createFailClosedHostCapabilities`, `createWorktreeHostCapabilities`, `observeGitRepository`, and `prepareRepositoryEntry`, with no default export ([DR-046](../decisions/046-public-worktree-host-capabilities.md)).
 Its self-contained declaration shall import nothing and reference no global type other than `AbortSignal`.
-It shall re-declare `JsonValue`, `PlaybookRepositoryDisposition`, `PlaybookRepositoryObservation`, `PlaybookRepositoryReceipt`, `PlaybookPendingBossQuestion`, `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, and `PlaybookEffectLedgerCapability` member for member from the runtime contract module [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)], so that each is mutually assignable with its namesake there, and shall export exactly those, the seven values, and the following declarations with these exact signatures, where `HostCapabilities` is assignable to the schema-3 factory's live host-capability input and `RepositoryCapability` to its repository member under [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
+It shall re-declare `JsonValue`, `PlaybookRepositoryDisposition`, `PlaybookRepositoryObservation`, `PlaybookRepositoryPreExistingChanges`, `PlaybookRepositoryReceipt`, `PlaybookPendingBossQuestion`, `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, and `PlaybookEffectLedgerCapability` member for member from the runtime contract module [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)], so that each is mutually assignable with its namesake there, and shall export exactly those, the seven values, and the following declarations with these exact signatures, where `HostCapabilities` is assignable to the schema-3 factory's live host-capability input and `RepositoryCapability` to its repository member under [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
 
 ```ts
 export type RepositoryReceiptClassification =
@@ -1017,10 +1017,11 @@ export interface RepositoryExclusiveCompletion<T> {
     | RepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
   readonly outcomeReceipt: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
 }
 interface RepositoryDeferredBinding {
   readonly operationId: string;
-  readonly pendingQuestion: PlaybookPendingBossQuestion;
+  readonly pendingQuestion?: PlaybookPendingBossQuestion;
   readonly playerContinuation: JsonValue;
 }
 export interface RepositoryCompletionEvidence {
@@ -1034,6 +1035,7 @@ export interface RepositoryExclusiveResult<T> {
     | RepositoryOperationSettlement<T>
     | RepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
   readonly deferredStatus?: 'bound' | 'unresolved';
 }
@@ -1044,6 +1046,7 @@ interface RepositoryDeferredContinuationResult<T> {
     | RepositoryOperationRejection;
   readonly receipt: PlaybookRepositoryReceipt;
   readonly logicalReceipt?: PlaybookRepositoryReceipt;
+  readonly check?: 'passed' | 'failed';
   readonly effectLedger: PlaybookEffectLedger;
   readonly deferredStatus?: 'bound' | 'unresolved';
 }

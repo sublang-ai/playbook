@@ -3084,7 +3084,7 @@ function installPackedConsumer(root, state, { name, artifacts }) {
 // the consumer's own strict tsconfig, then run the emitted JavaScript from the
 // consumer's package scope so every import resolves through the installed
 // candidate's exports map.
-function compileAndRunPackedConsumer(consumerRoot, source, tsconfig) {
+function compileAndRunPackedConsumer(consumerRoot, source, tsconfig, env) {
   writeFileSync(join(consumerRoot, 'consumer.ts'), source);
   writeFileSync(
     join(consumerRoot, 'tsconfig.json'),
@@ -3099,6 +3099,7 @@ function compileAndRunPackedConsumer(consumerRoot, source, tsconfig) {
   });
   run(process.execPath, [join('dist', 'consumer.js')], {
     cwd: consumerRoot,
+    env,
   });
 }
 
@@ -3546,8 +3547,8 @@ check(oldSchemaRejected, 'schema-5 record was not rejected');
 }
 
 // Step 11 — RELEASE-28 / DR-046: an external consumer of the packed
-// `@sublang/playbook/host-capabilities` facade constructs live capabilities on
-// a fresh Git worktree, drives one exclusive governed operation that commits,
+// `@sublang/playbook/host-capabilities` facade prepares an unborn worktree,
+// checks its HEAD through live capabilities, drives one governed commit,
 // spends the correction budget through `writeAhead` mid-completion, classifies
 // one unchanged operation, observes and classifies through the module
 // functions, and proves the fail-closed constructor — all under
@@ -3555,24 +3556,15 @@ check(oldSchemaRejected, 'schema-5 record was not rejected');
 function stepPackedHostCapabilities(root, state) {
   const repo = join(root, 'host-capabilities-worktree');
   mkdirSync(repo, { recursive: true });
-  writeFileSync(
-    join(repo, 'README.md'),
-    'Release smoke host-capabilities fixture.\n',
-  );
   for (const args of [
     ['init', '-b', 'main'],
     ['config', 'user.name', 'Playbook Release Smoke'],
     ['config', 'user.email', 'smoke@sublang.invalid'],
     ['config', 'commit.gpgsign', 'false'],
-    ['add', '.'],
-    ['commit', '-m', 'Initialize host-capabilities fixture'],
   ]) {
     run('git', args, { cwd: repo });
   }
-  const head = () =>
-    run('git', ['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
-  const baselineHead = head();
-  const fixture = Object.freeze({ repo: realpathSync(repo), baselineHead });
+  const fixture = Object.freeze({ repo: realpathSync(repo) });
 
   const consumerRoot = installPackedConsumer(root, state, {
     name: 'host-capabilities',
@@ -3586,22 +3578,16 @@ function stepPackedHostCapabilities(root, state) {
     consumerRoot,
     hostCapabilitiesConsumerSource(fixture),
     hostCapabilitiesConsumerTsconfig(),
+    { XDG_STATE_HOME: join(root, 'host-capabilities-state') },
   );
 
-  const afterHead = head();
-  if (afterHead === baselineHead) {
-    fail('the external consumer created no governed commit');
-  }
-  run('git', ['merge-base', '--is-ancestor', baselineHead, afterHead], {
-    cwd: repo,
-  });
   const count = run(
     'git',
-    ['rev-list', '--count', `${baselineHead}..${afterHead}`],
+    ['rev-list', '--count', 'HEAD'],
     { cwd: repo },
   ).stdout.trim();
-  if (count !== '1') {
-    fail('the external consumer did not create exactly one descendant commit', count);
+  if (count !== '2') {
+    fail('the external consumer did not leave one baseline and one descendant commit', count);
   }
   const status = run('git', ['status', '--porcelain'], { cwd: repo });
   if (status.stdout.trim() !== '') {
@@ -3614,10 +3600,11 @@ function stepPackedHostCapabilities(root, state) {
   return [
     'one tarball-only dependency; no repository or private-module import',
     'strict declaration check passed with skipLibCheck false',
+    'public entry prepared an empty root; bound entry verified it without effects',
     'exclusive governed commit classified one-descendant-commit with its OID',
     'mid-completion correction-budget spend retained through writeAhead',
     'unchanged operation classified; module observation and classification agree',
-    'fail-closed capabilities rejected every operation; worktree claim released',
+    'fail-closed capabilities rejected entry and governed work; worktree claim released',
   ];
 }
 
@@ -3647,22 +3634,28 @@ function hostCapabilitiesConsumerSource(fixture) {
 import { randomUUID } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
+import * as facade from '@sublang/playbook/host-capabilities';
+import type {
+  EffectBoundarySeed,
+  PlaybookEffectLedger,
+  PlaybookRepositoryDisposition,
+  RepositoryCompletionEvidence,
+  RepositoryEntryOptions,
+  RepositoryEntryResult,
+  WorktreeHostCapabilities,
+} from '@sublang/playbook/host-capabilities';
+
+const {
   REPOSITORY_RECEIPT_CLASSIFICATIONS,
   captureRepositoryReceipt,
   classifyRepositoryReceipt,
   createFailClosedHostCapabilities,
   createWorktreeHostCapabilities,
   observeGitRepository,
-  type EffectBoundarySeed,
-  type PlaybookEffectLedger,
-  type PlaybookRepositoryDisposition,
-  type RepositoryCompletionEvidence,
-  type WorktreeHostCapabilities,
-} from '@sublang/playbook/host-capabilities';
+  prepareRepositoryEntry,
+} = facade;
 
 const repo = ${JSON.stringify(fixture.repo)};
-const baselineHead = ${JSON.stringify(fixture.baselineHead)};
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -3724,6 +3717,15 @@ check(
     REPOSITORY_RECEIPT_CLASSIFICATIONS.includes('observation-ambiguous'),
   'receipt classifications are not the seven declared values',
 );
+exactKeys(facade, [
+  'REPOSITORY_RECEIPT_CLASSIFICATIONS',
+  'captureRepositoryReceipt',
+  'classifyRepositoryReceipt',
+  'createFailClosedHostCapabilities',
+  'createWorktreeHostCapabilities',
+  'observeGitRepository',
+  'prepareRepositoryEntry',
+], 'facade');
 
 const capabilities: WorktreeHostCapabilities =
   await createWorktreeHostCapabilities({
@@ -3734,7 +3736,7 @@ const capabilities: WorktreeHostCapabilities =
 exactKeys(capabilities, ['repository', 'effectLedger'], 'capabilities');
 exactKeys(
   capabilities.repository,
-  ['identity', 'observe', 'acquire', 'runExclusive', 'runDeferred'],
+  ['identity', 'observe', 'acquire', 'prepareEntry', 'runExclusive', 'runDeferred'],
   'repository',
 );
 exactKeys(capabilities.effectLedger, ['snapshot', 'writeAhead'], 'effect ledger');
@@ -3742,7 +3744,41 @@ check(
   capabilities.repository.identity.worktree === repo,
   'canonical worktree differs from the fixture',
 );
-assertLedger(capabilities.effectLedger.snapshot(), 0, 0, 'initial ledger');
+const signal = new AbortController().signal;
+const missingHead: RepositoryEntryResult =
+  await capabilities.repository.prepareEntry('existing-work', signal);
+check(
+  missingHead.status === 'failed' &&
+    missingHead.cause.phase === 'target' &&
+    missingHead.cause.reason.trim().length > 0,
+  'unborn existing-work returned ' + JSON.stringify(missingHead),
+);
+exactKeys(missingHead.effects, ['initialized'], 'missing-HEAD effects');
+check(!missingHead.effects.initialized, 'existing-work reported initialization');
+
+const entryOptions: RepositoryEntryOptions = { cwd: repo, mode: 'new-work', signal };
+const prepared: RepositoryEntryResult = await prepareRepositoryEntry(entryOptions);
+check(prepared.status === 'ready', 'new-work entry returned ' + JSON.stringify(prepared));
+const baselineHead = prepared.head;
+check(
+  prepared.identity.worktree === repo &&
+    prepared.effects.worktree === repo &&
+    !prepared.effects.initialized &&
+    prepared.effects.emptyRoot === baselineHead,
+  'entry did not report the empty root installed in the existing worktree',
+);
+check(
+  git('rev-list', '--parents', '-n', '1', 'HEAD') === baselineHead &&
+    git('ls-tree', '--name-only', baselineHead) === '' &&
+    git('symbolic-ref', 'HEAD') === 'refs/heads/main',
+  'entry did not install one empty root on the unborn branch',
+);
+
+const existing = await capabilities.repository.prepareEntry('existing-work', signal);
+check(existing.status === 'ready' && existing.head === baselineHead, 'bound entry disagreed with HEAD');
+exactKeys(existing.effects, ['initialized'], 'existing-HEAD effects');
+check(!existing.effects.initialized, 'existing HEAD reported initialization');
+assertLedger(capabilities.effectLedger.snapshot(), 0, 0, 'ledger after entry');
 
 const baseline = await capabilities.repository.observe();
 check(baseline.head === baselineHead, 'baseline observation did not report HEAD');
@@ -3860,7 +3896,14 @@ check(
 
 const closed = createFailClosedHostCapabilities();
 exactKeys(closed, ['repository', 'effectLedger'], 'fail-closed capabilities');
-exactKeys(closed.repository, ['runExclusive', 'runDeferred'], 'fail-closed repository');
+exactKeys(closed.repository, ['prepareEntry', 'runExclusive', 'runDeferred'], 'fail-closed repository');
+let closedEntryRejected = false;
+try {
+  await closed.repository.prepareEntry?.('new-work', signal);
+} catch {
+  closedEntryRejected = true;
+}
+check(closedEntryRejected, 'fail-closed repository prepared entry');
 let closedRejected = false;
 try {
   await closed.repository.runExclusive({

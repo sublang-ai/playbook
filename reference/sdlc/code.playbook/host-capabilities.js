@@ -12,12 +12,14 @@ import {
   createFailClosedHostCapabilities,
   createWorktreeHostCapabilities,
   observeGitRepository as observe,
+  prepareRepositoryEntry,
 } from './bin/repository-effects.js';
 
 export {
   REPOSITORY_RECEIPT_CLASSIFICATIONS,
   createFailClosedHostCapabilities,
   createWorktreeHostCapabilities,
+  prepareRepositoryEntry,
 };
 
 export async function observeGitRepository(cwd) {
