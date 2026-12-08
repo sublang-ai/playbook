@@ -89,10 +89,11 @@ describe('PR FSM introspection', () => {
     ]);
     expect(inputs[2]?.result).toEqual(inputs[0]?.result);
     expect(inputs[1]?.command.split('\n').at(-1)).toContain(`'${CONTEXT.reviewedFixHead}'`);
-    expect(inputs[3]?.command).toBe(
-      "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
-    );
-    expect(inputs[4]?.command).toBe('git pull --ff-only');
+    const deliveryArguments = inputs[0]!.command.split('\n').at(-1);
+    expect(inputs[3]?.command.split('\n').at(-1)).toBe(`${deliveryArguments} '${CONTEXT.mergePolicy}'`);
+    expect(inputs[4]?.command.split('\n').at(-1)).toBe(deliveryArguments);
+    expect(Object.keys(inputs[3]!.result)).toEqual(['merged', 'mergeRefused']);
+    expect(Object.keys(inputs[4]!.result)).toEqual(['localDefaultUpdated', 'localDefaultNotUpdated']);
     // A script input is ungoverned and agent-free: it carries no prompt and no role.
     expect(inputs.every((input) => !('prompt' in input) && !('role' in input))).toBe(true);
   });

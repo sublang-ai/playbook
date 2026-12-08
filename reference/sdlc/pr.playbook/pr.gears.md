@@ -30,7 +30,7 @@ When the local update ends [[pr-7](#pr-7)], whether or not it fast-forwarded the
 
 - the pull request number and URL [[pr-1](#pr-1)];
 - the fact that the pull request is merged;
-- whether the local default branch was fast-forwarded to the merged head.
+- whether the local default branch was updated to include the merge.
 
 ### pr-10
 
@@ -54,20 +54,15 @@ When diagnosis is blocked or the same head's extra wait is spent [[pr-40](#pr-40
 
 ### pr-15
 
-When the merge is refused [[pr-6](#pr-6)], `pr` shall fail with an authored failure that leaves the pull request in the state GitHub reports, in each of these cases:
-
-- the checkout no longer infers the published pull request [[pr-28](#pr-28)];
-- the pull request targets another branch [[pr-28](#pr-28)];
-- GitHub refused the merge for a conflict, a branch protection, a forbidden merge method, or a head that moved;
-- the merge may have landed while its confirmation [[pr-29](#pr-29)], the local switch to the default branch, or the branch deletion failed.
+When the merge step [[pr-6](#pr-6)] encounters a changed delivery identity, incompatible policy, refusal, loss of acceptance, or insufficient confirmation, PR shall report merge unconfirmed and skip the local update [[pr-7](#pr-7)].
 
 ### pr-16
 
-`pr` shall report a refused merge [[pr-6](#pr-6)] as an unconfirmed merge rather than as not merged, because a refused merge does not establish that the pull request is unmerged.
+PR shall use GitHub's confirmation of the exact delivery [[pr-6](#pr-6)] to establish the merge result, independently of the local update or cleanup [[pr-7](#pr-7)].
 
 ### pr-17
 
-`pr` shall claim in no outcome that a branch was deleted, because `gh` skips the remote deletion [[pr-6](#pr-6)] for a pull request from another repository or one already merged and exits zero anyway.
+PR shall report the local update result [[pr-9](#pr-9)] without claiming branch deletion or returning a merge-commit identity.
 
 ### pr-18
 
@@ -80,7 +75,9 @@ When the merge is refused [[pr-6](#pr-6)], `pr` shall fail with an authored fail
 
 ### pr-20
 
-`pr` shall merge [[pr-6](#pr-6)] by creating a merge commit on the repository default branch, requesting deletion of the remote and local branch, and checking out the local default branch: GitHub closes the linked issue on merge.
+PR shall submit only the checked head [[pr-6](#pr-6)], using it as a server-side precondition, and honor the retained policy and current default branch rules.
+It shall enqueue when the base requires the queue and otherwise use the fixed method or the first permitted method in merge, squash, rebase order.
+GitHub closes a linked issue on merge.
 
 ## Internal Behavior
 
@@ -479,28 +476,347 @@ Results:
 
 When the pull request's checks pass on either wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], Captain shall run:
 
-> pr=$(gh pr view --json url --jq .url) || exit 1
-> [ "$pr" = '<pull-request-url>' ] || exit 1
-> base=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1
-> [ -n "$base" ] || exit 1
-> [ "$(gh pr view "$pr" --json baseRefName --jq .baseRefName)" = "$base" ] || exit 1
-> gh pr merge --merge --delete-branch --match-head-commit "$(git rev-parse HEAD)" || exit 1
-> [ "$(gh pr view "$pr" --json state --jq .state)" = MERGED ] || exit 1
-> [ "$(git branch --show-current)" = "$base" ]
+> node -e '
+> const { execFileSync, spawnSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> const repoUrl = "https://" + repository;
+> const methods = ["MERGE", "SQUASH", "REBASE"];
+> function refuse(reason) {
+>   console.error("PR merge unconfirmed: " + reason);
+>   process.exit(1);
+> }
+> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
+>     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch ||
+>     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !["repository", "merge", "squash", "rebase"].includes(policy)) refuse("invalid delivery pins");
+> const query = `query ObserveMerge($owner:String!, $name:String!, $number:Int!, $rulesAfter:String) {
+>   repository(owner:$owner, name:$name) {
+>     url defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+>     pullRequest(number:$number) {
+>       id number url state baseRefName headRefName headRefOid headRepository { url }
+>       isDraft mergeStateStatus reviewDecision isMergeQueueEnabled
+>       mergeQueue { configuration { mergeMethod } }
+>       mergeQueueEntry { state pullRequest { id headRefOid } }
+>       autoMergeRequest { mergeMethod }
+>       timelineItems(last:1, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+>         nodes { __typename ... on RemovedFromMergeQueueEvent { beforeCommit { oid } } }
+>       }
+>       baseRef {
+>         refUpdateRule { requiresLinearHistory }
+>         rules(first:100, after:$rulesAfter) {
+>           pageInfo { hasNextPage endCursor }
+>           nodes { type parameters {
+>             ... on PullRequestParameters { allowedMergeMethods }
+>             ... on MergeQueueParameters { mergeMethod }
+>           } }
+>         }
+>       }
+>     }
+>   }
+> }`;
+> const api = ["api", "graphql", "--hostname", host];
+> function observe() {
+>   let allowed = methods.slice();
+>   let requiredQueue = false;
+>   const cursors = new Set();
+>   let cursor;
+>   for (;;) {
+>     const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
+>     if (cursor) args.push("-f", "rulesAfter=" + cursor);
+>     const result = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
+>     const repo = result.data?.repository;
+>     const pr = repo?.pullRequest;
+>     if (result.errors?.length || !pr || typeof pr.id !== "string" || !pr.id || repo.url !== repoUrl || pr.number !== Number(number) ||
+>         pr.url !== url || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl ||
+>         pr.headRefName !== branch || pr.headRefOid !== head) refuse("delivery identity changed");
+>     if (pr.state === "MERGED") return { merged: true };
+>     if (pr.state !== "OPEN" || repo.defaultBranchRef?.name !== base || pr.isDraft !== false ||
+>         ![null, "APPROVED"].includes(pr.reviewDecision) || pr.mergeStateStatus === "DIRTY") refuse("pull request cannot merge");
+>     const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];
+>     if (!flags.every(flag => typeof flag === "boolean") || typeof pr.isMergeQueueEnabled !== "boolean" ||
+>         !pr.baseRef || !Object.hasOwn(pr.baseRef, "refUpdateRule")) refuse("base policy unavailable");
+>     allowed = allowed.filter(method => flags[methods.indexOf(method)]);
+>     const linear = pr.baseRef.refUpdateRule?.requiresLinearHistory;
+>     if (pr.baseRef.refUpdateRule !== null && typeof linear !== "boolean") refuse("branch protection unavailable");
+>     if (linear) allowed = allowed.filter(method => method !== "MERGE");
+>     const rules = pr.baseRef.rules;
+>     if (!Array.isArray(rules?.nodes) || typeof rules.pageInfo?.hasNextPage !== "boolean") refuse("incomplete base rules");
+>     for (const rule of rules.nodes) {
+>       if (!rule || typeof rule.type !== "string") refuse("unreadable base rule");
+>       if (rule.type === "REQUIRED_LINEAR_HISTORY") allowed = allowed.filter(method => method !== "MERGE");
+>       if (rule.type === "PULL_REQUEST") {
+>         const permitted = rule.parameters?.allowedMergeMethods;
+>         if (!Array.isArray(permitted)) refuse("missing pull request merge methods");
+>         allowed = allowed.filter(method => permitted.includes(method));
+>       }
+>       if (rule.type === "MERGE_QUEUE") {
+>         requiredQueue = true;
+>         allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
+>       }
+>     }
+>     if (rules.pageInfo.hasNextPage) {
+>       cursor = rules.pageInfo.endCursor;
+>       if (!cursor || cursors.has(cursor)) refuse("incomplete base rules");
+>       cursors.add(cursor);
+>       continue;
+>     }
+>     if (policy !== "repository") allowed = allowed.filter(method => method === policy.toUpperCase());
+>     if (requiredQueue && !pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>     if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
+>     if (!allowed.length) refuse("merge policy is incompatible with the current base");
+>     if (!Object.hasOwn(pr, "autoMergeRequest") || !Object.hasOwn(pr, "mergeQueueEntry")) refuse("acceptance unavailable");
+>     const entry = pr.mergeQueueEntry;
+>     const auto = pr.autoMergeRequest;
+>     if (entry !== null && (!pr.isMergeQueueEnabled || entry.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
+>         !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
+>     if (auto !== null && !pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)) refuse("incompatible auto-merge method");
+>     const events = pr.timelineItems?.nodes;
+>     if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
+>     const latest = events[0];
+>     const lost = latest?.__typename === "AutoMergeDisabledEvent" ||
+>       (latest?.__typename === "RemovedFromMergeQueueEvent" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head));
+>     if (lost) refuse("GitHub reports loss of merge acceptance");
+>     return { pr, method: allowed[0], pending: entry !== null || auto !== null };
+>   }
+> }
+> const enqueue = `mutation EnqueueChecked($pr:ID!, $head:GitObjectID!) {
+>   enqueuePullRequest(input:{pullRequestId:$pr, expectedHeadOid: $head}) { mergeQueueEntry { id } }
+> }`;
+> const merge = `mutation MergeChecked($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
+>   mergePullRequest(input:{pullRequestId:$pr, expectedHeadOid: $head, mergeMethod:$method}) { pullRequest { id } }
+> }`;
+> let submitted = false;
+> let sawAcceptance = false;
+> for (;;) {
+>   const observed = observe();
+>   if (observed.merged) process.exit(0);
+>   const { pr, pending, method } = observed;
+>   if (pending) {
+>     sawAcceptance = true;
+>     execFileSync("sleep", ["5"]);
+>     continue;
+>   }
+>   if (sawAcceptance || submitted) refuse("merge acceptance lost or submission unconfirmed");
+>   const eligible = ["CLEAN", "HAS_HOOKS"].includes(pr.mergeStateStatus) ||
+>     (pr.isMergeQueueEnabled && ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus));
+>   if (!eligible) refuse("merge requirements are outstanding");
+>   const args = [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "query=" + (pr.isMergeQueueEnabled ? enqueue : merge)];
+>   if (!pr.isMergeQueueEnabled) args.push("-f", "method=" + method);
+>   submitted = true;
+>   // Even a transport failure can follow a successful mutation. Observe before settling.
+>   spawnSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] });
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
 
 Results:
-- `merged`: The command exited with status zero: the pull request is merged.
-- `mergeRefused`: The command exited with a nonzero status: the merge is refused, an authored failure of the workflow that leaves the pull request in the state GitHub reports, because the checkout no longer infers the published pull request, the pull request targets another branch, GitHub refused the merge for a conflict, a branch protection, a forbidden merge method, or a head that moved, or the merge may have landed while its confirmation, the local switch to the default branch, or the branch deletion failed; a refused merge does not establish that the pull request is unmerged, so the workflow reports it as an unconfirmed merge rather than as not merged.
+- `merged`: The command exited with status zero: GitHub confirmed the pinned pull request merged at the checked revision.
+- `mergeRefused`: The command exited with a nonzero status: GitHub could not confirm the exact merge, so PR reports merge unconfirmed and skips local update.
 
 ### pr-7
 
 When the pull request is merged [[pr-6](#pr-6)], Captain shall run:
 
-> git pull --ff-only
+> node -e '
+> const { execFileSync, spawnSync } = require("node:child_process");
+> const { randomUUID } = require("node:crypto");
+> const { existsSync } = require("node:fs");
+> const [number, url, repository, base, branch, head] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> const repoUrl = "https://" + repository;
+> const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+> const baseRef = "refs/heads/" + base;
+> const branchRef = "refs/heads/" + branch;
+> const remote = "playbook-local-update-" + randomUUID();
+> const gitOptions = { encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+>   env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } };
+> const gitArgs = args => ["-c", "core.hooksPath=/dev/null", ...args];
+> const git = (args, input) => execFileSync("git", gitArgs(args), { ...gitOptions, input });
+> const gitResult = args => spawnSync("git", gitArgs(args), gitOptions);
+> const fail = message => { throw new Error(message); };
+> const ancestor = (older, newer) => gitResult(["merge-base", "--is-ancestor", older, newer]).status === 0;
+> function github(query, ...fields) {
+>   const out = execFileSync("gh", ["api", "graphql", "--hostname", host, "-f", "owner=" + owner,
+>     "-f", "name=" + name, ...fields, "-f", "query=" + query], { encoding: "utf8" });
+>   const response = JSON.parse(out);
+>   const repo = response.data?.repository;
+>   if (response.errors?.length || repo?.url !== repoUrl) fail("GitHub repository could not be verified");
+>   return repo;
+> }
+> function mergedCommit() {
+>   const repo = github(`query($owner:String!, $name:String!, $number:Int!) {
+>     repository(owner:$owner, name:$name) {
+>       url defaultBranchRef { name }
+>       pullRequest(number:$number) {
+>         number url state baseRefName headRefName headRefOid headRepository { url } mergeCommit { oid }
+>       }
+>     }
+>   }`, "-F", "number=" + number);
+>   const pr = repo.pullRequest;
+>   const merge = pr?.mergeCommit?.oid;
+>   if (repo.defaultBranchRef?.name !== base || pr?.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "MERGED" || pr.baseRefName !== base || pr.headRefName !== branch ||
+>       pr.headRepository?.url !== repoUrl || pr.headRefOid !== head || !oid.test(merge) || merge.length !== head.length) {
+>     fail("GitHub did not confirm the same merged delivery and current default branch");
+>   }
+>   return merge;
+> }
+> function config(key) {
+>   const result = gitResult(["config", "--null", "--get-all", key]);
+>   if (result.status === 1 && result.stdout === "" && result.stderr === "") return undefined;
+>   if (result.status !== 0 || !/^[^\0]+\0$/.test(result.stdout)) fail("ambiguous Git configuration for " + key);
+>   return result.stdout.slice(0, -1);
+> }
+> function transportForDefault() {
+>   const tracking = config("branch." + base + ".remote") ?? config("branch." + branch + ".remote");
+>   const target = tracking && tracking !== "." ? git(["remote", "get-url", "--all", "--", tracking]).slice(0, -1)
+>     : repoUrl + ".git";
+>   const paths = [repoUrl, "ssh://git@" + repository, "git@" + host + ":" + owner + "/" + name];
+>   if (!paths.some(path => target === path || target === path + ".git")) fail("Git fetch does not resolve to the pinned repository");
+>   const transport = ["-c", "remote." + remote + ".url=" + target];
+>   if (target.startsWith("https://")) transport.push("-c", "http." + target + ".followRedirects=false");
+>   if (git([...transport, "ls-remote", "--get-url", "--", remote]) !== target + "\n") {
+>     fail("Git rewrites the confirmed repository URL");
+>   }
+>   return transport;
+> }
+> function directCommit(ref, allowMissing = false) {
+>   if (gitResult(["symbolic-ref", "--quiet", ref]).status !== 1) fail("expected a direct branch ref");
+>   if (allowMissing && gitResult(["show-ref", "--verify", "--quiet", "--", ref]).status === 1) return undefined;
+>   const commit = git(["show-ref", "--verify", "--hash", "--", ref]).trim();
+>   if (!oid.test(commit) || git(["rev-parse", "--verify", commit + "^{commit}"]) !== commit + "\n") {
+>     fail("could not verify a branch commit");
+>   }
+>   return commit;
+> }
+> const worktrees = () => git(["worktree", "list", "--porcelain", "-z"]).split("\0");
+> function operationInProgress() {
+>   return ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"]
+>     .some(marker => existsSync(git(["rev-parse", "--git-path", marker]).slice(0, -1)));
+> }
+> function pathAndParents(path) {
+>   const parts = path.replace(/\/$/, "").normalize("NFC").toLowerCase().split("/");
+>   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+> }
+> function checkWork(from, localBase, target) {
+>   const status = git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching",
+>     "--ignore-submodules=none"]).split("\0").filter(Boolean);
+>   const hidden = git(["ls-files", "-v", "-z"]).split("\0").filter(line => /^[a-zS] /.test(line));
+>   const protectedPaths = [...status.map(row => pathAndParents(row.slice(3))),
+>     ...hidden.map(row => pathAndParents(row.slice(2)))];
+>   const protectedExact = new Set(protectedPaths.map(paths => paths.at(-1)));
+>   const protectedPrefixes = new Set(protectedPaths.flat());
+>   for (const [before, after] of [[from, localBase], [localBase, target]]) {
+>     if (before === after) continue;
+>     const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "--no-relative", "-z", before, after, "--"]);
+>     for (const path of changed.split("\0").filter(Boolean)) {
+>       const parents = pathAndParents(path);
+>       if (protectedPrefixes.has(parents.at(-1)) || parents.some(parent => protectedExact.has(parent))) {
+>         fail("a checkout or fast-forward would affect a path with local work");
+>       }
+>     }
+>   }
+> }
+> function update(target) {
+>   const checkout = git(["symbolic-ref", "--quiet", "HEAD"]).trim();
+>   if (checkout !== baseRef && checkout !== branchRef) fail("the active checkout is unrelated to the delivery");
+>   const baseUses = worktrees().filter(row => row === "branch " + baseRef).length;
+>   if (baseUses !== Number(checkout === baseRef)) fail("the default branch is in use by another worktree");
+>   if (operationInProgress()) fail("a Git operation is already in progress");
+>   const from = directCommit(checkout);
+>   const localBase = checkout === baseRef ? from : directCommit(baseRef, true);
+>   const switchTip = localBase ?? target;
+>   let finalTip = target;
+>   if (localBase && !ancestor(localBase, target)) {
+>     if (!ancestor(target, localBase)) fail("the local default branch cannot fast-forward to the fetched tip");
+>     finalTip = localBase;
+>   }
+>   checkWork(from, switchTip, finalTip);
+>   if (checkout !== baseRef) {
+>     const args = ["switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules"];
+>     if (localBase) git([...args, "--", base]);
+>     else git([...args, "--no-track", "--create", base, "--", target]);
+>   }
+>   if (git(["symbolic-ref", "--quiet", "HEAD"]) !== baseRef + "\n" || directCommit(baseRef) !== switchTip) {
+>     fail("the default checkout changed during the update");
+>   }
+>   if (finalTip !== switchTip) {
+>     git(["-c", "submodule.recurse=false", "-c", "branch." + base + ".mergeOptions=",
+>       "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--no-edit", finalTip]);
+>   }
+>   if (git(["symbolic-ref", "--quiet", "HEAD"]) !== baseRef + "\n" || directCommit(baseRef) !== finalTip) {
+>     fail("the local default branch did not include the fetched tip");
+>   }
+> }
+> function cleanup(transport) {
+>   if (directCommit(branchRef, true) !== head) return;
+>   const localBase = directCommit(baseRef);
+>   if (!ancestor(head, localBase)) return;
+>   const reflog = git(["reflog", "show", "--format=%H", branchRef]).trim().split("\n").filter(Boolean);
+>   if (reflog.some(commit => !oid.test(commit)) ||
+>       git(["rev-list", "--max-count=1", head, ...new Set(reflog), "--not", localBase]) !== "") return;
+>   const remoteHead = gitResult([...transport, "ls-remote", "--exit-code", "--refs", "--", remote, branchRef]);
+>   if (!(remoteHead.status === 0 && remoteHead.stdout === head + "\t" + branchRef + "\n") &&
+>       !(remoteHead.status === 2 && remoteHead.stdout === "" && remoteHead.stderr === "")) return;
+>   const repo = github(`query($owner:String!, $name:String!, $branch:String!) {
+>     repository(owner:$owner, name:$name) {
+>       url pullRequests(states:OPEN, baseRefName:$branch, first:1) { totalCount }
+>     }
+>   }`, "-f", "branch=" + branch);
+>   if (repo.pullRequests?.totalCount !== 0) return;
+>   if (worktrees().some(row => row === "branch " + branchRef || row === "detached" || row.startsWith("prunable"))) return;
+>   git(["update-ref", "--stdin"], [
+>     "start",
+>     "option no-deref",
+>     "verify " + baseRef + " " + localBase,
+>     "option no-deref",
+>     "delete " + branchRef + " " + head,
+>     "commit",
+>     "",
+>   ].join("\n"));
+> }
+> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
+>     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch || !oid.test(head)) {
+>   console.error("PR local update: invalid delivery pins");
+>   process.exit(1);
+> }
+> let updated = false;
+> try {
+>   for (const ref of [baseRef, branchRef]) git(["check-ref-format", ref]);
+>   gitOptions.cwd = git(["rev-parse", "--show-toplevel"]).slice(0, -1);
+>   const merge = mergedCommit();
+>   const transport = transportForDefault();
+>   const advertised = git([...transport, "ls-remote", "--exit-code", "--refs", "--", remote, baseRef]);
+>   const fetched = advertised.split("\t")[0];
+>   if (!oid.test(fetched) || fetched.length !== head.length || advertised !== fetched + "\t" + baseRef + "\n") {
+>     fail("Git did not advertise one exact tip for the pinned default branch");
+>   }
+>   git([...transport, "fetch", "--no-tags", "--no-recurse-submodules", "--no-prune", "--no-prune-tags",
+>     "--no-auto-maintenance", "--no-write-commit-graph", "--no-write-fetch-head", "--refmap=", "--",
+>     remote, fetched]);
+>   if (git(["rev-parse", "--verify", fetched + "^{commit}"]) !== fetched + "\n") fail("the fetched tip is not an exact commit");
+>   if (!ancestor(merge, fetched)) fail("the fetched default branch does not contain the verified merge");
+>   try {
+>     update(fetched);
+>     updated = true;
+>   } finally {
+>     try {
+>       cleanup(transport);
+>     } catch (error) {
+>       console.error("PR branch cleanup: " + error.message);
+>     }
+>   }
+> } catch (error) {
+>   console.error("PR local update: " + error.message);
+> }
+> process.exit(updated ? 0 : 1);
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
 Results:
-- `localDefaultUpdated`: The command exited with status zero: the local default branch is updated; the workflow completes, returning the pull request number and URL, the fact that the pull request is merged, and that the local default branch was fast-forwarded to the merged head.
-- `localDefaultNotUpdated`: The command exited with a nonzero status: the local default branch is not updated; the workflow completes, since the pull request is merged either way, returning the pull request number and URL, the fact that the pull request is merged, and that the local default branch was not fast-forwarded to the merged head.
+- `localDefaultUpdated`: The command exited with status zero: the checked-out local default branch includes the verified fetched tip and the merge.
+- `localDefaultNotUpdated`: The command exited with a nonzero status: the local update could not be completed safely. The pull request remains confirmed merged.
 
 ### pr-21
 
@@ -526,7 +842,7 @@ On a wait-again diagnosis, PR shall record the published OID before repeating th
 
 ### pr-25
 
-`pr` shall carry the confirmed pull request URL [[pr-1](#pr-1)] into the fix publication [[pr-4](#pr-4)] and the merge [[pr-6](#pr-6)].
+PR shall retain the opening identities and policy [[pr-1](#pr-1)] and use the current published head [[pr-24](#pr-24)] throughout fix publication [[pr-4](#pr-4)], merge [[pr-6](#pr-6)] and local update [[pr-7](#pr-7)].
 
 ### pr-26
 
@@ -539,11 +855,12 @@ It shall push only that OID to the pinned branch and repository.
 
 ### pr-28
 
-`pr` shall refuse the merge [[pr-6](#pr-6)], before the irreversible merge command runs, unless the checked-out branch still infers exactly the pull request it published [[pr-25](#pr-25)] and that pull request targets the repository default branch.
+On every entry to the merge step [[pr-6](#pr-6)], PR shall observe the pinned pull request before acting, require the exact repositories, branches, number, URL and checked OID, and submit only an eligible open delivery into the current default branch under [[pr-20](#pr-20)].
 
 ### pr-29
 
-When the merge command of the merge step [[pr-6](#pr-6)] succeeds, `pr` shall confirm that the pull request it published [[pr-25](#pr-25)] is in the merged state and that the local default branch is checked out: a queued pull request is not a merged result.
+When GitHub reports compatible queue or auto-merge acceptance for the checked head, PR shall continue observing the same delivery [[pr-6](#pr-6)] without resubmission until confirmed merged, blocked or cancelled.
+It shall also observe after a lost submission acknowledgement, accepting only exact merge confirmation or compatible pending acceptance.
 
 ### pr-30
 
@@ -567,8 +884,8 @@ While Coder has reported the pull request open, its checks have passed on the fi
 - relay the caller's complete input to Coder once [[pr-1](#pr-1)] [[pr-8](#pr-8)] and call `code` never [[pr-3](#pr-3)];
 - change no file, make no commit of its own, and leave HEAD's commit and the working tree as they were through the publication [[pr-18](#pr-18)] [[pr-19](#pr-19)];
 - run the check wait, the merge and the local update in that order [[pr-2](#pr-2)] [[pr-6](#pr-6)] [[pr-7](#pr-7)], each as its one fixed command decided by the exit status alone [[pr-23](#pr-23)];
-- leave a merge commit on the repository default branch and the local default branch checked out [[pr-20](#pr-20)];
-- complete, returning the pull request number and URL, the fact that it is merged, and that the local default branch was fast-forwarded [[pr-9](#pr-9)], with no claim that a branch was deleted [[pr-17](#pr-17)].
+- confirm the pull request merged by the permitted method and the checked-out default branch includes the merge [[pr-20](#pr-20)];
+- complete, returning the pull request number and URL, the fact that it is merged, and that the local default branch includes the merge [[pr-9](#pr-9)], with no claim that a branch was deleted [[pr-17](#pr-17)].
 
 ### pr-33
 
@@ -578,7 +895,7 @@ A `pr` run shall observe check registration and local update outcomes as follows
 | --- | --- |
 | Six observations ten seconds apart confirm no checks for the pinned head and no outstanding required check | The run goes on to the merge as for passed checks [[pr-24](#pr-24)] |
 | GitHub returns an error, a stale commit, different delivery identities, or no checks with an outstanding requirement | The wait exits nonzero [[pr-24](#pr-24)] |
-| The local update fails after the pull request is merged | The run completes, returning the pull request number and URL, the fact that it is merged, and that the local default branch was not fast-forwarded [[pr-9](#pr-9)] |
+| Local changes block the checkout or fast-forward after confirmed merge | The run preserves the changes and completes with the pull request number and URL, merged status and local update false [[pr-9](#pr-9)] |
 
 ### pr-34
 
@@ -618,14 +935,20 @@ A `pr` run shall act in the fix publication and the merge only on the pull reque
 | Case | Observable result |
 | --- | --- |
 | The repair still requires a push and the suspended `code` call left another branch checked out | Nothing is pushed, no other branch is published to, and `pr` fails with the pull request left open [[pr-27](#pr-27)] [[pr-13](#pr-13)] |
-| At the merge, the checkout no longer infers the published pull request | No merge is attempted, and `pr` fails as for a refused merge [[pr-28](#pr-28)] [[pr-15](#pr-15)] |
+| The checkout changes while the exact pinned PR remains eligible | Submission still targets only that checked GitHub delivery [[pr-28](#pr-28)] |
+| The GitHub head, base or other pinned identity changes | PR submits nothing and reports merge unconfirmed [[pr-15](#pr-15)] [[pr-28](#pr-28)] |
 | The published pull request targets a branch other than the repository default branch | No merge is attempted, and `pr` fails as for a refused merge [[pr-28](#pr-28)] [[pr-15](#pr-15)] |
 | The reported pull request URL holds shell syntax | Both commands receive the URL as one literal argument [[pr-25](#pr-25)], compared as data with nothing in it executed [[pr-26](#pr-26)] |
 
 ### pr-38
 
-When the merge is refused, a `pr` run shall fail, leaving the pull request in the state GitHub reports [[pr-15](#pr-15)] and reporting an unconfirmed merge rather than a pull request not merged [[pr-16](#pr-16)], in each of these cases:
+A PR run shall resolve each merge and local update case as follows:
 
-- GitHub refuses the merge for a conflict, a branch protection, a forbidden merge method, or a head that moved;
-- the merge command succeeds while the pull request is only queued [[pr-29](#pr-29)];
-- the merge lands but the local default branch is not checked out afterwards [[pr-29](#pr-29)].
+| Case | Observable result |
+| --- | --- |
+| A required queue and the pinned policy agree | The checked OID enters the queue and the run waits for GitHub confirmation [[pr-20](#pr-20)] [[pr-29](#pr-29)] |
+| A prior submission remains accepted on re-entry or its acknowledgement was lost | The pending delivery is observed without another submission [[pr-28](#pr-28)] [[pr-29](#pr-29)] |
+| GitHub confirms the exact delivery already merged on re-entry | The run proceeds to local update without submitting [[pr-6](#pr-6)] [[pr-16](#pr-16)] |
+| Merge is refused, acceptance is lost, or the required method is unavailable | The run reports merge unconfirmed and skips local update [[pr-15](#pr-15)] [[pr-20](#pr-20)] |
+| Work in this checkout or another worktree blocks local update | The run preserves that work and reports merged with local update false [[pr-7](#pr-7)] [[pr-16](#pr-16)] |
+| A branch contains local work, is a base for another open PR, or cleanup safety is unclear | The branch is retained and the merge and local update results stand [[pr-7](#pr-7)] [[pr-17](#pr-17)] |
