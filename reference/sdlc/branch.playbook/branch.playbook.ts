@@ -115,7 +115,7 @@ const runtimeSpec = {
   "roleStates": {
     "createBranch": {
       "role": "coder",
-      "label": "Coder is identifying the request's issue and creating and checking out a new branch at the current commit."
+      "label": "Coder is confirming the delivery destination and preparing a branch at the starting commit."
     }
   },
   "outcomeAuthority": {
