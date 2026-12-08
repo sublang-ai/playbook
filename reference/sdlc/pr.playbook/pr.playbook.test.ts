@@ -48,6 +48,7 @@ vi.setConfig({ testTimeout: 60_000 });
 const REPOSITORY = 'github.com/acme/widgets';
 const REPOSITORY_URL = `https://${REPOSITORY}`;
 const PULL_REQUEST_URL = `${REPOSITORY_URL}/pull/12`;
+const PULL_REQUEST_ID = 'PR_widgets12';
 const BRANCH = 'issue-12-fix-retry';
 const OPENED = {
   guard: 'opened',
@@ -73,7 +74,24 @@ const VERIFICATION_COMMAND = 'test -s retry.txt';
 const VERIFICATION_RESULT = `Verification: ${VERIFICATION_COMMAND} PASS`;
 
 const MERGED_DESCRIPTION =
-  'The pull request is merged and the local default branch was fast-forwarded to the merged head.';
+  'GitHub confirmed the pull request merged and the local default branch includes the merge.';
+const UNCONFIRMED_DESCRIPTION =
+  'GitHub did not confirm the merge of the checked pull request revision.';
+
+const mergeUnconfirmed = {
+  status: 'merge-unconfirmed',
+  pullRequest: '12',
+  pullRequestUrl: PULL_REQUEST_URL,
+} as const;
+
+function merged(localDefaultUpdated = true) {
+  return {
+    status: 'merged',
+    pullRequest: '12',
+    pullRequestUrl: PULL_REQUEST_URL,
+    localDefaultUpdated,
+  };
+}
 
 type RepositoryEffect = 'publish' | 'unchanged' | 'commit' | 'worktree';
 
@@ -340,37 +358,123 @@ function effectLedgerService() {
   };
 }
 
-// The fake GitHub merge performs, against the temporary remote, what
-// `gh pr merge --merge --delete-branch --match-head-commit` does: it refuses
-// a moved head, merges the branch into `main` with a merge commit, switches
-// the local checkout to `main` (left behind, as gh leaves it when its own
-// fast-forward is only a warning), and deletes the local and remote branch.
-function successfulMergeScript(repo: string, remote: string): string {
+type MergeMethod = 'MERGE' | 'SQUASH' | 'REBASE';
+type MergeAction = 'merge' | 'acknowledgement lost' | 'acknowledge' | 'refuse';
+
+type MergeObservation =
+  | 'network failure'
+  | {
+      repositoryUrl?: string;
+      number?: number;
+      url?: string;
+      base?: string;
+      defaultBranch?: string;
+      headRepositoryUrl?: string;
+      branch?: string;
+      head?: string;
+      state?: string;
+      draft?: boolean;
+      mergeState?: string;
+      reviewDecision?: string;
+      allowed?: MergeMethod[];
+      rules?: { type: string; parameters: unknown }[];
+      linearHistory?: boolean;
+      queueMethod?: MergeMethod;
+      queueEntry?: { state: string; head?: string; pullRequestId?: string };
+      autoMergeMethod?: MergeMethod;
+      dequeuedHead?: string;
+      complete?: MergeMethod;
+    };
+
+function mergeReply(observation: Exclude<MergeObservation, string>): string {
+  const {
+    repositoryUrl = REPOSITORY_URL,
+    number = 12,
+    url = PULL_REQUEST_URL,
+    base = 'main',
+    defaultBranch = 'main',
+    headRepositoryUrl = REPOSITORY_URL,
+    branch = BRANCH,
+    head = '@head@',
+    state = '@state@',
+    draft = false,
+    mergeState = 'CLEAN',
+    reviewDecision = null,
+    allowed = ['MERGE', 'SQUASH', 'REBASE'],
+    rules = [],
+    linearHistory = false,
+    queueMethod,
+    queueEntry,
+    autoMergeMethod,
+    dequeuedHead,
+  } = observation;
+  return JSON.stringify({
+    data: {
+      repository: {
+        url: repositoryUrl,
+        defaultBranchRef: { name: defaultBranch },
+        mergeCommitAllowed: allowed.includes('MERGE'),
+        squashMergeAllowed: allowed.includes('SQUASH'),
+        rebaseMergeAllowed: allowed.includes('REBASE'),
+        pullRequest: {
+          id: PULL_REQUEST_ID,
+          number,
+          url,
+          state,
+          baseRefName: base,
+          headRepository: { url: headRepositoryUrl },
+          headRefName: branch,
+          headRefOid: head,
+          isDraft: draft,
+          mergeStateStatus: mergeState,
+          reviewDecision,
+          isMergeQueueEnabled: queueMethod !== undefined,
+          mergeQueue: queueMethod ? { configuration: { mergeMethod: queueMethod } } : null,
+          mergeQueueEntry: queueEntry
+            ? {
+                state: queueEntry.state,
+                pullRequest: { id: queueEntry.pullRequestId ?? PULL_REQUEST_ID, headRefOid: queueEntry.head ?? head },
+              }
+            : null,
+          autoMergeRequest: autoMergeMethod ? { mergeMethod: autoMergeMethod } : null,
+          baseRef: {
+            refUpdateRule: linearHistory ? { requiresLinearHistory: true } : null,
+            rules: { nodes: rules, pageInfo: { hasNextPage: false, endCursor: null } },
+          },
+          timelineItems: { nodes: dequeuedHead === undefined ? [] : [{
+            __typename: 'RemovedFromMergeQueueEvent',
+            beforeCommit: { oid: dequeuedHead },
+          }] },
+        },
+      },
+    },
+  });
+}
+
+// This stands in for GitHub's write and touches only the bare origin. The
+// linked PR workflow owns the real local checkout, fast-forward and cleanup.
+function mergeOnServerScript(remote: string, control: string): string {
   return [
     '#!/bin/sh',
     'set -e',
-    `[ "$(git rev-parse --show-toplevel)" = '${repo}' ] || { echo 'fake gh: wrong worktree' >&2; exit 70; }`,
-    '[ "$6" = "$(git rev-parse HEAD)" ] || { echo "fake gh: head moved" >&2; exit 1; }',
-    'branch=$(git rev-parse --abbrev-ref HEAD)',
-    'scratch=$(mktemp -d)',
-    `git clone -q '${remote}' "$scratch"`,
-    'git -C "$scratch" -c user.name=GitHub -c user.email=noreply@github.invalid merge -q --no-ff -m "Merge pull request #12 from acme/$branch" "origin/$branch"',
-    'git -C "$scratch" push -q origin HEAD:main',
-    'rm -rf "$scratch"',
-    'git checkout -q main',
-    'git branch -q -D "$branch"',
-    'git push -q origin --delete "$branch"',
-    `echo MERGED > '${repo}/../control/pr.state'`,
+    `export GIT_DIR='${remote}'`,
+    `head=$(git rev-parse --verify 'refs/heads/${BRANCH}')`,
+    '[ "$head" = "$2" ] || { echo "fake gh: head moved" >&2; exit 1; }',
+    'main=$(git rev-parse --verify refs/heads/main)',
+    'set -- "$1" -p "$main"',
+    'case "$1" in',
+    '  MERGE) method=$1; shift; set -- "$@" -p "$head" ;;',
+    '  SQUASH|REBASE) method=$1; shift ;;',
+    '  *) exit 64 ;;',
+    'esac',
+    'commit=$(git -c user.name=GitHub -c user.email=noreply@github.invalid commit-tree "$head^{tree}" "$@" -m "$method pull request #12")',
+    'git update-ref refs/heads/main "$commit" "$main"',
+    `printf '%s\n' "$head" > '${control}/merge.head'`,
+    `printf '%s\n' "$commit" > '${control}/merge.oid'`,
+    `echo MERGED > '${control}/pr.state'`,
     '',
   ].join('\n');
 }
-
-const REFUSED_MERGE_SCRIPT = [
-  '#!/bin/sh',
-  "echo 'X Pull request acme/widgets#12 is not mergeable: the base branch requires a review.' >&2",
-  'exit 1',
-  '',
-].join('\n');
 
 async function harness(fixtures: Partial<Fixtures> = {}) {
   const { root, repo, remote } = await initRepository();
@@ -378,6 +482,8 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
   const shim = join(root, 'bin');
   await mkdir(control);
   await mkdir(shim);
+  const serverMerge = join(shim, 'server-merge');
+  await writeExecutable(serverMerge, mergeOnServerScript(remote, control));
   await writeExecutable(
     join(shim, 'test-ssh'),
     [
@@ -401,15 +507,72 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       '# its working directory and answers from the control files the harness',
       '# wrote. It never reaches GitHub.',
       `control='${control}'`,
+      'log() { printf "%s\\t%s\\n" "$(pwd -P)" "$*" >> "$control/gh.log"; }',
       'case "$1 $2" in',
       "  'api graphql')",
+      '    case "$*" in',
+      "      *'mutation EnqueueChecked'*|*'mutation MergeChecked'*)",
+      "        case \"$*\" in *' --hostname github.com '*) ;; *) exit 64 ;; esac",
+      "        case \"$*\" in *'expectedHeadOid: $head'*|*'expectedHeadOid:$head'*) ;; *) exit 64 ;; esac",
+      '        pr= head= method=',
+      '        for argument do',
+      '          case "$argument" in',
+      '            pr=*) pr=${argument#pr=} ;;',
+      '            head=*) head=${argument#head=} ;;',
+      '            method=*) method=${argument#method=} ;;',
+      '          esac',
+      '        done',
+      '        case "$*" in',
+      "          *'mutation EnqueueChecked'*) log enqueuePullRequest \"$pr\" \"$head\" ;;",
+      '          *) log mergePullRequest "$pr" "$head" "$method" ;;',
+      '        esac',
+      `        [ "$pr" = '${PULL_REQUEST_ID}' ] || exit 64`,
+      `        current=$(git --git-dir='${remote}' rev-parse --verify 'refs/heads/${BRANCH}') || exit 64`,
+      '        [ "$head" = "$current" ] || exit 1',
+      '        case "$(cat "$control/merge.action")" in',
+      `          merge) '${serverMerge}' "$method" "$head" || exit $? ;;`,
+      `          'acknowledgement lost') '${serverMerge}' "$method" "$head"; exit 1 ;;`,
+      '          acknowledge) ;;',
+      '          refuse) exit 1 ;;',
+      '          *) exit 64 ;;',
+      '        esac',
+      `        echo '{"data":{}}'`,
+      '        exit 0 ;;',
+      "      *'pullRequests('*'baseRefName: $branch'*|*'pullRequests('*'baseRefName:$branch'*)",
+      `        case "$*" in *' --hostname github.com -f owner=acme -f name=widgets '*'branch=${BRANCH}'*) ;; *) exit 64 ;; esac`,
+      "        log 'api graphql (branch dependents)'",
+      `        echo '{"data":{"repository":{"url":"${REPOSITORY_URL}","pullRequests":{"totalCount":0}}}}'`,
+      '        exit 0 ;;',
+      '    esac',
       '    case " $* " in',
       "      *' --jq '*|*' -q '*) exit 64 ;;",
       "      *' --hostname github.com -f owner=acme -f name=widgets -F number=12 -f query='*) ;;",
       '      *) exit 64 ;;',
       '    esac',
-      `    remote_head=$(git --git-dir='${remote}' rev-parse --verify 'refs/heads/${BRANCH}') || exit 64`,
+      `    remote_head=$(git --git-dir='${remote}' rev-parse --verify 'refs/heads/${BRANCH}' 2>/dev/null || cat "$control/merge.head") || exit 64`,
       '    case "$*" in',
+      "      *'query ObserveMerge'*)",
+      "        log 'api graphql (merge observation)'",
+      '        index=$(cat "$control/merge.index") || exit 64',
+      '        reply=$(sed -n "${index}p" "$control/merge.jsonl")',
+      '        [ -n "$reply" ] || reply=$(tail -n 1 "$control/merge.jsonl")',
+      `        printf '%s\\n' "$((index + 1))" > "$control/merge.index"`,
+      '        [ "$reply" != "network failure" ] || exit 1',
+      `        tab=$(printf '\\t')`,
+      '        finish=${reply%%"$tab"*}',
+      `        if [ -n "$finish" ] && [ ! -f "$control/merge.oid" ]; then '${serverMerge}' "$finish" "$remote_head" || exit $?; fi`,
+      '        state=$(cat "$control/pr.state") || exit 64',
+      '        head=$remote_head',
+      '        if [ -f "$control/merge.head" ]; then head=$(cat "$control/merge.head"); fi',
+      `        printf '%s\\n' "\${reply#*"$tab"}" | sed -e "s/@state@/$state/g" -e "s/@head@/$head/g"`,
+      '        exit 0 ;;',
+      "      *'mergeCommit { oid }'*)",
+      "        log 'api graphql (local update)'",
+      '        head=$(cat "$control/merge.head") || exit 64',
+      '        commit=$(cat "$control/merge.oid") || exit 64',
+      '        state=$(cat "$control/pr.state") || exit 64',
+      `        printf '{"data":{"repository":{"url":"${REPOSITORY_URL}","defaultBranchRef":{"name":"main"},"pullRequest":{"number":12,"url":"${PULL_REQUEST_URL}","state":"%s","baseRefName":"main","headRepository":{"url":"${REPOSITORY_URL}"},"headRefName":"${BRANCH}","headRefOid":"%s","mergeCommit":{"oid":"%s"}}}}}\\n' "$state" "$head" "$commit"`,
+      '        exit 0 ;;',
       "      *commits*) ;;",
       '      *)',
       `        printf '%s\\t%s\\n' "$(pwd -P)" 'api graphql (publication)' >> "$control/gh.log"`,
@@ -422,10 +585,9 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       '            else printf "%s\\n" "$((count - 1))" > "$control/head.count"; fi',
       '          fi',
       '        fi',
-      '        url=$(cat "$control/pr.url") || exit 64',
       '        state=$(cat "$control/pr.state") || exit 64',
       '        base=$(cat "$control/pr.base") || exit 64',
-      `        printf '{"data":{"repository":{"url":"${REPOSITORY_URL}","pullRequest":{"number":12,"url":"%s","state":"%s","baseRefName":"%s","headRepository":{"url":"${REPOSITORY_URL}"},"headRefName":"${BRANCH}","headRefOid":"%s"}}}}\\n' "$url" "$state" "$base" "$head"`,
+      `        printf '{"data":{"repository":{"url":"${REPOSITORY_URL}","pullRequest":{"number":12,"url":"${PULL_REQUEST_URL}","state":"%s","baseRefName":"%s","headRepository":{"url":"${REPOSITORY_URL}"},"headRefName":"${BRANCH}","headRefOid":"%s"}}}}\\n' "$state" "$base" "$head"`,
       '        exit 0 ;;',
       '    esac',
       `    printf '%s\\t%s\\n' "$(pwd -P)" 'api graphql' >> "$control/gh.log"`,
@@ -456,22 +618,6 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       'esac',
       `printf '%s\\t%s\\n' "$(pwd -P)" "$*" >> "$control/gh.log"`,
       'case "$1 $2" in',
-      "  'repo view')",
-      '    echo main; exit 0',
-      '    ;;',
-      "  'pr view')",
-      '    case "$*" in',
-      `      *'--json url'*) cat "$control/pr.url"; exit $? ;;`,
-      `      *'--json state'*) cat "$control/pr.state"; exit $? ;;`,
-      `      *'--json baseRefName'*) cat "$control/pr.base"; exit $? ;;`,
-      '    esac',
-      '    if [ -f "$control/head.oid" ]; then cat "$control/head.oid"; else git rev-parse HEAD; fi',
-      '    exit 0',
-      '    ;;',
-      "  'pr merge')",
-      '    exec sh "$control/merge.sh" "$@"',
-      '    ;;',
-      'esac',
       `printf 'fake gh: unexpected invocation: %s\\n' "$*" >&2`,
       'exit 64',
       '',
@@ -485,6 +631,10 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       '# test can assert how many polls a loop made before its bound.',
       `printf '%s\\n' "$*" >> '${control}/sleep.log'`,
       `printf 'sleep %s\\n' "$*" >> '${control}/wait.log'`,
+      `if [ "$1" = 5 ] && [ -p '${control}/hold-merge-wait' ]; then`,
+      `  echo polling > '${control}/merge.waiting'`,
+      `  read -r release < '${control}/hold-merge-wait'`,
+      'fi',
       'exit 0',
       '',
     ].join('\n'),
@@ -499,17 +649,19 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
     await writeFile(join(control, 'checks.jsonl'), `${replies.join('\n')}\n`, 'utf8');
     await writeFile(join(control, 'check.index'), '1\n', 'utf8');
   };
-  const setMerge = async (script: string): Promise<void> => {
-    await writeFile(join(control, 'merge.sh'), script, 'utf8');
+  const setMergeAction = async (action: MergeAction): Promise<void> => {
+    await writeFile(join(control, 'merge.action'), `${action}\n`, 'utf8');
   };
-  // The branch the pull request targets, as `gh pr view` reports it.
+  const setMergeObservations = async (...observations: MergeObservation[]): Promise<void> => {
+    const replies = observations.map((observation) => typeof observation === 'string'
+      ? observation
+      : `${observation.complete ?? ''}\t${mergeReply(observation)}`);
+    await writeFile(join(control, 'merge.jsonl'), `${replies.join('\n')}\n`, 'utf8');
+    await writeFile(join(control, 'merge.index'), '1\n', 'utf8');
+  };
+  // This base is used by the publication query, independently of the checks and merge observations.
   const setPullRequestBase = async (base: string): Promise<void> => {
     await writeFile(join(control, 'pr.base'), `${base}\n`, 'utf8');
-  };
-  // The pull request `gh` infers from the checked-out branch. A test changes
-  // it to model a checkout that moved to another branch mid-run.
-  const setInferredPullRequest = async (url: string): Promise<void> => {
-    await writeFile(join(control, 'pr.url'), `${url}\n`, 'utf8');
   };
   const setObservedPullRequestHead = async (head: string, observations?: number): Promise<void> => {
     await writeFile(join(control, 'head.oid'), `${head}\n`, 'utf8');
@@ -519,9 +671,9 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
   };
   await writeFile(join(control, 'pr.state'), 'OPEN\n');
   await setPullRequestBase('main');
-  await setInferredPullRequest(PULL_REQUEST_URL);
   await setChecks();
-  await setMerge(successfulMergeScript(repo, remote));
+  await setMergeAction('merge');
+  await setMergeObservations({});
 
   process.env.PATH = `${shim}${delimiter}${ORIGINAL_ENV.PATH ?? ''}`;
   // The spawned shells and the observer's git ignore the developer's global
@@ -530,7 +682,7 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   process.env.GIT_SSH_COMMAND = 'test-ssh';
   process.env.GIT_SSH_VARIANT = 'simple';
-  await git(repo, 'remote', 'set-url', '--push', 'origin', 'git@github.com:acme/widgets.git');
+  await git(repo, 'remote', 'set-url', 'origin', 'git@github.com:acme/widgets.git');
 
   const ledgerService = effectLedgerService();
   const players = [...(fixtures.players ?? [])];
@@ -628,9 +780,12 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
     effectLedger: ledgerService,
     hostCapabilities: capabilities.pr,
     setChecks,
-    setMerge,
+    setMergeAction,
+    setMergeObservations,
+    async confirmMerge(head: string, method: MergeMethod = 'MERGE') {
+      await execFileAsync(serverMerge, [method, head], { cwd: repo });
+    },
     setPullRequestBase,
-    setInferredPullRequest,
     setObservedPullRequestHead,
     ghLog: () => readLines(join(control, 'gh.log')),
     pushLog: () => readLines(join(control, 'push.log')),
@@ -677,6 +832,10 @@ async function ghCommands(host: PrHarness): Promise<string[]> {
     expect(line.split('\t')[0]).toBe(host.repo);
   }
   return lines.map((line) => line.split('\t')[1]!);
+}
+
+async function mergeSubmissions(host: PrHarness): Promise<string[]> {
+  return (await ghCommands(host)).filter((command) => /^(merge|enqueue)PullRequest /.test(command));
 }
 
 function rootSession(ports: PlaybookPorts): PlaybookSession {
@@ -777,8 +936,12 @@ function remoteBranchHead(host: PrHarness) {
 
 async function interruptScript(
   host: PrHarness,
-  stateId: 'waitForChecks' | 'publishFix',
-  { occurrence = 1, afterEffect = false } = {},
+  stateId: 'waitForChecks' | 'publishFix' | 'mergePullRequest',
+  { occurrence = 1, afterEffect = false, duringEffect }: {
+    occurrence?: number;
+    afterEffect?: boolean;
+    duringEffect?: (signal: AbortSignal) => Promise<void>;
+  } = {},
 ): Promise<PlaybookRuntimeSnapshot> {
   const runtime = linkedRuntime(host);
   const controller = new AbortController();
@@ -800,11 +963,25 @@ async function interruptScript(
       if (!position) throw new Error('missing script start position');
       saved = JSON.parse(JSON.stringify(position));
       interruptedStep = step.id;
-      if (!afterEffect) interrupt();
+      if (!afterEffect && !duringEffect) interrupt();
     },
   }));
   try {
-    await runtime.handleBossInput({ text: CALLER_INPUT, signal: controller.signal });
+    const interruption = duringEffect?.(controller.signal);
+    const running = runtime.handleBossInput({ text: CALLER_INPUT, signal: controller.signal });
+    if (interruption) {
+      try {
+        await Promise.race([
+          interruption,
+          running.then(() => { throw new Error('script settled before the interruption'); }),
+        ]);
+      } finally {
+        controller.abort();
+        await running;
+      }
+    } else {
+      await running;
+    }
   } finally {
     await runtime.dispose();
   }
@@ -821,29 +998,34 @@ function terminalOf(result: Awaited<ReturnType<PlaybookRuntime['handleBossInput'
   return result;
 }
 
-describe('linked PR runtime', () => {
-  it.each(['queued', 'unreadable state', 'unchanged checkout'] as const)(
-    'refuses a zero-exit merge with %s', async (scenario) => {
-    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
-    const merge = successfulMergeScript(host.repo, host.remote);
-    await host.setMerge(scenario === 'queued'
-      ? '#!/bin/sh\necho "Already queued to merge" >&2\nexit 0\n'
-      : scenario === 'unreadable state'
-        ? `${merge}rm '${host.control}/pr.state'\n`
-        : merge.replace('git checkout -q main', `echo MERGED > '${host.control}/pr.state'\nexit 0\ngit checkout -q main`));
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-    const result = terminalOf(await runtime.handleBossInput({
+async function runDelivery(host: PrHarness, ports = host.ports) {
+  const runtime = linkedRuntime(host);
+  await runtime.init(rootSession(ports));
+  try {
+    return terminalOf(await runtime.handleBossInput({
       text: CALLER_INPUT, signal: new AbortController().signal,
     }));
-    expect(result.output).toEqual({
-      status: 'merge-unconfirmed',
-      pullRequest: '12',
-      pullRequestUrl: PULL_REQUEST_URL,
-    });
-    expect(scriptEvents(host)).not.toContainEqual(expect.objectContaining({ stateId: 'updateLocalDefault' }));
-    expect(await git(host.repo, 'branch', '--show-current')).toBe(scenario === 'unreadable state' ? 'main' : BRANCH);
+  } finally {
     await runtime.dispose();
+  }
+}
+
+describe('linked PR runtime', () => {
+  it.each<[string, MergeObservation]>([
+    ['no acceptance', {}],
+    ['unreadable state', 'network failure'],
+    ['a different merged head', { state: 'MERGED', head: 'a'.repeat(40) }],
+  ])('reports an unconfirmed merge when a submitted mutation returns zero with %s', async (_scenario, observation) => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    const main = await git(host.repo, 'rev-parse', 'main');
+    await host.setMergeAction('acknowledge');
+    await host.setMergeObservations({}, observation);
+    expect((await runDelivery(host)).output).toEqual(mergeUnconfirmed);
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${head} MERGE`]);
+    expect(scriptEvents(host)).not.toContainEqual(expect.objectContaining({ stateId: 'updateLocalDefault' }));
+    expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
+    expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
   });
 
   it('labels only the publication round PR itself owns', () => {
@@ -903,12 +1085,7 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.stateDescription).toBe(MERGED_DESCRIPTION);
-    expect(result.output).toEqual({
-      status: 'merged',
-      pullRequest: '12',
-      pullRequestUrl: PULL_REQUEST_URL,
-      localDefaultUpdated: true,
-    });
+    expect(result.output).toEqual(merged());
     // The port receives the canonical local role id; the host binding maps
     // it to the stable `dev.coder` player. The whole caller input is quoted.
     expect(host.playerCalls).toHaveLength(1);
@@ -961,22 +1138,21 @@ describe('linked PR runtime', () => {
     ]);
     expect(await ghCommands(host)).toEqual([
       'api graphql',
-      'pr view --json url --jq .url',
-      'repo view --json defaultBranchRef --jq .defaultBranchRef.name',
-      `pr view ${PULL_REQUEST_URL} --json baseRefName --jq .baseRefName`,
-      `pr merge --merge --delete-branch --match-head-commit ${branchHead}`,
-      `pr view ${PULL_REQUEST_URL} --json state --jq .state`,
+      'api graphql (merge observation)',
+      `mergePullRequest ${PULL_REQUEST_ID} ${branchHead} MERGE`,
+      'api graphql (merge observation)',
+      'api graphql (local update)',
+      'api graphql (branch dependents)',
     ]);
     expect(await host.sleepLog()).toEqual([]);
 
-    // The repository ends where the source says: default branch checked out
-    // and fast-forwarded to the merged head, both branches gone.
+    // The default branch was checked out and advanced to the GitHub merge.
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
-    const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
+    const remoteMain = await git(host.remote, 'rev-parse', 'main');
     expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(remoteMain);
     expect(await git(host.repo, 'rev-list', '--count', `${branchHead}..HEAD`)).toBe('1');
     expect(await git(host.repo, 'branch', '--list', BRANCH)).toBe('');
-    expect(await git(host.repo, 'ls-remote', '--heads', 'origin', BRANCH)).toBe('');
+    expect(await remoteBranchHead(host)).toBe(branchHead);
     const view = runtime.describe!();
     expect(view.state.stateId).toBe('mergedLocalUpdated');
     expect(view.stateDescription).toBe(MERGED_DESCRIPTION);
@@ -1002,24 +1178,23 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.output).toMatchObject({ status: 'merged', localDefaultUpdated: true });
-    // Every gh invocation ran in the governed repository, not the process cwd.
-    expect((await host.ghLog()).map((line) => line.split('\t')[0])).toEqual(
-      Array.from({ length: 6 }, () => host.repo),
-    );
+    expect(await ghCommands(host)).toContain('api graphql (local update)');
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     await runtime.dispose();
   });
 
-  it('reports a merged pull request whose local default branch stayed behind', async () => {
+  it('reports the merge when checking out default would displace local work', async () => {
     const host = await harness({
       players: [publishedCoder],
       judges: [OPENED],
     });
-    // GitHub merged, but the local default branch diverged meanwhile.
-    await host.setMerge(
-      successfulMergeScript(host.repo, host.remote) +
-        'git -c user.name=Local -c user.email=local@example.invalid commit -q --allow-empty -m "local divergence"\n',
-    );
+    const defaultHead = await git(host.repo, 'rev-parse', 'main');
+    const featureHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await writeFile(join(host.repo, 'retry.txt'), 'staged change\n');
+    await git(host.repo, 'add', 'retry.txt');
+    await writeFile(join(host.repo, 'retry.txt'), 'unstaged change\n');
+    await writeFile(join(host.repo, '.ide-notes'), 'untracked work\n');
+    const before = await git(host.repo, 'status', '--porcelain');
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1031,23 +1206,22 @@ describe('linked PR runtime', () => {
     );
 
     expect(result.stateDescription).toBe(
-      'The pull request is merged, but the local default branch was not fast-forwarded to the merged head.',
+      'GitHub confirmed the pull request merged and the local default branch could not be updated.',
     );
-    expect(result.output).toEqual({
-      status: 'merged',
-      pullRequest: '12',
-      pullRequestUrl: PULL_REQUEST_URL,
-      localDefaultUpdated: false,
-    });
+    expect(result.output).toEqual(merged(false));
     expect(scriptEvents(host).at(-1)).toMatchObject({
       stateId: 'updateLocalDefault',
       sourceItem: 'PR-7',
     });
     expect((scriptEvents(host).at(-1) as { exitStatus: number }).exitStatus).not.toBe(0);
-    expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
-    expect(await git(host.repo, 'rev-parse', 'HEAD')).not.toBe(
-      await git(host.repo, 'rev-parse', 'origin/main'),
-    );
+    expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
+    expect(await git(host.repo, 'rev-parse', 'main')).toBe(defaultHead);
+    expect(await git(host.remote, 'rev-parse', 'main')).not.toBe(defaultHead);
+    expect(await git(host.repo, 'rev-parse', BRANCH)).toBe(featureHead);
+    expect(await git(host.repo, 'status', '--porcelain')).toBe(before);
+    expect(await git(host.repo, 'show', ':retry.txt')).toBe('staged change');
+    expect(await readFile(join(host.repo, 'retry.txt'), 'utf8')).toBe('unstaged change\n');
+    expect(await readFile(join(host.repo, '.ide-notes'), 'utf8')).toBe('untracked work\n');
     await runtime.dispose();
   });
 
@@ -1071,8 +1245,7 @@ describe('linked PR runtime', () => {
     expect(result.output).toMatchObject({ status: 'merged' });
     const commands = await ghCommands(host);
     expect(commands.filter((command) => command === 'api graphql')).toHaveLength(6);
-    expect(commands.at(-2)).toMatch(/^pr merge /);
-    expect(commands.at(-1)).toBe(`pr view ${PULL_REQUEST_URL} --json state --jq .state`);
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${branchHead} MERGE`]);
     expect(await host.waitLog()).toEqual([
       `poll ${branchHead}`,
       ...Array.from({ length: 5 }, () => ['sleep 10', `poll ${branchHead}`]).flat(),
@@ -1551,9 +1724,9 @@ describe('linked PR runtime', () => {
     expect(await host.waitLog()).toEqual(
       [originalHead, originalHead, firstReviewedHead, firstReviewedHead, secondReviewedHead].map((head) => `poll ${head}`),
     );
-    expect(await ghCommands(host)).toContain(`pr merge --merge --delete-branch --match-head-commit ${secondReviewedHead}`);
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${secondReviewedHead} MERGE`]);
     expect(await git(host.repo, 'merge-base', '--is-ancestor', secondReviewedHead, 'HEAD')).toBe('');
-    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(await git(host.repo, 'rev-parse', 'origin/main'));
+    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(await git(host.remote, 'rev-parse', 'main'));
     await runtime.dispose();
   });
 
@@ -1597,9 +1770,7 @@ describe('linked PR runtime', () => {
       pullRequestUrl: PULL_REQUEST_URL,
       localDefaultUpdated: true,
     });
-    expect((await ghCommands(host)).at(-1)).toBe(
-      `pr view ${PULL_REQUEST_URL} --json state --jq .state`,
-    );
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${fixCommit} MERGE`]);
     await runtime.dispose();
   });
 
@@ -1773,7 +1944,7 @@ describe('linked PR runtime', () => {
     expect(await host.pushLog()).toHaveLength(2);
     expect(await remoteBranchHead(host)).toBe(priorHead);
     expect(await host.waitLog()).toEqual([`poll ${priorHead}`]);
-    expect(await ghCommands(host)).not.toContainEqual(expect.stringMatching(/^pr merge /));
+    expect(await mergeSubmissions(host)).toEqual([]);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     await runtime.dispose();
   });
@@ -1811,7 +1982,7 @@ describe('linked PR runtime', () => {
     // The initial pin check precedes twelve confirmation queries.
     expect(commands.filter((command) => command === 'api graphql (publication)')).toHaveLength(13);
     expect(await host.sleepLog()).toEqual(Array.from({ length: 11 }, () => '5'));
-    expect(commands).not.toContainEqual(expect.stringMatching(/^pr merge /));
+    expect(await mergeSubmissions(host)).toEqual([]);
     expect(await host.pushLog()).toHaveLength(2);
     expect(await remoteBranchHead(host)).toBe(
       await git(host.repo, 'rev-parse', 'HEAD'),
@@ -1862,7 +2033,7 @@ describe('linked PR runtime', () => {
       { stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 1 },
     ]);
     expect(await host.waitLog()).toEqual([`poll ${priorHead}`, `poll ${fixHead}`]);
-    expect(await ghCommands(host)).not.toContainEqual(expect.stringMatching(/^pr merge /));
+    expect(await mergeSubmissions(host)).toEqual([]);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     await runtime.dispose();
   });
@@ -1955,7 +2126,7 @@ describe('linked PR runtime', () => {
         expect(host.playerCalls).toHaveLength(2);
         expect(await host.pushLog()).toHaveLength(pushesBeforeRetry + Number(scenario === 'prior head'));
         const commands = await ghCommands(host);
-        expect(commands).not.toContainEqual(expect.stringMatching(/^pr merge /));
+        expect(await mergeSubmissions(host)).toEqual([]);
         if (scenario === 'changed PR base' || scenario === 'divergent remote') {
           expect(receipt.disposition).toBe('executed');
           if (receipt.disposition !== 'executed') throw new Error('expected a retried step');
@@ -2041,7 +2212,7 @@ describe('linked PR runtime', () => {
       players: [publishedCoder],
       judges: [OPENED],
     });
-    await host.setMerge(REFUSED_MERGE_SCRIPT);
+    await host.setMergeAction('refuse');
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
     const runtime = linkedRuntime(host);
@@ -2054,15 +2225,14 @@ describe('linked PR runtime', () => {
       }),
     );
 
-    expect(result.stateDescription).toBe(
-      'The merge was refused or could not be confirmed; the workflow failed with an unconfirmed merge, leaving the pull request in the state GitHub reports.',
-    );
-    // The merge command ran, so the result claims no merged state either way.
-    expect(result.output).toEqual({
-      status: 'merge-unconfirmed',
-      pullRequest: '12',
-      pullRequestUrl: PULL_REQUEST_URL,
-    });
+    expect(result.stateDescription).toBe(UNCONFIRMED_DESCRIPTION);
+    expect(result.output).toEqual(mergeUnconfirmed);
+    expect(await ghCommands(host)).toEqual([
+      'api graphql',
+      'api graphql (merge observation)',
+      `mergePullRequest ${PULL_REQUEST_ID} ${branchHead} MERGE`,
+      'api graphql (merge observation)',
+    ]);
     expect(scriptEvents(host)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
       { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
@@ -2073,6 +2243,168 @@ describe('linked PR runtime', () => {
     expect(await git(host.repo, 'rev-parse', 'origin/main')).toBe(remoteMain);
     await runtime.dispose();
   });
+
+  it.each<[
+    string,
+    'repository' | 'squash' | 'rebase',
+    Exclude<MergeObservation, string>,
+    MergeMethod,
+  ]>([
+    ['squash before rebase', 'repository', { allowed: ['REBASE', 'SQUASH'] }, 'SQUASH'],
+    ['rebase when it is the only allowed option', 'repository', { allowed: ['REBASE'] }, 'REBASE'],
+    ['the fixed squash method', 'squash', {}, 'SQUASH'],
+    ['squash on a linear-history base', 'repository', { linearHistory: true }, 'SQUASH'],
+    ['rebase when a base rule excludes the other methods', 'repository', {
+      rules: [{ type: 'PULL_REQUEST', parameters: { allowedMergeMethods: ['REBASE'] } }],
+    }, 'REBASE'],
+  ])('submits %s and updates default even when the feature branch is kept', async (_label, mergePolicy, observation, method) => {
+    const host = await harness({ players: [publishedCoder], judges: [{ ...OPENED, mergePolicy }] });
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setMergeObservations(observation);
+    expect((await runDelivery(host)).output).toEqual(merged());
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${head} ${method}`]);
+    expect(await git(host.repo, 'branch', '--show-current')).toBe('main');
+    expect(await git(host.repo, 'rev-parse', 'main')).toBe(await git(host.remote, 'rev-parse', 'main'));
+    expect(await git(host.repo, 'rev-parse', BRANCH)).toBe(head);
+    expect(await remoteBranchHead(host)).toBe(head);
+  });
+
+  it('reconciles a merge that completed when the submission acknowledgement was lost', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setMergeAction('acknowledgement lost');
+    expect((await runDelivery(host)).output).toEqual(merged());
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${head} MERGE`]);
+  });
+
+  const queue = { queueMethod: 'MERGE', mergeState: 'BLOCKED' } as const;
+  const queued = { ...queue, queueEntry: { state: 'AWAITING_CHECKS' } } as const;
+
+  it('uses the required queue for the fixed method and waits for the exact head to merge', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [{ ...OPENED, mergePolicy: 'merge' }] });
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setMergeAction('acknowledge');
+    await host.setMergeObservations(
+      { ...queue, dequeuedHead: 'a'.repeat(40) }, queued,
+      { ...queued, queueEntry: { state: 'LOCKED' } }, { complete: 'MERGE' },
+    );
+    expect((await runDelivery(host)).output).toEqual(merged());
+    expect(await ghCommands(host)).toEqual([
+      'api graphql',
+      'api graphql (merge observation)',
+      `enqueuePullRequest ${PULL_REQUEST_ID} ${head}`,
+      'api graphql (merge observation)',
+      'api graphql (merge observation)',
+      'api graphql (merge observation)',
+      'api graphql (local update)',
+      'api graphql (branch dependents)',
+    ]);
+    expect(await host.sleepLog()).toEqual(['5', '5']);
+  });
+
+  it('observes compatible auto-merge without submitting another request', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [{ ...OPENED, mergePolicy: 'squash' }] });
+    await host.setMergeObservations({ autoMergeMethod: 'SQUASH', mergeState: 'BLOCKED' }, { complete: 'SQUASH' });
+    expect((await runDelivery(host)).output).toEqual(merged());
+    expect(await mergeSubmissions(host)).toEqual([]);
+    expect(await host.sleepLog()).toEqual(['5']);
+  });
+
+  it('reports loss of observed queue acceptance without resubmission or local update', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setMergeAction('acknowledge');
+    await host.setMergeObservations(queue, queued, queue);
+    expect((await runDelivery(host)).output).toEqual(mergeUnconfirmed);
+    expect(await mergeSubmissions(host)).toEqual([`enqueuePullRequest ${PULL_REQUEST_ID} ${head}`]);
+    expect(await host.sleepLog()).toEqual(['5']);
+    expect(scriptEvents(host)).toEqual([
+      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
+      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+    ]);
+    expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
+  });
+
+  it.each([
+    'fresh submission',
+    'already merged',
+    'merge with acknowledgement lost',
+    'still queued',
+    'removed from queue',
+    'closed unmerged',
+    'different merged head',
+  ] as const)(
+    'restores an interrupted merge (%s)', async (scenario) => {
+      const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+      const head = await git(host.repo, 'rev-parse', 'HEAD');
+      const main = await git(host.repo, 'rev-parse', 'main');
+      const wasQueued = scenario === 'still queued' || scenario === 'removed from queue';
+      const unconfirmed = ['removed from queue', 'closed unmerged', 'different merged head'].includes(scenario);
+      const mutation = `mergePullRequest ${PULL_REQUEST_ID} ${head} MERGE`;
+      let saved: PlaybookRuntimeSnapshot;
+      if (wasQueued) {
+        await host.setMergeAction('acknowledge');
+        await host.setMergeObservations(queue, queued);
+        // The first queue poll signals readiness and stays blocked until cancellation.
+        const hold = join(host.control, 'hold-merge-wait');
+        const ready = join(host.control, 'merge.waiting');
+        await execFileAsync('mkfifo', [hold, ready]);
+        saved = await interruptScript(host, 'mergePullRequest', {
+          async duringEffect(signal) {
+            await execFileAsync('cat', [ready], { signal });
+          },
+        });
+        await rm(hold);
+        expect(await host.sleepLog()).toEqual(['5']);
+        expect(await mergeSubmissions(host)).toEqual([`enqueuePullRequest ${PULL_REQUEST_ID} ${head}`]);
+        if (scenario === 'still queued') {
+          await host.setMergeObservations(queued, { complete: 'MERGE' });
+        } else {
+          await host.setMergeObservations({ ...queue, dequeuedHead: head });
+        }
+      } else {
+        const lostAcknowledgement = scenario === 'merge with acknowledgement lost';
+        if (lostAcknowledgement) await host.setMergeAction('acknowledgement lost');
+        saved = await interruptScript(host, 'mergePullRequest', { afterEffect: lostAcknowledgement });
+        expect(await mergeSubmissions(host)).toEqual(lostAcknowledgement ? [mutation] : []);
+        if (scenario === 'already merged') {
+          await host.confirmMerge(head);
+          await git(host.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`, head);
+        }
+        if (scenario === 'closed unmerged') await host.setMergeObservations({ state: 'CLOSED' });
+        if (scenario === 'different merged head') {
+          await host.setMergeObservations({ state: 'MERGED', head: 'a'.repeat(40) });
+        }
+      }
+      expect(saved.recoveryCheckpoint?.machine).toMatchObject({ context: { publishedHead: head } });
+      expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
+      expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
+
+      const runtime = linkedRuntime(host);
+      await runtime.restore!(rootSession(host.ports), saved);
+      try {
+        const replay = await runtime.apply!({
+          actionId: 'retry:step', key: 'resume-merge', signal: new AbortController().signal,
+        });
+        expect(replay.disposition).toBe('executed');
+        if (replay.disposition !== 'executed') throw new Error('expected a retried merge');
+        expect(terminalOf(replay.run).output).toEqual(unconfirmed ? mergeUnconfirmed : merged());
+        expect(await mergeSubmissions(host)).toEqual(wasQueued
+          ? [`enqueuePullRequest ${PULL_REQUEST_ID} ${head}`]
+          : ['fresh submission', 'merge with acknowledgement lost'].includes(scenario) ? [mutation] : []);
+        expect(host.playerCalls).toHaveLength(1);
+        expect((await ghCommands(host)).filter((command) => command === 'api graphql')).toHaveLength(1);
+        if (unconfirmed) {
+          expect(scriptEvents(host)).not.toContainEqual(expect.objectContaining({ stateId: 'updateLocalDefault' }));
+          expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
+        } else {
+          expect(await git(host.repo, 'rev-parse', 'main')).toBe(await git(host.remote, 'rev-parse', 'main'));
+        }
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
 
   it('publishes no fix when the suspended CODE call left another branch checked out', async () => {
     const host = await harness({
@@ -2090,13 +2422,11 @@ describe('linked PR runtime', () => {
     expect(suspended.outcome).toBe('suspended');
     if (suspended.outcome !== 'suspended') throw new Error('expected suspension');
 
-    // The nested call spans Boss turns. Boss checks out another branch at the
-    // same commit meanwhile, so `gh` now infers that branch's pull request.
+    // Boss switches to a different branch while the nested call is suspended.
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     await git(host.repo, 'checkout', '--quiet', '-b', 'issue-99-other');
     await git(host.repo, 'push', '--quiet', '-u', 'origin', 'issue-99-other');
     const otherHead = await git(host.repo, 'rev-parse', 'origin/issue-99-other');
-    await host.setInferredPullRequest('https://github.com/acme/widgets/pull/99');
     const fixCommit = await simulateFix(host);
 
     const resumed = await runtime.resumePlaybookCall({
@@ -2110,15 +2440,14 @@ describe('linked PR runtime', () => {
       },
     });
 
-    // PR-4 refuses: it pushed nothing and never reached the merge, so the
-    // other branch's pull request was neither published to nor merged.
+    // The fix publication refuses the changed checkout before pushing.
     expect(terminalOf(resumed).output).toEqual({
       status: 'not-merged',
       reason: 'fix-not-published',
       pullRequest: '12',
       pullRequestUrl: PULL_REQUEST_URL,
     });
-    expect(await ghCommands(host)).not.toContainEqual(expect.stringMatching(/^pr merge /));
+    expect(await mergeSubmissions(host)).toEqual([]);
     expect(scriptEvents(host)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 },
       { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 1 },
@@ -2132,38 +2461,26 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('never merges when the checkout no longer infers the published pull request', async () => {
+  it('submits the checked head even if the local checkout changes after checks', async () => {
     const host = await harness({
       players: [publishedCoder],
       judges: [OPENED],
     });
-    await host.setInferredPullRequest('https://github.com/acme/widgets/pull/99');
-    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
-    const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = terminalOf(
-      await runtime.handleBossInput({
-        text: CALLER_INPUT,
-        signal: new AbortController().signal,
-      }),
-    );
-
-    expect(result.output).toEqual({
-      status: 'merge-unconfirmed',
-      pullRequest: '12',
-      pullRequestUrl: PULL_REQUEST_URL,
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    const sideHead = await git(host.repo, 'rev-parse', 'main');
+    await git(host.repo, 'branch', 'side', sideHead);
+    const result = await runDelivery(host, {
+      ...host.ports,
+      async recordStep(step) {
+        if (step.kind === 'script' && step.stateId === 'mergePullRequest' && step.result === undefined) {
+          await git(host.repo, 'switch', '--quiet', 'side');
+        }
+      },
     });
-    // The identity check precedes the base check and the merge itself.
-    const commands = await ghCommands(host);
-    expect(commands.at(-1)).toBe('pr view --json url --jq .url');
-    expect(commands.some((command) => command.startsWith('pr merge'))).toBe(false);
-    expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
-    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(branchHead);
-    await git(host.repo, 'fetch', '--quiet', 'origin');
-    expect(await git(host.repo, 'rev-parse', 'origin/main')).toBe(remoteMain);
-    await runtime.dispose();
+    expect(result.output).toEqual(merged(false));
+    expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${head} MERGE`]);
+    expect(await git(host.repo, 'branch', '--show-current')).toBe('side');
+    expect(await git(host.repo, 'rev-parse', 'side')).toBe(sideHead);
   });
 
   it('binds a Coder-reported pull request URL as data, never as shell syntax', async () => {
@@ -2204,46 +2521,53 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('never merges when the base changes after passing checks', async () => {
+  it.each<[string, MergeObservation, ('merge' | 'squash')?]>([
+    ['base repository changes', { repositoryUrl: 'https://github.com/acme/other' }],
+    ['base branch changes', { base: 'release' }],
+    ['default branch changes', { defaultBranch: 'release' }],
+    ['head repository changes', { headRepositoryUrl: 'https://github.com/fork/widgets' }],
+    ['head branch changes', { branch: 'some-other-branch' }],
+    ['checked head changes', { head: 'a'.repeat(40) }],
+    ['PR number changes', { number: 99 }],
+    ['PR URL changes', { url: `${REPOSITORY_URL}/pull/99` }],
+    ['PR closes unmerged', { state: 'CLOSED' }],
+    ['GitHub requires review', { reviewDecision: 'REVIEW_REQUIRED' }],
+    ['GitHub reports a blocked direct merge', { mergeState: 'BLOCKED' }],
+    ['GitHub reports a draft', { draft: true }],
+    ['repository stops allowing the fixed method', { allowed: ['MERGE', 'REBASE'] }, 'squash'],
+    ['queue requires a different method', { ...queue, queueMethod: 'SQUASH' }, 'merge'],
+    ['existing queue entry belongs to another head', { ...queued, queueEntry: { state: 'QUEUED', head: 'a'.repeat(40) } }],
+    ['existing queue entry belongs to another PR', { ...queued, queueEntry: { state: 'QUEUED', pullRequestId: 'PR_widgets99' } }],
+    ['queue acceptance conflicts with a withdrawal for the checked head', { ...queued, dequeuedHead: '@head@' }],
+    ['auto-merge acceptance uses a different method', { autoMergeMethod: 'REBASE' }, 'squash'],
+    ['pending auto-merge still requires external review', { autoMergeMethod: 'SQUASH', reviewDecision: 'REVIEW_REQUIRED' }, 'squash'],
+  ])('leaves delivery untouched when %s after checks pass', async (_label, observation, mergePolicy = 'merge') => {
     const host = await harness({
       players: [publishedCoder],
-      judges: [OPENED],
+      judges: [{ ...OPENED, mergePolicy }],
     });
-    // The check observation still has the pinned base. The merge query sees it moved.
-    await host.setPullRequestBase('release');
-    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
-    const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
+    await host.setMergeObservations(observation);
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    const main = await git(host.repo, 'rev-parse', 'main');
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
-
-    const result = terminalOf(
-      await runtime.handleBossInput({
-        text: CALLER_INPUT,
-        signal: new AbortController().signal,
-      }),
-    );
-
-    expect(result.output).toEqual({
-      status: 'merge-unconfirmed',
-      pullRequest: '12',
-      pullRequestUrl: PULL_REQUEST_URL,
-    });
-    // The base check precedes the irreversible merge, so `gh pr merge` never
-    // ran and nothing was merged into the branch the pull request targets.
-    const commands = await ghCommands(host);
-    expect(commands.at(-1)).toBe(
-      `pr view ${PULL_REQUEST_URL} --json baseRefName --jq .baseRefName`,
-    );
-    expect(commands.some((command) => command.startsWith('pr merge'))).toBe(false);
-    expect(scriptEvents(host)).toEqual([
-      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
-      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
-    ]);
-    expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
-    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(branchHead);
-    await git(host.repo, 'fetch', '--quiet', 'origin');
-    expect(await git(host.repo, 'rev-parse', 'origin/main')).toBe(remoteMain);
-    await runtime.dispose();
+    try {
+      const result = terminalOf(await runtime.handleBossInput({
+        text: CALLER_INPUT, signal: new AbortController().signal,
+      }));
+      expect(result.output).toEqual(mergeUnconfirmed);
+      expect(await ghCommands(host)).toEqual(['api graphql', 'api graphql (merge observation)']);
+      expect(scriptEvents(host)).toEqual([
+        { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
+        { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+      ]);
+      expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
+      expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(head);
+      expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
+      expect(await git(host.remote, 'rev-parse', 'main')).toBe(main);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('parks a raw nested-call rejection as a control-plane failure', async () => {
