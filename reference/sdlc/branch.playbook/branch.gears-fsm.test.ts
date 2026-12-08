@@ -136,9 +136,9 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
 
   it('preserves the authored outcomes and the base-revision authority', () => {
     for (const clause of [
-      'The result has two semantic outcomes: branched and refused, plus the Boss question when the request is ambiguous about the issue or work it means.',
+      'The result has two semantic outcomes, branched and refused, plus a Boss question when the destination, issue, or work is ambiguous.',
       "Each outcome requires affirmative support in Coder's result; the absence of a reported obstacle is not support for branched, and no outcome depends on a fixed presentation format of Coder's reply.",
-      "Every outcome keeps the repository exact: a new branch at the current commit changes neither HEAD's commit nor the working tree.",
+      "Every outcome preserves the starting HEAD commit, the index, and all staged, unstaged, and untracked content.",
       "Captain shall take the base revision from repository authority, not from Coder's prose.",
       'For branched, `branch` is complete and returns the exact branch name, the exact base revision, and the issue summary to its caller.',
       "For refused, `branch` fails and reports Coder's complete result with its reason to its caller; no branch was created.",
@@ -149,7 +149,7 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     for (const [id, requirement] of [
       [
         'branch-5',
-        "`branch` shall keep the repository exact in every outcome: a new branch at the current commit changes neither HEAD's commit nor the working tree.",
+        "`branch` shall preserve the starting HEAD commit, the index, and all staged, unstaged, and untracked content in every outcome.",
       ],
       [
         'branch-7',
@@ -163,7 +163,7 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
       ['branch-8', "- no outcome depends on a fixed presentation format of Coder's reply."],
       [
         'branch-6',
-        "When Boss answers Coder's question about which issue or work the request means, `branch` shall resume the behavior that raised the question [[branch-1](#branch-1)] with that answer.",
+        "When Boss answers Coder's question about the destination, issue, or work, `branch` shall resume the behavior that raised the question [[branch-1](#branch-1)] with that answer.",
       ],
     ] as const) {
       expect(itemBody(id), id).toContain(requirement);
@@ -255,13 +255,13 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
       output({
         context: {
           callerInput: CONTEXT.callerInput,
-          coderOutput: 'The working tree is not clean.',
+          coderOutput: 'The delivery remote points to a different GitHub repository.',
           completion: 'refused',
         },
       }),
     ).toEqual({
       status: 'refused',
-      coderOutput: 'The working tree is not clean.',
+      coderOutput: 'The delivery remote points to a different GitHub repository.',
     });
     // DR-045: completion without a receipt-observed base revision is guarded
     // out; the output derivation refuses to fabricate one.

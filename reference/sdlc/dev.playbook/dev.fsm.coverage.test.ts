@@ -978,7 +978,7 @@ describe('DEV FSM transition coverage', () => {
   it('relays a BRANCH refusal terminal with its output', async () => {
     const refused = {
       status: 'refused',
-      coderOutput: 'The working tree is not clean; nothing was created.',
+      coderOutput: 'The delivery remote points to a different GitHub repository. No branch was created.',
     };
     const workflow = createWorkflow(
       [
