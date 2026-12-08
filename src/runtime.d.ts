@@ -44,7 +44,8 @@ export interface CaptainResult {
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-export declare const PLAYBOOK_FAILURE_CODES: readonly ["commit-missing", "commit-residual", "pre-existing-lost", "commits-more-than-one", "history-rewritten", "foreign-change", "observation-unstable", "attribution-ambiguous", "receipt-missing", "judge-failed", "no-outcome", "player-failed", "aborted", "child-failed", "runtime-defect"];
+export declare const PLAYBOOK_FAILURE_CODES: readonly ["commit-missing", "commit-residual", "pre-existing-lost", "commits-more-than-one", "history-rewritten", "foreign-change", "observation-unstable", "attribution-ambiguous", "receipt-missing", "repository-entry-failed", "judge-failed", "no-outcome", "player-failed", "aborted", "child-failed", "runtime-defect"];
+declare const REPOSITORY_ENTRY_FAILURE_PHASES: readonly ["resolve", "claim", "init", "root", "target"];
 /**
  * What a player's last reply was when its call stopped or parked without an
  * outcome (call-continuation-7).
@@ -78,6 +79,8 @@ export interface PlaybookFailureEvidence {
     readonly afterHead?: string;
     readonly commitOid?: string;
     readonly paths?: PlaybookFailurePaths;
+    /** `repository-entry-failed`: the phase where preparation failed. */
+    readonly phase?: (typeof REPOSITORY_ENTRY_FAILURE_PHASES)[number];
     readonly reason?: string;
     /** `no-outcome`: what the call's last reply was. */
     readonly reply?: PlaybookNoOutcomeReply;
@@ -612,3 +615,4 @@ export interface PlaybookRuntime {
     dispose(): Promise<void>;
 }
 export type PlaybookRuntimeFactory<Options = unknown> = (options: Options) => PlaybookRuntime;
+export {};

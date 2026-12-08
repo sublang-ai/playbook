@@ -1094,6 +1094,15 @@ function recordedReason(text, speakable = SPEAKABLE_ANYWHERE) {
         ? { kind: 'phrase', text: oneTerminalMark(reason) }
         : { kind: 'code', text: reason };
 }
+/** Append a cause's recorded evidence as a second sentence (CAPTAIN-71). */
+function appendRecordedEvidence(sentence, text, speakable) {
+    const evidence = compactEvidence(text ?? '');
+    if (evidence.length === 0)
+        return sentence;
+    return readsAsProse(evidence) && speakable(evidence)
+        ? `${sentence} ${sentenceCase(oneTerminalMark(evidence))}`
+        : `${sentence} ${codeSpan(evidence)}.`;
+}
 /**
  * `<subject> <outcome>: <reason>` for words the Boss reads as they are,
  * `<subject> <outcome> with the <noun> `<reason>`.` for a reason kept as
@@ -1163,20 +1172,15 @@ function causeReason(cause, describePlaybook, speakable = SPEAKABLE_ANYWHERE) {
         }
         case 'receipt-missing':
             return phrase(`the step's effect on the repository was not fully recorded; the repository stood at ${evidence.baselineHead} before it.`);
+        case 'repository-entry-failed':
+            return phrase(appendRecordedEvidence('the repository could not be prepared for this step.', evidence.reason, speakable));
         case 'judge-failed':
             // The runtime's own closed reasons stay in the cause's data.
             return phrase(UNDECIDED_OUTCOME_SENTENCE);
-        case 'no-outcome': {
+        case 'no-outcome':
             // The reply's kind says why; the reading's account, where there is one,
             // follows as any recorded reason does (CAPTAIN-71 rules 3 and 4).
-            const sentence = NO_OUTCOME_SENTENCES[evidence.reply ?? 'none-can-fit'];
-            const account = compactEvidence(evidence.account ?? '');
-            if (account.length === 0)
-                return phrase(sentence);
-            return phrase(readsAsProse(account) && speakable(account)
-                ? `${sentence} ${sentenceCase(oneTerminalMark(account))}`
-                : `${sentence} ${codeSpan(account)}.`);
-        }
+            return phrase(appendRecordedEvidence(NO_OUTCOME_SENTENCES[evidence.reply ?? 'none-can-fit'], evidence.account, speakable));
         case 'player-failed':
             // The player's message says why, as any recorded message does: by the
             // runtime's phrase where it minted the message, else as prose or code.
@@ -3697,7 +3701,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         return { name: 'Error', message: String(value) };
     };
     /**
-     * CAPTAIN-71: what the shell recorded of a thrown value — its message, and
+     * CAPTAIN-71: what the shell recorded of a failure — its message, and
      * the cause the runtime decided where the value carries one (DR-063 §2).
      */
     const failureOf = (error) => {
@@ -3823,7 +3827,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         if (leafFrame() === frame) {
             pendingBossQuestions = mirroredBossQuestions(record.pendingBossQuestions ?? record.pendingBossQuestion);
-            lastError = normalizeErrorCompact(record.lastError);
+            lastError = record.lastError == null ? undefined : failureOf(record.lastError);
             if (state.quiescent && state.tags.includes('playbook.parked')) {
                 await setMode('engaged.parked', `sub-runtime:${state.stateId ?? 'structured'}`);
             }

@@ -369,6 +369,7 @@ interface XStateRepositoryCohortResult<T> {
     readonly effectLedger: PlaybookEffectLedger;
 }
 export interface XStateRepositoryCapability {
+    prepareEntry?: import('@sublang/playbook/host-capabilities').WorktreeRepositoryCapability['prepareEntry'];
     observe?(): Promise<PlaybookRepositoryReceipt['baseline']>;
     acquire?(options: {
         readonly signal: AbortSignal;
@@ -424,6 +425,10 @@ export interface XStateRepositoryCapability {
         readonly completeEffectBoundary: (completion: XStateRepositoryCohortCompletion<T>) => XStateRepositoryCompletionEvidence | Promise<XStateRepositoryCompletionEvidence>;
     }): Promise<XStateRepositoryCohortResult<T>>;
 }
+type PreparePlayerEntry = (entry: {
+    readonly sourceStateId: string;
+    readonly signal: AbortSignal;
+}) => Promise<void>;
 /**
  * call-continuation-18: the fixed instruction every player prompt carries on
  * the line after its role line.
@@ -467,6 +472,7 @@ export interface XStatePlaybookRuntimeConstruction<ConfiguredOptions, HostCapabi
     readonly hostCapabilities: HostCapabilities & {
         readonly repository: XStateRepositoryCapability;
         readonly effectLedger: PlaybookEffectLedgerCapability;
+        readonly preparePlayerEntry?: PreparePlayerEntry;
     };
 }
 export type XStatePlaybookRuntimeFactoryOptions<ConfiguredOptions, HostCapabilities extends object> = XStatePlaybookRuntimeConstruction<ConfiguredOptions, HostCapabilities>;

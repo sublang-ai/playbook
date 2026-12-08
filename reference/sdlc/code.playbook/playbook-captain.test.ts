@@ -9413,6 +9413,49 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     { id: 'review-reviewer', adapter: 'codex' },
   ];
 
+  it('restores a repository entry failure recorded by the parked runtime', async () => {
+    const lastError = {
+      name: 'Error',
+      message: 'Repository entry failed.',
+      cause: {
+        code: 'repository-entry-failed',
+        evidence: { phase: 'root', reason: 'Git could not create the first commit.' },
+      },
+    } as const;
+    const code = fakeCodeEntry(async (runtime) => {
+      const state = playbookState('failed');
+      runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
+      await runtime.ports!.emitTelemetry(stateTelemetry('failed', { lastError }));
+      return { outcome: 'failed', state, error: lastError };
+    });
+    const source = makeShell(code);
+    await source.init!(stubSession(roster).session);
+    await source.handleBossTurn(turn('/code implement it'), stubContext().context);
+    const snapshot = source.exportSnapshot();
+    expect(snapshot).toMatchObject({ mode: 'engaged.parked', lastError });
+    await source.dispose?.();
+
+    const saved = JSON.parse(
+      JSON.stringify(snapshot),
+    ) as PlaybookCaptainShellSnapshot;
+    expect(() =>
+      assertPlaybookCaptainShellSnapshot({
+        ...saved,
+        lastError: {
+          ...lastError,
+          cause: {
+            ...lastError.cause,
+            evidence: { ...lastError.cause.evidence, phase: 'cancelled' },
+          },
+        },
+      }),
+    ).toThrow(/evidence\.phase/);
+    const restored = makeShell(fakeCodeEntry());
+    await restored.restore(stubSession(roster).session, saved);
+    expect(restored.exportSnapshot()).toMatchObject({ mode: 'engaged.parked', lastError });
+    await restored.dispose?.();
+  });
+
   it('exports parked, unfinished-terminal, and clean-terminal retention decisions with the shell snapshot', async () => {
     let invocation = 0;
     const code = fakeCodeEntry(
@@ -15959,6 +16002,22 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       cause: { code: 'receipt-missing', evidence: { baselineHead: HEAD_BEFORE } },
       sentence: `the step's effect on the repository was not fully recorded; the repository stood at ${HEAD_BEFORE} before it.`,
     },
+    ...(['resolve', 'claim', 'init', 'root', 'target'] as const).flatMap((phase) => [
+      {
+        cause: {
+          code: 'repository-entry-failed' as const,
+          evidence: { phase, reason: 'The repository is unavailable.' },
+        },
+        sentence: 'the repository could not be prepared for this step. The repository is unavailable.',
+      },
+      {
+        cause: {
+          code: 'repository-entry-failed' as const,
+          evidence: { phase, reason: 'fatal: could not read .git/config' },
+        },
+        sentence: 'the repository could not be prepared for this step. `fatal: could not read .git/config`.',
+      },
+    ]),
     // The judge's closed reasons and its transport error stay in the
     // cause's data; the Boss reads the phrase alone.
     {
@@ -16268,6 +16327,9 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       );
       expect(reply.match(/^✕ /gm)).toHaveLength(1);
       expect(reply).not.toContain(sentence);
+      if (cause.code === 'repository-entry-failed') {
+        expect(reply.split('\n')).toContain('✕ repository-entry-failed');
+      }
       // The result-phase prompt reads the same failure as the leaf's fact.
       const closing = started.captainCalls.find((call) =>
         isClosingReplyPrompt(call.prompt),

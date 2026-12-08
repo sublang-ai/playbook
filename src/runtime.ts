@@ -83,12 +83,21 @@ export const PLAYBOOK_FAILURE_CODES = [
   'observation-unstable',
   'attribution-ambiguous',
   'receipt-missing',
+  'repository-entry-failed',
   'judge-failed',
   'no-outcome',
   'player-failed',
   'aborted',
   'child-failed',
   'runtime-defect',
+] as const;
+
+const REPOSITORY_ENTRY_FAILURE_PHASES = [
+  'resolve',
+  'claim',
+  'init',
+  'root',
+  'target',
 ] as const;
 
 /**
@@ -134,6 +143,8 @@ export interface PlaybookFailureEvidence {
   readonly afterHead?: string;
   readonly commitOid?: string;
   readonly paths?: PlaybookFailurePaths;
+  /** `repository-entry-failed`: the phase where preparation failed. */
+  readonly phase?: (typeof REPOSITORY_ENTRY_FAILURE_PHASES)[number];
   readonly reason?: string;
   /** `no-outcome`: what the call's last reply was. */
   readonly reply?: PlaybookNoOutcomeReply;
@@ -210,6 +221,11 @@ const FAILURE_EVIDENCE_MEMBERS: Readonly<
     paths: [],
   },
   'receipt-missing': { required: ['baselineHead'], optional: [], paths: [] },
+  'repository-entry-failed': {
+    required: ['phase', 'reason'],
+    optional: [],
+    paths: [],
+  },
   'judge-failed': { required: ['reason'], optional: ['error'], paths: [] },
   'no-outcome': { required: ['reply'], optional: ['account'], paths: [] },
   'player-failed': {
@@ -385,6 +401,18 @@ function validateFailureCause(
     } else if (member === 'observed') {
       if (!RECEIPT_CLASSIFICATIONS.includes(memberValue as never)) {
         throw new TypeError(`${memberPath} must be a receipt classification`);
+      }
+      evidence[member] = memberValue;
+    } else if (member === 'phase') {
+      if (!REPOSITORY_ENTRY_FAILURE_PHASES.includes(memberValue as never)) {
+        throw new TypeError(
+          `${memberPath} must be one of ${REPOSITORY_ENTRY_FAILURE_PHASES.join(', ')}`,
+        );
+      }
+      evidence[member] = memberValue;
+    } else if (member === 'reason' && code === 'repository-entry-failed') {
+      if (typeof memberValue !== 'string' || memberValue.trim().length === 0) {
+        throw new TypeError(`${memberPath} must be a nonblank string`);
       }
       evidence[member] = memberValue;
     } else if (member === 'reply') {

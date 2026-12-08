@@ -797,6 +797,7 @@ interface XStateRepositoryCohortResult<T> {
 }
 
 export interface XStateRepositoryCapability {
+  prepareEntry?: import('@sublang/playbook/host-capabilities').WorktreeRepositoryCapability['prepareEntry'];
   observe?(): Promise<PlaybookRepositoryReceipt['baseline']>;
   acquire?(options: { readonly signal: AbortSignal }): Promise<{
     assertOwner(): Promise<void>;
@@ -877,6 +878,20 @@ function assertNoConfiguredHostCapabilities(value: unknown, label: string): void
   }
 }
 
+type PreparePlayerEntry = (entry: {
+  readonly sourceStateId: string;
+  readonly signal: AbortSignal;
+}) => Promise<void>;
+
+function optionalCapabilityMethod(owner: object, key: string, label: string) {
+  if (!(key in owner)) return undefined;
+  const method = Object.getOwnPropertyDescriptor(owner, key)?.value;
+  if (typeof method !== 'function') {
+    throw new TypeError(`${label}.${key} must be an own callable data property`);
+  }
+  return method;
+}
+
 function configuredOptionsFromFactoryInput(
   value: unknown,
   label: string,
@@ -884,6 +899,7 @@ function configuredOptionsFromFactoryInput(
   readonly configuredOptions: unknown;
   readonly hostCapabilities: object;
   readonly effectLedger: PlaybookEffectLedgerCapability;
+  readonly preparePlayerEntry?: PreparePlayerEntry;
 } {
   if (
     value === null ||
@@ -954,10 +970,19 @@ function configuredOptionsFromFactoryInput(
       `${label} schema-3 factory input hostCapabilities.effectLedger must expose snapshot and writeAhead functions`,
     );
   }
+  const hostLabel = `${label} schema-3 factory input hostCapabilities`;
+  const preparePlayerEntry = optionalCapabilityMethod(hostCapabilities, 'preparePlayerEntry', hostLabel);
+  const repository = Object.getOwnPropertyDescriptor(hostCapabilities, 'repository')?.value;
+  if (repository !== null && typeof repository === 'object') {
+    optionalCapabilityMethod(repository, 'prepareEntry', `${hostLabel}.repository`);
+  }
   return {
     configuredOptions,
     hostCapabilities,
     effectLedger: effectLedger as PlaybookEffectLedgerCapability,
+    preparePlayerEntry: preparePlayerEntry === undefined
+      ? undefined
+      : (entry) => Reflect.apply(preparePlayerEntry, hostCapabilities, [entry]),
   };
 }
 
@@ -1085,6 +1110,7 @@ export interface XStatePlaybookRuntimeConstruction<
   readonly hostCapabilities: HostCapabilities & {
     readonly repository: XStateRepositoryCapability;
     readonly effectLedger: PlaybookEffectLedgerCapability;
+    readonly preparePlayerEntry?: PreparePlayerEntry;
   };
 }
 
@@ -5717,6 +5743,7 @@ export function createXStatePlaybookRuntime<
     // completions — which the host settles concurrently — reconcile one at a
     // time so their durable correction-budget writes cannot race.
     let publicBoundarySequence = 0;
+    let entryFailureBoundary: number | undefined;
     const consumedCohortBoundaries = new Map<string, number>();
     const pendingCohorts = new Map<string, PendingCohort>();
     // call-continuation-17: each member's call of a cohort whose first
@@ -9585,6 +9612,10 @@ export function createXStatePlaybookRuntime<
           roleId,
         );
         if (reconstructed !== undefined) return reconstructed;
+        // A retry can find a physical boundary written after the saved
+        // zero-exchange position, before the exchange's start was recorded.
+        const retried = acceptedStepResult?.stateId === input.stateId ? acceptedStepResult : undefined;
+        if (retried !== undefined) acceptedStepResult = undefined;
         // call-continuation-1: a follow-up of a call that keeps its baseline
         // continues that call's logical operation.
         const keptOperationId =
@@ -10243,6 +10274,32 @@ export function createXStatePlaybookRuntime<
             throw new Error(
               `${label} governed player call requires repository.runExclusive`,
             );
+          }
+          // startExchange saved this call at zero before admission. Replayed
+          // results, cohorts and deferred continuations take the paths above.
+          if (
+            construction.preparePlayerEntry !== undefined &&
+            exchange?.call.started === 1 &&
+            !parallelProfile?.parallelStateByWorkingStateId.has(stateId) &&
+            requiredRecoveryBaseline === undefined &&
+            !(retried && effectLedgerMirror.boundaries.slice(retried.boundaryPrefix).some(
+              (boundary) => runtimeBoundaryIsOwned(boundary) && boundary.sourceStateId === stateId,
+            ))
+          ) {
+            signal.throwIfAborted();
+            try {
+              await construction.preparePlayerEntry({ sourceStateId: stateId, signal });
+            } catch (error) {
+              if (!isAbortFailure(error, signal)) {
+                if (failureCauses.causeOf(error)?.code === 'repository-entry-failed') {
+                  entryFailureBoundary = publicBoundarySequence;
+                } else {
+                  controlPlaneError ??= error;
+                }
+              }
+              throw error;
+            }
+            signal.throwIfAborted();
           }
           activeGovernedBoundarySeen = true;
           if (exchange !== undefined) {
@@ -11851,7 +11908,7 @@ export function createXStatePlaybookRuntime<
       const normalized =
         outcome === 'failed'
           ? failedStateError({ lastError: failure })
-          : normalizeError(failure);
+          : { ...normalizeError(failure), cause: ABORTED_FAILURE_CAUSE };
       return {
         outcome,
         state,
@@ -11877,6 +11934,10 @@ export function createXStatePlaybookRuntime<
       // and reporting `aborted` would hide a terminal machine behind a
       // settlement a later turn silently restarts (slc/link.md §Abort).
       if (state.status === 'done') return 'terminal';
+      // A preparation that failed independently of cancellation parks the
+      // invocation with its own cause. An older parked failure has no say
+      // in the settlement of this public boundary.
+      if (state.stateId === 'failed' && entryFailureBoundary === publicBoundarySequence) return 'failed';
       if (signal.aborted) return 'aborted';
       if (state.stateId === 'failed') return 'failed';
       return 'quiescent';
@@ -14725,6 +14786,7 @@ export function createXStatePlaybookRuntime<
           if (failure !== undefined) throw failure;
           if (
             abortEvidence !== undefined &&
+            entryFailureBoundary !== publicBoundarySequence &&
             result?.outcome !== 'terminal' &&
             result?.outcome !== 'suspended'
           ) {

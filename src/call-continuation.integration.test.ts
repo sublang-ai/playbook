@@ -1711,6 +1711,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
     it("never issues again the call id of a boundary written before a lost exchange's start record, when its step is retried from the position saved before it (call-continuation-16; recovery-18)", async () => {
       let harness: Harness | undefined;
       let lost = false;
+      const prepared: string[] = [];
       await withHarness(
         [commitStep(() => harness!.git, () => harness!.cwd, 'Committed the step.')],
         [guard('committed')],
@@ -1765,6 +1766,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
           // The player is called once, with the step's own prompt.
           expect(h.playerCalls).toHaveLength(1);
+          expect(prepared).toEqual(['work']);
           const [{ prompt, options }] = h.playerCalls as [Harness['playerCalls'][number]];
           expect(prompt).toContain('Make the commit: change the file');
           expect(prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
@@ -1803,7 +1805,12 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         },
         createRuntime,
         undefined,
-        undefined,
+        (capabilities) => ({
+          ...capabilities,
+          preparePlayerEntry: async ({ sourceStateId }: { sourceStateId: string }) => {
+            prepared.push(sourceStateId);
+          },
+        }),
         true,
       );
     });
@@ -4075,9 +4082,10 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
     );
   });
 
-  it('writes the named commit once on the replay of an undelivered outcome, and not again on a later replay', async () => {
+  it('reconstructs an undelivered outcome, recording the named commit once and skipping player entry', async () => {
     let harness: Harness | undefined;
     const writes: unknown[] = [];
+    const entries: string[] = [];
     let refuseNamed = true;
     await withHarness(
       [namingHead(() => harness!.git)],
@@ -4088,6 +4096,7 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
         const ledger = h.hostCapabilities.effectLedger;
         // The live write is lost, so the resolved outcome is never delivered.
         await h.turn('keep the commit').catch((error: unknown) => error);
+        expect(entries).toEqual(['work']);
         expect(writes).toHaveLength(1);
         expect(ledger.snapshot().boundaries[0]).not.toHaveProperty('namedCommit');
         // The position saved at the step, before its outcome was delivered.
@@ -4128,6 +4137,7 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
         expect(replayed[1]).toEqual({ ...replayed[0], result: { guard: 'committed' } });
         expect(h.runtime.describe!().state.stateId).toBe('done');
         expect(h.playerCalls).toHaveLength(1);
+        expect(entries).toEqual(['work']);
         expect(writes).toHaveLength(2);
         expect(ledger.snapshot().boundaries[0]).toMatchObject({ namedCommit: head });
         // A later replay of that position, saved once the named commit was
@@ -4139,6 +4149,7 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
         await settle();
         expect(h.runtime.describe!().state.stateId).toBe('done');
         expect(h.playerCalls).toHaveLength(1);
+        expect(entries).toEqual(['work']);
         expect(writes).toHaveLength(2);
         expect(ledger.snapshot().boundaries[0]).toMatchObject({ namedCommit: head });
       },
@@ -4146,6 +4157,9 @@ describe('the commit already at HEAD named on its boundary (playbook-runtime-77)
       undefined,
       (capabilities) => ({
         ...capabilities,
+        async preparePlayerEntry({ sourceStateId }: { sourceStateId: string }) {
+          entries.push(sourceStateId);
+        },
         effectLedger: {
           snapshot: () => capabilities.effectLedger.snapshot(),
           writeAhead: async (commands) => {
