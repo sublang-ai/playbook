@@ -5,8 +5,8 @@
 
 ## Status
 
-Accepted.
-Amended by [DR-087](087-leases-name-the-machine.md).
+Accepted (2026-09-01).
+Amended by [DR-087](087-leases-name-the-machine.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -19,11 +19,12 @@ Two more implementations therefore grew outside it — the SubLang Compiler's de
 
 The package publishes `@sublang/playbook/host-capabilities`: a narrow self-contained JavaScript and TypeScript facade over the CLI host's repository-effect module, so every embedding host constructs live worktree capabilities and classifies receipts through the same implementation the engine ships with.
 
-- The facade exposes exactly what an embedding host needs: constructing live schema-3 `{ repository, effectLedger }` capabilities for a Git worktree from a host-owned ledger seed, observing a worktree, capturing and classifying a receipt against the declared dispositions, and a fail-closed capabilities constructor for hosts that run no governed states.
+- An embedding host can use the facade to construct live schema-3 `{ repository, effectLedger }` capabilities for a Git worktree from a host-owned ledger seed, observe a worktree, capture and classify a receipt against declared dispositions, select fail-closed capabilities for ungoverned workflows, and prepare repository entry under [DR-116](116-end-to-end-development.md).
 - Lease, session-record, and Captain-lifecycle members stay private to the CLI host; the facade carries no resume credential and no manifest access.
 - A repository claim's owner names its machine by the published machine identity carried in its `hostname` field, a legacy host name reclaimable under the old rule ([DR-087](087-leases-name-the-machine.md)).
 - `bin/repository-effects.js` remains the single implementation; the facade re-exports it and declares its types, and the CLI host keeps consuming the module directly.
-- Every live capability the module constructs — the CLI host's own as much as the facade's — binds the governed worktree lazily, at each governed call and observation, to the nearest worktree containing the working directory or else to that directory as its own prospective root, and the shared observer reports a HEAD naming no commit as the null OID — because a host's workflow may initialize its own repository and make its first commit under governance, which a worktree resolved once at construction and an observer that refuses an unborn HEAD cannot classify.
+- Every live capability binds the governed worktree lazily at each governed call and observation to the nearest enclosing worktree or its prospective root, and the shared observer reports a HEAD naming no commit as the null OID.
+  An embedding host's own workflow may still initialize its repository and make its first commit under raw governance, and construction, observation and receipt capture perform no automatic entry setup.
 - The subpath joins the packed and pinned public surfaces under the same release gates as `./session-store`, including the packed external-consumer type-check.
 
 ## Consequences
