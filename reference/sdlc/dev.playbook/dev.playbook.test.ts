@@ -49,12 +49,22 @@ const BRANCH_COMPLETE = {
   issueSummary: 'Issue #12: the retry loops forever on a closed socket.',
 } as const;
 
+const ISSUELESS_REQUEST = 'Show a status line on a cold cache.';
+const ISSUELESS_BRANCH = {
+  status: 'branched',
+  branch: 'show-cold-cache-status',
+  issueSummary: 'Report a cold cache in the command status.',
+} as const;
+
 const PR_COMPLETE = {
   status: 'merged',
   pullRequest: '34',
   pullRequestUrl: 'https://github.com/example/repo/pull/34',
   localDefaultUpdated: true,
 } as const;
+
+const REQUIRE_INTENT_RECORD =
+  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
 
 type RepositoryEffect = 'unchanged' | 'commit' | 'worktree';
 
@@ -88,13 +98,25 @@ async function git(repo: string, ...args: string[]): Promise<string> {
 async function initRepository(): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), 'dev-authority-'));
   tempDirs.push(repo);
-  await git(repo, 'init', '--quiet');
+  await git(repo, 'init', '--quiet', '--initial-branch=main');
   await git(repo, 'config', 'user.name', 'DEV Authority Test');
   await git(repo, 'config', 'user.email', 'dev@example.invalid');
   await writeFile(join(repo, 'base.txt'), 'base\n', 'utf8');
   await git(repo, 'add', '--all');
   await git(repo, 'commit', '--quiet', '-m', 'base');
   return repo;
+}
+
+async function addGitHubRemote(
+  repo: string,
+  remote = 'origin',
+  destination = 'example/repo',
+): Promise<void> {
+  // Install the local facts Analyst would find without contacting GitHub.
+  await git(repo, 'remote', 'add', remote, `https://github.com/${destination}.git`);
+  const defaultRef = `refs/remotes/${remote}/main`;
+  await git(repo, 'update-ref', defaultRef, 'HEAD');
+  await git(repo, 'symbolic-ref', `refs/remotes/${remote}/HEAD`, defaultRef);
 }
 
 function effectLedgerService() {
@@ -173,8 +195,8 @@ function effectLedgerService() {
   };
 }
 
-async function harness(fixtures: Partial<Fixtures> = {}) {
-  const repo = await initRepository();
+async function harness(fixtures: Partial<Fixtures> = {}, repository?: string) {
+  const repo = repository ?? (await initRepository());
   const ledgerService = effectLedgerService();
   const players = [...(fixtures.players ?? [])];
   const judges = [...(fixtures.judges ?? [])];
@@ -382,23 +404,40 @@ describe('linked DEV runtime', () => {
     ).toBeDefined();
   });
 
-  it('plans one code path under an unchanged receipt and relays the CODE result', async () => {
+  it.each([
+    {
+      condition: 'when Boss explicitly requests local work despite a GitHub remote',
+      hasRemote: true,
+      request: 'Add the new command locally only.\nKeep the CLI stable.',
+      reason: 'Boss requested local work.',
+    },
+    {
+      condition: 'when the repository has no remote',
+      hasRemote: false,
+      request: 'Add the new command.\nKeep the CLI stable.',
+      reason: 'The repository has no remote.',
+    },
+  ])('finishes at CODE under an unchanged receipt $condition', async ({ hasRemote, request, reason }) => {
+    const repo = await initRepository();
+    if (hasRemote) await addGitHubRemote(repo);
+    const planningNote = `Code: the existing decisions settle the command contract. ${reason}`;
+    const requestRelay = `> Original request: ${request.replaceAll('\n', '\n> ')}`;
     const host = await harness({
       players: [
         {
           status: 'ok',
-          finalText: 'Proceed under the existing decisions.',
+          finalText: planningNote,
           resumeToken: 'analyst-1',
         },
       ],
       judges: [{ guard: 'code' }],
       children: [settledChild('code', 1, CODE_COMPLETE)],
-    });
+    }, repo);
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
     const result = await runtime.handleBossInput({
-      text: 'Add the new command.\nKeep the CLI stable.',
+      text: request,
       signal: new AbortController().signal,
     });
 
@@ -420,9 +459,7 @@ describe('linked DEV runtime', () => {
       playerId: 'analyst',
       resume: false,
     });
-    expect(host.playerCalls[0]?.prompt).toContain(
-      '> Original request: Add the new command.\n> Keep the CLI stable.',
-    );
+    expect(host.playerCalls[0]?.prompt).toContain(requestRelay);
     expect(host.playerCalls[0]?.prompt).toContain(
       'Do not change files or commit while planning or discussing the request.',
     );
@@ -430,9 +467,11 @@ describe('linked DEV runtime', () => {
       {
         callId: expect.any(String),
         playbookId: 'code',
-        text:
-          '> Original request: Add the new command.\n> Keep the CLI stable.\n' +
-          '> Planning result: Proceed under the existing decisions.',
+        text: [
+          requestRelay,
+          `> Planning result: ${planningNote}`,
+          REQUIRE_INTENT_RECORD,
+        ].join('\n'),
       },
     ]);
     expect(host.statuses).toContain('→ code');
@@ -499,11 +538,12 @@ describe('linked DEV runtime', () => {
   );
 
   it('sequences decide then code and quotes the decide identities', async () => {
+    const planningNote = 'Decide then code: the retention rule is open. The repository has no remote.';
     const host = await harness({
       players: [
         {
           status: 'ok',
-          finalText: 'A durable decision is required first.',
+          finalText: planningNote,
           resumeToken: 'analyst-1',
         },
       ],
@@ -531,16 +571,18 @@ describe('linked DEV runtime', () => {
       host.childRequests.map(({ playbookId }) => playbookId),
     ).toEqual(['decide', 'code']);
     expect(host.childRequests[0]?.text).toBe(
-      '> Original request: Introduce a new workflow.\n> Planning result: A durable decision is required first.',
+      `> Original request: Introduce a new workflow.\n> Planning result: ${planningNote}`,
     );
     expect(host.childRequests[1]?.text).toBe(
       [
         '> Original request: Introduce a new workflow.',
-        '> Planning result: A durable decision is required first.',
+        `> Planning result: ${planningNote}`,
         '> DECIDE commit: decide123',
         '> Evaluated revision: rev456',
+        REQUIRE_INTENT_RECORD,
       ].join('\n'),
     );
+    expect(host.playerCalls).toHaveLength(1);
     expect(acceptedOutcomes(host)).toContainEqual({
       source: 'planAnalysis',
       target: 'callDecide',
@@ -640,6 +682,109 @@ describe('linked DEV runtime', () => {
     expect(calls[2]?.payload.prompt).toBe(prompt);
     if (!resumed) expect(prompt).toContain('? ⟶\nShould this wait for the release freeze?');
     expect(host.childRequests).toEqual([]);
+    await runtime.dispose();
+  });
+
+  it.each([
+    {
+      obstacle: 'two possible GitHub destinations',
+      async question(repo: string) {
+        await addGitHubRemote(repo, 'alternate', 'example/alternate');
+        return 'Both GitHub remotes have a main branch. Should I deliver to origin (example/repo) or alternate (example/alternate)?';
+      },
+      reply: 'Use origin, example/repo, with main as the base.',
+      route: 'codeViaPullRequest',
+      planningNote: 'Code via pull request. The command contract is settled. Destination: origin, example/repo, main.',
+    },
+    {
+      obstacle: 'missing GitHub access',
+      question() {
+        return 'GitHub access to origin (example/repo) is unavailable. Can you restore access or should I complete the change locally?';
+      },
+      reply: 'Complete the change locally only.',
+      route: 'code',
+      planningNote: 'Code. The command contract is settled. Boss chose local work because GitHub access is unavailable.',
+    },
+    {
+      obstacle: 'a pre-existing commit outside the authorized scope',
+      async question(repo: string) {
+        await git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'Try experimental logging');
+        const commit = await git(repo, 'rev-parse', 'HEAD');
+        return `The current branch would deliver ${commit} (Try experimental logging). Should I include that commit or keep the fix local?`;
+      },
+      reply: 'Include the experimental logging commit in the pull request.',
+      route: 'codeViaPullRequest',
+      planningNote: 'Code via pull request. The command contract is settled. Boss authorized the existing logging commit. Destination: origin, example/repo, main.',
+    },
+  ])('resumes the same Analyst conversation after one question about $obstacle', async ({ question, reply, route, planningNote }) => {
+    const repo = await initRepository();
+    await addGitHubRemote(repo);
+    const questionText = await question(repo);
+    const baseRevision = await git(repo, 'rev-parse', 'HEAD');
+    const viaPullRequest = route === 'codeViaPullRequest';
+    const host = await harness({
+      players: [
+        { status: 'ok', finalText: questionText, resumeToken: 'analyst-delivery' },
+        { status: 'ok', finalText: planningNote },
+      ],
+      judges: [
+        { guard: 'needsBossReply' },
+        { type: 'BOSS_REPLY' },
+        { guard: route },
+      ],
+      children: viaPullRequest
+        ? [
+            settledChild('branch', 1, { ...ISSUELESS_BRANCH, baseRevision }),
+            settledChild('code', 1, CODE_COMPLETE),
+            settledChild('pr', 1, PR_COMPLETE),
+          ]
+        : [settledChild('code', 1, CODE_COMPLETE)],
+    }, repo);
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    const signal = new AbortController().signal;
+
+    const parked = await runtime.handleBossInput({ text: ISSUELESS_REQUEST, signal });
+    expect(parked).toMatchObject({
+      outcome: 'quiescent',
+      state: { stateId: 'awaitBossReply' },
+    });
+    expect(runtime.describe!().pendingQuestions).toMatchObject([
+      { asker: { kind: 'role', roleId: 'analyst' }, question: questionText },
+    ]);
+    expect(host.childRequests).toEqual([]);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(acceptedOutcomes(host)).toEqual([{
+      source: 'planAnalysis',
+      target: 'awaitBossReply',
+      acceptedOutcome: 'needsBossReply',
+    }]);
+
+    const result = await runtime.handleBossInput({ text: reply, signal });
+    expect(host.playerCalls).toMatchObject([
+      { playerId: 'analyst', resume: false },
+      { playerId: 'analyst', resume: 'analyst-delivery' },
+    ]);
+    expect(host.playerCalls[1]?.prompt).toContain(`Boss ⟶\n${reply}`);
+    expect(host.playerCalls[1]?.prompt).toContain(`> Original request: ${ISSUELESS_REQUEST}`);
+    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(
+      viaPullRequest ? ['branch', 'code', 'pr'] : ['code'],
+    );
+    expect(host.childRequests[0]?.text).toContain(
+      `> Prior discussion: Analyst question: ${questionText}\n> Boss reply: ${reply}\n> Planning result: ${planningNote}`,
+    );
+    expect(result).toMatchObject({
+      outcome: 'terminal',
+      output: {
+        status: 'complete',
+        childPlaybookId: viaPullRequest ? 'pr' : 'code',
+        childOutput: viaPullRequest ? PR_COMPLETE : CODE_COMPLETE,
+      },
+    });
+    expect(runtime.describe!().pendingQuestions).toEqual([]);
+    expect(
+      host.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification),
+    ).toEqual(['unchanged', 'unchanged']);
     await runtime.dispose();
   });
 
@@ -774,32 +919,56 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  // DR-050: the pull-request happy path. Every identity the `pr` call quotes
-  // came from a child's canonical structured result — `branch`, `baseRevision`,
-  // and `issueSummary` from BRANCH, `lastCodeCommit` and
-  // `finalEvaluatedRevision` from CODE — never from the Analyst's prose.
-  it('delivers code via pull request through branch, code, and pr from canonical child results', async () => {
+  it('delivers an issue-less request via BRANCH, CODE, and PR', async () => {
+    const repo = await initRepository();
+    await addGitHubRemote(repo);
+    const planningNote = [
+      'Code via pull request: the existing status contract settles the behavior.',
+      'Scope: the cache status line. Destination: origin, example/repo, main.',
+    ].join('\n');
+    const branch = {
+      ...ISSUELESS_BRANCH,
+      baseRevision: await git(repo, 'rev-parse', 'HEAD'),
+    };
     const host = await harness({
       players: [
         {
           status: 'ok',
-          finalText: 'Issue #12 is a one-line fix; deliver it through a pull request.',
+          finalText: planningNote,
           resumeToken: 'analyst-1',
         },
       ],
       judges: [{ guard: 'codeViaPullRequest' }],
       children: [
-        settledChild('branch', 1, BRANCH_COMPLETE),
+        { state: 'suspended', childSessionId: 'branch-suspended' },
         settledChild('code', 1, CODE_COMPLETE),
         settledChild('pr', 1, PR_COMPLETE),
       ],
-    });
+    }, repo);
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
-    const result = await runtime.handleBossInput({
-      text: 'Fix #12.',
+    const suspended = await runtime.handleBossInput({
+      text: ISSUELESS_REQUEST,
       signal: new AbortController().signal,
+    });
+    if (suspended.outcome !== 'suspended') {
+      throw new Error('expected BRANCH suspension');
+    }
+    expect(suspended.pendingCall.playbookId).toBe('branch');
+    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch']);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(runtime.describe!().pendingQuestions).toEqual([]);
+
+    const result = await runtime.resumePlaybookCall({
+      callId: suspended.pendingCall.callId,
+      signal: new AbortController().signal,
+      result: {
+        status: 'ok',
+        playbookId: 'branch',
+        childSessionId: 'branch-suspended',
+        output: branch,
+      },
     });
 
     expect(result.outcome).toBe('terminal');
@@ -813,20 +982,25 @@ describe('linked DEV runtime', () => {
       childPlaybookId: 'pr',
       childOutput: PR_COMPLETE,
     });
-    const planningRelay =
-      '> Original request: Fix #12.\n' +
-      '> Planning result: Issue #12 is a one-line fix; deliver it through a pull request.';
+    const planningRelay = [
+      `> Original request: ${ISSUELESS_REQUEST}`,
+      `> Planning result: ${planningNote.replaceAll('\n', '\n> ')}`,
+    ].join('\n');
     expect(host.childRequests).toEqual([
       { callId: expect.any(String), playbookId: 'branch', text: planningRelay },
-      { callId: expect.any(String), playbookId: 'code', text: planningRelay },
+      {
+        callId: expect.any(String),
+        playbookId: 'code',
+        text: `${planningRelay}\n${REQUIRE_INTENT_RECORD}`,
+      },
       {
         callId: expect.any(String),
         playbookId: 'pr',
         text: [
-          '> Original request: Fix #12.',
-          '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
-          '> Branch: issue-12-flaky-retry',
-          '> Base revision: base789',
+          planningRelay,
+          `> Issue summary: ${branch.issueSummary}`,
+          `> Branch: ${branch.branch}`,
+          `> Base revision: ${branch.baseRevision}`,
           '> CODE commit: code123',
           '> Evaluated revision: code-rev',
         ].join('\n'),
@@ -838,7 +1012,6 @@ describe('linked DEV runtime', () => {
       target: 'createBranch',
       acceptedOutcome: 'codeViaPullRequest',
     });
-    // Planning that reads an issue is still `unchanged`-governed.
     expect(
       host.effectLedger.snapshot().boundaries[0]?.physicalReceipt,
     ).toMatchObject({ classification: 'unchanged' });
@@ -847,28 +1020,39 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  it('sequences branch, decide, code, and pr on the decide-then-code pull-request path', async () => {
+  it('carries issue comments and the destination through BRANCH, DECIDE, CODE, and PR', async () => {
+    const repo = await initRepository();
+    await addGitHubRemote(repo);
+    const baseRevision = await git(repo, 'rev-parse', 'HEAD');
+    const request = 'Resolve #12.';
+    const planningNote = [
+      'Decide then code via pull request: the retry policy leaves recovery after EOF open.',
+      'Destination: origin, example/repo, main.',
+      'Issue #12 comment: the socket is already closed when EOF is reported.',
+      'The comment cites a superseded draft with branch old-retry, base old-base, last commit old-code and reviewed revision old-review.',
+      'The draft cites design commit old-decision and its review at old-decision-review.',
+    ].join('\n');
     const host = await harness({
       players: [
         {
           status: 'ok',
-          finalText: 'Issue #12 needs a durable decision before the fix.',
+          finalText: planningNote,
           resumeToken: 'analyst-1',
         },
       ],
       judges: [{ guard: 'decideThenCodeViaPullRequest' }],
       children: [
-        settledChild('branch', 1, BRANCH_COMPLETE),
+        settledChild('branch', 1, { ...BRANCH_COMPLETE, baseRevision }),
         settledChild('decide', 1, DECIDE_COMPLETE),
         settledChild('code', 1, CODE_COMPLETE),
         settledChild('pr', 1, PR_COMPLETE),
       ],
-    });
+    }, repo);
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
     const result = await runtime.handleBossInput({
-      text: 'Resolve #12.',
+      text: request,
       signal: new AbortController().signal,
     });
 
@@ -884,20 +1068,25 @@ describe('linked DEV runtime', () => {
       'code',
       'pr',
     ]);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(runtime.describe!().pendingQuestions).toEqual([]);
+    const planningRelay = `> Original request: ${request}\n> Planning result: ${planningNote.replaceAll('\n', '\n> ')}`;
+    expect(host.childRequests[0]?.text).toBe(planningRelay);
+    expect(host.childRequests[1]?.text).toBe(planningRelay);
     expect(host.childRequests[2]?.text).toBe(
       [
-        '> Original request: Resolve #12.',
-        '> Planning result: Issue #12 needs a durable decision before the fix.',
+        planningRelay,
         '> DECIDE commit: decide123',
         '> Evaluated revision: rev456',
+        REQUIRE_INTENT_RECORD,
       ].join('\n'),
     );
     expect(host.childRequests[3]?.text).toBe(
       [
-        '> Original request: Resolve #12.',
+        planningRelay,
         '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
         '> Branch: issue-12-flaky-retry',
-        '> Base revision: base789',
+        `> Base revision: ${baseRevision}`,
         '> CODE commit: code123',
         '> Evaluated revision: code-rev',
       ].join('\n'),
@@ -907,6 +1096,9 @@ describe('linked DEV runtime', () => {
       source: 'planAnalysis',
       target: 'createBranch',
       acceptedOutcome: 'decideThenCodeViaPullRequest',
+    });
+    expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt).toMatchObject({
+      classification: 'unchanged',
     });
     await runtime.dispose();
   });
