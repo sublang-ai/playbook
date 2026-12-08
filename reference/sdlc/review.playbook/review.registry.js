@@ -55,6 +55,7 @@ export const reviewPlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [],
+    repositoryEntry: Object.freeze({ firstReview: 'existing-work' }),
     summaryPolicy: reviewSummaryPolicy,
     validateOptions: validateReviewOptions,
     createRuntime(options, hostCapabilities) {

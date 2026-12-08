@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createEvent, type AgentOptions } from '@sublang/cligent';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import branch from '../branch.playbook/branch.registry.js';
+import decide from '../decide.playbook/decide.registry.js';
+import dev from '../dev.playbook/dev.registry.js';
+import inspect from '../inspect.playbook/inspect.registry.js';
+import pr from '../pr.playbook/pr.registry.js';
+import review from '../review.playbook/review.registry.js';
+import {
+  createManagedInteractiveLifecycle,
+  MANAGED_INTERACTIVE_PAYLOAD_KIND,
+  MANAGED_INTERACTIVE_PAYLOAD_SCHEMA_VERSION,
+} from './bin/interactive-session.js';
+import {
+  loadLaunchPlan,
+  loadSelectedLaunchPlanDataOnly,
+  PLAYBOOK_CAPTAIN_MODULE,
+  projectHostAgent,
+} from './bin/launch-config.js';
+import { runPlaybookCli } from './bin/playbook.js';
+import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
+import code from './code.registry.js';
+import { openSessionHost } from './session-host.js';
+import { createSessionStore } from './session-store.js';
+import type { PlaybookHostConstructionCapabilities } from './playbook-captain.js';
+
+const registries = { branch, code, decide, dev, inspect, pr, review };
+type Id = keyof typeof registries;
+type Registry = (typeof registries)[Id];
+const frontEnds = ['headless', 'managed'] as const;
+const unpreparedKinds = ['plain', 'unborn'] as const;
+const fixtures = frontEnds.flatMap((frontEnd) => unpreparedKinds.map((kind) => [frontEnd, kind] as const));
+const dirs: string[] = [];
+const caller = 'Exercise the test workflow on local material.';
+
+const markers = {
+  analyst: 'Plan which playbooks run for this request',
+  inspect: 'Inspect the requested material',
+  branch: 'Prepare a new branch for this work',
+  code: 'First determine whether',
+  proposals: 'Propose your design.',
+  synthesis: 'Synthesize your independent proposal',
+  review: 'A new review begins for the review scope.',
+  pr: 'Publish the branch and open its pull request',
+} as const;
+type Step = keyof typeof markers;
+type PlayerReply = { text: string; outcome: object };
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function repositoryEntryFixture(
+  frontEnd: (typeof frontEnds)[number] | 'embedded',
+  repoKind: (typeof unpreparedKinds)[number] | 'committed',
+  ids: readonly Id[],
+  hooks: {
+    configuredModules?: boolean;
+    wrapRegistry?: (entry: Registry) => Registry;
+  } = {},
+) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'captain-repository-entry-')));
+  dirs.push(root);
+  const cwd = join(root, 'worktree');
+  const workDir = join(root, 'managed');
+  const templates = join(root, 'templates');
+  const gitConfig = join(root, 'gitconfig');
+  await Promise.all([cwd, workDir, templates].map((path) => mkdir(path)));
+  await writeFile(gitConfig, [
+    '[user]',
+    '\tname = Entry Fixture',
+    '\temail = entry@example.test',
+    '\tuseConfigOnly = true',
+    '[init]',
+    '\tdefaultBranch = main',
+    '',
+  ].join('\n'));
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+  }
+  vi.stubEnv('GIT_CONFIG_GLOBAL', gitConfig);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('GIT_TEMPLATE_DIR', templates);
+  vi.stubEnv('GIT_CEILING_DIRECTORIES', root);
+  vi.stubEnv('XDG_STATE_HOME', join(root, 'state'));
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const head = () => {
+    const result = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+      cwd, encoding: 'utf8',
+    });
+    return result.status === 0 ? result.stdout.trim() : undefined;
+  };
+  if (repoKind !== 'plain') git('init', '-q');
+  if (repoKind === 'committed') git('commit', '--allow-empty', '-qm', 'Existing fixture commit');
+  function expectUnprepared() {
+    expect(existsSync(join(cwd, '.git'))).toBe(repoKind !== 'plain');
+    expect(head()).toBeUndefined();
+  }
+
+  const modules = hooks.configuredModules ? {} : Object.fromEntries(ids.map((id) => [
+    id, fileURLToPath(new URL(`../${id}.playbook/${id}.registry.js`, import.meta.url)),
+  ]));
+  const imports = new Map(ids.map((id) => [
+    hooks.configuredModules
+      ? `@sublang/playbook/${id}/registry`
+      : new URL(`../${id}.playbook/${id}.registry.js`, import.meta.url).href,
+    id,
+  ]));
+  const loaded: string[] = [];
+  const loadModule = async (specifier: string) => {
+    if (!imports.has(specifier)) throw new Error(`Unexpected registry import ${specifier}`);
+    const { default: entry } = await import(specifier) as { default: Registry };
+    loaded.push(specifier);
+    return { default: hooks.wrapRegistry?.(entry) ?? entry };
+  };
+  const userConfigPath = join(root, 'playbook.config.yaml');
+  const roles = new Set(ids.flatMap((id) => [...registries[id].requiredRoleIds]));
+  const configText = [
+    'captain: { adapter: claude, model: captain }',
+    'players:',
+    ...[...roles].map((role) => `  ${role}: { adapter: claude, model: ${role} }`),
+    'playbooks:',
+    ...ids.flatMap((id) => [
+      `  ${id}:`,
+      ...(hooks.configuredModules ? [`    from: "@sublang/playbook/${id}/registry"`] : []),
+      `    roles: { ${registries[id].requiredRoleIds.map((role) => `${role}: ${role}`).join(', ')} }`,
+    ]),
+    '',
+  ].join('\n');
+  await writeFile(userConfigPath, configText);
+  const store = createSessionStore({ sessionsDir: join(root, 'sessions') });
+  const calls: { step: Step; role: string | undefined; head: string | undefined }[] = [];
+  const proposalJudgments: string[] = [];
+  const judgments = new Map<string, object>();
+  let analystRoute: 'code' | 'discussion' = 'code';
+  let discussionAnswered = false;
+  let chatAction: { action: 'respond'; text: string } | { action: 'deliver' } = {
+    action: 'respond', text: 'We can discuss the workflow.',
+  };
+  const capture = {
+    onPlayer: undefined as ((step: Step, role: string | undefined) => void | Promise<void>) | undefined,
+  };
+  let writeNumber = 0;
+  class EntryAdapter {
+    readonly agent = 'claude-code';
+    async *run(prompt: string, options?: AgentOptions) {
+      let result: string;
+      if (prompt.includes('An action just settled for the current Boss turn')) {
+        result = 'The fixture workflow settled.';
+      } else if (prompt.includes('Select exactly one action from the closed set')) {
+        result = JSON.stringify(chatAction);
+      } else if (prompt.includes('Check whether existing instructions already answer')) {
+        result = '{"instructionIndex":null}';
+      } else if (prompt.includes('Classify the following Boss message')) {
+        result = '{"type":"BOSS_REPLY"}';
+      } else if (prompt.includes('This is hidden control work.')) {
+        const judgment = [...judgments].reverse().find(([text]) => prompt.includes(text));
+        if (judgment === undefined) throw new Error(`Unexpected judge call: ${prompt}`);
+        if (judgment[0].startsWith('Proposal from ')) {
+          expectUnprepared();
+          proposalJudgments.push(judgment[0]);
+        }
+        result = JSON.stringify(judgment[1]);
+      } else if (prompt.startsWith('You are Captain preparing an interrupted playbook')) {
+        result = JSON.stringify({ status: 'blocked', summary: 'The step needs a repository commit.' });
+      } else {
+        const step = (Object.keys(markers) as Step[]).find((name) => prompt.includes(markers[name]));
+        if (step === undefined || options?.model === 'captain') throw new Error(`Unexpected provider call: ${prompt}`);
+        const role = options?.model;
+        calls.push({ step, role, head: head() });
+        await capture.onPlayer?.(step, role);
+        const player = await playerReply(step, role);
+        judgments.set(player.text, player.outcome);
+        result = player.text;
+      }
+      yield createEvent('done', this.agent, {
+        status: 'success', result, resumeToken: options?.resume ?? randomUUID(),
+        usage: { toolUses: 0 }, durationMs: 1,
+      });
+    }
+  }
+
+  async function playerReply(step: Step, role: string | undefined): Promise<PlayerReply> {
+    switch (step) {
+      case 'analyst':
+        if (analystRoute === 'code') {
+          const text = 'code: Existing requirements settle this local work.';
+          return { text, outcome: { guard: 'code' } };
+        }
+        if (discussionAnswered) return { text: 'discussion complete', outcome: { guard: 'discussionComplete' } };
+        discussionAnswered = true;
+        const question = 'Should we discuss the change or implement it?';
+        return { text: question, outcome: { guard: 'needsBossReply' } };
+      case 'inspect':
+        return { text: 'The inspected material is local.', outcome: { guard: 'completed', status: 'complete' } };
+      case 'branch': {
+        const branchName = 'fixture-delivery';
+        git('switch', '-qc', branchName);
+        const issueSummary = 'Prepare the local fixture delivery.';
+        return {
+          text: `Created and checked out ${branchName} at ${head()}. ${issueSummary}`,
+          outcome: { guard: 'branched', branch: branchName, issueSummary },
+        };
+      }
+      case 'pr': {
+        const text = 'Publication stopped because the fixture has no configured remote.';
+        return { text, outcome: { guard: 'notPublished' } };
+      }
+      case 'review':
+        return {
+          text: 'The review is complete and there are no unsettled findings.',
+          outcome: { guard: 'noFindings' },
+        };
+      case 'proposals': {
+        const text = `Proposal from ${role}: Keep the fixture data local.`;
+        return { text, outcome: { guard: 'proposed' } };
+      }
+      case 'code':
+      case 'synthesis': {
+        const file = `player-${++writeNumber}.txt`;
+        await writeFile(join(cwd, file), 'Player-authored content.\n');
+        git('add', '--all');
+        git('commit', '-qm', `Player wrote ${file}`);
+        const text = `Committed ${file} at ${head()}`;
+        return {
+          text,
+          outcome: {
+            guard: step === 'code' ? 'directCommit' : 'committed',
+          },
+        };
+      }
+    }
+  }
+
+  const adapterImports = { claude: async () => EntryAdapter };
+  async function turn(input: string, selected?: string, runtimeAction?: string) {
+    const importsBefore = loaded.length;
+    let sessionId: string;
+    let stderr = '';
+    const records: any[] = [];
+    if (frontEnd === 'headless') {
+      const args = selected
+        ? ['--session', selected]
+        : Object.entries(modules).map(([id, path]) => `--module=${id}=${path}`);
+      const result = await runPlaybookCli({
+        argv: ['run', '--no-provision', ...args, input],
+        cwd, userConfigPath, sessionStore: store, loadModule, adapterImports,
+        env: { ANTHROPIC_API_KEY: 'fixture-only' },
+        probeAdapterSdk: async () => true,
+        stdout: { write() { return true; } },
+        stderr: { write(text: string) { stderr += text; return true; } },
+      });
+      expect(result.code, stderr).toBe(0);
+      sessionId = result.sessionId;
+    } else if (frontEnd === 'embedded') {
+      const host = await openSessionHost({
+        store, cwd, loadModule, adapterImports,
+        ...(selected
+          ? { mode: 'continue', sessionId: selected }
+          : { mode: 'new', plan: await loadLaunchPlan({ userConfigPath, modules, loadModule }) }),
+        observers: [{ onRecord(record: unknown) { records.push(record); } }],
+      });
+      sessionId = host.sessionId;
+      try {
+        if (runtimeAction === undefined) {
+          await host.handleBossTurn(input);
+        } else {
+          expect(host.listRuntimeActions()).toContainEqual(expect.objectContaining({
+            id: runtimeAction, standing: 'ready',
+          }));
+          await host.submitRuntimeAction(runtimeAction);
+        }
+      } finally {
+        await host.dispose();
+      }
+    } else {
+      sessionId = selected ?? randomUUID();
+      const plan = selected
+        ? await loadSelectedLaunchPlanDataOnly({
+            userConfigPath, structuralProjection: (await store.read(selected))!.structuralProjection,
+          })
+        : await loadLaunchPlan({ userConfigPath, modules, loadModule });
+      const config = executionConfigFromPlan(plan);
+      const lifecycle = createManagedInteractiveLifecycle({
+        schemaVersion: MANAGED_INTERACTIVE_PAYLOAD_SCHEMA_VERSION,
+        kind: MANAGED_INTERACTIVE_PAYLOAD_KIND,
+        mode: selected ? 'selected' : 'fresh',
+        sessionId, cwd, sessionsDir: store.sessionsDir, noProvision: true,
+        executionProjection: config, workDir, workDirOwnedByLauncher: false,
+        readinessPath: join(workDir, 'ready'),
+        inputGatePath: join(workDir, 'input-gate'),
+        inputActivePath: join(workDir, 'input-active'),
+        shutdownRequestPath: join(workDir, 'shutdown-request'),
+        shutdownCompletePath: join(workDir, 'shutdown-complete'),
+      }, { sessionStore: store, loadModule, adapterImports });
+      const runtime = await lifecycle.initializeRuntime({
+        sessionId, cwd,
+        config: {
+          captain: {
+            ...projectHostAgent(config.captain), from: PLAYBOOK_CAPTAIN_MODULE,
+            options: captainOptionsFromConfig(config),
+          },
+          players: config.players.map(({ id, ...agent }) => ({ id, ...projectHostAgent(agent) })),
+        },
+        observers: [{ onRecord(record: unknown) { records.push(record); } }],
+      });
+      try {
+        await lifecycle.beforeNonEmptyTurn({ sessionId, prompt: input });
+        await runtime.runBossTurn(input);
+        const replies = records.filter(({ type }) => type === 'captain_reply');
+        const terminal = records.find(({ type }) => type === 'turn_finished' || type === 'turn_aborted');
+        await lifecycle.afterTurn({ sessionId, prompt: input, replies, terminal });
+      } finally {
+        await runtime.dispose();
+        await lifecycle.shutdown();
+      }
+    }
+    const saved = await store.read(sessionId);
+    expect(saved?.state).toBe('settled');
+    const stream = await store.readStream(sessionId);
+    const replay = stream.entries.map(({ record }) => record);
+    const status = (record: any) => record.type === 'captain_status' && record.data?.repositoryEntry;
+    const start = replay.findLastIndex((record) => record.type === 'turn_started');
+    const currentReplay = replay.slice(start < 0 ? 0 : start);
+    const setup = currentReplay.filter(status);
+    if (frontEnd !== 'headless') {
+      expect(records.filter(status).map(({ turnId, message, data }) => ({ turnId, message, data })))
+        .toEqual(setup.map(({ turnId, message, data }) => ({ turnId, message, data })));
+    }
+    else for (const record of setup) expect(stderr).toContain(record.message);
+    const recorded = saved!.structuralProjection.catalog;
+    for (const [url, id] of imports) {
+      expect(recorded[id].from).toBe(url);
+      expect(loaded.slice(importsBefore)).toContain(url);
+    }
+    expect(await readFile(userConfigPath, 'utf8')).toBe(configText);
+    return { sessionId, saved: saved!, setup, replay: currentReplay };
+  }
+  return {
+    cwd, gitConfig, store, calls, turn, git, head, expectUnprepared, capture, proposalJudgments,
+    discuss() { analystRoute = 'discussion'; },
+    deliver() { chatAction = { action: 'deliver' }; },
+  };
+}
+
+it('retries partial Git setup after reopening an embedded session from its recorded modules', async () => {
+  const f = await repositoryEntryFixture('embedded', 'plain', ['code', 'review']);
+  const gitConfig = await readFile(f.gitConfig);
+  await writeFile(f.gitConfig, '[user]\n\tuseConfigOnly = true\n[init]\n\tdefaultBranch = main\n');
+
+  const failed = await f.turn(`/code ${caller}`);
+  expect(existsSync(join(f.cwd, '.git'))).toBe(true);
+  expect(f.head()).toBeUndefined();
+  expect(f.calls).toEqual([]);
+  expect(failed.saved.effectLedger.boundaries).toEqual([]);
+  expect(failed.saved.snapshot).toMatchObject({
+    mode: 'engaged.parked',
+    lastError: {
+      cause: {
+        code: 'repository-entry-failed',
+        evidence: { phase: 'root', reason: expect.stringMatching(/identity|email/i) },
+      },
+    },
+  });
+  expect(failed.saved.snapshot.frames?.at(-1)?.runtime).toMatchObject({
+    state: { stateId: 'failed' },
+    recoveryCheckpoint: { stateId: 'firstPhase', call: { exchanges: 0 } },
+  });
+  expect(failed.setup).toEqual([expect.objectContaining({
+    message: expect.stringContaining('Initialized Git'),
+    data: { repositoryEntry: { initialized: true, worktree: f.cwd } },
+  })]);
+  const setupIndex = failed.replay.indexOf(failed.setup[0]);
+  const replyIndex = failed.replay.findIndex((record) =>
+    record.type === 'captain_reply' && record.text.includes('✕ repository-entry-failed'));
+  expect(setupIndex).toBeGreaterThanOrEqual(0);
+  expect(replyIndex).toBeGreaterThan(setupIndex);
+
+  await writeFile(f.gitConfig, gitConfig);
+  const recovered = await f.turn('', failed.sessionId, 'retry:START_CODE');
+  const baseline = f.git('rev-list', '--max-parents=0', 'HEAD');
+  expect(f.git('rev-list', '--parents', baseline)).toBe(baseline);
+  expect(f.git('ls-tree', '-r', baseline)).toBe('');
+  expect(f.git('rev-parse', 'HEAD^')).toBe(baseline);
+  expect(recovered.setup).toEqual([expect.objectContaining({
+    message: expect.stringContaining(baseline),
+    data: { repositoryEntry: { initialized: false, worktree: f.cwd, emptyRoot: baseline } },
+  })]);
+  expect(f.calls.map(({ step }) => step)).toEqual(['code', 'review']);
+  expect(f.calls[0]?.head).toBe(baseline);
+  expect(recovered.saved.effectLedger.boundaries[0]).toMatchObject({
+    sourceStateId: 'firstPhase', baseline: { head: baseline },
+  });
+});
+
+describe('repository entry through both Captain hosts (playbook-cli-113)', () => {
+  it.each(fixtures)('%s leaves %s worktrees untouched during chat, inspection and DEV discussion', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['dev', 'inspect']);
+    f.capture.onPlayer = () => f.expectUnprepared();
+    const chat = await f.turn('Explain how the local workflow works.');
+    f.expectUnprepared();
+    const inspection = await f.turn(`/inspect ${caller}`, chat.sessionId);
+    f.expectUnprepared();
+    f.discuss();
+    const planning = await f.turn('/dev Help me decide whether I want implementation.');
+    f.expectUnprepared();
+    f.deliver();
+    const discussed = await f.turn('Discussion only, please.', planning.sessionId);
+    f.expectUnprepared();
+    expect(f.calls.map(({ step }) => step)).toEqual(['inspect', 'analyst', 'analyst']);
+    expect(planning.saved.snapshot.mode).toBe('engaged.parked');
+    expect(discussed.saved.snapshot.mode).toBe('chat');
+    for (const turn of [chat, inspection, planning, discussed]) expect(turn.setup).toEqual([]);
+  });
+
+  it.each(fixtures)('%s refuses CODE and DECIDE before entering %s worktrees when REVIEW is absent', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['code', 'decide'], { configuredModules: true });
+    for (const id of ['code', 'decide']) {
+      const turn = await f.turn(`/${id} ${caller}`);
+      expect(turn.saved.snapshot.lastSettlementStatus).toBe('rejected');
+      expect(turn.saved.effectLedger.boundaries).toEqual([]);
+      expect(turn.setup).toEqual([]);
+      f.expectUnprepared();
+    }
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each(fixtures)('%s requires an existing commit for direct BRANCH, REVIEW and PR in %s worktrees', async (frontEnd, kind) => {
+    const ids = ['branch', 'review', 'pr'] as const;
+    const f = await repositoryEntryFixture(frontEnd, kind, ids);
+    const chat = await f.turn('Explain branch delivery.');
+    for (const id of ids) {
+      const turn = await f.turn(`/${id} ${caller}`, id === 'branch' ? chat.sessionId : undefined);
+      expect(turn.saved.snapshot.mode).toBe('engaged.parked');
+      expect(turn.saved.snapshot.lastError).toMatchObject({
+        cause: {
+          code: 'repository-entry-failed',
+          evidence: { phase: 'target', reason: expect.stringMatching(/requires.*commit/i) },
+        },
+      });
+      expect(turn.saved.effectLedger.boundaries).toEqual([]);
+      expect(turn.setup).toEqual([]);
+      f.expectUnprepared();
+    }
+    expect(f.calls).toEqual([]);
+    if (kind === 'plain') f.git('init', '-q');
+    f.git('commit', '--allow-empty', '-qm', 'Existing committed work');
+    const head = f.head();
+    for (const id of ids) {
+      const turn = await f.turn(`/${id} ${caller}`);
+      expect(f.head()).toBe(head);
+      expect(turn.setup).toEqual([]);
+      const stateId = { branch: 'createBranch', review: 'firstReview', pr: 'openPullRequest' }[id];
+      expect(turn.saved.effectLedger.boundaries.findLast(({ playbookId }) => playbookId === id))
+        .toMatchObject({ sourceStateId: stateId, baseline: { head } });
+    }
+    expect(f.calls).toEqual([
+      { step: 'branch', role: 'coder', head },
+      { step: 'review', role: 'reviewer', head },
+      { step: 'pr', role: 'coder', head },
+    ]);
+  });
+
+  it.each(fixtures)('%s attributes the first CODE baseline and following commit separately in %s worktrees', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['code', 'dev', 'review']);
+    const chat = await f.turn('Explain local changes.');
+    f.expectUnprepared();
+    await writeFile(join(f.cwd, 'pre-existing.txt'), 'Boss content.\n');
+    const request = kind === 'plain' ? `/code ${caller}` : `/dev ${caller}`;
+    const entry = await f.turn(request, chat.sessionId);
+    const head = f.head()!;
+    const baseline = f.git('rev-list', '--max-parents=0', 'HEAD');
+    expect(f.git('ls-tree', '-r', baseline)).toBe('');
+    expect(f.git('rev-list', '--parents', baseline)).toBe(baseline);
+    expect(f.git('rev-parse', 'HEAD^')).toBe(baseline);
+    expect(entry.setup).toEqual([
+      expect.objectContaining({
+        turnId: expect.any(Number),
+        message: expect.stringContaining(baseline),
+        data: { repositoryEntry: { initialized: kind === 'plain', worktree: f.cwd, emptyRoot: baseline } },
+      }),
+    ]);
+    expect(String(entry.setup[0]?.message).includes('Initialized Git')).toBe(kind === 'plain');
+    const codeDispatch = entry.replay.findIndex(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.code));
+    expect(codeDispatch).toBeGreaterThan(entry.replay.indexOf(entry.setup[0]!));
+    expect(f.calls.map(({ step }) => step)).toEqual(kind === 'plain' ? ['code', 'review'] : ['analyst', 'code', 'review']);
+    expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(baseline);
+    const authoringBoundaries = entry.saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId !== 'dev');
+    expect(authoringBoundaries.map(({ playbookId, sourceStateId }) => [playbookId, sourceStateId]))
+      .toEqual([['code', 'firstPhase'], ['review', 'firstReview']]);
+    expect(authoringBoundaries[0]).toMatchObject({
+      baseline: { head: baseline },
+      physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, preExisting: { absorbed: ['pre-existing.txt'] } },
+    });
+    const repeated = await f.turn(`/code ${caller}`, entry.sessionId);
+    expect(repeated.setup).toEqual([]);
+    expect(f.git('rev-list', '--max-parents=0', 'HEAD')).toBe(baseline);
+  });
+
+  it.each(fixtures)('%s defers DECIDE entry until both proposals finish in %s worktrees', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['decide', 'review']);
+    const chat = await f.turn('Explain the design discussion.');
+    f.capture.onPlayer = (step) => {
+      if (step === 'proposals') f.expectUnprepared();
+      if (step === 'synthesis') {
+        expect(f.proposalJudgments.slice().sort()).toEqual([
+          'Proposal from coder: Keep the fixture data local.',
+          'Proposal from reviewer: Keep the fixture data local.',
+        ]);
+        expect(f.git('rev-list', '--count', 'HEAD')).toBe('1');
+        expect(f.git('ls-tree', '-r', 'HEAD')).toBe('');
+      }
+    };
+    const turn = await f.turn(`/decide ${caller}`, chat.sessionId);
+    const baseline = f.git('rev-parse', 'HEAD^');
+    expect(turn.setup).toHaveLength(1);
+    expect(turn.setup[0]?.data).toEqual({ repositoryEntry: {
+      initialized: kind === 'plain', worktree: f.cwd, emptyRoot: baseline,
+    } });
+    const setupIndex = turn.replay.indexOf(turn.setup[0]!);
+    const proposalDispatches = turn.replay.slice(0, setupIndex).filter(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.proposals));
+    expect(proposalDispatches).toHaveLength(2);
+    expect(turn.replay.findIndex(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.synthesis)))
+      .toBeGreaterThan(setupIndex);
+    expect(f.calls.map(({ step }) => step)).toEqual(['proposals', 'proposals', 'synthesis', 'review']);
+    expect(turn.saved.effectLedger.boundaries.find(({ sourceStateId }) => sourceStateId === 'synthesizeCommit'))
+      .toMatchObject({ baseline: { head: baseline }, physicalReceipt: { commitOid: f.head() } });
+  });
+});
+
+describe('repository entry belongs to the current session lease', () => {
+  it.each(fixtures)('%s refuses a retired lease before preparing a %s worktree', async (frontEnd, kind) => {
+    let previous: PlaybookHostConstructionCapabilities | undefined;
+    const f = await repositoryEntryFixture(frontEnd, kind, ['inspect', 'code', 'review'], {
+      wrapRegistry(entry) {
+        if (entry.id !== 'inspect') return entry;
+        return {
+          ...entry,
+          createRuntime(options, capability) {
+            previous = capability;
+            return entry.createRuntime(options, capability);
+          },
+        };
+      },
+    });
+    const first = await f.turn(`/inspect ${caller}`);
+    f.expectUnprepared();
+    const replacement = await f.store.acquire(first.sessionId);
+    try {
+      expect(replacement.ownerToken).not.toBe(previous!.authority.leaseOwnerToken);
+      await expect(previous!.repository.prepareEntry!('new-work', new AbortController().signal))
+        .rejects.toThrow(/lease.*(?:released|different token)/i);
+      f.expectUnprepared();
+      expect(f.calls.map(({ step }) => step)).toEqual(['inspect']);
+    } finally {
+      await replacement.release();
+    }
+    const current = await f.turn(`/code ${caller}`, first.sessionId);
+    const root = f.git('rev-list', '--max-parents=0', 'HEAD');
+    expect(current.setup).toHaveLength(1);
+    expect(current.setup[0].data.repositoryEntry.emptyRoot).toBe(root);
+    expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(root);
+  });
+});
