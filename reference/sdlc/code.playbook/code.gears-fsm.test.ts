@@ -205,13 +205,28 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     expect(gearsText).not.toMatch(/^## Prefixed prompts$/m);
   });
 
-  it('does not ask Coder to encode repository evidence in response prose', () => {
+  it('omits the retired commit response format from the authored artifacts', () => {
     expect(source).not.toContain(RETIRED_COMMIT_RESPONSE_INSTRUCTION);
     expect(gearsText).not.toContain(RETIRED_COMMIT_RESPONSE_INSTRUCTION);
     for (const state of enumeratePlayerStates(codeMachine)) {
       expect(state.getInput(CONTEXT).prompt).not.toContain(
         RETIRED_COMMIT_RESPONSE_INSTRUCTION,
       );
+    }
+  });
+
+  it('gates the adjudicated implementation and IR outcomes on their own evidence', () => {
+    const requiredPass = 'Every required check has a recorded passing result on inputs matching the commit';
+    for (const state of enumeratePlayerStates(codeMachine)) {
+      const { result } = state.getInput(CONTEXT);
+      expect(result.finalTask, state.sourceItem).toContain(requiredPass);
+      expect(result.finalTask, state.sourceItem).toContain('The commit message and report identify the IR, commands or procedures, and results');
+      if (state.stateId === 'firstPhase') {
+        expect(result.directCommit).toContain('one-commit change with no requirement to use an IR for this change');
+        expect(result.directCommit).toContain(`${requiredPass}, or Coder explains why none applies`);
+        expect(result.directCommit).toContain('including the inherited checks and original IR reference when supplied for a CI repair');
+        expect(result.irCommit).toContain('one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented.');
+      }
     }
   });
 
@@ -233,15 +248,26 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     expect(enumerateNestedPlaybookStates(codeMachine)).toHaveLength(1);
   });
 
-  it('preserves exact multi-commit review text for current and legacy contexts', () => {
+  it('relays all commit identities and the final verification report from current and legacy contexts', () => {
     const [review] = enumerateNestedPlaybookStates(codeMachine);
     const commits = ['first-receipt-oid', 'second-receipt-oid'];
-    const legacy = JSON.parse(JSON.stringify({ ...CONTEXT, codeCommits: commits })) as CodeContext;
+    const finalReport = [
+      'Completed IR 040 and committed the requested change.',
+      '`pnpm test` passed.',
+      'The CLI exited with status 0 in the fresh-worktree procedure.',
+    ].join('\n');
+    const legacy = JSON.parse(JSON.stringify({
+      ...CONTEXT,
+      codeCommits: commits,
+      coderOutput: finalReport,
+    })) as CodeContext;
     const current = { ...legacy, codeCommitsText: commits.join(', ') };
     const expected = [
       '> Original intent: Implement the request.',
       '> Review scope: every commit of this coding intent, namely first-receipt-oid, second-receipt-oid, and its resulting repository state.',
-      '> Coder output: Committed the requested change.',
+      '> Coder output: Completed IR 040 and committed the requested change.',
+      '> `pnpm test` passed.',
+      '> The CLI exited with status 0 in the fresh-worktree procedure.',
       '',
       '> IR number: 040',
     ].join('\n');
