@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-05); revised (2026-12-06).
+Accepted (2026-12-05); revised (2026-12-08).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
 Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
@@ -131,12 +131,14 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 | What was called retry | Is | When |
 | --- | --- | --- |
-| Continue | The next exchange of the open call, on the player's own session, carrying as its follow-up what a preparation found for the player ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)), else the reading's kept account, else the fixed request to go on with the step and reply with its result | The session can be resumed |
-| Call afresh | The next exchange of the same call on a new session (§4) | The player holds no token, or the provider definitely rejected the one held, as today |
+| Continue | The next exchange of the open call, on the player's own session, carrying as its follow-up what a preparation found for the player ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)), else the reading's kept account, else the fixed request to go on with the step and reply with its result | An exchange started and the session can be resumed |
+| Call afresh | The next exchange of the same call on a new session (§4) | An exchange started and the player holds no token or the provider definitely rejected the one held |
+| Start a call | The first exchange of a fresh call at the same step, with its original prompt | Zero exchanges started |
 | Run again | The same invocation once more, as today | The step calls no player: a script step, or a direct Captain step |
 | Go back | A new invocation of an earlier step | The call keeps no baseline, today's rules offer it, which they do not once the attempt changed the repository, and Boss chooses it |
 
-- A retry of a player step returns the machine to that step from its invocation checkpoint and continues the call there, never starting the step over [[call-continuation-15](../packages/call-continuation.md#call-continuation-15)].
+- A retry of a player step returns the machine to that step from its invocation checkpoint.
+  It starts a fresh call where no exchange started [[call-continuation-16](../packages/call-continuation.md#call-continuation-16)] and continues the existing call once an exchange has started [[call-continuation-15](../packages/call-continuation.md#call-continuation-15)].
   A parked call advertises its continuation under today's retry identities and labels, and applying one continues the call, subject to §3.
 - Neither a return to an earlier step nor a fresh directive passes a call parked open that keeps a baseline, which Boss continues or ends: today's check reads only the failed attempt's boundaries, and the call's work may lie in an earlier one [[playbook-runtime-71](../packages/playbook-runtime.md#playbook-runtime-71)].
 - What falls away for a player step: the rule that a retry needs unchanged boundaries, and the fence over a call that left a commit unmade or its own work uncommitted.
@@ -166,12 +168,12 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 | --- | --- |
 | [DR-005](005-boss-reply-suspension-path.md) | A Boss message routed to an open call continues it as his answer does, with no question pending (§4) |
 | [DR-028](028-empty-ok-result-re-ask.md) | A player's empty reply is followed up once in a turn of Boss, as an exchange of its call, wherever §3 allows, and a second one stops the call under `no-outcome`; the re-ask of a Captain call is unchanged |
-| [DR-034](034-durable-failure-retry-continuity.md) | A retry of a player step returns to it from the invocation checkpoint and continues its call, whatever its boundaries show |
+| [DR-034](034-durable-failure-retry-continuity.md) | A retry of a player step returns to it from the invocation checkpoint and continues a started call, whatever its boundaries show |
 | [DR-040](040-outcome-authority-effect-reconciliation.md) | One baseline and cumulative receipt serve every continuation of a call that keeps a baseline, each gated by §3; the adjudication gains evidence and still decides no repository fact (§4); a call's own unfinished work is continued, not fenced; a question is admitted after the call's own commits (§2); a reconciliation returns any held call, to its question or parked open, not only one with a pending question, and a held call whose saved evidence establishes that nothing changed lists no unresolved effect and is abandoned without the durable mark, its receipt issued once its stack is disposed and its `clear` staged and a later failure to publish that receipt changing none, inconclusive evidence keeping its entry (§3) |
 | [DR-062](062-pre-existing-changes-are-context.md) | Within a call, its own earlier work is the call's, and a preparation's change counts as present before the player's work (§3); the prompt and the report to Boss claim of such changes only that the player did not make them |
 | [DR-063](063-failures-explain-themselves.md) | The closed causes gain `no-outcome`, and `runtime-defect` narrows: it no longer names a twice-empty reply or one that fits no outcome; `foreign-change` also names a kept call's repository found changed before its next exchange (§3) |
 | [DR-067](067-parallel-proposals-through-the-shared-factory.md) | A member's later exchanges run exclusively within its own allowance, and a member whose call stops or parks fails the cohort |
-| [DR-069](069-captain-prepares-step-recovery.md) | A retry of a player step continues its call; automatic recovery takes on a stopped call within its allowance, and never one that no outcome can fit (§5); a read-only step's restoration is followed by the call's next exchange, and a preparation's own change is admitted only for a call that is not held: part of the next exchange's baseline, unrecorded, where the call keeps none, and under a kept baseline observed, recorded apart from the receipt, and admitted only where no commit moves and nothing its last observation showed as changed is altered, no preparation starting there unless the repository is still as last observed (§3) |
+| [DR-069](069-captain-prepares-step-recovery.md) | A retry of a player step continues a started call; automatic recovery takes on a stopped call within its allowance, and never one that no outcome can fit (§5); a read-only step's restoration is followed by the call's next exchange, and a preparation's own change is admitted only for a call that is not held: part of the next exchange's baseline, unrecorded, where the call keeps none, and under a kept baseline observed, recorded apart from the receipt, and admitted only where no commit moves and nothing its last observation showed as changed is altered, no preparation starting there unless the repository is still as last observed (§3) |
 | [DR-073](073-durable-step-progress.md) | The journal records each exchange and the allowance it spends, and the invocation checkpoint keeps the call's identity and exchange count past the turn |
 | [DR-088](088-a-commit-outcome-takes-every-new-commit.md) | A commit claimed and not borne out by the receipt is stated to the player before it fails as `commit-missing` (§2); the retry fence it cites no longer bars a player step's continuation |
 | [DR-089](089-judge-replies-take-the-machines-shapes.md) | The adjudication's reply gains the readings of §2 in place of its answer that none fits |
