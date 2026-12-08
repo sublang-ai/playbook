@@ -124,7 +124,7 @@ const runtimeSpec = {
   "roleStates": {
     "openPullRequest": {
       "role": "coder",
-      "label": "Coder is publishing the branch and opening its pull request without changing any file or making any commit."
+      "label": "Coder is confirming the reviewed and verified revision, resolving the merge policy, and publishing the exact revision through a pull request."
     }
   },
   "outcomeAuthority": {
@@ -133,7 +133,12 @@ const runtimeSpec = {
         "opened": {
           "fields": {
             "pullRequest": "semantic",
-            "pullRequestUrl": "semantic"
+            "pullRequestUrl": "semantic",
+            "pullRequestRepository": "semantic",
+            "pullRequestBase": "semantic",
+            "deliveryBranch": "semantic",
+            "mergePolicy": "semantic",
+            "publishedHead": "effect"
           },
           "repositoryDisposition": "unchanged"
         },

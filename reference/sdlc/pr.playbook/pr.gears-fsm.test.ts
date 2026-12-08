@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -98,10 +99,33 @@ function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
 
-const CONTEXT: PrContext = {
+const CONTEXT = {
   callerInput: 'Deliver the reviewed branch for issue #12.',
   pullRequest: '12',
   pullRequestUrl: 'https://github.com/acme/widgets/pull/12',
+  pullRequestRepository: 'github.com/acme/widgets',
+  pullRequestBase: 'main',
+  deliveryBranch: 'issue-12-fix-retry',
+  publishedHead: '0123456789abcdef0123456789abcdef01234567',
+  reviewedFixHead: '0123456789abcdef0123456789abcdef01234567',
+  mergePolicy: 'repository',
+} as const satisfies PrContext;
+
+const WAIT_ARGUMENTS = [
+  ['pull-request', 'pullRequest'],
+  ['pull-request-url', 'pullRequestUrl'],
+  ['pull-request-repository', 'pullRequestRepository'],
+  ['pull-request-base', 'pullRequestBase'],
+  ['delivery-branch', 'deliveryBranch'],
+  ['published-head', 'publishedHead'],
+] as const;
+
+const SCRIPT_ARGUMENTS: Readonly<Record<ScriptItemId, readonly (typeof WAIT_ARGUMENTS)[number][]>> = {
+  'PR-2': WAIT_ARGUMENTS,
+  'PR-4': [WAIT_ARGUMENTS[1]],
+  'PR-5': WAIT_ARGUMENTS,
+  'PR-6': [WAIT_ARGUMENTS[1]],
+  'PR-7': [],
 };
 
 const rawStates = (prMachine as unknown as {
@@ -194,6 +218,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     for (const clause of [
       "Each outcome requires affirmative support in Coder's result, and no outcome depends on a fixed presentation format of Coder's reply.",
       "Every outcome keeps the repository exact: pushing a branch and opening a pull request change neither HEAD's commit nor the working tree.",
+      'Every outcome also preserves the index.',
     ]) {
       expect(source).toContain(clause);
     }
@@ -214,7 +239,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     // The source's outcome set and its not-published failure attach to the
     // item's two results rather than to a separate outcome list.
     expect(source).toContain(
-      'The result has two semantic outcomes: opened and not published.',
+      'Coder reports opened or not published, or asks Boss one question before publication.',
     );
     expect(source).toContain(
       "For not published, `pr` fails and reports Coder's complete result with its reason to its caller.",
@@ -227,11 +252,17 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     expect(item?.results[1]?.description).toContain(
       "the workflow fails and returns Coder's complete result with its reason to its caller.",
     );
-    // `opened` is the declared producer of the `<pull-request-url>` PR-3 reads.
+    // `opened` supplies the identity fields and the receipt-owned revision.
     expect(item?.results[0]?.fields.map(({ name }) => name)).toEqual([
       'pullRequest',
       'pullRequestUrl',
+      'pullRequestRepository',
+      'pullRequestBase',
+      'deliveryBranch',
+      'mergePolicy',
+      'publishedHead',
     ]);
+    expect(item?.results[0]?.description).toContain('matching unchanged repository receipt');
     expect(byId.get('pr-3')?.prompt).toContain('> Pull request: <pull-request-url>');
     expect(item?.results[1]?.fields).toEqual([
       { name: 'coderOutput', verbatim: true },
@@ -261,21 +292,19 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       const input = script.getInput(CONTEXT);
       const blockquote = item?.prompt.join('\n') ?? '';
       expect(rawStates[script.stateId]?.invoke?.src).toBe('script');
-      // The compiled command is the source blockquote with its one runtime
-      // value substituted from typed context; only the two steps that act on
-      // the pull request carry that placeholder, and none survives compilation.
+      const argumentsForStep = SCRIPT_ARGUMENTS[id];
+      // The compiled command differs from the blockquote only at its required
+      // single-quoted arguments, in the order authored for the step.
+      expect(blockquote.match(/'<[a-z-]+>'/g) ?? []).toEqual(
+        argumentsForStep.map(([placeholder]) => `'<${placeholder}>'`),
+      );
       expect(input.command).toBe(
-        blockquote.replaceAll(
-          "'<pull-request-url>'",
-          `'${CONTEXT.pullRequestUrl}'`,
+        argumentsForStep.reduce(
+          (command, [placeholder, field]) =>
+            command.replaceAll(`'<${placeholder}>'`, `'${CONTEXT[field]}'`),
+          blockquote,
         ),
       );
-      // The placeholder is authored as a single-quoted shell word, so the
-      // blockquote is valid shell as written and binds a literal.
-      expect(blockquote.includes("'<pull-request-url>'")).toBe(
-        id === 'PR-4' || id === 'PR-6',
-      );
-      expect(blockquote).not.toContain('"<pull-request-url>"');
       expect(input.command).not.toMatch(/<[A-Za-z_$#][A-Za-z0-9_$#-]*>/);
       // Exactly two guards, zero-exit first, nonzero second; no needsBossReply.
       expect(item?.results).toHaveLength(2);
@@ -312,10 +341,6 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       scripts.map((script) => [script.sourceItem, script.getInput(CONTEXT).command]),
     );
     expect(commands.get('PR-2')).toBe(commands.get('PR-5'));
-    expect(commands.get('PR-2')).toContain("grep -q 'no checks reported'");
-    expect(commands.get('PR-2')).toContain(
-      'gh pr checks --watch --fail-fast >/dev/null 2>&1',
-    );
     // PR-4 and PR-6 bind themselves to the published pull request before the
     // push and before the irreversible merge; an absent identity leaves the
     // literal placeholder, which no `gh` output equals, so the step refuses.
@@ -349,6 +374,40 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
     );
     expect(commands.get('PR-7')).toBe('git pull --ff-only');
+  });
+
+  it('passes both waits their ordered delivery arguments as shell data', () => {
+    const waits = enumerateScriptStates(prMachine).filter(({ sourceItem }) =>
+      sourceItem === 'PR-2' || sourceItem === 'PR-5',
+    );
+    expect(waits).toHaveLength(2);
+    // Substitute a local shell function to observe precisely what the single
+    // Node command receives after the shell interprets its quoting.
+    const argumentsFromShell = (command: string) => execFileSync(
+      '/bin/sh',
+      ['-c', `node() { shift 3; printf '%s\\n' "$@"; }\n${command}`],
+      { encoding: 'utf8' },
+    ).split('\n').slice(0, -1);
+    const hostileArguments = WAIT_ARGUMENTS.map(
+      ([name]) => `${name}$(printf changed)'; printf changed; #'`,
+    );
+    const hostilePins = Object.fromEntries(
+      WAIT_ARGUMENTS.map(([, field], index) => [field, hostileArguments[index]]),
+    );
+
+    for (const wait of waits) {
+      const command = wait.getInput({ ...CONTEXT, ...hostilePins, reviewedFixHead: hostilePins.publishedHead }).command;
+      expect(argumentsFromShell(command)).toEqual(hostileArguments);
+      for (const [, field] of WAIT_ARGUMENTS) {
+        const source = field === 'publishedHead' && wait.sourceItem === 'PR-5' ? 'reviewedFixHead' : field;
+        const missing = wait.getInput({ ...CONTEXT, [source]: undefined }).command;
+        expect(argumentsFromShell(missing)).toEqual(
+          WAIT_ARGUMENTS.map(([, argument]) =>
+            argument === field ? '' : CONTEXT[argument],
+          ),
+        );
+      }
+    }
   });
 
   it('carries the script acting clause on exactly the five mechanical items', () => {
@@ -446,7 +505,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       authoredFailure: route(armList(fixChecks?.onError)[0]),
       controlFailure: route(armList(fixChecks?.onError)[1]),
     }).toEqual({
-      success: { guard: 'isCodeSuccess', target: 'publishFix', actions: undefined },
+      success: { guard: 'isCodeSuccess', target: 'publishFix', actions: 'rememberReviewedFix' },
       insufficient: {
         guard: 'isInsufficientCodeResult',
         target: 'fixFailed',
@@ -555,8 +614,8 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       ],
       [
         'pr-2',
-        'A pull request whose repository still reports no checks after a brief wait for them to register counts as passed.',
-        'a pull request whose repository still reports no checks after a brief wait for them to register counts as passed.',
+        'An empty rollup counts as passed only after six observations ten seconds apart and confirmation that no required check is outstanding.',
+        'six observations ten seconds apart confirmed no checks and no outstanding requirement.',
       ],
       [
         'pr-7',

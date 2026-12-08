@@ -103,7 +103,7 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   id: 'pr',
   command: 'pr',
   intent:
-    'publish a reviewed branch as a pull request, wait for its checks, fix red checks once through code, and merge it',
+    'publish the exact reviewed and verified branch head as a pull request, wait for its checks, fix red checks once through code, and merge it',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
