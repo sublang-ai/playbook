@@ -286,7 +286,9 @@ type PlaybookFailureCode =
   | 'observation-unstable'
   | 'attribution-ambiguous'
   | 'receipt-missing'
+  | 'repository-entry-failed'
   | 'judge-failed'
+  | 'no-outcome'
   | 'player-failed'
   | 'aborted'
   | 'child-failed'
@@ -596,7 +598,10 @@ The roleless session-Captain is the sole signature exception: its public options
 
 Artifact schema `3` shall require `outcomeAuthority` as an own plain-JSON data property and shall instantiate the shared factory with exactly `{ configuredOptions, hostCapabilities }`, where `configuredOptions` is the registry-validated plain-JSON workflow slice and `hostCapabilities` is a non-null live current-host object.
 For schema `3`, the `Options` argument of the one-argument shared `PlaybookRuntimeFactory<Options>` shall be `XStatePlaybookRuntimeConstruction<ConfiguredOptions, HostCapabilities>`; the registry's public entry receives the two members separately and composes that one internal argument only at the artifact boundary.
-For a Captain-hosted schema-3 artifact, `hostCapabilities` shall contain exactly `authority`, `repository`, and `effectLedger`: authority binds that artifact's id, schema, detached role and cohort declarations, current configured working directory, logical session and lease-owner identities, and canonical worktree; repository exposes that same canonical identity plus host-bound observation, acquisition, exclusive-call, and cohort operations, whose optional live completion mapper may return only detached `finalText`, `semanticCandidate`, `logicalOperationId`, additional typed ledger commands for the same atomic completion, one `deferred` binding carrying optional UUID `operationId` plus exact `pendingQuestion` and `playerContinuation`, or literal `unresolved: true`, where `deferred` shall be mutually exclusive with `unresolved`, `logicalOperationId`, and commands; and the ledger exposes its synchronous detached `snapshot(): PlaybookEffectLedger` mirror plus `writeAhead(commands: PlaybookEffectLedgerCommandBatch): Promise<PlaybookEffectLedger>` against the current host's atomic writer.
+For a Captain-hosted schema-3 artifact, `hostCapabilities` shall contain exactly `authority`, `repository`, `effectLedger`, and optional `preparePlayerEntry`: authority binds that artifact's id, schema, detached role and cohort declarations, current configured working directory, logical session and lease-owner identities, and canonical worktree; repository exposes that same canonical identity plus host-bound observation, acquisition, exclusive-call, and cohort operations, whose optional live completion mapper may return only detached `finalText`, `semanticCandidate`, `logicalOperationId`, additional typed ledger commands for the same atomic completion, one `deferred` binding carrying optional UUID `operationId` plus exact `pendingQuestion` and `playerContinuation`, or literal `unresolved: true`, where `deferred` shall be mutually exclusive with `unresolved`, `logicalOperationId`, and commands; and the ledger exposes its synchronous detached `snapshot(): PlaybookEffectLedger` mirror plus `writeAhead(commands: PlaybookEffectLedgerCommandBatch): Promise<PlaybookEffectLedger>` against the current host's atomic writer.
+The optional `preparePlayerEntry(entry: { sourceStateId: string, signal: AbortSignal }): Promise<void>` callback is supplied by the current host adapter (§Repository entry).
+The repository capability may expose `prepareEntry(mode, signal)` for that adapter.
+Each optional member, if present, shall be an own callable data property. Validation shall reject inherited, accessor, and noncallable values before execution without invoking accessors.
 Only `configuredOptions` may reach option snapshotting and FSM input.
 The capability object, its callbacks, lease token, and live claim or store handles shall enter neither `PlaybookPorts`, machine input or context, runtime snapshots, launch or durable projections, retained generations, nor continuation identity; the detached ledger data and canonical identities returned by its ledger channel shall instead persist only through the versioned effect-ledger members defined below.
 
@@ -905,7 +910,7 @@ port promise itself shall not remain pending across Boss turns.
 `emitStatus` is human-readable; `emitTelemetry` is structured.
 Both are async and shall be ordered, awaited, and never-dropped; the runtime awaits each emission before issuing the next.
 
-The runtime never speaks to LLMs directly and never touches host types beyond `PlaybookPorts`.
+The runtime reaches LLMs through `PlaybookPorts` and governed repository operations through the schema-3 capability object.
 
 ## Playbook trace
 
@@ -1101,6 +1106,21 @@ working leaf's explicit
 not infer one leaf from a structured root snapshot.
 Direct `captain` actor states call `PlaybookPorts.callCaptain`; the linker shall not synthesize a local role or concrete player id named `captain` for them.
 The linker shall reject an alias-shaped role declaration rather than choose a runtime identity.
+
+## Repository entry
+
+When the current host supplies `preparePlayerEntry`, the linked runtime shall await it at the first fresh exchange of an admitted sequential governed player invocation.
+It passes exactly `{ sourceStateId, signal }`, using the compiled invocation's source state id and active invocation signal.
+The runtime shall durably save the invocation checkpoint at zero exchanges before requesting entry.
+Only after successful entry may it acquire the player's effect claim, capture the player's baseline, record a player-call start, or dispatch the player.
+The host adapter decides whether entry applies to the supplied state id. The linked artifact uses ordinary player governance when the callback is absent.
+
+The runtime shall bypass entry for parallel cohorts, delivery of a saved or reconstructed result, invocations with a baseline or an exchange already started, and restoration without execution of a selected retry.
+Rejection with the active invocation signal's exact abort reason follows §Abort with cause `aborted`.
+A rejection carrying a valid `repository-entry-failed` cause shall settle as `failed`, leaving the same leaf parked at its zero-exchange checkpoint with completed predecessor work preserved.
+The exact evidence for this cause is `{ phase, reason }`, with `phase` one of `resolve`, `claim`, `init`, `root`, or `target`, and `reason` a nonblank string.
+This failure starts no player call, player-call trace pair, or effect-ledger boundary. Its validated cause survives normal error publication, snapshot export, and restore.
+An explicitly selected eligible retry reconstructs only that invocation, runs entry again, and starts a fresh call with the original step prompt and no continuation follow-up (§Control surface).
 
 ## Player prompt composition
 
@@ -2403,7 +2423,7 @@ Saved-result assessment (`retry:adjudication`) never repeats the player and is n
 These retries have standing `ready`; an unsafe checkpoint grants no replay. Saved-result assessment withholds ordinary state jumps. Reconciliation and abandonment remain available whenever effects are unresolved, even alongside an eligible assessment or restoration.
 Ordinary retry and jump actions use source state descriptions and require assessment and unresolved-effect fences to be absent:
 
-- **Failure-state retry** — a valid invocation checkpoint retries that step only; a completed saved result is consumed without executing the operation again. No checkpoint means no retry. Legacy `entryEvent.contextField` metadata is ignored.
+- **Failure-state retry** — a valid invocation checkpoint retries that step only. A completed saved result is consumed without executing the operation again. A zero-exchange player checkpoint starts a fresh call with the original prompt, including entry where eligible (§Repository entry). A call that started an exchange continues from its checkpoint at the next exchange. No checkpoint means no retry. Legacy `entryEvent.contextField` metadata is ignored.
 - **Jump entries** — for each registered resumable state id whose
   explicit-state-jump event (`BOSS_INTERRUPT` with that `targetId`, optional
   textual fields omitted) the live snapshot accepts, guards included, the
@@ -2506,8 +2526,9 @@ shall not reinterpret it against another boundary whose abort signal happens
 to use the same object as its reason.
 A public boundary settles on the machine's state at its quiescence point,
 in this precedence: a suspended pending call, then a distinct actor error,
-then terminal completion, then a coincident abort, then the recoverable
-failure state — a completed machine settles `terminal` even when the signal
+then terminal completion, then a distinct failure from this boundary’s
+repository entry (§Repository entry), then a coincident abort, then the
+recoverable failure state — a completed machine settles `terminal` even when the signal
 also aborted, because an `aborted` settlement over a terminal machine hides
 work the next turn would silently restart.
 An abort observed after the outcome is computed does not rewrite it, and a
@@ -2807,7 +2828,8 @@ The thin emitted module:
   leading underscore says so — and nothing in it is semver-stable; a helper
   a host is meant to call is a top-level export and is governed as one.
 - Holds no host-specific types and no host primitive calls. The runtime
-  speaks only `PlaybookPorts` for every agent and host concern; the
+  uses `PlaybookPorts` for agent calls and runtime emissions, and the live
+  schema-3 capabilities for governed repository and ledger operations. The
   `node:child_process` dependency of §Script execution lives in the shared
   factory, not in the emitted module.
 - Records the linker inputs (FSM path and strategies) in a

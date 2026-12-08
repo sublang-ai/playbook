@@ -858,6 +858,10 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
       code: 'receipt-missing',
       evidence: { baselineHead: OBSERVATION },
     },
+    'repository-entry-failed': {
+      code: 'repository-entry-failed',
+      evidence: { phase: 'resolve', reason: 'The worktree could not be found.' },
+    },
     'judge-failed': {
       code: 'judge-failed',
       evidence: {
@@ -897,6 +901,9 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
       new URL('runtime.js', import.meta.url).href
     )) as typeof import('./runtime.js');
     expect([...PLAYBOOK_FAILURE_CODES]).toEqual(Object.keys(accepted));
+    expect(unionMembers(linkSpec, 'PlaybookFailureCode')).toEqual(
+      [...PLAYBOOK_FAILURE_CODES].sort(),
+    );
     for (const code of PLAYBOOK_FAILURE_CODES) {
       const source = accepted[code] as { evidence: Record<string, unknown> };
       const validated = assertPlaybookFailureCause(source);
@@ -923,7 +930,38 @@ describe('closed failure-cause contract (DR-063 §1)', () => {
     expect(assertPlaybookFailureCause(source)).toEqual(source);
   });
 
+  it.each(['resolve', 'claim', 'init', 'root', 'target'])(
+    'preserves repository entry failure at phase %s across JSON serialization',
+    async (phase) => {
+      const { assertPlaybookFailureCause } = (await import(
+        new URL('runtime.js', import.meta.url).href
+      )) as typeof import('./runtime.js');
+      const source = {
+        code: 'repository-entry-failed',
+        evidence: { phase, reason: '  The worktree could not be prepared.  ' },
+      };
+      const validated = assertPlaybookFailureCause(source);
+      expect(
+        assertPlaybookFailureCause(JSON.parse(JSON.stringify(validated))),
+      ).toEqual(source);
+    },
+  );
+
   const rejections: readonly [string, unknown][] = [
+    ...([
+      ['missing phase', { reason: 'Git is unavailable.' }],
+      ['missing reason', { phase: 'resolve' }],
+      ['cancelled phase', { phase: 'cancelled', reason: 'The turn stopped.' }],
+      ['unknown phase', { phase: 'unknown', reason: 'Git is unavailable.' }],
+      ['non-string phase', { phase: 1, reason: 'Git is unavailable.' }],
+      ['blank reason', { phase: 'root', reason: ' \t\n' }],
+      ['empty reason', { phase: 'root', reason: '' }],
+      ['non-string reason', { phase: 'root', reason: 1 }],
+      ['extra evidence', { phase: 'root', reason: 'Git is unavailable.', roleId: 'coder' }],
+    ] as const).map(([label, evidence]) => [
+      `a repository-entry-failed cause with ${label}`,
+      { code: 'repository-entry-failed', evidence },
+    ] as const),
     ['a no-outcome cause missing its reply', { code: 'no-outcome', evidence: {} }],
     [
       'a no-outcome cause with an unknown reply',
