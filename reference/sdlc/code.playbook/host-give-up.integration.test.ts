@@ -97,7 +97,14 @@ class ScriptedAdapter implements AgentAdapter {
       ScriptedAdapter.playerCalls += 1;
       if (fate === 'error') {
         if (ScriptedAdapter.changeBeforeFailure) {
-          await writeFile(ScriptedAdapter.changeBeforeFailure, 'unresolved edit\n');
+          // call-continuation-2 / -14: an edit that passes its check would
+          // park the call open with no unresolved effect; amending the commit
+          // the exchange started at rewrites history, so the check fails and
+          // the call is held behind an unresolved effect.
+          const file = ScriptedAdapter.changeBeforeFailure;
+          await writeFile(file, 'unresolved edit\n');
+          const cwd = join(file, '..');
+          await execFileAsync('git', ['-c', 'user.name=Playbook Test', '-c', 'user.email=playbook-test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qa', '--amend', '--no-edit'], { cwd });
         }
         yield createEvent(
           'done',
@@ -271,6 +278,32 @@ describe('host-selected give-up over a real session host', () => {
     60_000,
   );
 
+  // playbook-cli-72: a give-up over empty evidence passes as one ordinary
+  // safe settlement with an empty list, its root cleared, and neither marker.
+  it(
+    'settles a give-up over empty evidence as an ordinary settlement with an empty list and no marker',
+    withFixture('playbook-host-giveup-empty-', async (dir) => {
+      const { controller } = await openParkedSession(dir);
+      try {
+        const parked = await controller.handleBossTurn('/code rename the widget module');
+        expect(parked.unresolvedEffects).toEqual([]);
+        expect(parked.retainedGenerations?.code).toBeDefined();
+        const stopped = await controller.submitShellAction('give-up');
+        expect(stopped.state).toBe('settled');
+        expect(stopped.unresolvedEffects).toEqual([]);
+        expect(stopped).not.toHaveProperty('uncertain');
+        expect(stopped).not.toHaveProperty('abandonment');
+        expect(stopped).not.toHaveProperty('settledAbandonment');
+        expect(stopped.snapshot.mode).toBe('chat');
+        expect(stopped.retainedGenerations?.code).toBeUndefined();
+        expect(await controller.read()).toEqual(stopped);
+      } finally {
+        await controller.dispose();
+      }
+    }),
+    60_000,
+  );
+
   it(
     'ends the parked run with no model call of any kind and offers no resumption',
     withFixture('playbook-host-giveup-', async (dir) => {
@@ -290,11 +323,14 @@ describe('host-selected give-up over a real session host', () => {
         // The parked root is retained, which is what the give-up must undo.
         expect(parked.retainedGenerations?.code).toBeDefined();
 
-        // Exactly one control, naming the run the Boss started rather than the
-        // frame parked inside it, and never its own id.
+        // Exactly one give-up, naming the run the Boss started rather than the
+        // frame parked inside it, and never its own id; beside it, the
+        // shell's investigation of that run (playbook-captain-62,
+        // troubleshooting-6), as the real host supplies the run's record.
         const offered = controller.listShellActions();
-        expect(offered).toHaveLength(1);
+        expect(offered).toHaveLength(2);
         expect(offered[0]!.label).toBe('Stop /code');
+        expect(offered[1]).toEqual({ id: 'investigate:1', label: 'Investigate /code', standing: 'ready' });
         expect(offered[0]!.label).not.toBe(offered[0]!.id);
         expect(Object.isFrozen(offered)).toBe(true);
 
@@ -346,7 +382,8 @@ describe('host-selected give-up over a real session host', () => {
       try {
         await controller.handleBossTurn('/code rename the widget module');
         const offered = controller.listShellActions();
-        expect(offered).toHaveLength(1);
+        // The give-up, then the investigation of the same run.
+        expect(offered.map(({ id }) => id)).toEqual(['give-up', 'investigate:1']);
 
         // Arm the selection on the shell without submitting its turn.
         const armed = controller.shell.submitShellAction!(offered[0]!.id);

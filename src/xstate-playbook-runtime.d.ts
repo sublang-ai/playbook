@@ -1,6 +1,6 @@
 import type { AnyStateMachine, EventObject, PromiseActorLogic } from 'xstate';
-import { type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
-import type { CaptainResult, JsonValue, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlayerResult } from './runtime.js';
+import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
+import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
 export interface PlaybookPendingBossQuestionContext {
     questionId: string;
     resumeStateId: string;
@@ -52,7 +52,23 @@ export type JudgePurpose = 'boss-input-classification' | 'player-output-adjudica
  * exercise composition/adjudication without a live runtime.
  */
 export interface RuntimeBoundaryCalls {
-    callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal): Promise<PlayerResult>;
+    callPlayer(input: PlaybookPlayerInput, roleId: string, prompt: string, signal: AbortSignal, 
+    /**
+     * call-continuation-1: the open call this exchange belongs to, and, for a
+     * later exchange, the follow-up it carries, or Boss's own words routed to
+     * it in place of a follow-up (call-continuation-11).
+     */
+    exchange?: {
+        readonly call: OpenPlayerCall;
+        readonly followUp?: string;
+        readonly bossWords?: string;
+        /**
+         * call-continuation-10: the call's exchange before this one ended in
+         * error or aborted and returned no reply, so this one gives the step's
+         * prompt again whichever session it runs on.
+         */
+        readonly replyLost?: boolean;
+    }): Promise<PlayerResult>;
     /**
      * Return the host-acknowledged adjudication performed while a governed
      * repository claim was still held. The value is consumable once.
@@ -60,11 +76,84 @@ export interface RuntimeBoundaryCalls {
     takeGovernedPlayerOutput?(result: PlayerResult): GovernedPlayerSettlement | undefined;
     recordGovernedPlayerOutput?(result: PlayerResult, output: PlaybookActorOutput): void;
     /**
+     * playbook-runtime-77: before a commit outcome resolved by the commit
+     * already at HEAD is delivered, record that commit as `namedCommit` on the
+     * boundary whose final text named it, once.
+     */
+    recordNamedCommit?(result: PlayerResult, settlement: GovernedPlayerSettlement): Promise<void>;
+    /**
      * DR-063 §2: decorate the failure the bridge builds for a non-`ok` result
      * with the cause the boundary decided at the call itself, where the role,
      * the resolved player, and the reported error are known.
      */
     markPlayerResultFailure?(error: Error, result?: PlayerResult): Error;
+    /**
+     * call-continuation-7: build the failure of a call that stops with no
+     * outcome, its `no-outcome` cause attached and retained.
+     */
+    markNoOutcome?(message: string, evidence: {
+        readonly reply: PlaybookNoOutcomeReply;
+        readonly account?: string;
+    }): Error;
+    /**
+     * call-continuation-15 / -16: the call this player invocation runs — the
+     * open call a retry continues, with the follow-up its next exchange
+     * carries, or the call a Boss answer continues, or a fresh one.
+     */
+    openCall?(input: PlaybookPlayerInput): {
+        readonly call: OpenPlayerCall;
+        readonly followUp?: string;
+        /** call-continuation-11: Boss's words in place of the follow-up. */
+        readonly bossWords?: string;
+        readonly automatic?: boolean;
+        /** call-continuation-10: the parked exchange returned no reply. */
+        readonly replyLost?: boolean;
+    };
+    /**
+     * call-continuation-16: give the call's next exchange its place, name the
+     * call on the invocation checkpoint at the count it has, and save the
+     * position the exchange starts from. The exchange starts only where its
+     * host admits it, in `callPlayer`: there it is counted and recorded with
+     * the allowance it spends, and Boss's words it carries are accepted.
+     */
+    startExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, allowance: boolean, signal: AbortSignal): Promise<void>;
+    /**
+     * call-continuation-3: the check before a further exchange of the turn.
+     * It rejects with the hold's failure, the call held, where a call that
+     * keeps a baseline finds the repository not as it last observed.
+     */
+    checkBeforeFurtherExchange?(call: OpenPlayerCall, signal: AbortSignal): Promise<void>;
+    /**
+     * call-continuation-16: record an exchange that delivered no output. An
+     * exchange refused before its host admitted it has not started: its place
+     * and the allowance it would have spent are given back and nothing is
+     * recorded.
+     */
+    settleExchange?(input: PlaybookPlayerInput, call: OpenPlayerCall, settlement: PlayerExchangeSettlement, account?: string): Promise<void>;
+    /**
+     * call-continuation-17: the cancellation of the cohort a member's call
+     * belongs to until the cohort settles, carried by its later exchanges.
+     */
+    cohortCancellation?(call: OpenPlayerCall): AbortSignal | undefined;
+    /**
+     * call-continuation-17: a cohort member's later exchange runs exclusively —
+     * it waits for the one before it among its cohort's members to settle and
+     * resolves to the release of its own turn; undefined for a call that is no
+     * member of an unsettled cohort. It rejects, starting nothing, where the
+     * signal or the cohort's cancellation aborts while it waits.
+     */
+    takeCohortTurn?(call: OpenPlayerCall, signal: AbortSignal): Promise<() => void> | undefined;
+    /**
+     * call-continuation-17: a member's outcome waits until every member of its
+     * cohort has one; it rejects with the cohort's failure where one fails.
+     */
+    deliverCohortMember?(call: OpenPlayerCall): Promise<void> | undefined;
+    /**
+     * call-continuation-17 / playbook-runtime-90: a member's call that ended
+     * without an outcome fails its cohort as a whole; resolves to the cohort's
+     * failure, or undefined for a call that belongs to no unsettled cohort.
+     */
+    failCohortMember?(call: OpenPlayerCall, error: unknown): Promise<unknown> | undefined;
     callJudge(purpose: JudgePurpose, stateId: string | undefined, prompt: string, signal: AbortSignal): Promise<string>;
     callCaptain?(input: PlaybookCaptainInput, prompt: string, signal: AbortSignal, callOptions?: XStateCaptainCallOptions): Promise<CaptainResult>;
 }
@@ -72,10 +161,76 @@ export interface RuntimeBoundaryCalls {
 type GovernedPlayerSettlement = {
     readonly status: 'resolved';
     readonly output: PlaybookActorOutput;
+    /**
+     * playbook-runtime-77: the commit already at HEAD by which the outcome
+     * resolved, recorded as the boundary's `namedCommit` before delivery.
+     */
+    readonly namedCommit?: string;
+} | {
+    readonly status: 'reading';
+    readonly reading: PlaybookSemanticReading;
 } | {
     readonly status: 'unresolved';
     readonly error: unknown;
+    /** A declared outcome whose effect the receipt contradicts. */
+    readonly contradiction?: PlaybookSemanticContradiction;
+    /**
+     * call-continuation-3 / -6: the exchange failed the repository check,
+     * so its reply stays unread and the call is held.
+     */
+    readonly held?: true;
 };
+/**
+ * call-continuation-1: one step's open call of a player, owned by one bridge
+ * invocation. The boundary appends each exchange; the bridge spends the
+ * allowance before each exchange the Captain's side starts.
+ */
+export interface OpenPlayerCall {
+    /**
+     * The call's stable identity: the logical operation it continues where
+     * Boss's answer re-enters the step, else a fresh UUID. Any logical
+     * operation the call binds takes it as its `operationId`.
+     */
+    id: string;
+    /**
+     * The logical operation that keeps the call's baseline, set once the
+     * acknowledged ledger shows an exchange's boundary bound to it
+     * (call-continuation-1); a later exchange then continues that operation.
+     */
+    operationId?: string;
+    /** This turn of Boss's exchanges of the call, in order (call-continuation-16). */
+    readonly exchanges: PlayerCallExchange[];
+    /** What is left of the allowance in this turn of Boss (call-continuation-12). */
+    allowance: number;
+    /**
+     * The count of the call's exchanges started, across turns of Boss and
+     * restarts (call-continuation-16); those not in `exchanges` belong to an
+     * earlier turn and a reading counts them among those it leaves out.
+     */
+    started: number;
+    /**
+     * Where earlier exchanges are not kept: the step's instruction as the
+     * player received it and the account the call kept (call-continuation-8).
+     */
+    earlier?: {
+        readonly instruction: string;
+        readonly account?: string;
+    };
+}
+/**
+ * call-continuation-16: how an exchange that delivered no output to the
+ * machine settled, as its journal result records it.
+ */
+type PlayerExchangeSettlement = 'not-yet' | 'none-can-fit' | 'empty' | 'contradicted' | 'failed' | 'aborted' | 'held';
+/** call-continuation-12: exchanges the Captain's side may start in a turn. */
+export declare const PLAYER_CALL_ALLOWANCE = 2;
+/** call-continuation-6: the fixed request after an empty reply. */
+export declare const PLAYER_GO_ON_REQUEST = "Go on with the step and reply with its result.";
+/** call-continuation-6: the stated finding after a contradicted outcome. */
+export declare function playerContradictionFinding(required: PlaybookSemanticContradiction['required'], observed: PlaybookSemanticContradiction['observed'], afterHead: string | undefined): string;
+/** call-continuation-10: the Captain's own mark before a follow-up. */
+export declare const CAPTAIN_FOLLOW_UP_MARK = "Captain \u27F6";
+export declare function captainFollowUpBlock(text: string): string;
 /**
  * Presentation selection for one traced direct-Captain call
  * (slc/link.md §Captain adjudication). `'visible'` (the default) is the
@@ -158,10 +313,12 @@ interface XStateRepositoryExclusiveCompletion<T> {
     readonly receipt: PlaybookRepositoryReceipt;
     /** Physical receipt for an ordinary call; cumulative receipt for a chain. */
     readonly outcomeReceipt: PlaybookRepositoryReceipt;
+    /** What the host's repository check found at this exchange's end (DR-115). */
+    readonly check?: 'passed' | 'failed';
 }
 interface XStateDeferredBinding {
     readonly operationId: string;
-    readonly pendingQuestion: PlaybookPendingBossQuestion;
+    readonly pendingQuestion?: PlaybookPendingBossQuestion;
     readonly playerContinuation: JsonValue;
 }
 interface XStateRepositoryCompletionEvidence {
@@ -173,6 +330,7 @@ interface XStateRepositoryCompletionEvidence {
 interface XStateRepositoryExclusiveResult<T> {
     readonly operation: XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection;
     readonly receipt: PlaybookRepositoryReceipt;
+    readonly check?: 'passed' | 'failed';
     readonly effectLedger: PlaybookEffectLedger;
     readonly deferredStatus?: 'bound' | 'unresolved';
 }
@@ -181,6 +339,7 @@ interface XStateRepositoryDeferredContinuationResult<T> {
     readonly operation: XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection;
     readonly receipt: PlaybookRepositoryReceipt;
     readonly logicalReceipt?: PlaybookRepositoryReceipt;
+    readonly check?: 'passed' | 'failed';
     readonly effectLedger: PlaybookEffectLedger;
     readonly deferredStatus?: 'bound' | 'unresolved';
 }
@@ -206,6 +365,7 @@ interface XStateRepositoryCohortResult<T> {
     readonly invocationId: string;
     readonly operations: Readonly<Record<string, XStateRepositoryOperationSettlement<T> | XStateRepositoryOperationRejection>>;
     readonly receipts: Readonly<Record<string, PlaybookRepositoryReceipt>>;
+    readonly check?: 'passed' | 'failed';
     readonly effectLedger: PlaybookEffectLedger;
 }
 export interface XStateRepositoryCapability {
@@ -264,6 +424,11 @@ export interface XStateRepositoryCapability {
         readonly completeEffectBoundary: (completion: XStateRepositoryCohortCompletion<T>) => XStateRepositoryCompletionEvidence | Promise<XStateRepositoryCompletionEvidence>;
     }): Promise<XStateRepositoryCohortResult<T>>;
 }
+/**
+ * call-continuation-18: the fixed instruction every player prompt carries on
+ * the line after its role line.
+ */
+export declare const PLAYER_FINISH_INSTRUCTION: string;
 /** The runtime ABI this engine implements (DR-022). */
 export declare const RUNTIME_ABI = 1;
 /** The linked-artifact schema versions this engine accepts (DR-022). */
@@ -456,7 +621,7 @@ export declare function composePlayerContinuation(input: Pick<PlaybookPlayerInpu
  * `one-descendant-commit` disposition may commit nothing, so it is told
  * nothing.
  */
-export declare function effectAuthorizedPreExistingBlock(effectBoundary: Pick<PlaybookEffectBoundaryStart, 'dispositions'>, baseline: PlaybookRepositoryReceipt['baseline'] | undefined): string | undefined;
+export declare function effectAuthorizedPreExistingBlock(effectBoundary: Pick<PlaybookEffectBoundaryStart, 'dispositions'>, baseline: PlaybookRepositoryReceipt['baseline'] | undefined, preparationAdmitted?: boolean): string | undefined;
 /**
  * Default player-prompt composer (slc/link.md §Player prompt composition).
  * One callback-based pass substitutes each `<fieldName>` placeholder whose
@@ -496,6 +661,47 @@ export declare function defaultBuildJudgePrompt(input: PlaybookPlayerInput, fina
  * renders the identical contract instead of restating it.
  */
 export declare function renderGovernedOutcomeContract(guard: string, description: string, outcome: XStateGovernedOutcomeSpec | undefined, shapes?: Readonly<Record<string, PlaybookSemanticValueShape>>): string[];
+/** One exchange of a player step's call: the message sent and its reply. */
+export interface PlayerCallExchange {
+    readonly message: string;
+    readonly reply: string;
+}
+/**
+ * call-continuation-8: the further evidence a governed reading is given
+ * beside the player output and the declared outcomes.
+ */
+export interface GovernedReadingEvidence {
+    /** Every exchange of this call so far, in order; the last one's reply is the output read. */
+    readonly exchanges: readonly PlayerCallExchange[];
+    readonly bossExchanges: readonly PlaybookBossExchange[];
+    readonly finding: {
+        readonly commits: readonly string[] | 'not determined';
+        readonly uncommitted: 'yes' | 'no' | 'not determined';
+        readonly mayChange: boolean;
+    };
+    readonly backgroundTasks?: readonly PlayerBackgroundTask[];
+    readonly followUpsLeft: number;
+    /**
+     * The call's exchanges of an earlier turn of Boss that `exchanges` does not
+     * keep, with the step's instruction and the account the call kept
+     * (call-continuation-8, -16).
+     */
+    readonly earlier?: {
+        readonly count: number;
+        readonly instruction: string;
+        readonly account?: string;
+    };
+}
+/** call-continuation-9: the instruction every follow-up is written under. */
+export declare const PLAYER_FOLLOW_UP_INSTRUCTION: readonly string[];
+/**
+ * call-continuation-10: what a new session is told the call has already
+ * done, in fixed words, from the receipt in force.
+ */
+export declare function playerReceiptAccount(exchanges: number, made: readonly string[] | {
+    readonly from: string;
+    readonly to: string;
+}, uncommitted: boolean): string;
 export interface PlayerAdjudicationSpec {
     buildJudgePrompt?: (input: PlaybookPlayerInput, finalText: string) => string;
     extractRequiredFields?: (description: string) => string[];
@@ -516,7 +722,11 @@ interface PlayerBridgeSpec {
     composePlayerPrompt: (input: PlaybookPlayerInput) => string;
     adjudication: PlayerAdjudicationSpec;
     resumableStateIds: ReadonlySet<string>;
-    allowsCorrectiveReplay?: (result: PlayerResult) => boolean;
+    /**
+     * Whether the exchange that ended with this result may be followed by a
+     * further exchange of the same call (call-continuation-2).
+     */
+    allowsFurtherExchange?: (result: PlayerResult, call: OpenPlayerCall) => boolean;
     run?: (input: PlaybookPlayerInput, signal: AbortSignal, execute: () => Promise<PlaybookActorOutput>) => Promise<PlaybookActorOutput>;
 }
 export declare function createPlayerBridge(spec: PlayerBridgeSpec, ports: PlaybookPorts, getActiveSignal?: () => AbortSignal | undefined, boundary?: RuntimeBoundaryCalls, onControlPlaneError?: (error: unknown) => void): PromiseActorLogic<PlaybookActorOutput, PlaybookPlayerInput>;

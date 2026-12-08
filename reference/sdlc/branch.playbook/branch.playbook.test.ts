@@ -649,10 +649,10 @@ describe('linked BRANCH runtime', () => {
           repositoryEffect: 'branch',
         },
       ],
-      // The failure state is a deterministic entry, so the restart makes no
-      // classifier call — the only judge reply the turn consumes is the
-      // restarted Coder's adjudication.
-      judges: [BRANCHED_REPLY],
+      // The stopped Coder call is parked open, so the failure state takes no
+      // deterministic entry (PBRT-2): the classifier selects the fresh entry
+      // past it, then the restarted Coder's adjudication follows.
+      judges: [{ type: 'START_BRANCH' }, BRANCHED_REPLY],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -673,6 +673,8 @@ describe('linked BRANCH runtime', () => {
       text: 'Fix #12 instead.',
       signal: new AbortController().signal,
     });
+    expect(host.judgePrompts[0]).toContain('Call parked open: ');
+    expect(host.judgePrompts[0]).toContain('{ "type": "CONTINUE_CALL" }');
     expect(completed.outcome).toBe('terminal');
     assertWorkflowTerminal('branch', completed);
     expect(completed.outcome === 'terminal' ? completed.output : undefined).toEqual({

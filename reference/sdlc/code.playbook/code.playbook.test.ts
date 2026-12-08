@@ -13,6 +13,7 @@ import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-c
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
+  PLAYER_FINISH_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 
 import createPlaybookRuntime, {
@@ -29,6 +30,16 @@ import {
   validateCodeOptions,
 } from './code.registry.js';
 import { createRepositoryEffectCapabilities } from './bin/repository-effects.js';
+
+// DR-090 §3, call-continuation-18: the block that opens a bound coder's
+// prompt — its role line, then the instruction to finish, wait, and verify.
+const CODER_BLOCK = `Role: coder · Model: GPT-5.6 Sol\n${PLAYER_FINISH_INSTRUCTION}\n\n`;
+
+/** The prompt after its opening block, asserting the block is there. */
+function afterCoderBlock(prompt: string | undefined): string {
+  expect(prompt?.startsWith(CODER_BLOCK)).toBe(true);
+  return prompt!.slice(CODER_BLOCK.length);
+}
 
 const APPROVED = {
   evaluatedRevision: 'review-rev',
@@ -433,8 +444,8 @@ describe('linked CODE runtime', () => {
     });
     // DR-065: the prompt leads with its instructions after the role line
     // (DR-090 §3); the relayed request follows the last instruction line.
-    expect(host.playerCalls[0]?.prompt).toMatch(
-      /^Role: coder · Model: GPT-5\.6 Sol\n\nFirst determine whether the request starts a new change intent/,
+    expect(afterCoderBlock(host.playerCalls[0]?.prompt)).toMatch(
+      /^First determine whether the request starts a new change intent/,
     );
     expect(host.playerCalls[0]?.prompt).toContain(
       'Credit every AI that contributed to this commit: Coder GPT-5.6 Sol.\n\n' +
@@ -596,9 +607,8 @@ describe('linked CODE runtime', () => {
   });
 
   it.each([
-    ['blocked contradictory completion', { blocked: 'A commit is reported, but current-phase completion remains contradictory.' }, 'no-matching-outcome'],
-    ['wrong question after a commit', { guard: 'needsBossReply' }, 'repository-disposition-mismatch'],
-  ])('keeps %s unresolved despite current-call guidance', async (_label, candidate, reason) => {
+    ['contradictory completion no outcome can fit', { reading: 'none-can-fit', account: 'A commit is reported, but current-phase completion remains contradictory.' }, 'no declared outcome can fit'],
+  ])('parks %s open despite current-call guidance', async (_label, candidate, reason) => {
     const finalText = 'I committed the candidate, but still need Boss to decide the required behavior before this current coding phase can be complete.';
     const host = await harness({ players: [{ status: 'ok', finalText }], judges: [candidate] });
     const runtime = linkedRuntime(host);
@@ -609,7 +619,11 @@ describe('linked CODE runtime', () => {
       expect(host.judgePrompts[0]).toContain('A commit statement alone does not establish semantic completion');
       expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
       expect(runtime.describe?.().lastError?.message).toContain(reason);
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(['reconcile:unresolved-effect', 'abandon:unresolved-effect']);
+      // call-continuation-14: the call parks open over its commit, which
+      // passed its check: its continuation, no reconciliation.
+      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(['retry:START_CODE']);
+      expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+      expect(host.effectLedger.snapshot().logicalOperations[0]?.logicalReceipt).toBeUndefined();
       expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({ finalText, semanticCandidate: candidate, correctionBudget: { spent: false }, physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[0] } });
       expect(host.playerCalls).toHaveLength(1);
       expect(host.judgePrompts).toHaveLength(1);
@@ -620,7 +634,30 @@ describe('linked CODE runtime', () => {
     }
   });
 
-  it('refuses a later IR task partial commit while its required owner answer remains unanswered', async () => {
+  // call-continuation-6 / -21: a question only Boss can answer is asked
+  // whatever the call has already committed; the call waits open on it.
+  it('asks Boss a question after the call\'s own commit and keeps its baseline', async () => {
+    const finalText = 'I committed the candidate, but still need Boss to decide the required behavior before this current coding phase can be complete.';
+    const host = await harness({ players: [{ status: 'ok', finalText }], judges: [{ guard: 'needsBossReply' }] });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    try {
+      const result = await runtime.handleBossInput({ text: 'Implement the change.', signal: new AbortController().signal });
+      expect(host.judgePrompts[0]).toContain('A commit statement alone does not establish semantic completion');
+      expect(result).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      const ledger = host.effectLedger.snapshot();
+      expect(ledger.boundaries[0]).toMatchObject({ finalText, semanticCandidate: { guard: 'needsBossReply' }, check: 'passed', physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[0] } });
+      expect(ledger.logicalOperations[0]).toMatchObject({ boundaryIds: [ledger.boundaries[0]!.boundaryId], pendingQuestion: { question: finalText }, checkpoint: ledger.boundaries[0]!.after });
+      expect(runtime.unresolvedEffectEnvelopes?.() ?? []).toEqual([]);
+      expect(host.playerCalls).toHaveLength(1);
+      expect(host.childRequests).toEqual([]);
+      expect(acceptedOutcomes(host)).toMatchObject([{ acceptedOutcome: 'needsBossReply' }]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('asks for a later IR task\'s required owner answer after its partial commit', async () => {
     const finalText = 'Task 7 remains incomplete because its required owner decision has not arrived. I committed the available incident materials, but still need Boss to decide whether to reject this incomplete candidate.';
     const host = await harness({
       players: [
@@ -636,20 +673,97 @@ describe('linked CODE runtime', () => {
       const result = await runtime.handleBossInput({ text: 'Implement the incident workflow.', signal: new AbortController().signal });
       expect(host.playerCalls[1]?.prompt).toContain('do not create a partial or blocker-only commit to meet the one-commit requirement.');
       expect(host.judgePrompts[1]).toContain(finalText);
-      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
-      expect(runtime.describe?.().lastError?.message).toContain('repository-disposition-mismatch');
+      // call-continuation-6: the question waits open on Boss, whatever the
+      // call already committed.
+      expect(result).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
       expect(host.effectLedger.snapshot().boundaries[1]).toMatchObject({
         sourceStateId: 'irTaskPhase', finalText,
         semanticCandidate: { guard: 'needsBossReply' },
         correctionBudget: { spent: false },
+        check: 'passed',
         physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[1] },
       });
       expect(host.playerCalls).toHaveLength(2);
       expect(host.judgePrompts).toHaveLength(2);
       // DR-102: no review ran between the new-IR phase and its first task.
       expect(host.childRequests).toHaveLength(0);
-      expect(acceptedOutcomes(host)).toMatchObject([{ acceptedOutcome: 'irCommit' }]);
+      expect(acceptedOutcomes(host)).toMatchObject([{ acceptedOutcome: 'irCommit' }, { acceptedOutcome: 'needsBossReply' }]);
       expect(host.commitOids).toHaveLength(2);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  // playbook-33 (verifying playbook-32): a required current-task question
+  // asked after a partial commit waits with its call open and its baseline
+  // kept, reaching no later phase or REVIEW until the answer's continuation
+  // finishes the phase, which the cumulative receipt from that baseline proves.
+  it('finishes a later IR task after its partial commit only through the answer\'s continuation, proven by the cumulative receipt from the kept baseline', async () => {
+    const question = 'Task 2 needs Boss to decide the retention period before it can be complete. I committed the schema so far.';
+    const host = await harness({
+      players: [
+        { status: 'ok', finalText: 'Created IR-009 and implemented task 1; task 2 is next.', resumeToken: 'coder-1' },
+        { status: 'ok', finalText: question, resumeToken: 'coder-2' },
+        { status: 'ok', finalText: 'Task 2 is complete with the 30-day retention; it was the final IR task.', resumeToken: 'coder-3' },
+      ],
+      judges: [
+        { guard: 'moreTasks', irNumber: '009', irTask: '1' },
+        { guard: 'needsBossReply' },
+        { type: 'BOSS_REPLY' },
+        { guard: 'finalTask', irNumber: '009', irTask: '2' },
+      ],
+      children: [approvedChild(1)],
+    });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    try {
+      const waiting = await runtime.handleBossInput({ text: 'Implement IR-009.', signal: new AbortController().signal });
+      expect(waiting).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      const [, partial] = host.effectLedger.snapshot().boundaries;
+      expect(partial).toMatchObject({
+        sourceStateId: 'irTaskPhase',
+        check: 'passed',
+        physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[1] },
+      });
+      // The call waits open, its baseline kept from before the partial commit.
+      const open = host.effectLedger.snapshot().logicalOperations;
+      expect(open).toHaveLength(1);
+      expect(open[0]).toMatchObject({
+        boundaryIds: [partial!.boundaryId],
+        originalBaseline: { head: host.commitOids[0] },
+        checkpoint: partial!.after,
+        pendingQuestion: { question },
+      });
+      expect(open[0]!.logicalReceipt).toBeUndefined();
+      expect(host.childRequests).toEqual([]);
+      expect(acceptedOutcomes(host).map(({ acceptedOutcome }) => acceptedOutcome)).toEqual(['moreTasks', 'needsBossReply']);
+
+      const finished = await runtime.handleBossInput({ text: 'Keep it for 30 days.', signal: new AbortController().signal });
+      expect(finished.outcome).toBe('terminal');
+      // The continuation is the same call's next exchange on its session.
+      expect(host.playerCalls).toHaveLength(3);
+      expect(host.playerCalls[2]?.resume).toBe('coder-2');
+      expect(host.playerCalls[2]?.prompt).toContain('Boss ⟶\nKeep it for 30 days.');
+      const ledger = host.effectLedger.snapshot();
+      const continuation = ledger.boundaries[2]!;
+      expect(ledger.logicalOperations).toHaveLength(1);
+      expect(ledger.logicalOperations[0]).toMatchObject({
+        operationId: open[0]!.operationId,
+        boundaryIds: [partial!.boundaryId, continuation.boundaryId],
+        originalBaseline: open[0]!.originalBaseline,
+        logicalReceipt: {
+          baseline: { head: host.commitOids[0] },
+          after: { head: host.commitOids[2] },
+          commitOid: host.commitOids[2],
+          commits: [host.commitOids[1], host.commitOids[2]],
+        },
+      });
+      // Only then the phase ends and the one REVIEW runs, naming each phase's
+      // commit, the second phase's taken from its cumulative receipt (DR-088 §1).
+      expect(acceptedOutcomes(host).map(({ acceptedOutcome }) => acceptedOutcome)).toEqual(['moreTasks', 'needsBossReply', 'finalTask']);
+      expect(host.childRequests).toHaveLength(1);
+      expect(host.childRequests[0]?.text).toContain(`namely ${host.commitOids[0]}, ${host.commitOids[2]}, and its resulting repository state.`);
+      expect(finished).toMatchObject({ output: { lastCodeCommit: host.commitOids[2] } });
     } finally {
       await runtime.dispose();
     }
@@ -673,10 +787,12 @@ describe('linked CODE runtime', () => {
       outcome: 'failed',
       state: { stateId: 'failed' },
     });
+    // call-continuation-6 / -14: an unreadable reply stops the call, which
+    // passed its check, so it parks open with its continuation.
     expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-      'reconcile:unresolved-effect',
-      'abandon:unresolved-effect',
+      'retry:START_CODE',
     ]);
+    expect(runtime.describe?.().lastError?.cause?.code).toBe('judge-failed');
     expect(host.judgePrompts).toHaveLength(2);
     expect(host.childRequests).toEqual([]);
     expect(host.statuses).not.toContain('→ directCommit');
@@ -691,8 +807,9 @@ describe('linked CODE runtime', () => {
     const host = await harness({
       players: [
         { status: 'ok', finalText: 'Finished.', repositoryEffect: 'unchanged' },
+        { status: 'ok', finalText: 'Finished, really.', repositoryEffect: 'unchanged' },
       ],
-      judges: [{ guard: 'directCommit' }],
+      judges: [{ guard: 'directCommit' }, { guard: 'directCommit' }],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -706,6 +823,16 @@ describe('linked CODE runtime', () => {
       outcome: 'failed',
       state: { stateId: 'failed' },
     });
+    // call-continuation-6: the first contradiction is stated to the player
+    // once under the Captain's mark; the second stops the call under its
+    // own cause.
+    expect(host.playerCalls).toHaveLength(2);
+    expect(host.playerCalls[1]?.prompt).toContain(
+      'Captain ⟶\nThe repository does not bear out your reply: the step should have left one new commit and the repository shows no change.\nGo on with the step and reply with its result.',
+    );
+    expect(runtime.describe?.().lastError?.cause).toMatchObject({
+      code: 'commit-missing',
+    });
     // The complete `unchanged` receipt passes the PBRT-71 replay fence, so
     // the root interrupt's jump back to the first phase is offered with the
     // retry; both restart the same work.
@@ -715,8 +842,8 @@ describe('linked CODE runtime', () => {
     ]);
     expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
     expect(host.childRequests).toEqual([]);
-    expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt)
-      .toMatchObject({ classification: 'unchanged' });
+    expect(host.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification))
+      .toEqual(['unchanged', 'unchanged']);
     expect(host.statuses).not.toContain('→ directCommit');
     await runtime.dispose();
   });
@@ -791,18 +918,28 @@ describe('linked CODE runtime', () => {
     }
   });
 
+  // call-continuation-6: where the exchange passed its repository check the
+  // call keeps its baseline and the contradiction is stated once; a second
+  // contradiction stops it. A rewritten history fails the check and starts
+  // no further exchange.
   it.each([
-    ['worktree', 'worktree-only-change'],
-    ['rewritten', 'rewritten-or-non-descendant'],
-    ['residual', 'observation-ambiguous'],
+    ['worktree', 'worktree-only-change', true],
+    ['rewritten', 'rewritten-or-non-descendant', false],
+    ['residual', 'observation-ambiguous', true],
   ] as const)(
     'parks a directCommit candidate for %s repository evidence',
-    async (repositoryEffect, classification) => {
+    async (repositoryEffect, classification, followedUp) => {
       const host = await harness({
         players: [
           { status: 'ok', finalText: 'Finished.', repositoryEffect },
+          ...(followedUp
+            ? [{ status: 'ok' as const, finalText: 'Finished.', repositoryEffect: 'unchanged' as const }]
+            : []),
         ],
-        judges: [{ guard: 'directCommit' }],
+        judges: [
+          { guard: 'directCommit' },
+          ...(followedUp ? [{ guard: 'directCommit' }] : []),
+        ],
       });
       const runtime = linkedRuntime(host);
       await runtime.init(rootSession(host.ports));
@@ -816,13 +953,21 @@ describe('linked CODE runtime', () => {
         outcome: 'failed',
         state: { stateId: 'failed' },
       });
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
-      ]);
+      // call-continuation-14: a call stopped after its check passed parks
+      // open and advertises its continuation; a held call is reconciled.
+      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(
+        followedUp
+          ? ['retry:START_CODE']
+          : ['reconcile:unresolved-effect', 'abandon:unresolved-effect'],
+      );
       expect(host.childRequests).toEqual([]);
       expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt)
         .toMatchObject({ classification });
+      expect(host.playerCalls).toHaveLength(followedUp ? 2 : 1);
+      if (followedUp) {
+        expect(host.playerCalls[1]?.prompt).toContain('The repository does not bear out your reply');
+        expect(host.effectLedger.snapshot().logicalOperations[0]?.boundaryIds).toHaveLength(2);
+      }
       expect(host.statuses).not.toContain('→ directCommit');
       await runtime.dispose();
     },
@@ -920,12 +1065,12 @@ describe('linked CODE runtime', () => {
       'coder-question',
       'coder-2',
     ]);
-    expect(host.playerCalls[1]?.prompt).toMatch(
-      /^Role: coder · Model: GPT-5\.6 Sol\n\nRead the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
+    expect(afterCoderBlock(host.playerCalls[1]?.prompt)).toMatch(
+      /^Read the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
     );
     expect(host.playerCalls[2]?.prompt).not.toContain('Which compatibility boundary should I use?');
     expect(host.playerCalls[2]?.prompt).toContain(
-      'Role: coder · Model: GPT-5.6 Sol\n\nBoss ⟶\nPreserve the narrow compatibility boundary.\n\n',
+      CODER_BLOCK + 'Boss ⟶\nPreserve the narrow compatibility boundary.\n\n',
     );
     for (const prompt of [
       host.playerCalls[2]?.prompt,
@@ -935,8 +1080,8 @@ describe('linked CODE runtime', () => {
       expect(prompt).toContain('> IR number: 040');
     }
     // DR-090 §1: the later task's call hears the run's Boss exchange.
-    expect(host.playerCalls[3]?.prompt).toMatch(
-      /^Role: coder · Model: GPT-5\.6 Sol\n\n\? ⟶\nWhich compatibility boundary should I use\?\n\nBoss ⟶\nPreserve the narrow compatibility boundary\.\n\nRead the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
+    expect(afterCoderBlock(host.playerCalls[3]?.prompt)).toMatch(
+      /^\? ⟶\nWhich compatibility boundary should I use\?\n\nBoss ⟶\nPreserve the narrow compatibility boundary\.\n\nRead the identified IR[\s\S]*Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the large change\.\n> IR number: 040/,
     );
     // DR-102: one REVIEW after the final task names every phase commit oldest
     // first and relays the IR number; the reentered IR-task leaf ran the

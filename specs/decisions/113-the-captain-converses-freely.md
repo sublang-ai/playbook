@@ -5,7 +5,7 @@
 
 ## Status
 
-Proposed (2026-12-02).
+Accepted (2026-12-05).
 Amends [DR-013](013-routing-only-captain-control.md), [DR-063](063-failures-explain-themselves.md), [DR-077](077-portable-assets-and-inspection.md).
 
 ## Context
@@ -65,11 +65,16 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-063](063-failures-expl
 
    - No reply claims work that was not done, and a reply that rests on something the Captain has not seen says so.
    - The evidence supplied to a report keeps its bounds ([DR-077](077-portable-assets-and-inspection.md)); the Captain relays what it was given and never completes an excerpt from memory.
-   - Outside evidence it quotes, as below, no reply exposes an internal identifier or control data: reply validation keeps refusing a reply that carries a control object — a controller decision, other than the `respond` envelope it already reads as prose, or a judge reply — and the identifiers it refuses today — live session identifiers, live state identifiers, and the action and question identifiers supplied for selection.
-   - Reply validation drops its fixed word list, event and field names included: no reply is refused for a word, a phrase, or a JSON example that is neither of those objects.
-   - The same forms inside evidence for relay — a pending question, a worker's answer or a diagnosis the shell supplied in the session ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) — are evidence, not control data: where a reply reproduces such text as a quote, nothing inside that quote is refused, neither a control object nor an identifier.
-     The shell admits a quote only where its text stands in the pending question, in the worker's answer it supplied, or in a quote of a diagnosis it supplied.
-     A diagnosis's own quotes are admitted, when it is produced, only from the entries of its run's record that [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) lets a diagnosis quote: a text is not admitted for standing somewhere in a record, and of hidden controller or judge traffic only the judge reply behind the judge's failure that stopped the step is such an entry.
+   - Reply validation refuses control data and internal identifiers, and no other word:
+
+     | In a reply | Validation |
+     | --- | --- |
+     | A control object: a controller decision, other than the `respond` envelope it already reads as prose, or a judge reply | Refused |
+     | An identifier it refuses today: a live session identifier, a live state identifier, an action or question identifier supplied for selection | Refused |
+     | Any other word, phrase, or JSON example, event and field names included | Admitted: the fixed word list is dropped |
+     | Either of the first two inside a quote of evidence the shell supplied for relay: a pending question, a worker's answer, a quote of a diagnosis ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)) | Admitted as evidence, where the quote's text stands in that evidence |
+
+   - A diagnosis's own quotes are admitted, when it is produced, only from the entries of its run's record that [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) lets a diagnosis quote: a text is not admitted for standing somewhere in a record, and of hidden controller or judge traffic only the judge reply behind the judge's failure that stopped the step is such an entry.
    - Wherever a pending question is quoted to Boss, in a normal reply or in the shell's fallback, the quote is its own words; the Captain's explanation of it stays as [DR-070](070-captain-relays-player-questions.md) decides, and the runtime keeps the original and delivers Boss's answer to it unchanged.
    - The shell's own statements keep their rules and the fixed word list that reply validation drops for the Captain's replies: what the shell says itself is weighed as [DR-063](063-failures-explain-themselves.md) decides, so a recorded reason or an action label that holds one of those words stays in its code span or reads neutrally.
      The failure text of a session-Captain control call names no internal control vocabulary ([DR-025](025-resilient-captain-control-adjudication.md)).

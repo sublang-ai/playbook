@@ -75,6 +75,8 @@ export const CAPTAIN_SESSION_EXECUTION_PROJECTION_SCHEMA_VERSION = 2;
 const PLAYER_ID_PATTERN = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/;
 const ROLE_ID_WHITESPACE_OR_CONTROL = /[\s\p{Cc}]/u;
 const RESERVED_ID = 'captain';
+// call-continuation-16: how a player exchange that delivered no output settled.
+const PLAYER_EXCHANGE_SETTLEMENTS = Object.freeze(['not-yet', 'none-can-fit', 'empty', 'contradicted', 'failed', 'aborted', 'held']);
 
 // PBCLI-4: a local role id is its source role name lowercased by Unicode case
 // mapping — nonempty, free of whitespace and control characters, and equal to
@@ -2394,6 +2396,9 @@ async function createLease({
             retainedGenerations,
             nextTimestamp(now(), targetTimestampFloor),
             source.effectLedger,
+            // PBCLI-53: the target's turn-zero mirror names the evidence a
+            // reply of the source reported.
+            source.snapshot.reportedEvidence,
           );
 
           const inheritedAssets = new Map(Object.values(retainedGenerations).flatMap((generation) => generation.frames.flatMap((frame) => frame.attachments ?? [])).map((reference) => [reference.assetId, reference]));
@@ -3487,10 +3492,10 @@ function validateCanonicalCaptainSessionRecord(
   record,
   artifactSchemas = CURRENT_ARTIFACT_SCHEMAS,
 ) {
-  record = requireRecord(
+  record = withReportedEvidence(requireRecord(
     snapshotJsonValue(record, 'Captain session record'),
     'Captain session record',
-  );
+  ));
   if (record.state !== 'settled' && record.state !== 'uncertain') {
     throw new Error('Captain session record state is not supported');
   }
@@ -3669,13 +3674,22 @@ function validateCanonicalCaptainSessionRecord(
       if (!Array.isArray(progress.steps)) throw new Error('Captain steps must be an array');
       const ids = new Set();
       const workerBoundaryIds = new Set();
+      const exchangeOrdinals = new Map();
       for (const step of progress.steps) {
-        exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'workerEvidence'], 'Captain step');
+        exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'workerEvidence', 'exchange'], 'Captain step');
         assertUuid(step.id, 'Captain step id');
         assertUuid(step.runtimeSessionId, 'Captain step runtime');
         if (ids.has(step.id)) throw new Error('Captain step ids must be unique');
         ids.add(step.id);
-        if (!['player', 'captain', 'script', 'preparation', 'completion', 'answer'].includes(step.kind)) throw new Error('Unknown Captain step kind');
+        if (!['player', 'captain', 'script', 'preparation', 'investigation', 'completion', 'answer'].includes(step.kind)) throw new Error('Unknown Captain step kind');
+        // recovery-18: an investigation's result holds its diagnosis or its failure, never both.
+        if (step.kind === 'investigation' && step.result !== undefined) {
+          exactOptionalKeys(requireRecord(step.result, 'Investigation result'), [], ['diagnosis', 'failure'], 'Investigation result');
+          const held = Object.keys(step.result);
+          if (held.length !== 1) throw new Error('An investigation result holds its diagnosis or its failure');
+          requireNonblank(step.result[held[0]], held[0] === 'diagnosis' ? 'Investigation diagnosis' : 'Investigation failure');
+        }
+        if (step.kind === 'investigation' && (step.workerEvidence !== undefined || step.exchange !== undefined)) throw new Error('An investigation names no worker evidence or exchange');
         if (['completion', 'answer'].includes(step.kind) && (!step.result || typeof step.result !== 'object' || Array.isArray(step.result))) throw new Error('A recorded completion or answer requires its result');
         if (step.kind === 'completion') {
           exactOptionalKeys(step.result, ['state'], ['description', 'terminalOutcome', 'retention'], 'Completed root result');
@@ -3722,13 +3736,33 @@ function validateCanonicalCaptainSessionRecord(
           }
           workerBoundaryIds.add(evidence.boundaryId);
         }
+        if (step.exchange !== undefined) {
+          // recovery-18 / call-continuation-16: a player exchange names its
+          // call's stable UUID, its one-based place in that call, rising in
+          // journal order, and whether it spent the turn's allowance.
+          if (step.kind !== 'player') throw new Error('Only a player step records an exchange');
+          const exchange = requireRecord(step.exchange, 'Player exchange');
+          exactOptionalKeys(exchange, ['operationId', 'ordinal', 'allowance'], [], 'Player exchange');
+          assertUuid(exchange.operationId, 'Player exchange operation');
+          if (!Number.isSafeInteger(exchange.ordinal) || exchange.ordinal < 1) throw new Error('Player exchange ordinal must be a positive integer');
+          if (typeof exchange.allowance !== 'boolean') throw new Error('Player exchange allowance must be a boolean');
+          if (exchange.ordinal <= (exchangeOrdinals.get(exchange.operationId) ?? 0)) throw new Error('Player exchange ordinals must rise within their call');
+          exchangeOrdinals.set(exchange.operationId, exchange.ordinal);
+          // An exchange that delivered no output records how it settled; the
+          // one that delivered the step's output records the actor result.
+          if (step.result !== undefined && typeof step.result?.guard !== 'string') {
+            exactOptionalKeys(requireRecord(step.result, 'Player exchange result'), ['exchange'], ['account'], 'Player exchange result');
+            if (!PLAYER_EXCHANGE_SETTLEMENTS.includes(step.result.exchange)) throw new Error('Unknown player exchange settlement');
+            if (step.result.account !== undefined) requireNonblank(step.result.account, 'Player exchange account');
+          }
+        }
       }
       if (progress.positionStepId !== undefined && progress.positionStepId !== null && !ids.has(progress.positionStepId)) throw new Error('Captain progress positionStepId must name a recorded step');
       if (progress.snapshot === null && progress.positionStepId != null) throw new Error('Captain progress positionStepId requires a saved position');
       if (progress.snapshot !== null) {
         const prepared = assertPlaybookCaptainShellSnapshot(progress.snapshot);
         assertSnapshotMatchesStructure(prepared, structural, artifactSchemas);
-        if ((Object.hasOwn(progress.snapshot, 'presentedEffectPrefix') && prepared.presentedEffectPrefix !== snapshot.presentedEffectPrefix) ||
+        if (!isDeepStrictEqual(prepared.reportedEvidence, snapshot.reportedEvidence) ||
             !isDeepStrictEqual(prepared.captain, snapshot.captain) ||
             !isDeepStrictEqual(prepared.journal, snapshot.journal) ||
             !isDeepStrictEqual(prepared.sequences, snapshot.sequences) ||
@@ -3859,6 +3893,44 @@ function validateCanonicalCaptainSessionRecord(
   }
 
   return record;
+}
+
+// PBCLI-51 (DR-115 §3): a record whose settled snapshot holds no
+// `reportedEvidence`, as a release before it wrote, takes the one CAPTAIN-41
+// reads from that snapshot's `presentedEffectPrefix` against its own ledger
+// as stored, and every snapshot of the record, saved progress included,
+// holds that in the prefix's place, so reporting history comes from the last
+// settled turn alone.
+function withReportedEvidence(record) {
+  const settled = record.snapshot;
+  if (
+    settled === null ||
+    typeof settled !== 'object' ||
+    Array.isArray(settled) ||
+    Object.hasOwn(settled, 'reportedEvidence')
+  ) {
+    return record;
+  }
+  const { reportedEvidence } = assertPlaybookCaptainShellSnapshot(settled);
+  const converted = (snapshot) => {
+    const { presentedEffectPrefix: _prefix, ...rest } = snapshot;
+    return { ...rest, reportedEvidence };
+  };
+  const progress = record.uncertain?.progress;
+  return {
+    ...record,
+    snapshot: converted(settled),
+    ...(progress?.snapshot !== null &&
+    typeof progress?.snapshot === 'object' &&
+    !Array.isArray(progress.snapshot)
+      ? {
+          uncertain: {
+            ...record.uncertain,
+            progress: { ...progress, snapshot: converted(progress.snapshot) },
+          },
+        }
+      : {}),
+  };
 }
 
 function projectPreEffectCaptainSessionRecordForValidation(record) {
@@ -4069,6 +4141,9 @@ const EFFECT_BOUNDARY_OPTIONAL_KEYS = [
   'initialSemanticCandidate',
   'cohortId',
   'logicalOperationId',
+  'check',
+  'callReceipt',
+  'namedCommit',
 ];
 const EFFECT_LOGICAL_START_KEYS = [
   'operationId',
@@ -4243,9 +4318,12 @@ function assertSettledEffectRecoveryCommands(commands) {
           'settled Captain session effect-ledger recovery requires one new physical receipt for each incomplete boundary',
         );
       }
+      // playbook-cli-63: the batch adds `after`, `physicalReceipt`, and a
+      // `callReceipt` where the boundary takes one, and nothing else.
       const preserved = { ...next };
       delete preserved.after;
       delete preserved.physicalReceipt;
+      if (expected.callReceipt === undefined) delete preserved.callReceipt;
       if (!isDeepStrictEqual(preserved, expected)) {
         throw new Error(
           'settled Captain session effect-ledger recovery cannot change boundary semantics or identity',
@@ -4649,12 +4727,28 @@ function assertMonotonicBoundaryReplacement(expected, next, path) {
     'restored',
     'finalText',
     'initialSemanticCandidate',
+    'check',
+    'callReceipt',
+    'namedCommit',
   ]) {
     if (
       expected[key] !== undefined &&
       !isDeepStrictEqual(expected[key], next[key])
     ) {
       throw new Error(`${path}.next cannot remove or replace boundary field ${key}`);
+    }
+  }
+  // DR-115: the check and call receipt are written with the physical receipt
+  // in the same replacement; namedCommit alone may follow it once.
+  for (const key of ['check', 'callReceipt']) {
+    if (
+      expected.physicalReceipt !== undefined &&
+      expected[key] === undefined &&
+      next[key] !== undefined
+    ) {
+      throw new Error(
+        `${path}.next cannot add boundary field ${key} to a complete boundary`,
+      );
     }
   }
   if (
@@ -5493,6 +5587,7 @@ function settledRecordWithRetainedGenerations(
   retainedGenerations,
   updatedAt,
   effectLedger = record.effectLedger,
+  reportedEvidence = record.snapshot.reportedEvidence,
 ) {
   if (record.state !== 'settled') {
     throw new Error('Captain session adoption exchange requires settled records');
@@ -5509,7 +5604,7 @@ function settledRecordWithRetainedGenerations(
     lastAppliedExecutionProjection: record.lastAppliedExecutionProjection,
     snapshot: isDeepStrictEqual(record.snapshot.effectLedger, effectLedger)
       ? record.snapshot
-      : { ...record.snapshot, effectLedger },
+      : { ...record.snapshot, effectLedger, reportedEvidence },
     effectLedger,
     unresolvedEffects: record.unresolvedEffects,
     retainedGenerations,
@@ -6070,6 +6165,9 @@ async function assertPrivateRegularPath(path, mode, fs, label) {
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`${label} path is not a real regular file`);
   }
+  // A path stat that races a replacement can report the file just unlinked.
+  // No name links it, so it is a change to read again, never an extra link.
+  if (label === 'record' && stat.nlink === 0) throw privateFileChanged(label, 'stat');
   if (label === 'record' && (stat.nlink !== 1 || (process.getuid !== undefined && stat.uid !== process.getuid()))) {
     throw new Error('session manifest must be a current-owner, single-link regular file');
   }

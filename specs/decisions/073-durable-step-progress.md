@@ -7,6 +7,7 @@
 
 Accepted.
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-036](036-coherent-abort-settlement.md), [DR-038](038-universal-run-resumption.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-070](070-captain-relays-player-questions.md).
+Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 ## Context
 
@@ -29,9 +30,10 @@ This protocol was accepted after bounded model exploration, real process-loss te
   A parallel region has no single-invocation checkpoint; its starts and results remain journalled, and a crash uses that exit.
   Sequential steps after the join, including DECIDE’s merge step under [DR-067](067-parallel-proposals-through-the-shared-factory.md), use ordinary checkpoints.
 - An invocation whose output was delivered to the machine records that fact on its checkpoint and is not offered for assessment again.
-- Every recovery fact has one owner; a derived copy — the in-memory resume catalog, the presented-changes prefix, a stored snapshot under comparison — changes only through the owner's update path or is recomputed from it, never by a second writer.
+- Every recovery fact has one owner; a derived copy — the in-memory resume catalog, a stored snapshot under comparison — changes only through the owner's update path or is recomputed from it, never by a second writer.
 - The store records which unfinished step owns the saved position; only that checkpoint receives its saved result and reconstructed attempt evidence on restore.
 - The journal also records completed root outcomes and answers selected from the existing task; reports read these facts and preparation results without copying presentation text.
+- It records each exchange of a player's call with the allowance it spends ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)), and an investigation's start and result ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 - A worker may outlive its host; it remains unfinished until its completion or retirement is established, and repository observations cannot establish that an outside action is safe to repeat.
 - Progress stores facts and positions only; retained generations and unresolved effects change at settlement.
   Root completion records the runtime's existing keep-or-clear decision, preserving saved work for authored unfinished final states.
@@ -48,8 +50,8 @@ This protocol was accepted after bounded model exploration, real process-loss te
   Refused input leaves old stops unchanged; an accepted action retains its known run result even in a failed receipt, while a thrown operation without a settled result authorizes no automatic work.
   An unsuccessful continuation ends automatic recovery.
 - The runtime reports acceptance immediately before sending the event; the shell uses that callback for delivery facts and child cancellation ownership.
-- Advance the prefix of repository changes already presented to Boss only when the presented reply carried the report and was emitted without cancellation.
-  Cancellation, crashes and progress writes leave it unchanged, so the next reply that is shown carries the mandatory carried-changes report of [DR-062](062-pre-existing-changes-are-context.md).
+- Record what Boss was told of the repository's changes as the evidence whose facts a reply carried, in the settlement of the turn that reply closes ([DR-115](115-boss-is-told-what-the-ledger-proves.md)).
+  Cancellation before a turn's settlement is exported, a crash before it is durable, and progress writes leave the record unchanged, so the next reply carries what is still owed, the carried changes of [DR-062](062-pre-existing-changes-are-context.md) included [[playbook-captain-97](../packages/playbook-captain.md#playbook-captain-97)].
 
 ### Lost positions settle in the shared host
 

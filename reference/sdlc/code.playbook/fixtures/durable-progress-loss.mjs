@@ -15,6 +15,8 @@ import { executionConfigFromPlan, restoreInterruptedProgress } from '../bin/run.
 import { runPlaybookCli } from '../bin/playbook.js';
 import { loadLaunchPlan } from '../bin/launch-config.js';
 
+// CAPTAIN-65: the carried-change fact's statement, which is also its line.
+const CARRIED = 'carried changes the player did not make';
 const [dir, scenario, phase] = process.argv.slice(2);
 const sessionId = '97000000-0000-4000-8000-000000000001';
 const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -72,7 +74,8 @@ class Adapter {
       if (answerFromTask) await writeFile(join(dir, 'answer-sent'), 'yes');
       result = answerFromTask ? '{"instructionIndex":0}' : '{"instructionIndex":null}';
     }
-    else if (prompt.includes('Classify the following Boss message')) result = '{"type":"BOSS_REPLY","questionId":"q-1"}';
+    // PBRT-2: past a call parked open, Boss's different task is a fresh directive.
+    else if (prompt.includes('Classify the following Boss message')) result = prompt.includes('\nCall parked open: ') ? '{"type":"START"}' : '{"type":"BOSS_REPLY","questionId":"q-1"}';
     else if (prompt.includes('Select exactly one action')) {
       if (prompt.includes('[Boss message]\nPlease report')) {
         if (scenario.includes('decision-error')) throw new Error('Decision call unavailable');
@@ -92,7 +95,11 @@ class Adapter {
       result = 'The task is complete.';
     }
     else if (prompt.includes('hidden-control judge')) result = JSON.stringify({ guard: asking ? 'needsBossReply' : 'done' });
-    else if (prompt.replace(/^Role: [^\n]*\n\n/, '') === 'Later step') { await appendFile(join(dir, 'calls'), 'later\n'); if (oldStop) { if (scenario === 'cancelled-stop') host.host.abortActiveTurn('cancel step B'); throw new Error('step B stopped'); } result = 'Done.'; }
+    else if (prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '').startsWith('Later step')) {
+      // call-continuation-15: a retry continues the stopped call, so on a new
+      // session its message is the step's prompt followed by the call's
+      // account and the Captain's follow-up.
+      if (phase !== 'start' && later) assert(prompt.includes('Captain ⟶\n'), 'a retry continues the call'); await appendFile(join(dir, 'calls'), 'later\n'); if (oldStop) { if (scenario === 'cancelled-stop') host.host.abortActiveTurn('cancel step B'); throw new Error('step B stopped'); } result = 'Done.'; }
     else if (prompt.includes('work:')) {
       await appendFile(join(dir, 'calls'), 'player\n');
       if (scenario === 'player-before-change' && phase === 'start') kill();
@@ -124,17 +131,20 @@ const store = createSessionStore({ sessionsDir: join(dir, 'sessions'), fsOps: { 
   await rename(from, to);
   if (savingResult && scenario === 'script-after-rename') kill();
 } } });
+// A step's result is on record: a position saved before the step started is not its stop.
+let resultSaved = false;
 const wrapped = { ...store, async acquire(id) {
   const lease = await store.acquire(id);
   return { ...lease, async recordProgress(change) {
     if (scenario.includes('retention-lost') && change.step?.result === undefined && change.step?.kind === 'player' && await readFile(join(dir, 'answer-sent'), 'utf8').catch(() => '')) change = { ...change, snapshot: null };
     if (phase === 'start' && repeated && !budget && change.step?.result !== undefined && (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n').length === 2) kill();
     await lease.recordProgress(change);
+    if (change.step?.result !== undefined) resultSaved = true;
     if (stopping && !change.step) kill();
     if (phase === 'again') throw new Error('A report must not write progress');
     if (phase === 'start') {
       if (!oldStop && later && change.step?.stateId === 'after' && change.step.result === undefined) kill();
-      if (scenario === 'consumed-result' && !change.step && change.snapshot?.frames?.at(-1).runtime.state.stateId === 'failed') kill();
+      if (scenario === 'consumed-result' && resultSaved && !change.step && change.snapshot?.frames?.at(-1).runtime.state.stateId === 'failed') kill();
       if (scenario.startsWith('completed') && change.step?.kind === 'completion') kill();
       if (['waiting-question', 'reserved-question'].includes(scenario) && change.snapshot?.frames?.at(-1).runtime.state.stateId === 'awaitBossReply') kill();
       if (!repeated && change.step?.result !== undefined && (preparation ? change.step.kind === 'preparation' : !later && scenario !== 'consumed-result' && !scenario.startsWith('completed') && !carriedCancellation && scenario !== 'carried-after-reply' && !liveRetention && (!question || !asking))) kill();
@@ -154,12 +164,12 @@ if (carriedCancellation && scenario.includes('-cli')) {
   const message = scenario.includes('command') ? '/flow' : 'Please report';
   const next = await runPlaybookCli({ ...options, argv: ['run', '--session', record.sessionId, message] });
   assert.equal(next.code, 0, stderr);
-  assert.equal(stdout.split('Pre-existing changes carried by commit').length, 2, stdout);
+  assert.equal(stdout.split(CARRIED).length, 2, stdout);
   const reported = await store.read(record.sessionId);
-  assert.equal(reported.snapshot.presentedEffectPrefix, reported.effectLedger.boundaries.length);
+  assert(reported.snapshot.reportedEvidence.boundaries.length > 0, JSON.stringify(reported.snapshot.reportedEvidence));
   stdout = '';
   assert.equal((await runPlaybookCli({ ...options, argv: ['run', '--session', record.sessionId, '/flow'] })).code, 0, stderr);
-  assert(!stdout.includes('Pre-existing changes carried by commit'), stdout);
+  assert(!stdout.includes(CARRIED), stdout);
   assert.equal(await readFile(join(dir, 'calls'), 'utf8'), 'player\n');
   console.log(JSON.stringify({ settled: true })); process.exit(0);
 }
@@ -208,17 +218,19 @@ if (phase === 'start') {
     await assert.rejects(host.handleBossTurn('/flow Keep the accepted Boss instruction'));
     const stopped = await host.read();
     assert.equal(stopped.state, 'settled');
-    assert.equal(stopped.snapshot.presentedEffectPrefix, scenario === 'carried-after-reply' ? stopped.effectLedger.boundaries.length : 0);
+    // CAPTAIN-97: a turn cancelled before its settlement export, after its
+    // reply was emitted or not, reports nothing.
+    assert.deepEqual(stopped.snapshot.reportedEvidence, { boundaries: [], operations: [], named: [] });
     if (scenario === 'carried-after-reply') {
       assert(closingCancelled, 'cancellation must follow an emitted reply');
-      assert.equal(events.find((e) => e.type === 'captain_reply').text.split('Pre-existing changes carried by commit').length, 2);
+      assert.equal(events.find((e) => e.type === 'captain_reply').text.split(CARRIED).length, 2);
     }
     const next = await host.handleBossTurn(scenario.includes('command') ? '/flow' : 'Please report');
     const reply = next.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload;
-    assert.equal(reply.split('Pre-existing changes carried by commit').length, scenario === 'carried-after-reply' ? 1 : 2, reply);
-    assert.equal(next.snapshot.presentedEffectPrefix, next.effectLedger.boundaries.length);
+    assert.equal(reply.split(CARRIED).length, 2, reply);
+    assert(next.snapshot.reportedEvidence.boundaries.length > 0, JSON.stringify(next.snapshot.reportedEvidence));
     const third = await host.handleBossTurn('/flow');
-    assert(!third.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes('Pre-existing changes carried by commit'));
+    assert(!third.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes(CARRIED));
     assert.equal(await readFile(join(dir, 'calls'), 'utf8'), 'player\n');
     await host.dispose(); console.log(JSON.stringify({ settled: true })); process.exit(0);
   }
@@ -318,7 +330,16 @@ if (scenario === 'validation-matrix') {
   await assert.rejects(host.lease.recordProgress({ snapshot: wrong }), /current effect ledger/);
   check((v) => { v.uncertain.progress.snapshot.effectLedger = { ...v.effectLedger, revision: v.effectLedger.revision + 1 }; for (const f of v.uncertain.progress.snapshot.frames) { f.runtime.effectLedger = v.uncertain.progress.snapshot.effectLedger; if (f.runtime.failedEffectAttempt) f.runtime.failedEffectAttempt.attemptId = v.effectLedger.boundaries.find((b) => b.sequence > f.runtime.failedEffectAttempt.boundaryPrefix)?.attemptId ?? null; } }, /retain the settled controller and current work/);
   const lost = structuredClone(record); lost.uncertain.progress.snapshot = null; lost.uncertain.progress.positionStepId = null;
-  const current = record.uncertain.progress.snapshot.frames[0];
+  // The progress snapshot was saved with its exchange's start, so its ledger
+  // holds that exchange's started boundary without a receipt. A generation is
+  // retained only between boundaries: it holds the ledger before that start.
+  const saved = record.uncertain.progress.snapshot.frames[0];
+  const startedIds = new Set(saved.runtime.effectLedger.boundaries.filter((b) => b.physicalReceipt === undefined).map((b) => b.boundaryId));
+  const boundaries = saved.runtime.effectLedger.boundaries.filter((b) => !startedIds.has(b.boundaryId));
+  const logicalOperations = saved.runtime.effectLedger.logicalOperations.map((o) => ({ ...o, boundaryIds: o.boundaryIds.filter((id) => !startedIds.has(id)) })).filter((o) => o.boundaryIds.length > 0);
+  const retainedLedger = { ...saved.runtime.effectLedger, revision: boundaries.length + logicalOperations.length === 0 ? 0 : Math.max(1, saved.runtime.effectLedger.revision - startedIds.size), boundaries, logicalOperations };
+  const { failedEffectAttempt: savedAttempt, ...savedRuntime } = saved.runtime;
+  const current = { ...saved, runtime: { ...savedRuntime, effectLedger: retainedLedger, ...(savedAttempt === undefined ? {} : { failedEffectAttempt: boundaries.some(({ sequence }) => sequence > savedAttempt.boundaryPrefix) ? savedAttempt : { ...savedAttempt, attemptId: null } }) } };
   for (const projection of [lost.structuralProjection, lost.lastAppliedExecutionProjection, lost.uncertain.attemptedExecutionProjection]) projection.catalog.other = { ...projection.catalog.flow, id: 'other', command: 'other' };
   const generation = (playbookId, id, source) => ({ effectLedger: current.runtime.effectLedger, frames: [{ ...current, playbookId, sessionId: id, rootSessionId: id, runtime: { ...current.runtime, playbookId, ...(source ? { retainedEffectSourceSessionId: source } : {}) } }] });
   lost.retainedGenerations = {
@@ -335,7 +356,23 @@ await assert.rejects(host.lease.discard({ attemptId: record.uncertain.attemptId 
 const recovered = await host.recover();
 assert.equal(recovered.state, 'settled');
 if (!script && !preparation && !['waiting-question', 'reserved-question', 'player-before-change'].includes(scenario)) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(git('rev-parse', 'HEAD')));
-if (scenario.startsWith('carried')) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes('Pre-existing changes carried by commit'));
+if (scenario.startsWith('carried')) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(CARRIED));
+if (scenario === 'carried') {
+  // recovery-27: the retried report carries the commit that carried Boss's
+  // file and that file once each, in the lines the shell adds (the commit
+  // fact, then the carried-change fact), and nowhere in its own text.
+  const reply = recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload;
+  const head = git('rev-parse', 'HEAD');
+  const lines = reply.split('\n');
+  const commitLine = lines.findIndex((line) => line === `✓ ${head} ⎇ ${git('rev-parse', '--abbrev-ref', 'HEAD')}`);
+  assert.equal(lines.filter((line) => line.startsWith(`✓ ${head}`)).length, 1, reply);
+  assert.notEqual(commitLine, -1, reply);
+  assert.equal(lines[commitLine + 1], `The commit ${head} ${CARRIED}, which were uncommitted in the worktree before it: absorbed as found boss.txt.`, reply);
+  assert.equal(reply.split(CARRIED).length, 2, reply);
+  assert.equal(reply.split('boss.txt').length, 2, reply);
+  const ownText = lines.slice(0, commitLine).join('\n');
+  assert(ownText.length > 0 && !ownText.includes(head) && !ownText.includes('boss.txt') && !ownText.includes(CARRIED), reply);
+}
 if (recovered.unresolvedEffects.length || recovered.effectLedger.boundaries.some((b) => b.physicalReceipt?.classification !== 'unchanged')) assert(recovered.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes('This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.'));
 assert.equal(await readFile(join(dir, 'calls'), 'utf8'), beforeCalls, 'reporting must start no work');
 if (['player-result', 'nested-player'].includes(scenario)) {

@@ -5935,15 +5935,19 @@ describe('pre-existing changes carried by a real commit (DR-062)', () => {
       "> Leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.",
     )).toBe(true);
 
-    // The Boss reads the provenance from this turn's own reply.
-    expect(out.stdout).toContain(
-      `Pre-existing changes carried by commit ${commitOid}:`,
-    );
-    expect(out.stdout).toContain('- absorbed as found: tracked.txt');
-    expect(out.stdout).toContain(
-      'These changes were uncommitted before the step.',
-    );
+    // The Boss reads the provenance from this turn's own reply: the
+    // boundary's commit line, then its carried-change line (CAPTAIN-97).
+    const carried = `The commit ${commitOid} carried changes the player did not make, which were uncommitted in the worktree before it: absorbed as found tracked.txt.`;
+    expect(out.stdout).toMatch(new RegExp(`✓ ${commitOid}( ⎇ [^\\n]+)?\\n${carried.replace(/[.]/g, '\\.')}`));
+    expect(out.stdout.split(carried)).toHaveLength(2);
     expect(out.stdout).not.toContain('feature.txt');
+    // CAPTAIN-97: the settled record names the boundary whose facts the
+    // reply carried (PBCLI-18).
+    expect(out.result.record.snapshot.reportedEvidence).toEqual({
+      boundaries: [out.result.record.effectLedger.boundaries[0].boundaryId],
+      operations: [],
+      named: [],
+    });
   });
 });
 
@@ -5968,6 +5972,10 @@ class ResidualCommitAdapter implements AgentAdapter {
       result = 'The coding phase is done.';
     } else if (prompt.includes('compose conversational reply')) {
       result = 'Captain acknowledged the message.';
+    } else if (prompt.includes('The repository does not bear out your reply')) {
+      // call-continuation-6: the follow-up exchange of the same call changes
+      // nothing, so its second contradiction stops the call.
+      result = 'Committed the change.';
     } else {
       const cwd = ResidualCommitAdapter.repositoryCwd;
       await writeFile(join(cwd, 'feature.txt'), 'new work\n', 'utf8');
@@ -6008,7 +6016,7 @@ class ResidualCommitAdapter implements AgentAdapter {
 }
 
 describe('a parked failure explains itself (DR-063)', () => {
-  it('names the residual commit and marks reconciliation a no-op', async () => {
+  it('names the residual commit and advertises the parked call\'s continuation', async () => {
     const repositoryCwd = await initHeadlessTestRepository(
       'playbook-residual-commit-',
     );
@@ -6048,16 +6056,27 @@ describe('a parked failure explains itself (DR-063)', () => {
     expect(receipts[0]).toMatchObject({
       classification: 'observation-ambiguous',
     });
-    expect(out.result.record.unresolvedEffects).not.toEqual([]);
+    expect(
+      ResidualCommitAdapter.calls.filter(
+        (prompt) =>
+          !prompt.includes('This is hidden control work.') &&
+          // troubleshooting-14: a preparation quotes the run's record, this
+          // exchange included; it is no exchange of the call.
+          !prompt.startsWith('You are Captain preparing an interrupted playbook') &&
+          prompt.includes('The repository does not bear out your reply'),
+      ),
+    ).toHaveLength(1);
+    // call-continuation-14: the call stopped after its check passed, so it
+    // parks open: no unresolved effect and no reconciliation.
+    expect(out.result.record.unresolvedEffects).toEqual([]);
 
     // The cause names the path the commit left behind, and every advertised
     // control says what running it would do.
     // DR-090 §5: marked by the cause's code and identities.
     expect(out.stdout).toMatch(/\n✕ commit-residual · [0-9a-f]{40} ⟶ [0-9a-f]{40} · stray\.txt\n/);
-    expect(out.stdout).toContain(
-      '▹ Retry unresolved effect reconciliation · no-op · receipt-complete',
-    );
-    expect(out.stdout).toContain('▸ Abandon unresolved workflow attempt');
+    expect(out.stdout).toContain('▸ Retry: Coder runs the first phase');
+    expect(out.stdout).not.toContain('Retry unresolved effect reconciliation');
+    expect(out.stdout).not.toContain('Abandon unresolved workflow attempt');
     expect(out.stdout).toContain('▸ Stop /code');
   });
 });
