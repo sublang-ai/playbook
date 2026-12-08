@@ -42,16 +42,22 @@ interface TransitionFixture {
 
 const PULL_REQUEST_URL = 'https://github.com/acme/widgets/pull/12';
 
-const OPENED: PlayerOutput = {
-  guard: 'opened',
+const DELIVERY = {
   pullRequest: '12',
   pullRequestUrl: PULL_REQUEST_URL,
-};
+  pullRequestRepository: 'github.com/acme/widgets',
+  pullRequestBase: 'main',
+  deliveryBranch: 'issue-12-fix-retry',
+  mergePolicy: 'repository',
+  publishedHead: '0123456789abcdef0123456789abcdef01234567',
+} as const;
+
+const OPENED = { guard: 'opened', ...DELIVERY } as const satisfies PlayerOutput;
 
 const CODE_COMPLETE = {
   status: 'complete',
-  lastCodeCommit: 'fix123',
-  finalEvaluatedRevision: 'fix-rev',
+  lastCodeCommit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  finalEvaluatedRevision: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   allReviewsPassed: true,
 } as const;
 
@@ -63,9 +69,15 @@ const INSUFFICIENT_CODE = {
 
 const CONTEXT: PrContext = {
   callerInput: 'Deliver the reviewed branch for issue #12.',
-  pullRequest: '12',
-  pullRequestUrl: PULL_REQUEST_URL,
+  ...DELIVERY,
 };
+
+function waitArgumentLine(head: string): string {
+  const {
+    pullRequest, pullRequestUrl, pullRequestRepository, pullRequestBase, deliveryBranch,
+  } = DELIVERY;
+  return `' -- '${pullRequest}' '${pullRequestUrl}' '${pullRequestRepository}' '${pullRequestBase}' '${deliveryBranch}' '${head}'`;
+}
 
 const done = (output: unknown) => ({
   type: 'xstate.done.actor.worker',
@@ -139,7 +151,7 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       context: CONTEXT,
       event: done({
         guard: 'notPublished',
-        coderOutput: 'The working tree is not clean; nothing was pushed.',
+        coderOutput: 'There is no passing verification for this HEAD. Nothing was pushed.',
       }),
     },
     {
@@ -493,6 +505,7 @@ describe('PR FSM transition coverage', () => {
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
     expect(snapshot.output).toEqual(MERGED_OUTPUT);
+    expect(snapshot.context).toMatchObject(DELIVERY);
     expect(workflow.playerInputs).toHaveLength(1);
     expect(workflow.playerInputs[0]).toMatchObject({
       stateId: 'openPullRequest',
@@ -506,16 +519,10 @@ describe('PR FSM transition coverage', () => {
       { stateId: 'mergePullRequest', sourceItem: 'PR-6' },
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7' },
     ]);
-    expect(workflow.scriptInputs.map(({ command }) => command)).toEqual([
-      [
-        'n=0',
-        "while gh pr checks 2>&1 | grep -q 'no checks reported'; do",
-        'n=$((n + 1))',
-        '[ "$n" -ge 6 ] && exit 0',
-        'sleep 10',
-        'done',
-        'gh pr checks --watch --fail-fast >/dev/null 2>&1',
-      ].join('\n'),
+    expect(workflow.scriptInputs[0]?.command.split('\n').at(-1)).toBe(
+      waitArgumentLine(DELIVERY.publishedHead),
+    );
+    expect(workflow.scriptInputs.slice(1).map(({ command }) => command)).toEqual([
       "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
       'git pull --ff-only',
     ]);
@@ -611,9 +618,17 @@ describe('PR FSM transition coverage', () => {
       { stateId: 'mergePullRequest', sourceItem: 'PR-6' },
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7' },
     ]);
-    // The two waits run one and the same command; only their guards differ.
-    expect(workflow.scriptInputs[0]?.command).toBe(
-      workflow.scriptInputs[2]?.command,
+    expect(snapshot.context).toMatchObject({
+      ...DELIVERY,
+      publishedHead: CODE_COMPLETE.finalEvaluatedRevision,
+    });
+    expect(snapshot.context.reviewedFixHead).toBeUndefined();
+    const firstWait = workflow.scriptInputs[0]!.command.split('\n');
+    const secondWait = workflow.scriptInputs[2]!.command.split('\n');
+    expect(firstWait.at(-1)).toBe(waitArgumentLine(DELIVERY.publishedHead));
+    expect(secondWait.at(-1)).toBe(waitArgumentLine(CODE_COMPLETE.finalEvaluatedRevision));
+    expect(firstWait.slice(0, -1)).toEqual(
+      secondWait.slice(0, -1),
     );
     expect(Object.keys(workflow.scriptInputs[2]!.result)).toEqual([
       'checksPassed',
@@ -738,6 +753,8 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixNotPublished');
+    expect(snapshot.context.publishedHead).toBe(DELIVERY.publishedHead);
+    expect(workflow.scriptInputs.some(({ stateId }) => stateId === 'waitForFixChecks')).toBe(false);
     expect(snapshot.output).toEqual({
       status: 'not-merged',
       reason: 'fix-not-published',

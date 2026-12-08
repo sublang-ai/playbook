@@ -96,7 +96,7 @@ it("keeps separately stated behaviors apart, as the maintained PR GEARS keeps it
     ),
   );
   const waits = items.filter((item) =>
-    item.prompt.some((line) => line.includes("gh pr checks --watch")),
+    item.script && item.results.some(({ guard }) => guard === "checksPassed"),
   );
   expect(waits.map((item) => item.id)).toEqual(["pr-2", "pr-5"]);
   expect(waits[0].prompt).toEqual(waits[1].prompt);

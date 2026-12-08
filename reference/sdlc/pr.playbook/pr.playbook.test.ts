@@ -45,13 +45,19 @@ import { createRepositoryEffectCapabilities } from '../code.playbook/bin/reposit
 // no test reaches GitHub and the wait loops' poll intervals are instant.
 vi.setConfig({ testTimeout: 60_000 });
 
-const PULL_REQUEST_URL = 'https://github.com/acme/widgets/pull/12';
+const REPOSITORY = 'github.com/acme/widgets';
+const REPOSITORY_URL = `https://${REPOSITORY}`;
+const PULL_REQUEST_URL = `${REPOSITORY_URL}/pull/12`;
+const BRANCH = 'issue-12-fix-retry';
 const OPENED = {
   guard: 'opened',
   pullRequest: '12',
   pullRequestUrl: PULL_REQUEST_URL,
+  pullRequestRepository: REPOSITORY,
+  pullRequestBase: 'main',
+  deliveryBranch: BRANCH,
+  mergePolicy: 'repository',
 } as const;
-const BRANCH = 'issue-12-fix-retry';
 const CALLER_INPUT = [
   'Original request: fix #12 — the retry loop gives up after one attempt.',
   'Issue summary: retries must back off three times before failing.',
@@ -78,6 +84,108 @@ interface Fixtures {
   players: PlayerFixture[];
   judges: unknown[];
   children: ChildFixture[];
+}
+
+type CheckRollup = 'SUCCESS' | 'FAILURE' | 'PENDING' | null;
+
+type CheckObservation =
+  | 'network failure'
+  | 'query failure'
+  | {
+      repositoryUrl?: string;
+      number?: number;
+      url?: string;
+      base?: string;
+      headRepositoryUrl?: string;
+      branch?: string;
+      head?: string;
+      rollupHead?: string;
+      rollup?: CheckRollup;
+      requiredCheck?: 'branch protection' | 'ruleset';
+      reviewRequired?: boolean;
+      blocked?: boolean;
+      checks?: { name: string; isRequired: boolean }[];
+      checkCount?: number;
+      checksNext?: string;
+      rulesNext?: string;
+      after?: string;
+    };
+
+function checkReply(observation: CheckObservation, currentHead: string) {
+  if (observation === 'network failure') return observation;
+  const {
+    repositoryUrl = REPOSITORY_URL,
+    number = 12,
+    url = PULL_REQUEST_URL,
+    base = 'main',
+    headRepositoryUrl = REPOSITORY_URL,
+    branch = BRANCH,
+    head = currentHead,
+    rollupHead = head,
+    rollup = 'SUCCESS',
+    requiredCheck,
+    reviewRequired = false,
+    blocked = requiredCheck !== undefined || reviewRequired,
+    checks = [{ name: 'lint', isRequired: false }],
+    checkCount = checks.length,
+    checksNext = null,
+    rulesNext = null,
+  } = observation === 'query failure' ? {} : observation;
+  const reviewRule = { type: 'PULL_REQUEST', parameters: {} };
+  const rules = rulesNext === null ? [] : Array.from({ length: 100 }, () => reviewRule);
+  if (reviewRequired) rules.push(reviewRule);
+  if (requiredCheck === 'ruleset') {
+    rules.push({
+      type: 'REQUIRED_STATUS_CHECKS',
+      parameters: { requiredStatusChecks: [{ context: 'ci', integrationId: null }] },
+    });
+  }
+  return JSON.stringify({
+    ...(observation === 'query failure'
+      ? { errors: [{ message: 'repository query failed' }] }
+      : {}),
+    data: {
+      repository: {
+        url: repositoryUrl,
+        pullRequest: {
+          number,
+          url,
+          state: 'OPEN',
+          baseRefName: base,
+          headRepository: { url: headRepositoryUrl },
+          headRefName: branch,
+          headRefOid: head,
+          commits: {
+            nodes: [{
+              commit: {
+                oid: rollupHead,
+                statusCheckRollup: rollup === null
+                  ? null
+                  : {
+                      state: rollup,
+                      contexts: {
+                        totalCount: checkCount,
+                        nodes: checks,
+                        pageInfo: { hasNextPage: checksNext !== null, endCursor: checksNext },
+                      },
+                    },
+              },
+            }],
+          },
+          baseRef: {
+            refUpdateRule: requiredCheck === 'branch protection'
+              ? { requiredStatusCheckContexts: ['ci'] }
+              : null,
+            rules: {
+              nodes: rules,
+              pageInfo: { hasNextPage: rulesNext !== null, endCursor: rulesNext },
+            },
+          },
+          mergeStateStatus: blocked ? 'BLOCKED' : 'CLEAN',
+        },
+      },
+    },
+  });
 }
 
 const execFileAsync = promisify(execFile);
@@ -270,15 +378,42 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       '# its working directory and answers from the control files the harness',
       '# wrote. It never reaches GitHub.',
       `control='${control}'`,
-      `printf '%s\\t%s\\n' "$(pwd -P)" "$*" >> "$control/gh.log"`,
       'case "$1 $2" in',
-      "  'pr checks')",
-      "    if [ \"$3\" = '--watch' ]; then",
-      '      exit "$(cat "$control/watch.exit")"',
+      "  'api graphql')",
+      `    printf '%s\\t%s\\n' "$(pwd -P)" 'api graphql' >> "$control/gh.log"`,
+      '    case " $* " in',
+      "      *' --jq '*|*' -q '*) exit 64 ;;",
+      "      *' --hostname github.com -f owner=acme -f name=widgets -F number=12 -f query='*) ;;",
+      '      *) exit 64 ;;',
+      '    esac',
+      '    shift 12 || exit 64',
+      '    cursor=',
+      '    while [ "$#" -gt 0 ]; do',
+      '      [ "$#" -ge 2 ] && [ "$1" = "-f" ] || exit 64',
+      '      cursor="${cursor:+$cursor }$2"',
+      '      shift 2',
+      '    done',
+      `    remote_head=$(git --git-dir='${remote}' rev-parse --verify 'refs/heads/${BRANCH}') || exit 64`,
+      "    printf 'poll %s%s\\n' \"$remote_head\" \"${cursor:+ $cursor}\" >> \"$control/wait.log\"",
+      '    index=$(cat "$control/check.index")',
+      '    reply=$(sed -n "${index}p" "$control/checks.jsonl")',
+      '    if [ -z "$reply" ]; then',
+      '      reply=$(tail -n 1 "$control/checks.jsonl")',
       '    fi',
-      '    cat "$control/checks.out"',
+      `    tab=$(printf '\\t')`,
+      '    [ "$cursor" = "${reply%%"$tab"*}" ] || exit 64',
+      '    reply=${reply#*"$tab"}',
+      `    printf '%s\\n' "$((index + 1))" > "$control/check.index"`,
+      '    if [ "$reply" = "network failure" ]; then',
+      '      echo "fake gh: network unavailable" >&2',
+      '      exit 1',
+      '    fi',
+      `    printf '%s\\n' "$reply"`,
       '    exit 0',
       '    ;;',
+      'esac',
+      `printf '%s\\t%s\\n' "$(pwd -P)" "$*" >> "$control/gh.log"`,
+      'case "$1 $2" in',
       "  'repo view')",
       '    echo main; exit 0',
       '    ;;',
@@ -307,16 +442,20 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       '# Fake sleep: the wait scripts poll instantly; each call is recorded so a',
       '# test can assert how many polls a loop made before its bound.',
       `printf '%s\\n' "$*" >> '${control}/sleep.log'`,
+      `printf 'sleep %s\\n' "$*" >> '${control}/wait.log'`,
       'exit 0',
       '',
     ].join('\n'),
   );
-  const setChecks = async ({
-    output = '✓ ci  pass  12s  https://github.com/acme/widgets/actions/runs/1',
-    watchExit = 0,
-  }: { output?: string; watchExit?: number } = {}): Promise<void> => {
-    await writeFile(join(control, 'checks.out'), `${output}\n`, 'utf8');
-    await writeFile(join(control, 'watch.exit'), `${watchExit}\n`, 'utf8');
+  const setChecks = async (...observations: CheckObservation[]): Promise<void> => {
+    const head = await git(repo, 'rev-parse', 'HEAD');
+    const sequence: CheckObservation[] = observations.length === 0 ? [{}] : observations;
+    const replies = sequence.map((observation) => {
+      const cursor = typeof observation === 'string' ? '' : observation.after ?? '';
+      return `${cursor}\t${checkReply(observation, head)}`;
+    });
+    await writeFile(join(control, 'checks.jsonl'), `${replies.join('\n')}\n`, 'utf8');
+    await writeFile(join(control, 'check.index'), '1\n', 'utf8');
   };
   const setMerge = async (script: string): Promise<void> => {
     await writeFile(join(control, 'merge.sh'), script, 'utf8');
@@ -444,6 +583,7 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
     setInferredPullRequest,
     ghLog: () => readLines(join(control, 'gh.log')),
     sleepLog: () => readLines(join(control, 'sleep.log')),
+    waitLog: () => readLines(join(control, 'wait.log')),
   };
 }
 
@@ -502,7 +642,7 @@ function rootSession(ports: PlaybookPorts): PlaybookSession {
 
 const publishedCoder: PlayerFixture = {
   status: 'ok',
-  finalText: `Pushed ${BRANCH} with upstream origin/${BRANCH} and opened pull request #12: ${PULL_REQUEST_URL}`,
+  finalText: `Pushed ${BRANCH} with upstream origin/${BRANCH} and confirmed pull request #12: ${PULL_REQUEST_URL} in ${REPOSITORY}, targeting main. The published head is current and the merge policy is repository.`,
   resumeToken: 'coder-1',
 };
 
@@ -533,8 +673,8 @@ async function simulateFix(
   host: PrHarness,
   {
     breakRemote = false,
-    checksAfterFix = 0,
-  }: { breakRemote?: boolean; checksAfterFix?: number } = {},
+    checksAfterFix = {},
+  }: { breakRemote?: boolean; checksAfterFix?: CheckObservation } = {},
 ): Promise<string> {
   await writeFile(join(host.repo, 'retry.txt'), 'retry three times, backing off\n', 'utf8');
   await git(host.repo, 'add', '--all');
@@ -542,7 +682,7 @@ async function simulateFix(
   if (breakRemote) {
     await git(host.repo, 'remote', 'set-url', 'origin', join(host.root, 'missing.git'));
   }
-  await host.setChecks({ watchExit: checksAfterFix });
+  await host.setChecks(checksAfterFix);
   return git(host.repo, 'rev-parse', 'HEAD');
 }
 
@@ -651,17 +791,21 @@ describe('linked PR runtime', () => {
       `with its reason.\n\n> Original request: ${CALLER_INPUT.replaceAll('\n', '\n> ')}`,
     );
     expect(host.playerCalls[0]?.prompt).toContain('never force-push.');
-    // The judge is asked for the two semantic fields it owns and nothing else.
+    // The judge retains exact delivery identities and policy. The receipt owns the head.
     expect(host.judgePrompts).toHaveLength(1);
-    expect(host.judgePrompts[0]).toContain('pullRequestUrl');
+    for (const field of Object.keys(OPENED).filter((key) => key !== 'guard')) {
+      expect(host.judgePrompts[0]).toContain(field);
+    }
+    expect(host.judgePrompts[0]).toContain('`publishedHead` (effect-owned)');
     expect(host.childRequests).toEqual([]);
 
     // Pushing the branch changed neither HEAD nor the worktree projection:
     // the one governed boundary proves `unchanged`, and the scripts hold none.
     const ledger = host.effectLedger.snapshot();
     expect(ledger.boundaries).toHaveLength(1);
-    expect(ledger.boundaries[0]?.physicalReceipt).toMatchObject({
-      classification: 'unchanged',
+    expect(ledger.boundaries[0]).toMatchObject({
+      semanticCandidate: OPENED,
+      physicalReceipt: { classification: 'unchanged', after: { head: branchHead } },
     });
     expect(ledger.logicalOperations).toEqual([]);
     expect(host.statuses).toContain('→ opened');
@@ -688,8 +832,7 @@ describe('linked PR runtime', () => {
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7', exitStatus: 0 },
     ]);
     expect(await ghCommands(host)).toEqual([
-      'pr checks',
-      'pr checks --watch --fail-fast',
+      'api graphql',
       'pr view --json url --jq .url',
       'repo view --json defaultBranchRef --jq .defaultBranchRef.name',
       `pr view ${PULL_REQUEST_URL} --json baseRefName --jq .baseRefName`,
@@ -733,7 +876,7 @@ describe('linked PR runtime', () => {
     expect(result.output).toMatchObject({ status: 'merged', localDefaultUpdated: true });
     // Every gh invocation ran in the governed repository, not the process cwd.
     expect((await host.ghLog()).map((line) => line.split('\t')[0])).toEqual(
-      Array.from({ length: 7 }, () => host.repo),
+      Array.from({ length: 6 }, () => host.repo),
     );
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     await runtime.dispose();
@@ -780,15 +923,13 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('counts a pull request that still reports no checks after the brief wait as passed', async () => {
+  it('passes check registration after six empty observations ten seconds apart', async () => {
     const host = await harness({
       players: [publishedCoder],
       judges: [OPENED],
     });
-    await host.setChecks({
-      output: `no checks reported on the '${BRANCH}' branch`,
-      watchExit: 1,
-    });
+    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setChecks({ rollup: null });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -801,12 +942,180 @@ describe('linked PR runtime', () => {
 
     expect(result.output).toMatchObject({ status: 'merged' });
     const commands = await ghCommands(host);
-    // Six polls, then the wait exits zero without ever watching.
-    expect(commands.filter((command) => command === 'pr checks')).toHaveLength(6);
-    expect(commands).not.toContain('pr checks --watch --fail-fast');
+    expect(commands.filter((command) => command === 'api graphql')).toHaveLength(6);
     expect(commands.at(-2)).toMatch(/^pr merge /);
     expect(commands.at(-1)).toBe(`pr view ${PULL_REQUEST_URL} --json state --jq .state`);
-    expect(await host.sleepLog()).toEqual(['10', '10', '10', '10', '10']);
+    expect(await host.waitLog()).toEqual([
+      `poll ${branchHead}`,
+      ...Array.from({ length: 5 }, () => ['sleep 10', `poll ${branchHead}`]).flat(),
+    ]);
+    await runtime.dispose();
+  });
+
+  it('waits for pending checks to pass on the same published head', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setChecks({ rollup: 'PENDING' }, { rollup: 'SUCCESS' });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = terminalOf(await runtime.handleBossInput({
+      text: CALLER_INPUT, signal: new AbortController().signal,
+    }));
+
+    expect(result.output).toMatchObject({ status: 'merged' });
+    expect((await ghCommands(host)).slice(0, 2)).toEqual(['api graphql', 'api graphql']);
+    expect(await host.waitLog()).toEqual([`poll ${branchHead}`, 'sleep 10', `poll ${branchHead}`]);
+    await runtime.dispose();
+  });
+
+  it.each<[string, CheckObservation]>([
+    ['base repository', { repositoryUrl: 'https://github.com/acme/another' }],
+    ['base branch', { base: 'release' }],
+    ['head repository', { headRepositoryUrl: 'https://github.com/another/widgets' }],
+    ['head branch', { branch: 'other-branch' }],
+    ['head OID', { head: 'a'.repeat(40) }],
+    ['PR number', { number: 13 }],
+    ['PR URL', { url: `${REPOSITORY_URL}/pull/13` }],
+    ['rollup commit', { rollupHead: 'a'.repeat(40) }],
+    ['passing optional check with a missing required check', { requiredCheck: 'branch protection' }],
+    ['network response', 'network failure'],
+    ['GraphQL response', 'query failure'],
+  ])('refuses success when the check observation has an invalid %s', async (_label, observation) => {
+    const host = await harness({
+      players: [publishedCoder],
+      judges: [OPENED],
+      children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
+    });
+    await host.setChecks(observation);
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = await runtime.handleBossInput({
+      text: CALLER_INPUT, signal: new AbortController().signal,
+    });
+
+    expect(result.outcome).toBe('suspended');
+    expect(scriptEvents(host)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 }]);
+    expect(await ghCommands(host)).toEqual(['api graphql']);
+    expect(await host.sleepLog()).toEqual([]);
+    await runtime.dispose();
+  });
+
+  it.each(['branch protection', 'ruleset'] as const)('refuses empty observations with an outstanding check required by %s', async (requiredCheck) => {
+    const host = await harness({
+      players: [publishedCoder],
+      judges: [OPENED],
+      children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
+    });
+    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setChecks({ rollup: null, requiredCheck });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = await runtime.handleBossInput({
+      text: CALLER_INPUT, signal: new AbortController().signal,
+    });
+
+    expect(result.outcome).toBe('suspended');
+    expect(scriptEvents(host)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 }]);
+    expect(await ghCommands(host)).toEqual(Array.from({ length: 6 }, () => 'api graphql'));
+    expect(await host.waitLog()).toEqual([
+      `poll ${branchHead}`,
+      ...Array.from({ length: 5 }, () => ['sleep 10', `poll ${branchHead}`]).flat(),
+    ]);
+    await runtime.dispose();
+  });
+
+  it('accepts a green rollup with the required check on the pinned head', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+    await host.setChecks({ requiredCheck: 'branch protection', checks: [{ name: 'ci', isRequired: true }] });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = terminalOf(await runtime.handleBossInput({
+      text: CALLER_INPUT, signal: new AbortController().signal,
+    }));
+
+    expect(result.output).toMatchObject({ status: 'merged' });
+    expect((await ghCommands(host)).filter((command) => command === 'api graphql')).toEqual(['api graphql']);
+    await runtime.dispose();
+  });
+
+  it.each([
+    {
+      scenario: 'accepts the required check on the second page of the pinned head',
+      secondPageUrl: PULL_REQUEST_URL,
+      expectedOutcome: { outcome: 'terminal', output: { status: 'merged' } },
+      exitStatus: 0,
+    },
+    {
+      scenario: 'refuses a required check on a second page with a mismatched pull request',
+      secondPageUrl: `${REPOSITORY_URL}/pull/13`,
+      expectedOutcome: { outcome: 'suspended' },
+      exitStatus: 1,
+    },
+  ])('$scenario', async ({ secondPageUrl, expectedOutcome, exitStatus }) => {
+    const host = await harness({
+      players: [publishedCoder],
+      judges: [OPENED],
+      children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
+    });
+    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setChecks({
+      requiredCheck: 'branch protection',
+      reviewRequired: true,
+      checks: Array.from({ length: 100 }, (_, index) => ({ name: `lint-${index}`, isRequired: false })),
+      checkCount: 101,
+      checksNext: 'next-checks',
+    }, {
+      requiredCheck: 'branch protection',
+      reviewRequired: true,
+      url: secondPageUrl,
+      checks: [{ name: 'ci', isRequired: true }],
+      checkCount: 101,
+      after: 'checksAfter=next-checks',
+    });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = await runtime.handleBossInput({
+      text: CALLER_INPUT, signal: new AbortController().signal,
+    });
+
+    expect(result).toMatchObject(expectedOutcome);
+    expect(scriptEvents(host)[0]).toEqual({ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus });
+    expect(await host.waitLog()).toEqual([`poll ${branchHead}`, `poll ${branchHead} checksAfter=next-checks`]);
+    await runtime.dispose();
+  });
+
+  it('refuses six empty observations when the second rules page requires a check', async () => {
+    const host = await harness({
+      players: [publishedCoder],
+      judges: [OPENED],
+      children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
+    });
+    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
+    const emptyPage = { rollup: null, blocked: true, rulesNext: 'next-rules' };
+    await host.setChecks(...Array.from({ length: 6 }, () => emptyPage), {
+      rollup: null,
+      requiredCheck: 'ruleset',
+      after: 'rulesAfter=next-rules',
+    });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = await runtime.handleBossInput({
+      text: CALLER_INPUT, signal: new AbortController().signal,
+    });
+
+    expect(result.outcome).toBe('suspended');
+    expect(scriptEvents(host)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 }]);
+    expect(await host.waitLog()).toEqual([
+      `poll ${branchHead}`,
+      ...Array.from({ length: 5 }, () => ['sleep 10', `poll ${branchHead}`]).flat(),
+      `poll ${branchHead} rulesAfter=next-rules`,
+    ]);
     await runtime.dispose();
   });
 
@@ -816,7 +1125,7 @@ describe('linked PR runtime', () => {
         {
           status: 'ok',
           finalText:
-            'The working tree is not clean: retry.txt has unstaged changes. Nothing was pushed and no pull request was opened.',
+            'Passing verification predates the reviewed revision. Nothing was pushed and no pull request was opened.',
           repositoryEffect: 'unchanged',
         },
       ],
@@ -839,7 +1148,7 @@ describe('linked PR runtime', () => {
       status: 'not-merged',
       reason: 'not-published',
       coderOutput:
-        'The working tree is not clean: retry.txt has unstaged changes. Nothing was pushed and no pull request was opened.',
+        'Passing verification predates the reviewed revision. Nothing was pushed and no pull request was opened.',
     });
     expect(host.statuses).toContain('→ notPublished');
     expect(acceptedOutcomes(host)).toEqual([
@@ -897,15 +1206,13 @@ describe('linked PR runtime', () => {
     },
   );
 
-  it('requires the judge to supply both semantic pull request fields', async () => {
+  it.each([
+    { ...OPENED, pullRequestRepository: undefined },
+    { ...OPENED, publishedHead: 'f'.repeat(40) },
+  ])('corrects an invalid opening candidate %# before starting the check wait', async (candidate) => {
     const host = await harness({
       players: [publishedCoder],
-      judges: [
-        // The first candidate omits the URL: one corrective judge call, then
-        // the complete candidate is accepted.
-        { guard: 'opened', pullRequest: '12' },
-        OPENED,
-      ],
+      judges: [candidate, OPENED],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -924,6 +1231,27 @@ describe('linked PR runtime', () => {
     });
     expect(host.judgePrompts).toHaveLength(2);
     expect(host.playerCalls).toHaveLength(1);
+    expect(host.effectLedger.snapshot().boundaries[0]?.semanticCandidate).toEqual(OPENED);
+    await runtime.dispose();
+  });
+
+  it('starts no wait when adjudication supplies an unsupported merge policy', async () => {
+    const host = await harness({
+      players: [publishedCoder],
+      judges: [{ ...OPENED, mergePolicy: 'fast-forward' }],
+    });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+
+    const result = await runtime.handleBossInput({
+      text: CALLER_INPUT,
+      signal: new AbortController().signal,
+    });
+
+    expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(acceptedOutcomes(host)).toEqual([]);
+    expect(scriptEvents(host)).toEqual([]);
+    expect(await host.ghLog()).toEqual([]);
     await runtime.dispose();
   });
 
@@ -998,7 +1326,8 @@ describe('linked PR runtime', () => {
         },
       ],
     });
-    await host.setChecks({ watchExit: 1 });
+    const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1037,18 +1366,17 @@ describe('linked PR runtime', () => {
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7', exitStatus: 0 },
     ]);
     expect(await ghCommands(host)).toEqual([
-      'pr checks',
-      'pr checks --watch --fail-fast',
+      'api graphql',
       'pr view --json url --jq .url',
       'pr view --json headRefOid --jq .headRefOid',
-      'pr checks',
-      'pr checks --watch --fail-fast',
+      'api graphql',
       'pr view --json url --jq .url',
       'repo view --json defaultBranchRef --jq .defaultBranchRef.name',
       `pr view ${PULL_REQUEST_URL} --json baseRefName --jq .baseRefName`,
       `pr merge --merge --delete-branch --match-head-commit ${fixCommit}`,
       `pr view ${PULL_REQUEST_URL} --json state --jq .state`,
     ]);
+    expect(await host.waitLog()).toEqual([`poll ${branchHead}`, `poll ${fixCommit}`]);
     // The fix reached the remote before the merge and is in the merged head.
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     expect(await git(host.repo, 'merge-base', '--is-ancestor', fixCommit, 'HEAD')).toBe('');
@@ -1067,7 +1395,7 @@ describe('linked PR runtime', () => {
       judges: [OPENED],
       children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1080,7 +1408,7 @@ describe('linked PR runtime', () => {
     expect(suspended.pendingCall.playbookId).toBe('code');
     expect(suspended.pendingCall.childSessionId).toBe('code-suspended');
     expect(host.childRequests[0]?.text).toContain(`> Pull request: ${PULL_REQUEST_URL}`);
-    expect(await ghCommands(host)).toEqual(['pr checks', 'pr checks --watch --fail-fast']);
+    expect(await ghCommands(host)).toEqual(['api graphql']);
 
     const fixCommit = await simulateFix(host);
     const resumed = await runtime.resumePlaybookCall({
@@ -1124,7 +1452,7 @@ describe('linked PR runtime', () => {
         },
       ],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -1151,7 +1479,7 @@ describe('linked PR runtime', () => {
       },
     });
     expect(host.childRequests).toHaveLength(1);
-    expect(await ghCommands(host)).toEqual(['pr checks', 'pr checks --watch --fail-fast']);
+    expect(await ghCommands(host)).toEqual(['api graphql']);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(branchHead);
     expect(runtime.describe!().state.stateId).toBe('fixFailed');
@@ -1187,7 +1515,7 @@ describe('linked PR runtime', () => {
         },
       ],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1220,7 +1548,7 @@ describe('linked PR runtime', () => {
       judges: [OPENED],
       children: [settledCode(1, insufficient)],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1253,7 +1581,7 @@ describe('linked PR runtime', () => {
         },
       ],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1280,8 +1608,7 @@ describe('linked PR runtime', () => {
     // The publication bound itself to the published pull request, then
     // `git push || exit 1` failed before the head-sync poll.
     expect(await ghCommands(host)).toEqual([
-      'pr checks',
-      'pr checks --watch --fail-fast',
+      'api graphql',
       'pr view --json url --jq .url',
     ]);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
@@ -1305,7 +1632,7 @@ describe('linked PR runtime', () => {
         },
       ],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1336,18 +1663,24 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('reports checks still failing after the one fix attempt without a second CODE call', async () => {
+  it.each(['failing checks', 'a passing rollup from the prior head'] as const)('refuses %s after fix publication', async (scenario) => {
+    let priorHead = '';
+    let fixHead = '';
     const host = await harness({
       players: [publishedCoder],
       judges: [OPENED],
       children: [
         async () => {
-          const fixCommit = await simulateFix(host, { checksAfterFix: 1 });
-          return settledCode(1, codeComplete(fixCommit));
+          const checksAfterFix: CheckObservation = scenario === 'failing checks'
+            ? { rollup: 'FAILURE' }
+            : { rollup: 'SUCCESS', rollupHead: priorHead };
+          fixHead = await simulateFix(host, { checksAfterFix });
+          return settledCode(1, codeComplete(fixHead));
         },
       ],
     });
-    await host.setChecks({ watchExit: 1 });
+    priorHead = await git(host.repo, 'rev-parse', 'HEAD');
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1373,6 +1706,7 @@ describe('linked PR runtime', () => {
       { stateId: 'publishFix', sourceItem: 'PR-4', exitStatus: 0 },
       { stateId: 'waitForFixChecks', sourceItem: 'PR-5', exitStatus: 1 },
     ]);
+    expect(await host.waitLog()).toEqual([`poll ${priorHead}`, `poll ${fixHead}`]);
     expect(await ghCommands(host)).not.toContainEqual(expect.stringMatching(/^pr merge /));
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     await runtime.dispose();
@@ -1422,7 +1756,7 @@ describe('linked PR runtime', () => {
       judges: [OPENED],
       children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1515,7 +1849,7 @@ describe('linked PR runtime', () => {
     // The URL is Coder's reported text. This one carries a command
     // substitution that would run `touch` and expand to nothing, leaving the
     // comparison equal to the pull request the checkout really infers.
-    const hostile = `${PULL_REQUEST_URL}$(touch pwned.txt)`;
+    const hostile = `${PULL_REQUEST_URL}'$(touch pwned.txt)'`;
     const host = await harness({
       players: [
         {
@@ -1523,30 +1857,24 @@ describe('linked PR runtime', () => {
           finalText: `Pushed ${BRANCH} and opened pull request #12: ${hostile}`,
         },
       ],
-      judges: [{ guard: 'opened', pullRequest: '12', pullRequestUrl: hostile }],
+      judges: [{ ...OPENED, pullRequestUrl: hostile }],
+      children: [{ state: 'suspended', childSessionId: 'code-suspended' }],
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
-    const result = terminalOf(
-      await runtime.handleBossInput({
-        text: CALLER_INPUT,
-        signal: new AbortController().signal,
-      }),
-    );
-
-    // The substitution never ran, and the literal it stayed matches no pull
-    // request, so the merge refused instead of merging on a forged equality.
-    await expect(access(join(host.repo, 'pwned.txt'))).rejects.toThrow();
-    expect(result.output).toEqual({
-      status: 'merge-unconfirmed',
-      pullRequest: '12',
-      pullRequestUrl: hostile,
+    const result = await runtime.handleBossInput({
+      text: CALLER_INPUT,
+      signal: new AbortController().signal,
     });
-    const commands = await ghCommands(host);
-    expect(commands.some((command) => command.startsWith('pr merge'))).toBe(false);
+
+    // The value reaches the script as data and fails before polling GitHub.
+    await expect(access(join(host.repo, 'pwned.txt'))).rejects.toThrow();
+    expect(result.outcome).toBe('suspended');
+    expect(scriptEvents(host)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 }]);
+    expect(await ghCommands(host)).toEqual([]);
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     await git(host.repo, 'fetch', '--quiet', 'origin');
     expect(await git(host.repo, 'rev-parse', 'origin/main')).toBe(remoteMain);
@@ -1554,12 +1882,12 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('never merges a reused pull request that targets another branch', async () => {
+  it('never merges when the base changes after passing checks', async () => {
     const host = await harness({
       players: [publishedCoder],
       judges: [OPENED],
     });
-    // PR-1 may reuse an open pull request someone opened against `release`.
+    // The check observation still has the pinned base. The merge query sees it moved.
     await host.setPullRequestBase('release');
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const remoteMain = await git(host.repo, 'rev-parse', 'origin/main');
@@ -1602,7 +1930,7 @@ describe('linked PR runtime', () => {
       judges: [OPENED],
       children: [new Error('nested CODE bridge failed')],
     });
-    await host.setChecks({ watchExit: 1 });
+    await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
