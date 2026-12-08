@@ -7,7 +7,7 @@
 
 Accepted (2026-09-17).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md).
-Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
+Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 ## Context
 
@@ -38,15 +38,18 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome
 2. **Classification.**
    For an effect-authorized call whose after HEAD descends from the baseline HEAD by one or more new commits ([DR-088](088-a-commit-outcome-takes-every-new-commit.md)), the receipt proves `one-descendant-commit` when every baseline entry is preserved, absorbed, or altered and carried by the advance, and the after projection holds nothing else; the accounting applies to the whole advance.
    A baseline entry altered but left uncommitted, a lost entry, or a new uncommitted entry keeps the receipt `observation-ambiguous`, named by path.
+   A change that a preparation made and the runtime admitted is counted with the baseline's entries, never as the call's ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    For a same-HEAD delta from an effect-authorized call, `worktree-only-change` admits altered pre-existing entries beside new ones; a lost entry keeps it `observation-ambiguous`.
    A call declared exclusively `unchanged`, and every cohort call, keeps DR-040's rules unchanged.
 3. **The receipt records the accounting.**
-   A physical receipt gains a closed optional `preExisting` member `{ absorbed, altered, lost }` of sorted unique baseline paths, present exactly when one list is nonempty; the deferred chain's cumulative receipt applies the same rule from the original baseline; a pure projection of an open chain never downgrades a classification the physical receipt proved.
+   A physical receipt gains a closed optional `preExisting` member `{ absorbed, altered, lost }` of sorted unique baseline paths, present exactly when one list is nonempty; a call's cumulative receipt applies the same rule from its original baseline; a pure projection of an open chain never downgrades a classification the physical receipt proved.
 4. **The Coder is told.**
-   Every effect-authorized player prompt carries the pre-existing changes of the call's own baseline as a bounded path list grouped by kind, with one rule: they existed before this call and belong to the Boss; leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.
+   Every effect-authorized player prompt carries the pre-existing changes of the baseline in force as a bounded path list grouped by kind, with one rule: they are not the player's own, having been there before its work as the Boss's or as a preparation's for this call ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); leave them exactly as they are unless the task or the Boss's request requires building on them; never revert or delete them; when you commit any of them, name them in your final report.
    An empty baseline adds nothing.
+   A later exchange of the same call is told what the call's own earlier exchanges left as that call's work, never as changes that were there before it ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 5. **The Boss is told.**
-   A settled turn whose accepted commits absorbed or altered pre-existing changes reports it deterministically, bounded to paths, beside the unresolved-effect report DR-040 §4 already requires, in that turn's Boss-visible reply or, where that reply was not presented because the turn was cancelled or lost, in the next reply that is shown ([DR-073](073-durable-step-progress.md)).
+   Commits that absorbed or altered pre-existing changes are reported deterministically, bounded to paths and against the commit or range of commits that carried them, beside the unresolved-effect report DR-040 §4 already requires.
+   The report is a fact of the receipt that proves it, and Boss is told it as [DR-115](115-boss-is-told-what-the-ledger-proves.md) tells every fact he is owed.
 
 ## Consequences
 

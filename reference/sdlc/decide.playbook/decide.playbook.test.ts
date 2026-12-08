@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
 
 import type {
+  PlaybookStepRecord,
   PlayerResult,
   PlayerSessionStore,
   PlaybookEffectBoundary,
@@ -24,6 +29,12 @@ import createLinkedPlaybookRuntime, {
   type PlaybookSession,
   type PlaybookTraceEvent,
 } from './decide.playbook.ts';
+import decideRegistry from './decide.registry.js';
+import { createSessionStore } from '../code.playbook/session-store.js';
+import { openSessionHost } from '../code.playbook/session-host.js';
+import { executionConfigFromPlan } from '../code.playbook/bin/run.js';
+import { loadLaunchPlan } from '../code.playbook/bin/launch-config.js';
+import { createRunRecordIndex, renderRunOutline, scopeRun } from '../code.playbook/run-record.js';
 
 const signal = (): AbortSignal => new AbortController().signal;
 
@@ -1016,6 +1027,14 @@ function sourceItemOf(
     return 'DECIDE-1';
   }
   return undefined;
+}
+
+/** The player output a governed judge prompt reads, without its further evidence. */
+function judgedOutput(prompt: string): string {
+  return (
+    /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ??
+    prompt
+  );
 }
 
 function isClassifierPrompt(prompt: string): boolean {
@@ -2448,10 +2467,10 @@ describe('DECIDE deferred effect continuation', () => {
         if (sourceItemOf(prompt) === 'DECIDE-2') {
           return JSON.stringify({ guard: 'proposed' });
         }
-        if (prompt.includes('Approve the second checkpoint?')) {
+        if (judgedOutput(prompt).includes('Approve the second checkpoint?')) {
           return JSON.stringify({ guard: 'needsBossReply' });
         }
-        if (prompt.includes('Approve this checkpoint?')) {
+        if (judgedOutput(prompt).includes('Approve this checkpoint?')) {
           return JSON.stringify({ guard: 'needsBossReply' });
         }
         return JSON.stringify({ guard: 'committed' });
@@ -3997,20 +4016,24 @@ describe('DECIDE merge over the commit already at HEAD (DR-088)', () => {
       const statuses: string[] = [];
       const requests: PlaybookCallRequest[] = [];
       let coderCalls = 0;
+      const coderPrompts: string[] = [];
       const runtime = createLinkedPlaybookRuntime({
         configuredOptions: {},
+        // The merge's exchange and the follow-up that states the
+        // contradiction both leave the repository unchanged.
         hostCapabilities: createTestEffectHost({
-          exclusiveClassifications: ['unchanged'],
+          exclusiveClassifications: ['unchanged', 'unchanged'],
         }).hostCapabilities,
       });
       await runtime.init(
         session(
           completePorts({
-            callPlayer: async (roleId) => {
+            callPlayer: async (roleId, prompt) => {
               if (roleId === 'reviewer') {
                 return { status: 'ok', finalText: 'Reviewer proposal' };
               }
               coderCalls += 1;
+              coderPrompts.push(prompt);
               return {
                 status: 'ok',
                 finalText: coderCalls === 1 ? 'Coder proposal' : mergeText,
@@ -4044,6 +4067,14 @@ describe('DECIDE merge over the commit already at HEAD (DR-088)', () => {
         });
         expect(statuses).not.toContain('→ committed');
         expect(requests).toEqual([]);
+        // playbook-37 (verifying playbook-36): before stopping, the merge's
+        // call is told the runtime's finding once as its next exchange, and
+        // stops only when that exchange names no commit again.
+        expect(coderCalls).toBe(3);
+        expect(coderPrompts[2]).toContain(
+          'The repository does not bear out your reply: the step should have left one new commit and the repository shows no change.',
+        );
+        expect(coderPrompts[1]).not.toContain('does not bear out your reply');
       }
       await runtime.dispose();
     },
@@ -4458,7 +4489,11 @@ describe('DECIDE failure causes (DR-063)', () => {
   it('reads a mismatched merge receipt as the repository cause the receipt proves', async () => {
     const { runtime, statuses, run } = await failedRun(
       {},
-      createTestEffectHost({ exclusiveClassifications: ['unchanged'] }),
+      // The merge and the follow-up stating the contradiction both leave
+      // the repository unchanged.
+      createTestEffectHost({
+        exclusiveClassifications: ['unchanged', 'unchanged'],
+      }),
     );
     expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
     const cause: Cause = {
@@ -4477,6 +4512,725 @@ describe('DECIDE failure causes (DR-063)', () => {
       result: cause,
       snapshot: cause,
     });
+    await runtime.dispose();
+  });
+});
+
+// call-continuation-24 / playbook-runtime-43: DECIDE's proposal cohort through
+// its real linked runtime, each member a call of its own until it settles.
+describe('DECIDE proposal cohort members as calls of their own', () => {
+  const STILL = 'Still working on the proposal.';
+  const notYet = (account: string) =>
+    JSON.stringify({ reading: 'not-yet', account, followUp: 'Give the proposal now.' });
+  const finishes = (telemetry: readonly { topic: string; payload: unknown }[]) =>
+    telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+  const activeLeaves = (telemetry: readonly { topic: string; payload: unknown }[]) =>
+    telemetry
+      .filter(({ topic }) => topic === 'playbook.fsm.state')
+      .flatMap(({ payload }) => (payload as { state: { activeStateIds: string[] } }).state.activeStateIds);
+  const noContinuation = (runtime: ReturnType<typeof createPlaybookRuntime>) => {
+    expect(runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toBeUndefined();
+    expect(runtime.describe!().actions.filter(({ id }) => id.startsWith('retry:'))).toEqual([]);
+  };
+
+  it("follows up the Coder exclusively and accepts its proposal, then fails the cohort under the Reviewer's cause once its allowance is spent, advertising no continuation (call-continuation-24)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const judged: Array<{ role: string; reply: string }> = [];
+    let inFlight = 0;
+    const overlaps: number[] = [];
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const host = createTestEffectHost();
+    const runtime = createPlaybookRuntime({}, host);
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        inFlight += 1;
+        overlaps.push(inFlight);
+        // The Coder's follow-up settles well before the Reviewer's next one
+        // starts: a sibling's follow-up still in flight refuses it.
+        await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 2 : 15));
+        inFlight -= 1;
+        if (roleId === 'coder') {
+          return { status: 'ok', finalText: count === 1 ? STILL : 'Coder proposal' };
+        }
+        return { status: 'ok', finalText: STILL };
+      },
+      callJudge: async (prompt) => {
+        const item = sourceItemOf(prompt);
+        const role = item === 'DECIDE-1' ? 'coder' : item === 'DECIDE-2' ? 'reviewer' : 'other';
+        const reply = judgedOutput(prompt) === STILL
+          ? notYet(role === 'coder' ? 'The proposal is promised, not given.' : 'Still no proposal.')
+          : judgeReply(prompt);
+        judged.push({ role, reply });
+        return reply;
+      },
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    const cause = { code: 'no-outcome', evidence: { reply: 'not-yet', account: 'Still no proposal.' } };
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' }, error: { cause } });
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    // The Coder's one follow-up, accepted as a proposal; the Reviewer's two.
+    expect(calls).toEqual({ coder: 2, reviewer: 3 });
+    expect(judged.filter(({ role }) => role === 'coder').map(({ reply }) => JSON.parse(reply)))
+      .toEqual([
+        { reading: 'not-yet', account: 'The proposal is promised, not given.', followUp: 'Give the proposal now.' },
+        { guard: 'proposed' },
+      ]);
+    // The first exchanges ran together; every later one ran as an exclusive
+    // exchange of its own member, outside the cohort, a boundary that may
+    // change nothing.
+    expect(overlaps.slice(0, 2)).toEqual([1, 2]);
+    const boundaries = host.readEffectLedger().boundaries;
+    expect(boundaries.filter(({ cohortId }) => cohortId !== undefined)).toHaveLength(2);
+    const later = boundaries.filter(({ cohortId }) => cohortId === undefined);
+    expect(later.map(({ roleId }) => roleId).sort()).toEqual(['coder', 'reviewer', 'reviewer']);
+    for (const boundary of later) expect(boundary.dispositions).toEqual(['unchanged']);
+    // The cohort failed as a whole: no proposal reached the join, no merge ran.
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    noContinuation(runtime);
+    await runtime.dispose();
+  });
+
+  it.each([
+    {
+      name: 'stops',
+      host: () => createTestEffectHost(),
+      reviewerLater: (): PlayerResult => ({ status: 'error', error: 'reviewer crashed' }),
+      cause: { code: 'player-failed', evidence: { roleId: 'reviewer' } },
+    },
+    {
+      name: 'is held',
+      // The cohort's receipt, then the Reviewer's later exchange: a foreign change.
+      host: () => createTestEffectHost({ exclusiveClassifications: ['concurrent-or-foreign-change'] }),
+      reviewerLater: (): PlayerResult => ({ status: 'ok', finalText: 'Reviewer proposal' }),
+      cause: { code: 'foreign-change', evidence: { required: 'unchanged' } },
+    },
+  ])("fails the cohort and never starts the Coder's follow-up waiting its turn where the Reviewer's call $name (playbook-runtime-43)", async ({ host: makeHost, reviewerLater, cause }) => {
+    const calls = { coder: 0, reviewer: 0 };
+    let coderSignal: AbortSignal | undefined;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const host = makeHost();
+    const runtime = createPlaybookRuntime({}, host);
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, _prompt, callSignal) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          // The Reviewer finishes first, is read first, and follows up first;
+          // the Coder's follow-up waits its turn behind it (call-continuation-17).
+          if (roleId === 'coder') await new Promise((resolve) => setTimeout(resolve, 10));
+          return { status: 'ok', finalText: STILL };
+        }
+        if (roleId === 'reviewer') {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return reviewerLater();
+        }
+        coderSignal = callSignal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          callSignal.addEventListener('abort', () => reject(callSignal.reason), { once: true });
+        });
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('The proposal is promised, not given.') : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(runtime.describe!().lastError?.cause).toMatchObject(cause);
+    // The Coder's follow-up, decided but waiting its turn, never started.
+    expect(calls).toEqual({ coder: 1, reviewer: 2 });
+    expect(coderSignal).toBeUndefined();
+    expect(finishes(telemetry).filter(({ roleId }) => roleId === 'coder')).toEqual([
+      { roleId: 'coder', status: 'ok' },
+    ]);
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    noContinuation(runtime);
+    await runtime.dispose();
+  });
+
+  it("fails the cohort and stops the Coder's follow-up in flight where the Reviewer's call parks at its first reading (playbook-runtime-43)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    let coderSignal: AbortSignal | undefined;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, _prompt, callSignal) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          return { status: 'ok', finalText: roleId === 'coder' ? STILL : 'I will not propose.' };
+        }
+        coderSignal = callSignal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          callSignal.addEventListener('abort', () => reject(callSignal.reason), { once: true });
+        });
+      },
+      // The Reviewer's call parks only once the record of its settlement is
+      // saved, by which time the Coder's follow-up is in flight.
+      recordStep: async (step) => {
+        if (step.result?.exchange !== 'none-can-fit') return;
+        while (coderSignal === undefined) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL
+          ? notYet('The proposal is promised, not given.')
+          : JSON.stringify({ reading: 'none-can-fit', account: 'It refuses the step.' }),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(runtime.describe!().lastError?.cause).toEqual({
+      code: 'no-outcome',
+      evidence: { reply: 'none-can-fit', account: 'It refuses the step.' },
+    });
+    expect(calls).toEqual({ coder: 2, reviewer: 1 });
+    expect(coderSignal?.aborted).toBe(true);
+    expect(finishes(telemetry).filter(({ roleId }) => roleId === 'coder').at(-1)).toEqual({
+      roleId: 'coder',
+      status: 'aborted',
+    });
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    noContinuation(runtime);
+    await runtime.dispose();
+  });
+
+  // troubleshooting-5 / troubleshooting-16: the cohort's telemetry through the
+  // real run record and outline, each member a step of its own.
+  const outlineLines = (telemetry: readonly { topic: string; payload: unknown }[]) => {
+    const index = createRunRecordIndex();
+    index.add({
+      entries: telemetry.map((record, i) => ({ seq: i + 1, record: { type: 'captain_telemetry', ...record } })),
+    });
+    return renderRunOutline(scopeRun(index, DECIDE_TEST_SESSION_ID), {
+      ledger: replayLedger([]),
+      quote: (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(),
+    })!.split('\n');
+  };
+  const CODER_STEP = '- Coder is independently proposing a design for the topic. — role coder, player not recorded';
+  const REVIEWER_STEP = '- Reviewer is independently proposing a design for the topic. — role reviewer, player not recorded';
+
+  it('outlines each member that runs together with its own accepted result, the Coder\'s accepted while the Reviewer, started later, is under way (troubleshooting-16)', async () => {
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({});
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'reviewer') await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: 'ok', finalText: roleId === 'reviewer' ? 'Reviewer proposal' : 'Coder proposal' };
+      },
+      // The merge goes no further than its own step: no nested REVIEW.
+      callJudge: async (prompt) =>
+        sourceItemOf(prompt) === 'DECIDE-3' ? JSON.stringify({ guard: 'needsBossReply' }) : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(outlineLines(telemetry).slice(0, 2)).toEqual([
+      `${CODER_STEP}; result proposed`,
+      `${REVIEWER_STEP}; result proposed`,
+    ]);
+    await runtime.dispose();
+  });
+
+  it("outlines the call-continuation-24 cohort as two steps, each with its own exchanges, the cause naming no role on the step of the latest call (troubleshooting-16)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 2 : 15));
+        if (roleId === 'coder') {
+          return { status: 'ok', finalText: count === 1 ? STILL : 'Coder proposal' };
+        }
+        return { status: 'ok', finalText: STILL };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL
+          ? notYet(sourceItemOf(prompt) === 'DECIDE-1' ? 'The proposal is promised, not given.' : 'Still no proposal.')
+          : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', error: { cause: { code: 'no-outcome' } } });
+    expect(calls).toEqual({ coder: 2, reviewer: 3 });
+    // The Coder's proposal never reached an accepted outcome, the cohort
+    // failing as a whole; the `no-outcome` cause names no role, so it stands
+    // on the step of the latest call, the Reviewer's that spent its allowance.
+    expect(outlineLines(telemetry)).toEqual([
+      `${CODER_STEP}, 2 exchanges; no result recorded`,
+      `${REVIEWER_STEP}, 3 exchanges; failed: no-outcome`,
+    ]);
+    await runtime.dispose();
+  });
+
+  it.each([
+    { name: "the Coder's adjudication alone", refused: ['DECIDE-1'] },
+    { name: 'both adjudications, the Coder\'s first', refused: ['DECIDE-1', 'DECIDE-2'] },
+  ])('names the member whose failure failed the cohort in the failed transition and outlines the failure on it, though the cause names no role, where $name refuses (playbook-runtime-90, troubleshooting-5)', async ({ refused }) => {
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        // The Reviewer's player finishes first; the Coder's adjudication is
+        // still the one refused first.
+        if (roleId === 'coder') await new Promise((resolve) => setTimeout(resolve, 5));
+        return { status: 'ok', finalText: `${roleId} proposal` };
+      },
+      callJudge: async (prompt) => {
+        const item = sourceItemOf(prompt);
+        if (item !== undefined && refused.includes(item)) throw new Error(`${item} judge is down`);
+        return judgeReply(prompt);
+      },
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause: { code: 'judge-failed' } },
+    });
+    expect((run as { error?: { cause?: { evidence?: object } } }).error?.cause?.evidence).not.toHaveProperty('roleId');
+    const trace = telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent);
+    // The Coder's call is not the one started last: the old rule, the step of
+    // the latest call, would have named the Reviewer.
+    const started = trace
+      .filter(({ type }) => type === 'player.call.started')
+      .map(({ payload }) => (payload as { stateId: string }).stateId);
+    expect(started).toEqual(['askCoderProposal', 'askReviewerProposal']);
+    const failedTransitions = trace.filter(
+      ({ type, payload }) =>
+        type === 'fsm.transition' &&
+        (payload as { state?: { stateId?: string } }).state?.stateId === 'failed',
+    );
+    expect(failedTransitions).toHaveLength(1);
+    expect(failedTransitions[0]!.payload).toMatchObject({ failedStateId: 'askCoderProposal' });
+    expect(outlineLines(telemetry)).toEqual([
+      `${CODER_STEP}; failed: judge-failed`,
+      `${REVIEWER_STEP}; no result recorded`,
+    ]);
+    await runtime.dispose();
+  });
+
+  it("names the Reviewer's member in the failed transition of the call-continuation-24 cohort, whose cause names no role (playbook-runtime-90)", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 2 : 15));
+        if (roleId === 'coder') {
+          return { status: 'ok', finalText: count === 1 ? STILL : 'Coder proposal' };
+        }
+        return { status: 'ok', finalText: STILL };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL
+          ? notYet(sourceItemOf(prompt) === 'DECIDE-1' ? 'The proposal is promised, not given.' : 'Still no proposal.')
+          : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', error: { cause: { code: 'no-outcome' } } });
+    const failed = telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type, payload }) =>
+        type === 'fsm.transition' &&
+        (payload as { state?: { stateId?: string } }).state?.stateId === 'failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.payload).toMatchObject({ failedStateId: 'askReviewerProposal' });
+    await runtime.dispose();
+  });
+
+  it("records the exchange Boss's answer to a member's question starts under a new UUID at the first place (call-continuation-24)", async () => {
+    let coderCalls = 0;
+    const starts: Array<{ step: PlaybookStepRecord }> = [];
+    const runtime = createPlaybookRuntime({});
+    await runtime.init(session(completePorts({
+      recordStep: async (step) => {
+        if (step.exchange !== undefined && step.result === undefined) {
+          starts.push(JSON.parse(JSON.stringify({ step })));
+        }
+      },
+      callPlayer: async (roleId) => {
+        if (roleId === 'coder') coderCalls += 1;
+        return {
+          status: 'ok',
+          resumeToken: `${roleId}-thread`,
+          finalText: roleId === 'reviewer' ? 'Reviewer proposal' : coderCalls > 1 ? 'Coder proposal' : 'Which store should it use?',
+        };
+      },
+      callJudge: async (prompt) => {
+        if (isClassifierPrompt(prompt)) return JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askCoderProposal' });
+        return judgedOutput(prompt) === 'Which store should it use?'
+          ? JSON.stringify({ guard: 'needsBossReply' })
+          : JSON.stringify({ guard: 'proposed' });
+      },
+    })));
+    await runtime.handleBossInput({ text: 'Compare designs.', signal: signal() });
+    await runtime.handleBossInput({ text: 'Use the file store.', signal: signal() });
+    // No checkpoint keeps a member's identity: the answer's exchange is a new
+    // call, its count beginning again.
+    const [asking, answer] = starts
+      .filter(({ step }) => step.stateId === 'askCoderProposal')
+      .map(({ step }) => step.exchange!);
+    expect(answer).toEqual({ operationId: expect.any(String), ordinal: 1, allowance: false });
+    expect(answer!.operationId).not.toBe(asking!.operationId);
+    await runtime.dispose();
+  });
+
+  // troubleshooting-5: the current stop governs who waits on Boss. Both
+  // members ask; Boss answers only the Coder, whose resumed exchange then
+  // fails or asks again. The Reviewer's question is no longer among the
+  // steps under way once the Coder is resumed alone.
+  const bothAskThenCoderResumed = async (resumed: 'fails' | 'asks') => {
+    let coderCalls = 0;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({});
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'coder') coderCalls += 1;
+        if (roleId === 'coder' && coderCalls > 1 && resumed === 'fails') {
+          return { status: 'error', error: 'Coder transport lost' };
+        }
+        return { status: 'ok', resumeToken: `${roleId}-thread`, finalText: `Need ${roleId} clarification` };
+      },
+      callJudge: async (prompt) =>
+        isClassifierPrompt(prompt)
+          ? JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askCoderProposal' })
+          : JSON.stringify({ guard: 'needsBossReply' }),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    await runtime.handleBossInput({ text: 'Compare designs.', signal: signal() });
+    const asked = outlineLines(telemetry);
+    const run = await runtime.handleBossInput({ text: 'Use approach A.', signal: signal() });
+    await runtime.dispose();
+    return { asked, run, after: outlineLines(telemetry), coderCalls };
+  };
+
+  it('outlines both members waiting on Boss once both have asked (troubleshooting-5)', async () => {
+    const { asked } = await bothAskThenCoderResumed('asks');
+    // The turn parks on a transition whose pending questions name both states.
+    expect(asked).toEqual([
+      `${CODER_STEP}; waiting on Boss`,
+      `${REVIEWER_STEP}; waiting on Boss`,
+    ]);
+  });
+
+  it("leaves no step waiting on Boss once the Coder's resumed exchange fails, the Reviewer's question no longer under way (troubleshooting-5)", async () => {
+    const { run, after, coderCalls } = await bothAskThenCoderResumed('fails');
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' }, error: { cause: { code: 'player-failed' } } });
+    expect(coderCalls).toBe(2);
+    expect(after.some((line) => line.includes('waiting on Boss'))).toBe(false);
+    expect(after).toEqual([
+      `${CODER_STEP}; result needsBossReply`,
+      `${REVIEWER_STEP}; result needsBossReply`,
+      `${CODER_STEP}; failed: player-failed`,
+    ]);
+  });
+
+  it("outlines both members waiting on Boss again where the Coder's resumed exchange asks again (troubleshooting-5)", async () => {
+    const { run, after, coderCalls } = await bothAskThenCoderResumed('asks');
+    expect(run).toMatchObject({ outcome: 'quiescent' });
+    expect(coderCalls).toBe(2);
+    // The final transition's pending questions name both states.
+    expect(after).toEqual([
+      `${CODER_STEP}; result needsBossReply`,
+      `${REVIEWER_STEP}; waiting on Boss`,
+      `${CODER_STEP}; waiting on Boss`,
+    ]);
+  });
+});
+
+// playbook-29 (verifying playbook-28): through the real shell, its
+// repository-effect host and a real Git worktree, a DECIDE proposal call that
+// leaves a stray file and replies empty fails its repository check, so the
+// fixed request after an empty `ok` reply is not asked, no automatic player
+// call starts, and the evidence is retained. Its flat counterpart, a call's
+// own uncommitted work passing the check, is driven in
+// src/call-continuation.integration.test.ts.
+describe('DECIDE empty reply over a stray file through the real shell (playbook-29)', () => {
+  it("asks no fixed request after an empty reply over the proposal call's stray file", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'decide-empty-stray-'));
+    const cwd = join(root, 'repo');
+    await mkdir(cwd);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    await writeFile(join(cwd, 'source.txt'), 'baseline');
+    git('add', '.');
+    git('commit', '-qm', 'baseline');
+    const calls = { coder: 0, reviewer: 0, judge: 0 };
+    class Adapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string, options?: { model?: string }) {
+        let text: string;
+        if (prompt.includes('Select exactly one action from the closed set')) text = '{"action":"respond","text":"Choose how to continue."}';
+        else if (prompt.includes('An action just settled for the current Boss turn')) text = 'The proposal step stopped.';
+        else if (prompt.includes('This is hidden control work.')) {
+          calls.judge += 1;
+          text = JSON.stringify({ guard: 'proposed' });
+        } else if (options?.model === 'reviewer-model') {
+          calls.reviewer += 1;
+          text = 'Reviewer proposal';
+        } else {
+          calls.coder += 1;
+          await writeFile(join(cwd, 'stray.txt'), 'stray\n');
+          text = '';
+        }
+        yield {
+          type: 'done',
+          agent: this.agent,
+          timestamp: Date.now(),
+          sessionId: 'fixture',
+          payload: { status: 'success', result: text, usage: { toolUses: 0 }, durationMs: 1, resumeToken: 'token' },
+        };
+      }
+      async isAvailable() {
+        return true;
+      }
+    }
+    const configPath = join(root, 'playbook.config.yaml');
+    await writeFile(
+      configPath,
+      'captain: {adapter: claude, model: captain-model}\nplayers:\n  coder: {adapter: claude, model: coder-model}\n  reviewer: {adapter: claude, model: reviewer-model}\nplaybooks:\n  decide:\n    from: mod://decide\n    roles: {coder: coder, reviewer: reviewer}\n',
+    );
+    const loadModule = async () => ({ default: decideRegistry });
+    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+    const store = createSessionStore({ sessionsDir: join(root, 'sessions') });
+    const controller = await openSessionHost({
+      store,
+      mode: 'new',
+      cwd,
+      config,
+      loadModule,
+      adapterImports: { claude: async () => Adapter } as never,
+    });
+    try {
+      const settled = await controller.handleBossTurn('/decide Choose a durable design.');
+      // One proposal exchange each; the Coder's empty reply over its stray
+      // file starts no further exchange — no fixed request, no player call.
+      expect(calls.coder).toBe(1);
+      expect(calls.reviewer).toBe(1);
+      expect(calls.judge).toBe(0);
+      const coder = settled.effectLedger.boundaries.filter(({ roleId }) => roleId === 'coder');
+      expect(coder).toHaveLength(1);
+      // Within the cohort the host cannot attribute the file: the receipt is
+      // complete but changed, and the check fails.
+      expect(coder[0]!.physicalReceipt?.classification).not.toBe('unchanged');
+      expect(Object.keys(coder[0]!.physicalReceipt?.after?.projection ?? {})).toEqual(['stray.txt']);
+      expect(coder[0]!.check).toBe('failed');
+      expect(coder[0]!.finalText).toBe('');
+      // The evidence is retained: the stray file stays and the run stops
+      // short of the merge.
+      expect(git('status', '--porcelain')).toContain('stray.txt');
+      expect(settled.effectLedger.boundaries.map(({ sourceStateId }) => sourceStateId)).not.toContain('decide.synthesizeCommit');
+      expect(settled.snapshot.frames?.[0]?.runtime.state.stateId).not.toBe('awaitBossReply');
+    } finally {
+      await controller.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// call-continuation-17 / playbook-runtime-43: with both members read not yet,
+// each member is followed up within its own allowance in turn — at most one
+// later exchange among the cohort's members in flight, the next starting once
+// the one before it settles — whatever the timing of their first exchanges.
+describe('DECIDE cohort member follow-ups beside a sibling still following up', () => {
+  const STILL = 'Still working on the proposal.';
+  const notYet = (account: string) =>
+    JSON.stringify({ reading: 'not-yet', account, followUp: 'Give the proposal now.' });
+  const activeLeaves = (telemetry: readonly { topic: string; payload: unknown }[]) =>
+    telemetry
+      .filter(({ topic }) => topic === 'playbook.fsm.state')
+      .flatMap(({ payload }) => (payload as { state: { activeStateIds: string[] } }).state.activeStateIds);
+  const finishes = (telemetry: readonly { topic: string; payload: unknown }[]) =>
+    telemetry
+      .filter(({ topic }) => topic === 'playbook.trace')
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+
+  it("fails the cohort under the Reviewer's no-outcome cause once its allowance is spent after the Coder's follow-up answers late, its proposal not delivered", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    const later: string[] = [];
+    let laterInFlight = 0;
+    let laterMost = 0;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return { status: 'ok', finalText: STILL };
+        }
+        later.push(roleId);
+        laterMost = Math.max(laterMost, ++laterInFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, roleId === 'coder' ? 60 : 2));
+        } finally {
+          laterInFlight -= 1;
+        }
+        return { status: 'ok', finalText: roleId === 'coder' ? 'Coder proposal' : STILL };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('Still no proposal.') : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+    expect(runtime.describe!().lastError?.cause).toEqual({
+      code: 'no-outcome',
+      evidence: { reply: 'not-yet', account: 'Still no proposal.' },
+    });
+    // The Coder, read first, follows up first; the Reviewer's follow-ups wait
+    // for it to settle, then spend the Reviewer's own allowance.
+    expect(calls).toEqual({ coder: 2, reviewer: 3 });
+    expect(later).toEqual(['coder', 'reviewer', 'reviewer']);
+    expect(laterMost).toBe(1);
+    // The Coder's accepted proposal is not delivered: no join, no merge.
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    await runtime.dispose();
+  });
+
+  it("holds the Reviewer's follow-up behind the Coder's follow-up that never answers, starting none of it before Boss cancels the turn", async () => {
+    const calls = { coder: 0, reviewer: 0 };
+    let coderSignal: AbortSignal | undefined;
+    const controller = new AbortController();
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, _prompt, callSignal) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1 || roleId === 'reviewer') {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return { status: 'ok', finalText: STILL };
+        }
+        coderSignal = callSignal;
+        // Long enough for the Reviewer's reading and its follow-up to run,
+        // were it not waiting its turn.
+        setTimeout(() => controller.abort(new Error('Boss cancelled')), 40);
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          callSignal.addEventListener('abort', () => reject(callSignal.reason), { once: true });
+        });
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('Still no proposal.') : judgeReply(prompt),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({
+      text: 'Choose the durable design.',
+      signal: controller.signal,
+    });
+    expect(run).toMatchObject({ outcome: 'aborted' });
+    // The Coder's follow-up was first in turn; the Reviewer's, waiting behind
+    // it, never started.
+    expect(calls).toEqual({ coder: 2, reviewer: 1 });
+    expect(coderSignal?.aborted).toBe(true);
+    expect(finishes(telemetry).filter(({ roleId }) => roleId === 'coder').at(-1)).toEqual({
+      roleId: 'coder',
+      status: 'aborted',
+    });
+    expect(activeLeaves(telemetry)).not.toContain('synthesizeCommit');
+    await runtime.dispose();
+  });
+
+  it.each([
+    { name: 'the Coder', first: 'coder' as const },
+    { name: 'the Reviewer', first: 'reviewer' as const },
+  ])('settles the cohort and delivers both proposals where each is read not yet once and $name finishes its first exchange first', async ({ first }) => {
+    const calls = { coder: 0, reviewer: 0 };
+    const later: Array<{ roleId: string; event: 'start' | 'finish' }> = [];
+    let laterInFlight = 0;
+    let laterMost = 0;
+    let commitPrompt: string | undefined;
+    const telemetry: Array<{ topic: string; payload: unknown }> = [];
+    const runtime = createPlaybookRuntime({}, createTestEffectHost());
+    await runtime.init(session(completePorts({
+      callPlayer: async (roleId, prompt) => {
+        const count = ++calls[roleId as 'coder' | 'reviewer'];
+        if (count === 1) {
+          await new Promise((resolve) => setTimeout(resolve, roleId === first ? 2 : 15));
+          return { status: 'ok', finalText: STILL };
+        }
+        if (roleId === 'coder' && count === 3) {
+          commitPrompt = prompt;
+          return { status: 'ok', finalText: 'Committed proposal' };
+        }
+        later.push({ roleId, event: 'start' });
+        laterMost = Math.max(laterMost, ++laterInFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        } finally {
+          laterInFlight -= 1;
+          later.push({ roleId, event: 'finish' });
+        }
+        return {
+          status: 'ok',
+          finalText: roleId === 'coder' ? 'Coder proposal' : 'Reviewer proposal',
+        };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL ? notYet('Still no proposal.') : judgeReply(prompt),
+      callPlaybook: async () => ({ state: 'suspended', childSessionId: 'review-child' }),
+      emitTelemetry: async (record) => {
+        telemetry.push(record);
+      },
+    })));
+    const run = await runtime.handleBossInput({ text: 'Choose the durable design.', signal: signal() });
+    // Both proposals reached the join and the Coder's commit, which carries
+    // the Reviewer's (the Coder's own is on its session); no defect.
+    expect(run).toMatchObject({ outcome: 'suspended' });
+    expect(runtime.describe!().lastError).toBeUndefined();
+    expect(calls).toEqual({ coder: 3, reviewer: 2 });
+    expect(activeLeaves(telemetry)).toContain('synthesizeCommit');
+    expect(commitPrompt).toContain("> Reviewer's independent proposal: Reviewer proposal");
+    // The later exchanges never overlapped, the member read first going first.
+    expect(laterMost).toBe(1);
+    const second = first === 'coder' ? 'reviewer' : 'coder';
+    expect(later).toEqual([
+      { roleId: first, event: 'start' },
+      { roleId: first, event: 'finish' },
+      { roleId: second, event: 'start' },
+      { roleId: second, event: 'finish' },
+    ]);
     await runtime.dispose();
   });
 });

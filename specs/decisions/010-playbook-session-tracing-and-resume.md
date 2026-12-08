@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-005](005-boss-reply-suspension-path.md).
-Amended by [DR-011](011-composable-playbook-execution.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-042](042-shared-session-store-and-replay-stream.md).
+Amended by [DR-011](011-composable-playbook-execution.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
 
 ## Context
 
@@ -78,6 +78,7 @@ Player and judge pairs shall therefore contain their exact prompts and final rep
 
 Trace emissions shall be awaited, never dropped, and sequenced before the boundary operation or human status/state telemetry they describe.
 Trace data shall not be copied into Boss-visible status, summaries, or hidden-router prompts.
+The exceptions are the run outline in the decision digest, which is drawn from the trace, and the bounded quotes of a diagnosis ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 Resume tokens are opaque credentials for backend conversations; observers that persist `playbook.trace` shall protect them as sensitive data.
 
 ### 3. Player-session continuation

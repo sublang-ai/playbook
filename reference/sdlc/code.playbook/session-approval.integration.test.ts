@@ -18,6 +18,11 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+// A worker call opens with its role block; the governed judge also quotes the
+// worker's instruction as further evidence, so the marker alone is not enough.
+const isWorkerPrompt = (prompt: string): boolean =>
+  prompt.startsWith('Role: worker') && prompt.includes('QUESTION_RELAY_WORKER:');
+
 it.each([
   { scenario: 'reopen', name: 'preserves approval identity and archival across allow and deny reopens' },
   { scenario: 'dispose', name: 'denies pending and later approvals before disposal drains its lease' },
@@ -58,7 +63,7 @@ it.each([
             if (prompt.includes('An action just settled for the current Boss turn')) result = 'The worker reported the observed approval decision.';
             else if (prompt.includes('Select exactly one action from the closed set')) result = JSON.stringify({ action: 'start', playbookId: 'question-flow', input: 'Inspect with a native approval.' });
             else if (prompt.startsWith('You are the Playbook Captain shell hidden-control judge.')) result = JSON.stringify({ guard: 'done' });
-            else if (prompt.includes('QUESTION_RELAY_WORKER:')) {
+            else if (isWorkerPrompt(prompt)) {
               const response = await options!.canUseTool!('browser_click', { target: 'local fixture' }, { signal: new AbortController().signal, toolUseID: 'repeated-tool-id', decisionReason: 'Native provider requested approval' });
               const decision = response.behavior === 'allow' ? 'allow_once' : 'deny';
               nativeDecisions.push(decision);
@@ -78,7 +83,7 @@ it.each([
       }) });
     }
     override async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent> {
-      if (prompt.includes('QUESTION_RELAY_WORKER:')) expect(options?.approvalHandler).toBeTypeOf('function');
+      if (isWorkerPrompt(prompt)) expect(options?.approvalHandler).toBeTypeOf('function');
       else {
         expect(options?.approvalHandler).toBeUndefined();
         expect(options?.allowedTools).toEqual([]);

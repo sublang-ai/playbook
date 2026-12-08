@@ -11,7 +11,7 @@ import { assign, createMachine } from 'xstate';
 import { expect, it } from 'vitest';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import type { PlaybookPorts, PlaybookSession } from './runtime.js';
-import { createXStatePlaybookRuntime, RUNTIME_ABI } from './xstate-playbook-runtime.js';
+import { createXStatePlaybookRuntime, PLAYER_FINISH_INSTRUCTION, RUNTIME_ABI } from './xstate-playbook-runtime.js';
 
 const id = 'reply-retention';
 const questionText = 'Approve this proposed scope?';
@@ -148,7 +148,7 @@ it.each(['Approve exactly this scope.\n', '  同意本范围。\r\n\r\nKeep $& a
       // DR-090 §1, §3: the role line and the run's exchange precede the
       // Source's own retained answer, each verbatim.
       expect(f.prompts[2]).toBe(
-        'Role: coordinator · Model: Fixture Coordinator\n\n? ⟶\n' + questionText +
+        'Role: coordinator · Model: Fixture Coordinator\n' + PLAYER_FINISH_INSTRUCTION + '\n\n? ⟶\n' + questionText +
           '\n\nBoss ⟶\n' + answer + '\n\nUse this complete approved answer:\n' + answer,
       );
       expect(f.capabilities.effectLedger.snapshot().boundaries.map(b => b.physicalReceipt?.classification)).toEqual(['unchanged', 'unchanged', 'unchanged']);

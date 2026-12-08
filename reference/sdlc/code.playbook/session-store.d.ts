@@ -131,7 +131,7 @@ export interface SessionStep {
   /** Host-owned exact producing boundary, saved with the accepted result. */
   readonly workerEvidence?: { readonly boundaryId: string; readonly playerId: string };
   readonly id: string;
-  readonly kind: 'player' | 'captain' | 'script' | 'preparation' | 'completion' | 'answer';
+  readonly kind: 'player' | 'captain' | 'script' | 'preparation' | 'investigation' | 'completion' | 'answer';
   readonly stateId: string;
   readonly runtimeSessionId: string;
   readonly playbookId: string;

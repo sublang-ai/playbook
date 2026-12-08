@@ -21,10 +21,20 @@ export const PLAYBOOK_FAILURE_CODES = [
     'attribution-ambiguous',
     'receipt-missing',
     'judge-failed',
+    'no-outcome',
     'player-failed',
     'aborted',
     'child-failed',
     'runtime-defect',
+];
+/**
+ * What a player's last reply was when its call stopped or parked without an
+ * outcome (call-continuation-7).
+ */
+export const PLAYBOOK_NO_OUTCOME_REPLIES = [
+    'empty',
+    'not-yet',
+    'none-can-fit',
 ];
 /** Evidence members admitted for each code, in the order a sentence reads them. */
 const FAILURE_EVIDENCE_MEMBERS = {
@@ -70,6 +80,7 @@ const FAILURE_EVIDENCE_MEMBERS = {
     },
     'receipt-missing': { required: ['baselineHead'], optional: [], paths: [] },
     'judge-failed': { required: ['reason'], optional: ['error'], paths: [] },
+    'no-outcome': { required: ['reply'], optional: ['account'], paths: [] },
     'player-failed': {
         required: ['roleId', 'error'],
         optional: ['playerId', 'errorCode'],
@@ -209,6 +220,12 @@ function validateFailureCause(value, path, depth) {
         else if (member === 'observed') {
             if (!RECEIPT_CLASSIFICATIONS.includes(memberValue)) {
                 throw new TypeError(`${memberPath} must be a receipt classification`);
+            }
+            evidence[member] = memberValue;
+        }
+        else if (member === 'reply') {
+            if (!PLAYBOOK_NO_OUTCOME_REPLIES.includes(memberValue)) {
+                throw new TypeError(`${memberPath} must be one of ${PLAYBOOK_NO_OUTCOME_REPLIES.join(', ')}`);
             }
             evidence[member] = memberValue;
         }

@@ -1591,6 +1591,184 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     await lease.release();
   });
 
+  it('writes the check and call receipt with their receipt and a named commit once (DR-115)', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const execution = schema3ExecutionProjection();
+    const store = fixedStore(sessionsDir, tokenO);
+    const lease = await store.acquire(sessionId);
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    const authority = effectAuthority(execution);
+    await lease.beginTurn({
+      input: 'continue one call across exchanges',
+      attemptId: attempt1,
+      attemptedExecutionProjection: execution,
+    });
+    const laterBoundaryId = '70000000-0000-4000-8000-000000000005';
+    const standaloneBoundaryId = secondEffectBoundaryId;
+    const firstAfter = effectObservation('b'.repeat(40));
+    const laterAfter = effectObservation('c'.repeat(40));
+    const commitReceipt = (
+      baseline: ReturnType<typeof effectObservation>,
+      after: ReturnType<typeof effectObservation>,
+    ) => ({
+      classification: 'one-descendant-commit',
+      baseline,
+      after,
+      commitOid: after.head,
+    });
+    const started = await lease.writeEffectLedger(authority, [
+      {
+        kind: 'start-boundaries',
+        boundaries: [
+          effectBoundaryStart(),
+          effectBoundaryStart({
+            boundaryId: standaloneBoundaryId,
+            logicalOperationId: undefined,
+          }),
+        ],
+      },
+      {
+        kind: 'append-logical-operations',
+        operations: [effectLogicalOperationStart()],
+      },
+    ]);
+    // A boundary start carries none of the completion members.
+    await expect(
+      lease.writeEffectLedger(authority, [
+        {
+          kind: 'start-boundaries',
+          boundaries: [
+            {
+              ...effectBoundaryStart({
+                boundaryId: laterBoundaryId,
+                logicalOperationId: undefined,
+              }),
+              check: 'passed',
+            },
+          ],
+        },
+      ]),
+    ).rejects.toThrow(/check/);
+
+    const firstCompleted = {
+      ...started.boundaries[0],
+      after: firstAfter,
+      physicalReceipt: commitReceipt(effectObservation(), firstAfter),
+      check: 'passed',
+      namedCommit: firstAfter.head,
+    };
+    const standaloneCompleted = {
+      ...started.boundaries[1],
+      after: firstAfter,
+      physicalReceipt: commitReceipt(effectObservation(), firstAfter),
+    };
+    const completed = await lease.writeEffectLedger(authority, [
+      {
+        kind: 'replace-boundaries',
+        replacements: [
+          { expected: started.boundaries[0], next: firstCompleted },
+          { expected: started.boundaries[1], next: standaloneCompleted },
+        ],
+      },
+    ]);
+    expect(completed.boundaries[0]).toMatchObject({
+      check: 'passed',
+      namedCommit: firstAfter.head,
+    });
+
+    const laterStart = {
+      ...effectBoundaryStart({ boundaryId: laterBoundaryId }),
+      baseline: firstAfter,
+    };
+    const chained = await lease.writeEffectLedger(authority, [
+      { kind: 'start-boundaries', boundaries: [laterStart] },
+      {
+        kind: 'replace-logical-operations',
+        replacements: [
+          {
+            expected: completed.logicalOperations[0],
+            next: {
+              ...completed.logicalOperations[0],
+              boundaryIds: [effectBoundaryId, laterBoundaryId],
+            },
+          },
+        ],
+      },
+    ]);
+    const laterCompleted = {
+      ...chained.boundaries[2],
+      after: laterAfter,
+      physicalReceipt: commitReceipt(firstAfter, laterAfter),
+      check: 'passed',
+      callReceipt: commitReceipt(effectObservation(), laterAfter),
+    };
+    const continued = await lease.writeEffectLedger(authority, [
+      {
+        kind: 'replace-boundaries',
+        replacements: [
+          { expected: chained.boundaries[2], next: laterCompleted },
+        ],
+      },
+    ]);
+    expect(continued.boundaries[2]).toMatchObject({
+      check: 'passed',
+      callReceipt: { baseline: effectObservation(), after: laterAfter },
+    });
+
+    const replaceBoundary = (expected: any, next: any) =>
+      lease.writeEffectLedger(authority, [
+        { kind: 'replace-boundaries', replacements: [{ expected, next }] },
+      ]);
+    const [first, standalone, later] = continued.boundaries as any[];
+    const { check: _check, ...firstWithoutCheck } = first;
+    const { callReceipt: _callReceipt, ...laterWithoutCallReceipt } = later;
+    await expect(
+      replaceBoundary(first, { ...first, check: 'failed' }),
+    ).rejects.toThrow(/cannot remove or replace boundary field check/);
+    await expect(replaceBoundary(first, firstWithoutCheck)).rejects.toThrow(
+      /cannot remove or replace boundary field check/,
+    );
+    await expect(
+      replaceBoundary(later, laterWithoutCallReceipt),
+    ).rejects.toThrow(/cannot remove or replace boundary field callReceipt/);
+    await expect(
+      replaceBoundary(later, {
+        ...later,
+        callReceipt: {
+          classification: 'observation-ambiguous',
+          baseline: effectObservation(),
+          after: laterAfter,
+        },
+      }),
+    ).rejects.toThrow(/cannot remove or replace boundary field callReceipt/);
+    await expect(
+      replaceBoundary(standalone, { ...standalone, check: 'passed' }),
+    ).rejects.toThrow(/cannot add boundary field check to a complete boundary/);
+    await expect(
+      replaceBoundary(standalone, {
+        ...standalone,
+        callReceipt: standalone.physicalReceipt,
+      }),
+    ).rejects.toThrow(
+      /cannot add boundary field callReceipt to a complete boundary/,
+    );
+    await expect(
+      replaceBoundary(first, { ...first, namedCommit: 'd'.repeat(40) }),
+    ).rejects.toThrow(/cannot remove or replace boundary field namedCommit/);
+
+    // A named commit may follow the receipt once, and then never change.
+    const named = await replaceBoundary(standalone, {
+      ...standalone,
+      namedCommit: firstAfter.head,
+    });
+    expect(named.boundaries[1]).toMatchObject({ namedCommit: firstAfter.head });
+    const { namedCommit: _named, ...unnamed } = named.boundaries[1] as any;
+    await expect(
+      replaceBoundary(named.boundaries[1], unnamed),
+    ).rejects.toThrow(/cannot remove or replace boundary field namedCommit/);
+    await lease.release();
+  });
+
   it('persists abandonment disposal and crash-recovers its exact settlement (PBCLI-71/72)', async () => {
     const { sessionsDir } = await fixtureDir();
     const execution = retentionSchema3ExecutionProjection();
@@ -2072,6 +2250,46 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
         },
       ]),
     ).rejects.toThrow(/requires one new physical receipt/);
+    await lease.release();
+  });
+
+  it('gives a legacy record\'s recovery batch reported evidence omitting the boundary it completes (playbook-cli-51)', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const execution = retentionSchema3ExecutionProjection();
+    const started = startedEffectLedger();
+    const { reportedEvidence: _omitted, ...legacy } = shellSnapshot(
+      execution,
+    ) as Record<string, unknown>;
+    // An earlier release's prefix passed the boundary while it was incomplete.
+    await writeRecordFixture(
+      sessionsDir,
+      settledRecord({
+        structuralProjection: projectCaptainSessionStructure(execution),
+        lastAppliedExecutionProjection: execution,
+        snapshot: { ...legacy, effectLedger: started, presentedEffectPrefix: 1 },
+        effectLedger: started,
+        retainedGenerations: { code: retainedCodeGeneration() },
+      }),
+    );
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const expected = started.boundaries[0];
+    const after = effectObservation();
+    const next = {
+      ...expected,
+      after,
+      physicalReceipt: { classification: 'unchanged', baseline: expected.baseline, after },
+    };
+    const completed = await lease.writeEffectLedger(effectAuthority(execution), [
+      { kind: 'replace-boundaries', replacements: [{ expected, next }] },
+    ]);
+    const record = await lease.read();
+    expect(record.snapshot.effectLedger).toEqual(completed);
+    expect(record.snapshot.reportedEvidence).toEqual({
+      boundaries: [],
+      operations: [],
+      named: [],
+    });
+    expect(record.snapshot).not.toHaveProperty('presentedEffectPrefix');
     await lease.release();
   });
 
@@ -3937,6 +4155,62 @@ describe('durable Captain session records (PBCLI-23/24/51/52/53/54/63/64)', () =
     expect(validateCaptainSessionRecord(targetAfter)).toEqual(targetAfter);
     await lease.release();
   });
+
+  it.each([
+    ['names', true],
+    ['reads by the legacy rule', false],
+  ] as const)(
+    'transfers the reported evidence the source snapshot %s to the target turn-zero mirror (playbook-cli-53)',
+    async (_label, explicit) => {
+      const { sessionsDir } = await fixtureDir();
+      const sourceId = adoptionSessionId(80 + (explicit ? 0 : 2));
+      const targetId = adoptionSessionId(81 + (explicit ? 0 : 2));
+      const execution = retentionSchema3ExecutionProjection();
+      const authoritativeLedger = completedUnchangedEffectLedger();
+      const boundaryId = authoritativeLedger.boundaries[0]!.boundaryId;
+      const reported = { boundaries: [boundaryId], operations: [], named: [] };
+      const { reportedEvidence: _omitted, ...base } = shellSnapshot(
+        execution,
+        1,
+        'source-reported',
+      ) as Record<string, unknown>;
+      const sourceSnapshot = {
+        ...base,
+        effectLedger: authoritativeLedger,
+        lastAction: 'runtime',
+        ...(explicit ? { reportedEvidence: reported } : {}),
+      };
+      const source = settledRecord({
+        sessionId: sourceId,
+        createdAt: '2026-08-11T21:00:00.000Z',
+        updatedAt: '2026-08-11T21:00:00.040Z',
+        structuralProjection: projectCaptainSessionStructure(execution),
+        lastAppliedExecutionProjection: execution,
+        snapshot: sourceSnapshot,
+        effectLedger: authoritativeLedger,
+        retainedGenerations: { code: retainedCodeGeneration() },
+      });
+      const target = freshAdoptionTargetRecord({ id: targetId, execution });
+      await writeRecordFixture(sessionsDir, source);
+
+      const store = sequencedStore(sessionsDir, 80);
+      const lease = await store.acquire(targetId);
+      const targetAfter = await lease.initializeSettledWithPredecessor({
+        cwd: target.cwd,
+        structuralProjection: target.structuralProjection,
+        executionProjection: target.lastAppliedExecutionProjection,
+        snapshot: target.snapshot,
+      });
+
+      // Both forms read as the one complete boundary reported: the legacy
+      // omitted prefix stands for every boundary of the ledger.
+      expect(targetAfter.snapshot.effectLedger).toEqual(authoritativeLedger);
+      expect(targetAfter.snapshot.reportedEvidence).toEqual(reported);
+      expect((await store.read(sourceId)).snapshot.reportedEvidence).toEqual(reported);
+      expect(validateCaptainSessionRecord(targetAfter)).toEqual(targetAfter);
+      await lease.release();
+    },
+  );
 
   it('preserves a marked generation capture mirror while record authority advances', async () => {
     const { sessionsDir } = await fixtureDir();
@@ -6786,5 +7060,102 @@ describe('exclusive Captain session leases (PBCLI-23/24)', () => {
       }).acquire(sessionId),
     ).rejects.toThrow(/active in process 222/);
     await successor.release();
+  });
+});
+
+describe('player exchanges in the progress journal (recovery-18, call-continuation-16)', () => {
+  const operationId = '70000000-0000-4000-8000-0000000000e1';
+  const step = (id: string, ordinal: number, allowance: boolean) => ({
+    id, kind: 'player', stateId: 'implement', runtimeSessionId: frameRuntimeId, playbookId: 'code',
+    exchange: { operationId, ordinal, allowance },
+  });
+  const first = step('60000000-0000-4000-8000-0000000000e1', 1, false);
+  const second = step('60000000-0000-4000-8000-0000000000e2', 2, true);
+
+  it('keeps each exchange with its settlement and the accepted result, and refuses a malformed one', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const execution = executionProjection();
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'exchanges', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step: first });
+    const notYet = { ...first, result: { exchange: 'not-yet', account: 'The edits are not committed.' } };
+    await lease.recordProgress({ step: notYet });
+    await lease.recordProgress({ snapshot: null, step: second });
+    const accepted = { ...second, result: { guard: 'done' } };
+    await lease.recordProgress({ step: accepted });
+    const saved = await lease.read();
+    expect(saved.uncertain.progress.steps).toEqual([notYet, accepted]);
+    // A second reader sees the same durable journal.
+    await lease.release();
+    expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress.steps).toEqual([notYet, accepted]);
+
+    const next = await fixedStore(sessionsDir, tokenR).acquire(sessionId);
+    const freshId = '60000000-0000-4000-8000-0000000000e3';
+    const { exchange: _exchange, ...withoutExchange } = second;
+    for (const [invalid, reason] of [
+      [{ snapshot: null, step: { ...step(freshId, 3, true), kind: 'captain' } }, /Only a player step records an exchange/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId, ordinal: 3 } } }, /Player exchange/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId, ordinal: 3, allowance: true, extra: 1 } } }, /Player exchange/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId: 'not-a-uuid', ordinal: 3, allowance: true } } }, /operation/],
+      [{ snapshot: null, step: step(freshId, 0, true) }, /positive integer/],
+      [{ snapshot: null, step: step(freshId, 3.5, true) }, /positive integer/],
+      [{ snapshot: null, step: { ...step(freshId, 3, true), exchange: { operationId, ordinal: 3, allowance: 'yes' } } }, /boolean/],
+      // The exchange's place rises within its call.
+      [{ snapshot: null, step: step(freshId, 2, false) }, /rise/],
+      [{ step: { ...second, result: { guard: 'other' } } }, /cannot be replaced/],
+      [{ step: { ...withoutExchange, result: { guard: 'done' } } }, /cannot be replaced/],
+    ] as const) {
+      await expect(next.recordProgress(invalid as any)).rejects.toThrow(reason);
+    }
+    const third = step(freshId, 3, true);
+    await next.recordProgress({ snapshot: null, step: third });
+    for (const result of [
+      { exchange: 'unknown' },
+      { exchange: 'not-yet', account: '   ' },
+      { exchange: 'empty', extra: true },
+      'not-yet',
+    ]) {
+      await expect(next.recordProgress({ step: { ...third, result } as any })).rejects.toThrow(/exchange/i);
+    }
+    expect((await next.read()).uncertain.progress.steps).toEqual([notYet, accepted, third]);
+    await next.release();
+  });
+});
+
+describe('an investigation in the progress journal (recovery-18, troubleshooting-9)', () => {
+  const start = {
+    id: '60000000-0000-4000-8000-0000000000f1', kind: 'investigation', stateId: 'failed',
+    runtimeSessionId: frameRuntimeId, playbookId: 'code',
+  };
+
+  it('keeps its start and its diagnosis or failure, and refuses any other result', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const execution = executionProjection();
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'why did it stop?', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step: start });
+    expect((await lease.read()).uncertain.progress.steps).toEqual([start]);
+    for (const [result, reason] of [
+      [{ diagnosis: 'one', failure: 'two' }, /diagnosis or its failure/],
+      [{}, /diagnosis or its failure/],
+      [{ diagnosis: '   ' }, /diagnosis/i],
+      [{ failure: '' }, /failure/i],
+      [{ summary: 'not an investigation result' }, /Investigation result/],
+      ['a diagnosis', /Investigation result/],
+    ] as const) {
+      await expect(lease.recordProgress({ step: { ...start, result } as any })).rejects.toThrow(reason);
+    }
+    const second = { ...start, id: '60000000-0000-4000-8000-0000000000f2' };
+    await expect(lease.recordProgress({ snapshot: null, step: { ...second, exchange: { operationId: '70000000-0000-4000-8000-0000000000f1', ordinal: 1, allowance: false } } as any })).rejects.toThrow(/exchange/);
+    const diagnosed = { ...start, result: { diagnosis: 'The lint tool is missing.' } };
+    await lease.recordProgress({ step: diagnosed });
+    await lease.recordProgress({ snapshot: null, step: second });
+    const failed = { ...second, result: { failure: 'the investigation returned no diagnosis' } };
+    await lease.recordProgress({ step: failed });
+    await lease.release();
+    // Another reader sees the same durable journal.
+    expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress.steps).toEqual([diagnosed, failed]);
   });
 });

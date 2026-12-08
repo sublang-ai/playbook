@@ -46,8 +46,14 @@ import {
   defaultExtractRequiredFields,
   emptyPlaybookEffectLedger,
   normalizePlaybookSnapshot,
+  CAPTAIN_FOLLOW_UP_MARK,
+  PLAYER_FINISH_INSTRUCTION,
+  PLAYER_FOLLOW_UP_INSTRUCTION,
+  PLAYER_GO_ON_REQUEST,
+  playerReceiptAccount,
   reconcilePlaybookSemanticEvidence,
   resumableStateIdsFromMachine,
+  stateDescriptionsFromMachine,
   RUNTIME_ABI,
   SUPPORTED_ARTIFACT_SCHEMAS,
   type XStatePlaybookRuntimeConstruction,
@@ -77,7 +83,14 @@ import { _internal as inspectArtifact } from '../reference/sdlc/inspect.playbook
 import { prMachine } from '../reference/sdlc/pr.playbook/pr.fsm.js';
 import { _internal as prArtifact } from '../reference/sdlc/pr.playbook/pr.playbook.js';
 import { reviewMachine } from '../reference/sdlc/review.playbook/review.fsm.js';
-import { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
+import reviewRuntime, { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
+
+/** The player output a governed judge prompt reads, without its further evidence. */
+const judgedOutput = (prompt: string): string =>
+  /just produced this output:\n\n```\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? prompt;
+
+const escapeRegExp = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const meta = (stateId: string) => ({
   playbook: { stateId, description: `${stateId} state` },
@@ -1854,7 +1867,7 @@ describe('player + script workflow over the shared factory', () => {
     expect(judgePrompts[0]).toContain('genuinely unanswered question');
     expect(judgePrompts[0]).toContain('A commit statement alone does not establish semantic completion');
     // Default composer substituted the machine-carried field.
-    expect(playerPrompts).toEqual(['Role: coder\n\nImplement this task: build the widget']);
+    expect(playerPrompts).toEqual(['Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget']);
 
     expect(result.outcome).toBe('terminal');
     expect(result.state.stateId).toBe('done');
@@ -2390,7 +2403,7 @@ describe('player + script workflow over the shared factory', () => {
     // preceded the second player prompt's body (DR-090 §2, §3).
     expect(playerInputsSeen[1]).toBe(
       [
-        'Role: coder',
+        `Role: coder\n${PLAYER_FINISH_INSTRUCTION}`,
         '? ⟶\nWhich database should I use?',
         'Boss ⟶\nuse sqlite',
         'Implement this task: build storage',
@@ -2436,7 +2449,7 @@ describe('player + script workflow over the shared factory', () => {
 
     const restarted = await runtime.handleBossInput(turn('new task'));
     expect(restarted.outcome).toBe('terminal');
-    expect(playerPrompts[1]).toBe('Role: coder\n\nImplement this task: new task');
+    expect(playerPrompts[1]).toBe('Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: new task');
     await runtime.dispose();
   });
 
@@ -2472,7 +2485,7 @@ describe('player + script workflow over the shared factory', () => {
     // slc/link.md §Boss-event mapping: the derived BOSS_INTERRUPT contract
     // carries the runtime-owned `bossIntent` text field without the linker
     // supplying `bossEvents`, and the judge is never offered it.
-    expect(playerPrompts[1]).toBe('Role: coder\n\nImplement this task: continue now');
+    expect(playerPrompts[1]).toBe('Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: continue now');
     expect(classifierPrompts[0]).not.toContain('"bossIntent"');
     await runtime.dispose();
   });
@@ -2515,7 +2528,7 @@ describe('player + script workflow over the shared factory', () => {
 
     const interrupted = await runtime.handleBossInput(turn('continue exactly'));
     expect(interrupted.outcome).toBe('terminal');
-    expect(playerPrompts[1]).toBe('Role: coder\n\nImplement this task: continue exactly');
+    expect(playerPrompts[1]).toBe('Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: continue exactly');
     expect(classifierPrompts[0]).toContain('"targetId": "implement"');
     expect(classifierPrompts[0]).toContain('"mode": "resume"');
     expect(classifierPrompts[0]).not.toContain('"bossIntent"');
@@ -2809,10 +2822,11 @@ describe('player + script workflow over the shared factory', () => {
     expect(playerPrompts).toHaveLength(4);
   });
 
-  it('restarts from failed deterministically and reports an unrecoverable wait reply as one status', async () => {
+  it('restarts from failed past the stopped call by a classified fresh directive and reports an unrecoverable wait reply as one status', async () => {
     let playerCalls = 0;
     let classifierCalls = 0;
     const classifierReplies: string[] = [
+      '{"type":"START"}',
       'not json at all',
       '{"type":"BOSS_REPLY","questionId":"q-1"}',
     ];
@@ -2841,23 +2855,24 @@ describe('player + script workflow over the shared factory', () => {
     const failedRun = await runtime.handleBossInput(turn('try the work'));
     expect(failedRun.outcome).toBe('failed');
 
-    // PBRT-1: the recoverable failure state is a deterministic entry — the
-    // restart spends no judge call the classifier could settle as no action.
+    // PBRT-2: the stopped call is parked open, so the failure state takes no
+    // deterministic entry: the judge selects the fresh directive past it
+    // (call-continuation-14), which the replay fence admits here.
     const restarted = await runtime.handleBossInput(turn('try again'));
-    expect(classifierCalls).toBe(0);
+    expect(classifierCalls).toBe(1);
     expect(restarted.state.stateId).toBe('awaitBossReply');
 
     // The reply wait is where classification lives, and an unrecoverable
     // reply there surfaces as one status with the machine unmoved.
     const noAction = await runtime.handleBossInput(turn('hmm'));
     expect(noAction.outcome).toBe('no-action');
-    expect(classifierCalls).toBe(1);
+    expect(classifierCalls).toBe(2);
     expect(statuses.map(({ message }) => message)).toContain(
       'Classifier reply was not recoverable JSON',
     );
 
     const resumed = await runtime.handleBossInput(turn('use sqlite'));
-    expect(classifierCalls).toBe(2);
+    expect(classifierCalls).toBe(3);
     expect(resumed.outcome).toBe('terminal');
     await runtime.dispose();
   });
@@ -4098,9 +4113,17 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
 
       expect(result.outcome).toBe('terminal');
       expect(playerCalls).toHaveLength(2);
-      // The same composed call, repeated — and the corrective call continues
-      // the player session the first result left (PBRT-38 token adoption).
-      expect(playerCalls[1].prompt).toBe(playerCalls[0].prompt);
+      // call-continuation-6/10: the fixed request under the Captain's mark,
+      // on the player session the first result left (PBRT-38 token
+      // adoption): the role block and the run's Boss exchanges (none here),
+      // without the step's prompt again.
+      expect(playerCalls[1].prompt).toBe(
+        `Role: coder\n${PLAYER_FINISH_INSTRUCTION}\n\n` +
+          `${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
+      );
+      expect(PLAYER_GO_ON_REQUEST).toBe(
+        'Go on with the step and reply with its result.',
+      );
       expect(playerCalls[0].resume).toBe(false);
       expect(playerCalls[1].resume).toBe('tok-1');
       const playerTraces = telemetry
@@ -4125,9 +4148,11 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
 
   it('starts the corrective call fresh when the first result cleared the token', async () => {
     const resumes: Array<string | false> = [];
+    const prompts: string[] = [];
     const { ports } = makeRecordingPorts({
-      callPlayer: async (_playerId, _prompt, _signal, options) => {
+      callPlayer: async (_playerId, prompt, _signal, options) => {
         resumes.push(options.resume);
+        prompts.push(prompt);
         return resumes.length === 1
           ? { status: 'ok', finalText: '' }
           : { status: 'ok', finalText: 'All done, boss.' };
@@ -4140,6 +4165,12 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
 
     expect(result.outcome).toBe('terminal');
     expect(resumes).toEqual([false, false]);
+    // call-continuation-10: on a new session the step's prompt comes again,
+    // then what the call already did — an exchange that changed nothing —
+    // then the request under the Captain's mark.
+    expect(prompts[1]).toBe(
+      `${prompts[0]}\n\n${playerReceiptAccount(1, [], false)}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
+    );
     await runtime.dispose();
   });
 
@@ -4164,6 +4195,8 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
       expect(result.state.stateId).toBe('failed');
       expect('error' in result ? result.error : undefined).toMatchObject({
         message: expect.stringMatching(/no finalText/) as unknown as string,
+        // call-continuation-7: a second empty reply stops the call.
+        cause: { code: 'no-outcome', evidence: { reply: 'empty' } },
       });
       await runtime.dispose();
     },
@@ -4302,7 +4335,7 @@ describe('empty ok player result corrective re-ask (DR-028 / PBRT-51)', () => {
     expect(pair[1].payload).toMatchObject({
       status: 'error',
       error: { message: 'started sink offline' },
-      prompt: 'Role: coder\n\nImplement this task: build the widget',
+      prompt: 'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
       roleId: 'coder',
     });
     await runtime.dispose();
@@ -4455,7 +4488,7 @@ describe('host-owned player continuation (DR-032)', () => {
     await second.dispose();
   });
 
-  it('rejects a store selection failure before allocating or tracing a call', async () => {
+  it('rejects a store selection failure before tracing a call, its reserved call id never issued again', async () => {
     const storeError = new Error('continuation selection unavailable');
     const tokens = new Map<string, string>([['coder', 'prior-token']]);
     let selections = 0;
@@ -4513,9 +4546,10 @@ describe('host-owned player continuation (DR-032)', () => {
     const recovered = await runtime.handleBossInput(turn('try again'));
     expect(recovered.outcome).toBe('terminal');
     expect(resumes).toEqual(['prior-token']);
+    // call-continuation-16: the refused exchange's id stays reserved.
     expect(
       traces.find(({ type }) => type === 'player.call.started')?.callId,
-    ).toBe('player-1');
+    ).toBe('player-2');
     await runtime.dispose();
   });
 
@@ -6580,6 +6614,11 @@ describe('parked-session snapshot over the shared factory', () => {
     'accessor',
     'frame-depth',
     'source-equal',
+    'zero-sequence',
+    'negative-sequence',
+    'fractional-sequence',
+    'unsafe-sequence',
+    'string-sequence',
   ] as const)(
     'rejects an %s adoption context before effects and permits exact retry',
     async (shape) => {
@@ -6626,6 +6665,17 @@ describe('parked-session snapshot over the shared factory', () => {
           sourceSessionId: `${sourceSession.sessionId}-child`,
           sourceGenerationId: sourceSession.rootSessionId,
         };
+      } else if (shape.endsWith('-sequence')) {
+        context = {
+          ...adoptionFrom(sourceSession),
+          sourceSequence: {
+            'zero-sequence': 0,
+            'negative-sequence': -3,
+            'fractional-sequence': 1.5,
+            'unsafe-sequence': Number.MAX_SAFE_INTEGER + 1,
+            'string-sequence': '4',
+          }[shape],
+        };
       } else {
         targetSession = {
           ...targetSession,
@@ -6650,7 +6700,9 @@ describe('parked-session snapshot over the shared factory', () => {
               ? /target identities must be fresh/
               : shape === 'empty'
                 ? /sourceSessionId must be a non-empty string/
-                : /must contain exactly|must be a JSON value/,
+                : shape.endsWith('-sequence')
+                  ? /sourceSequence must be a positive safe integer/
+                  : /must contain exactly|must be a JSON value/,
       );
       expect(targetRecording.statuses).toEqual([]);
       expect(targetRecording.telemetry).toEqual([]);
@@ -6668,6 +6720,142 @@ describe('parked-session snapshot over the shared factory', () => {
       await target.dispose();
     },
   );
+
+  it('records the declared state descriptions and the capture point at session start (playbook-runtime-37, playbook-runtime-65)', async () => {
+    const declared = Object.fromEntries(stateDescriptionsFromMachine(codeMachine));
+    expect(Object.keys(declared).length).toBeGreaterThan(0);
+    const { ports, telemetry } = makeRecordingPorts();
+    const traces = () =>
+      telemetry.map(({ payload }) => payload as PlaybookTraceEvent);
+    const sourceSession = makeCodeSession(ports);
+    const source = createCodePlaybookRuntime(codeRuntimeConstruction());
+    await source.init(sourceSession);
+    expect(
+      traces().find(
+        ({ sessionId, type }) =>
+          sessionId === sourceSession.sessionId && type === 'session.started',
+      )?.payload,
+    ).toMatchObject({ stateDescriptions: declared });
+    const snapshot = source.exportSnapshot?.();
+    if (snapshot === undefined) throw new Error('expected idle snapshot');
+    await source.dispose();
+
+    const targetSession = makeCodeSession(ports);
+    const target = createCodePlaybookRuntime(codeRuntimeConstruction());
+    await target.adopt?.(targetSession, snapshot, {
+      ...adoptionFrom(sourceSession),
+      sourceSequence: snapshot.sequences.trace,
+    });
+    const started = traces().find(
+      ({ sessionId, type }) =>
+        sessionId === targetSession.sessionId && type === 'session.started',
+    );
+    expect(started?.sequence).toBe(1);
+    expect(started?.payload).toMatchObject({
+      stateDescriptions: declared,
+      adoption: {
+        sourceSessionId: sourceSession.sessionId,
+        sourceGenerationId: sourceSession.rootSessionId,
+        sourceSequence: snapshot.sequences.trace,
+      },
+    });
+    expect(
+      Object.keys((started?.payload as { adoption: object }).adoption).sort(),
+    ).toEqual(['sourceGenerationId', 'sourceSequence', 'sourceSessionId']);
+    await target.dispose();
+
+    // A machine that declares no description publishes none, fresh or adopted.
+    const bareMachine = createMachine({
+      id: 'bare',
+      initial: 'ready',
+      states: {
+        ready: {
+          meta: { playbook: { stateId: 'ready' } },
+          tags: ['playbook.parked'],
+          on: { GO: 'done' },
+        },
+        done: { meta: { playbook: { stateId: 'done' } }, type: 'final' },
+      },
+    });
+    expect(stateDescriptionsFromMachine(bareMachine).size).toBe(0);
+    const createBare = createXStatePlaybookRuntime(bareMachine, {
+      compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+      snapshotOptions: () => ({}),
+      roleStates: {},
+      machineInput: () => ({}),
+      entryEvent: { type: 'GO', textField: 'request' },
+      outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
+    });
+    const workflowRecording = makeRecordingPorts();
+    const workflowSource = makeSession(workflowRecording.ports);
+    const plain = createBare(governedRuntimeConstruction({}, 'factory-test'));
+    await plain.init(workflowSource);
+    const plainSnapshot = plain.exportSnapshot?.();
+    if (plainSnapshot === undefined) throw new Error('expected idle snapshot');
+    await plain.dispose();
+    const adoptedPlain = createBare(
+      governedRuntimeConstruction({}, 'factory-test', [], plainSnapshot.effectLedger),
+    );
+    await adoptedPlain.adopt?.(
+      makeSession(workflowRecording.ports),
+      plainSnapshot,
+      adoptionFrom(workflowSource),
+    );
+    const plainStarts = workflowRecording.telemetry
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'session.started');
+    expect(plainStarts).toHaveLength(2);
+    for (const start of plainStarts) {
+      expect(start.payload).not.toHaveProperty('stateDescriptions');
+    }
+    expect(
+      (plainStarts[1]!.payload as { adoption: object }).adoption,
+    ).not.toHaveProperty('sourceSequence');
+    await adoptedPlain.dispose();
+  });
+
+  // playbook-runtime-39 (listed under playbook-runtime-36 by the audit): each
+  // `session.started` carries exactly the descriptions its machine's states
+  // declare by state id, for CODE, REVIEW, DECIDE and a direct-Captain run.
+  it.each([
+    ['CODE', codeMachine, () => createCodePlaybookRuntime(codeRuntimeConstruction()), () => makeCodeSession],
+    [
+      'REVIEW',
+      reviewMachine,
+      () => reviewRuntime(governedRuntimeConstruction({}, 'review') as never),
+      () => makeSession,
+    ],
+    ['DECIDE', decideMachine, () => createDecidePlaybookRuntime(decideRuntimeConstruction()), () => makeSession],
+    ['direct-Captain', captainMachine, () => createCaptainRuntime({}), () => makeSession],
+  ] as const)('starts a %s session with exactly the descriptions its states declare (playbook-runtime-39)', async (_label, machine, create, session) => {
+    // The oracle reads the machine's own configuration, not the runtime.
+    const declared: Record<string, string> = {};
+    const walk = (states: Record<string, unknown> | undefined) => {
+      for (const node of Object.values(states ?? {})) {
+        const config = node as {
+          meta?: { playbook?: { stateId?: unknown; description?: unknown } };
+          states?: Record<string, unknown>;
+        };
+        const playbook = config.meta?.playbook;
+        if (typeof playbook?.stateId === 'string' && typeof playbook.description === 'string') {
+          declared[playbook.stateId] = playbook.description;
+        }
+        walk(config.states);
+      }
+    };
+    walk((machine.config as { states?: Record<string, unknown> }).states);
+    expect(Object.keys(declared).length).toBeGreaterThan(1);
+    const { ports, telemetry } = makeRecordingPorts();
+    const runtime = create() as PlaybookRuntime;
+    const playbookSession = (session() as (ports: PlaybookPorts) => PlaybookSession)(ports);
+    await runtime.init(playbookSession);
+    const started = telemetry
+      .map(({ payload }) => payload as PlaybookTraceEvent)
+      .filter(({ type }) => type === 'session.started');
+    expect(started).toHaveLength(1);
+    expect((started[0]!.payload as { stateDescriptions?: unknown }).stateDescriptions).toEqual(declared);
+    await runtime.dispose();
+  });
 
   it('adopts a parked snapshot under a fresh engagement identity', async () => {
     let playerCalls = 0;
@@ -7106,7 +7294,7 @@ describe('parked-session snapshot over the shared factory', () => {
       // identity line.
       expect(playerCalls[0].prompt).toMatch(
         new RegExp(
-          `^Role: coder · Model: ${targetPromptIdentity}\\n\\n(?:\\? ⟶\\nWhich database should I use\\?\\n\\n)?Boss ⟶\\nuse sqlite\\n\\n\\[${targetPromptIdentity}\\]\\n`,
+          `^Role: coder · Model: ${targetPromptIdentity}\\n${escapeRegExp(PLAYER_FINISH_INSTRUCTION)}\\n\\n(?:\\? ⟶\\nWhich database should I use\\?\\n\\n)?Boss ⟶\\nuse sqlite\\n\\n\\[${targetPromptIdentity}\\]\\n`,
         ),
       );
       expect(playerSessions.select).toHaveBeenCalledTimes(1);
@@ -7574,6 +7762,11 @@ const createRecoverableWorkflowRuntime = (
     governedRuntimeConstruction(options, 'factory-test', [], initialLedger),
   );
 
+/** A stopped call's retry on a new session (call-continuation-10, -15). */
+const CONTINUED_ON_NEW_SESSION =
+  "\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it." +
+  '\n\nCaptain ⟶\nGo on with the step and reply with its result.';
+
 describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)', () => {
   it('exposes describe and apply together on every factory runtime and detects a pair-less runtime distinctly', () => {
     const factoryRuntimes: PlaybookRuntime[] = [
@@ -8018,11 +8211,14 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       receipt.disposition === 'executed' ? receipt.run.outcome : undefined,
     ).toBe('terminal');
     // The retry replayed the recorded classified event with its recorded
-    // payload: the second player prompt is byte-equal to the first, and no
-    // judge call was a Boss-text classification.
+    // payload, and no judge call was a Boss-text classification; it continues
+    // the stopped call as its next exchange (call-continuation-15), on a new
+    // session since the player held no token: the step's prompt, the
+    // receipt's account of the call's work, then the fixed request.
     expect(playerPrompts).toEqual([
-      'Role: coder\n\nImplement this task: build the widget',
-      'Role: coder\n\nImplement this task: build the widget',
+      'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget',
+      'Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: build the widget' +
+        CONTINUED_ON_NEW_SESSION,
     ]);
     for (const prompt of judgePrompts.slice(judgeCallsBefore)) {
       expect(prompt).not.toContain('Classify the following Boss message');
@@ -8171,7 +8367,8 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       signal: sigOf(),
     });
     expect(receipt.disposition).toBe('executed');
-    expect(playerPrompts[1]).toBe(playerPrompts[0]);
+    // call-continuation-15 / -16: the restored retry continues the same call.
+    expect(playerPrompts[1]).toBe(playerPrompts[0] + CONTINUED_ON_NEW_SESSION);
     await restored.dispose();
   });
 
@@ -8257,8 +8454,13 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     await restored.dispose();
   });
 
-  it('restarts deterministically at a failure after an answered question', async () => {
+  it('classifies text at a failure after an answered question, its call parked open, with no reply contract (PBRT-1, -2, -7)', async () => {
     const classifierPrompts: string[] = [];
+    const classifierReplies = [
+      '{"type":"BOSS_REPLY","questionId":"q-1"}',
+      '{"type":"NO_ACTION"}',
+      '{"type":"START"}',
+    ];
     const playerPrompts: string[] = [];
     const { ports } = makeRecordingPorts({
       callPlayer: async (_playerId, prompt) => {
@@ -8272,7 +8474,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       callJudge: async (prompt) => {
         if (prompt.includes('Classify the following Boss message')) {
           classifierPrompts.push(prompt);
-          return '{"type":"BOSS_REPLY","questionId":"q-1"}';
+          return classifierReplies.shift()!;
         }
         return playerPrompts.length === 1
           ? '{"guard":"needsBossReply"}'
@@ -8289,14 +8491,75 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     expect(classifierPrompts).toHaveLength(1);
     expect(classifierPrompts[0]).toContain('Pending Boss question:');
 
-    // At the failure the retained question is answered history and PBRT-1
-    // names the state a deterministic entry: delivered text restarts with
-    // no judge call for the retained question to steer.
+    // At the failure the resumed player's call is parked open, so the text
+    // enters through no deterministic event: it is classified with that call
+    // named and its continuation offered, while the retained question is
+    // answered history that offers no reply contract.
+    const talk = await runtime.handleBossInput(turn('how is it going?'));
+    expect(talk.outcome).toBe('no-action');
+    expect(playerPrompts).toHaveLength(2);
+    expect(classifierPrompts).toHaveLength(2);
+    const atFailure = classifierPrompts[1]!;
+    expect(atFailure).toContain('Current state: failed');
+    expect(atFailure).toMatch(/\nCall parked open: .+\n/);
+    expect(atFailure).toContain('- { "type": "CONTINUE_CALL" }');
+    expect(atFailure).not.toContain('Pending');
+    expect(atFailure).not.toContain('BOSS_REPLY');
+    expect(atFailure).not.toContain('Which database should I use?');
+
+    // A fresh directive past the call, which the fence admits here.
     const restarted = await runtime.handleBossInput(turn('start over on pg'));
-    expect(classifierPrompts).toHaveLength(1);
+    expect(classifierPrompts).toHaveLength(3);
     expect(restarted.outcome).toBe('terminal');
     expect(playerPrompts).toHaveLength(3);
     expect(playerPrompts[2]).toContain('start over on pg');
+    await runtime.dispose();
+  });
+
+  it('reserves the continuation of a call parked open: no artifact may declare it (call-continuation-11)', () => {
+    const construct = (machine: typeof workflowMachine, spec: typeof workflowSpec) => () =>
+      createXStatePlaybookRuntime(machine, spec)(governedRuntimeConstruction({}, 'factory-test'));
+    expect(construct(workflowMachine, {
+      ...workflowSpec,
+      bossEvents: [{ type: 'CONTINUE_CALL', fields: {} }],
+    })).toThrow('Boss event contract CONTINUE_CALL is runtime-owned');
+    const declaring = createMachine({
+      ...workflowMachine.config,
+      on: { ...(workflowMachine.config.on as object), CONTINUE_CALL: {} },
+    } as any, workflowMachine.implementations);
+    expect(construct(declaring as typeof workflowMachine, workflowSpec)).toThrow(
+      'machine declares the runtime-owned event CONTINUE_CALL',
+    );
+  });
+
+  it('keeps the deterministic entry at a failure that leaves no call parked open (PBRT-1)', async () => {
+    let classifierCalls = 0;
+    const playerPrompts: string[] = [];
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (_playerId, prompt) => {
+        playerPrompts.push(prompt);
+        return playerPrompts.length === 1
+          ? { status: 'error', error: 'agent crashed' }
+          : { status: 'ok', finalText: 'Done.' };
+      },
+      callJudge: async (prompt) => {
+        if (prompt.includes('Classify the following Boss message')) {
+          classifierCalls += 1;
+          return '{"type":"NO_ACTION"}';
+        }
+        return '{"guard":"implemented","summary":"done"}';
+      },
+    });
+    // No invocation checkpoint: the stopped call ends where it would park
+    // (call-continuation-26), so no call is parked open.
+    const runtime = eventOnlyRuntime({});
+    await runtime.init(makeSession(ports));
+    expect((await runtime.handleBossInput(turn('build it'))).outcome).toBe('failed');
+    expect(runtime.describe!().actions.map(({ id }) => id)).not.toContain('retry:START');
+    const restarted = await runtime.handleBossInput(turn('build it again'));
+    expect(classifierCalls).toBe(0);
+    expect(restarted.outcome).toBe('terminal');
+    expect(playerPrompts[1]).toContain('build it again');
     await runtime.dispose();
   });
 
@@ -8478,6 +8741,19 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       id: 'retry:step', label: 'Retry: verify state', standing: 'ready',
     };
     expect(fencedView.actions).toEqual([verificationRetry]);
+    // playbook-runtime-72: a follow-up accompanies only the retry that
+    // continues a player step's call, never a script step's retry.
+    await expect(
+      fenced.runtime.apply!({
+        actionId: 'retry:step',
+        key: 'retry-with-follow-up',
+        signal: sigOf(),
+        followUp: 'Run it again.',
+      }),
+    ).resolves.toEqual({
+      disposition: 'rejected',
+      reason: "followUp accompanies only the retry that continues a player step's call",
+    });
     await expect(
       fenced.runtime.apply!({
         actionId: 'jump:implement',
@@ -8714,7 +8990,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       signal: sigOf(),
     });
     expect(receipt.disposition).toBe('executed');
-    expect(playerPrompts).toEqual(['Role: coder\n\nImplement this task: <task>']);
+    expect(playerPrompts).toEqual(['Role: coder\n' + PLAYER_FINISH_INSTRUCTION + '\n\nImplement this task: <task>']);
     // slc/link.md §Playbook trace: every apply finish adds the receipt
     // disposition and carries no start-only field. Assert over *every*
     // finish in the trace — the best-effort one the start-sink rejection
@@ -11308,6 +11584,16 @@ const createPairRuntimeFactory = createXStatePlaybookRuntime(pairMachine, pairSp
 interface CohortHostOptions {
   readonly concurrentRoleSets?: readonly (readonly string[])[];
   readonly withoutRunCohort?: boolean;
+  /**
+   * What the host's repository check found at the end of the n-th exclusive
+   * exchange, with its receipt; omitted, the exchange left the repository
+   * unchanged and no check is reported.
+   */
+  readonly exclusiveCheck?: (
+    exchange: number,
+  ) =>
+    | { readonly check: 'passed' | 'failed'; readonly receipt: PlaybookRepositoryReceipt }
+    | undefined;
 }
 
 /**
@@ -11372,6 +11658,11 @@ function cohortHost(options: CohortHostOptions = {}) {
       readonly finalText?: string;
       readonly semanticCandidate?: unknown;
     }[],
+    found: { readonly check: 'passed' | 'failed'; readonly receipt: PlaybookRepositoryReceipt } = {
+      check: 'passed',
+      receipt,
+    },
+    reportCheck = false,
   ): void => {
     ledger = assertPlaybookEffectLedger({
       ...ledger,
@@ -11384,8 +11675,9 @@ function cohortHost(options: CohortHostOptions = {}) {
         const completion = evidence[index]!;
         return {
           ...boundary,
-          after: baseline,
-          physicalReceipt: receipt,
+          after: found.receipt.after ?? baseline,
+          physicalReceipt: found.receipt,
+          ...(reportCheck ? { check: found.check } : {}),
           ...(completion.finalText === undefined
             ? {}
             : { finalText: completion.finalText }),
@@ -11414,6 +11706,8 @@ function cohortHost(options: CohortHostOptions = {}) {
   const repository: Record<string, unknown> = {
     runExclusive: async (exclusive: any) => {
       exclusiveCalls.push(exclusive.effectBoundary.sourceStateId);
+      const found = options.exclusiveCheck?.(exclusiveCalls.length);
+      const exchangeReceipt = found?.receipt ?? receipt;
       const [started] = start([exclusive.effectBoundary]);
       const operation = await settle(() =>
         exclusive.operation({ baseline, identity }),
@@ -11421,11 +11715,12 @@ function cohortHost(options: CohortHostOptions = {}) {
       const evidence = await exclusive.completeEffectBoundary({
         boundary: started,
         operation,
-        receipt,
-        outcomeReceipt: receipt,
+        receipt: exchangeReceipt,
+        outcomeReceipt: exchangeReceipt,
+        ...(found === undefined ? {} : { check: found.check }),
       });
-      complete([started!], [evidence]);
-      return { operation, receipt, effectLedger: ledger };
+      complete([started!], [evidence], found, found !== undefined);
+      return { operation, receipt: exchangeReceipt, effectLedger: ledger };
     },
     runDeferred: async () => {
       throw new Error('deferred continuation is outside this test');
@@ -11709,6 +12004,44 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
+  // playbook-runtime-37: each member's player-call trace pair names that
+  // member's own effect boundary.
+  it("names each cohort member's own boundary on both events of its player-call trace pair", async () => {
+    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId) => ({
+        status: 'ok',
+        finalText: `${roleId} proposal`,
+      }),
+      callJudge: async () => JSON.stringify({ guard: 'proposed' }),
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({ outcome: 'terminal' });
+    const members = host.ledger().boundaries;
+    expect(members).toHaveLength(2);
+    expect(new Set(members.map(({ cohortId }) => cohortId)).size).toBe(1);
+    const boundaryByCallId = new Map(
+      members.map(({ callId, boundaryId }) => [callId, boundaryId]),
+    );
+    const traces = playbookTraces(telemetry);
+    for (const type of ['player.call.started', 'player.call.finished']) {
+      const pairs = traces.filter((event) => event.type === type);
+      expect(pairs).toHaveLength(2);
+      for (const event of pairs) {
+        const boundary = (event.payload as { boundary?: unknown }).boundary;
+        expect(boundary).toBeDefined();
+        expect(boundary).toBe(boundaryByCallId.get(event.callId!));
+      }
+      expect(
+        new Set(pairs.map(({ payload }) => (payload as { boundary?: unknown }).boundary)).size,
+      ).toBe(2);
+    }
+    await runtime.dispose();
+  });
+
   it("spends one member's correction by rewriting every cohort member in one acknowledged batch", async () => {
     const host = cohortHost();
     let alphaJudgeCalls = 0;
@@ -11820,6 +12153,421 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
+  // playbook-runtime-100: a member's rejected call cancels its sibling, whose
+  // finish records `aborted`, and the turn fails with that member's cause on
+  // the run result and the control view.
+  it("cancels the sibling of a member whose call rejects and fails the cohort with that member's cause", async () => {
+    const host = cohortHost();
+    let betaSignal: AbortSignal | undefined;
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        if (roleId === 'alpha') {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          throw new Error('alpha transport down');
+        }
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    // A rejected port rejects the public turn with the original error, which
+    // carries the member's cause; the machine settles in its failure state.
+    const rejection = await runtime
+      .handleBossInput(turn('Pick a cache design.'))
+      .then(() => undefined, (error: unknown) => error);
+    const cause = {
+      code: 'player-failed',
+      evidence: {
+        roleId: 'alpha',
+        error: { name: 'Error', message: 'alpha transport down' },
+      },
+    };
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toBe('alpha transport down');
+    expect(runtime.describe!().state.stateId).toBe('failed');
+    expect(betaSignal?.aborted).toBe(true);
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    expect(host.cohortCalls).toHaveLength(1);
+    const finishes = playbookTraces(telemetry)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+    expect(finishes).toEqual([
+      { roleId: 'alpha', status: 'error' },
+      { roleId: 'beta', status: 'aborted' },
+    ]);
+    await runtime.dispose();
+  });
+
+  // call-continuation-17: each member is a call of its own until the cohort
+  // settles; a member's later exchange runs exclusively within its own
+  // allowance, may change nothing, and its outcome is delivered only once
+  // every member has one.
+  it('follows up a member read not yet exclusively within its own allowance and delivers every outcome once the cohort settles', async () => {
+    const host = cohortHost();
+    let alphaCalls = 0;
+    const betaCompleteBefore: boolean[] = [];
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId) => {
+        if (roleId === 'beta') return { status: 'ok', finalText: 'Beta proposal' };
+        alphaCalls += 1;
+        betaCompleteBefore.push(
+          fsmStates(telemetry).some(({ state }) =>
+            (state.activeStateIds as string[]).includes('betaComplete'),
+          ),
+        );
+        return {
+          status: 'ok',
+          finalText: alphaCalls < 3 ? 'Still working on it.' : 'Alpha proposal',
+        };
+      },
+      callJudge: async (prompt) =>
+        pairRoleOf(prompt) === 'alpha' &&
+        judgedOutput(prompt) === 'Still working on it.'
+          ? JSON.stringify({
+              reading: 'not-yet',
+              account: 'The proposal is promised, not given.',
+              followUp: 'Give the proposal now.',
+            })
+          : JSON.stringify({ guard: 'proposed' }),
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      output: {
+        proposals: { alpha: 'Alpha proposal', beta: 'Beta proposal' },
+      },
+    });
+    // Two follow-ups, the whole of alpha's own allowance, each exclusive.
+    expect(alphaCalls).toBe(3);
+    expect(host.cohortCalls).toHaveLength(1);
+    expect(host.exclusiveCalls).toEqual(['askAlpha', 'askAlpha']);
+    // Beta's accepted outcome waited for the cohort to settle.
+    expect(betaCompleteBefore).toEqual([false, false, false]);
+    // A member may change nothing: its later exchanges are checked as
+    // `unchanged` too.
+    const later = host.ledger().boundaries.slice(2);
+    expect(later).toHaveLength(2);
+    for (const boundary of later) {
+      expect(boundary.cohortId).toBeUndefined();
+      expect(boundary.dispositions).toEqual(['unchanged']);
+      expect(boundary.physicalReceipt?.classification).toBe('unchanged');
+    }
+    await runtime.dispose();
+  });
+
+  const STILL_WORKING = 'Still working on it.';
+  const notYetReading = JSON.stringify({
+    reading: 'not-yet',
+    account: 'The proposal is promised, not given.',
+    followUp: 'Give the proposal now.',
+  });
+  const changedAfter = { ...CODE_EFFECT_OBSERVATION, head: '2'.repeat(40) };
+  it.each([
+    {
+      name: 'its allowance runs out',
+      replies: [STILL_WORKING, STILL_WORKING, STILL_WORKING],
+      readings: [notYetReading, notYetReading, notYetReading],
+      cause: {
+        code: 'no-outcome',
+        evidence: {
+          reply: 'not-yet',
+          account: 'The proposal is promised, not given.',
+        },
+      },
+    },
+    {
+      name: 'it is read as one no outcome can fit',
+      replies: [STILL_WORKING, 'I will not propose anything.'],
+      readings: [
+        notYetReading,
+        JSON.stringify({ reading: 'none-can-fit', account: 'It refuses the step.' }),
+      ],
+      cause: {
+        code: 'no-outcome',
+        evidence: { reply: 'none-can-fit', account: 'It refuses the step.' },
+      },
+    },
+    {
+      name: 'it returns empty twice',
+      replies: ['', ''],
+      readings: [],
+      cause: { code: 'no-outcome', evidence: { reply: 'empty' } },
+    },
+    {
+      name: "its later exchange fails the repository check",
+      replies: [STILL_WORKING, 'Alpha proposal'],
+      readings: [notYetReading, JSON.stringify({ guard: 'proposed' })],
+      exclusiveCheck: () => ({
+        check: 'failed' as const,
+        receipt: {
+          classification: 'concurrent-or-foreign-change' as const,
+          baseline: CODE_EFFECT_OBSERVATION,
+          after: changedAfter,
+        },
+      }),
+      cause: {
+        code: 'foreign-change',
+        evidence: {
+          required: 'unchanged',
+          observed: 'concurrent-or-foreign-change',
+          baselineHead: '1'.repeat(40),
+          afterHead: '2'.repeat(40),
+        },
+      },
+    },
+  ])('fails the cohort as a whole where a member stops after its first exchange because $name, delivering no accepted sibling and advertising no continuation', async ({ replies, readings, exclusiveCheck, cause }) => {
+    const host = cohortHost({ exclusiveCheck });
+    let alphaCalls = 0;
+    let alphaJudges = 0;
+    let restarted = false;
+    const prompts: string[] = [];
+    const classifierPrompts: string[] = [];
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, prompt) => {
+        prompts.push(prompt);
+        if (roleId === 'beta' || restarted) {
+          return { status: 'ok', finalText: `${roleId} proposal` };
+        }
+        return { status: 'ok', finalText: replies[alphaCalls++]! };
+      },
+      callJudge: async (prompt) => {
+        if (prompt.startsWith(PAIR_CLASSIFIER)) {
+          classifierPrompts.push(prompt);
+          return JSON.stringify({ type: 'START' });
+        }
+        if (pairRoleOf(prompt) === 'alpha' && !restarted) {
+          return readings[alphaJudges++]!;
+        }
+        return JSON.stringify({ guard: 'proposed' });
+      },
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    const run = await runtime.handleBossInput(turn('Pick a cache design.'));
+    expect(run).toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause },
+    });
+    expect(runtime.describe!().lastError?.cause).toMatchObject(cause);
+    expect(alphaCalls).toBe(replies.length);
+    expect(host.cohortCalls).toHaveLength(1);
+    // The accepted sibling's output was never delivered to the machine.
+    expect(
+      fsmStates(telemetry).some(({ state }) =>
+        (state.activeStateIds as string[]).includes('betaComplete'),
+      ),
+    ).toBe(false);
+    // No continuation: no checkpoint names a member's call, and no retry
+    // continues it.
+    expect(runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toBeUndefined();
+    expect(
+      runtime.describe!().actions.filter(({ id }) => id.startsWith('retry:')),
+    ).toEqual([]);
+    if (exclusiveCheck !== undefined) {
+      await runtime.dispose();
+      return;
+    }
+    // Boss's words find no call parked open there; the ordinary entry the
+    // failure state offers starts every member afresh as a new cohort.
+    const before = prompts.length;
+    restarted = true;
+    await expect(
+      runtime.handleBossInput(turn('Pick a queue design.')),
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      output: { proposals: { alpha: 'alpha proposal', beta: 'beta proposal' } },
+    });
+    // With no call parked open, the text is the failure state's own entry,
+    // never classified as the continuation of a member's call.
+    expect(classifierPrompts).toEqual([]);
+    expect(host.cohortCalls).toHaveLength(2);
+    expect([...prompts.slice(before)].sort()).toEqual([
+      'Role: alpha\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design..',
+      'Role: beta\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design..',
+    ]);
+    await runtime.dispose();
+  });
+
+  // call-continuation-17: a member's later exchange runs exclusively, so a
+  // sibling whose follow-up waits its turn behind a member's failing later
+  // exchange never starts.
+  it('never starts a member waiting its turn behind a sibling that fails a later exchange, failing the cohort under the cause decided first', async () => {
+    const host = cohortHost();
+    const calls = { alpha: 0, beta: 0 };
+    let betaSignal: AbortSignal | undefined;
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        const count = ++calls[roleId as PairRole];
+        if (count === 1) return { status: 'ok', finalText: STILL_WORKING };
+        if (roleId === 'alpha') return { status: 'error', error: 'alpha refused' };
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      callJudge: async () => notYetReading,
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    const run = runtime.handleBossInput(turn('Pick a cache design.'));
+    const cause = {
+      code: 'player-failed',
+      evidence: {
+        roleId: 'alpha',
+        error: { name: 'Error', message: 'alpha refused' },
+      },
+    };
+    await expect(run).resolves.toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause },
+    });
+    // Alpha, released first, followed up first; beta's follow-up waited
+    // its turn and never started once the cohort failed.
+    expect(calls).toEqual({ alpha: 2, beta: 1 });
+    expect(betaSignal).toBeUndefined();
+    expect(host.exclusiveCalls).toEqual(['askAlpha']);
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    await runtime.dispose();
+  });
+
+  it("cancels a member's follow-up in flight when its sibling's first reading parks its call, failing the cohort under the sibling's cause", async () => {
+    const host = cohortHost();
+    const calls = { alpha: 0, beta: 0 };
+    let betaSignal: AbortSignal | undefined;
+    const { ports, telemetry } = makeRecordingPorts({
+      callPlayer: async (roleId, _prompt, signal) => {
+        const count = ++calls[roleId as PairRole];
+        if (count === 1) {
+          return {
+            status: 'ok',
+            finalText: roleId === 'alpha' ? 'I will not propose anything.' : STILL_WORKING,
+          };
+        }
+        betaSignal = signal;
+        return await new Promise<PlayerResult>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+      callJudge: async (prompt) =>
+        pairRoleOf(prompt) === 'alpha'
+          ? JSON.stringify({ reading: 'none-can-fit', account: 'It refuses the step.' })
+          : notYetReading,
+      // Alpha's call parks only once the record of its settlement is saved,
+      // by which time beta's follow-up is in flight.
+      recordStep: async (step) => {
+        if (step.result?.exchange !== 'none-can-fit') return;
+        while (betaSignal === undefined) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      },
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    const cause = {
+      code: 'no-outcome',
+      evidence: { reply: 'none-can-fit', account: 'It refuses the step.' },
+    };
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'failed',
+      state: { stateId: 'failed' },
+      error: { cause },
+    });
+    expect(calls).toEqual({ alpha: 1, beta: 2 });
+    expect(betaSignal?.aborted).toBe(true);
+    const finishes = playbookTraces(telemetry)
+      .filter(({ type }) => type === 'player.call.finished')
+      .map(({ payload }) => {
+        const { roleId, status } = payload as { roleId: string; status: string };
+        return { roleId, status };
+      });
+    expect(finishes.filter(({ roleId }) => roleId === 'beta').at(-1)).toEqual({
+      roleId: 'beta',
+      status: 'aborted',
+    });
+    expect(runtime.describe!().lastError?.cause).toEqual(cause);
+    await runtime.dispose();
+  });
+
+  // call-continuation-17: with both members read not yet, each is followed
+  // up within its own allowance in turn, whichever finished its first
+  // exchange first, and the cohort settles with every outcome.
+  it.each([
+    { name: 'alpha', first: 'alpha' as const },
+    { name: 'beta', first: 'beta' as const },
+  ])('follows up both members read not yet one at a time and delivers both outcomes where $name finishes its first exchange first', async ({ first }) => {
+    const host = cohortHost();
+    const calls = { alpha: 0, beta: 0 };
+    const later: Array<{ roleId: string; event: 'start' | 'finish' }> = [];
+    let laterInFlight = 0;
+    let laterMost = 0;
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (roleId) => {
+        const count = ++calls[roleId as PairRole];
+        if (count === 1) {
+          await new Promise((resolve) => setTimeout(resolve, roleId === first ? 1 : 10));
+          return { status: 'ok', finalText: STILL_WORKING };
+        }
+        later.push({ roleId, event: 'start' });
+        laterMost = Math.max(laterMost, ++laterInFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        } finally {
+          laterInFlight -= 1;
+          later.push({ roleId, event: 'finish' });
+        }
+        return { status: 'ok', finalText: `${roleId} proposal` };
+      },
+      callJudge: async (prompt) =>
+        judgedOutput(prompt) === STILL_WORKING
+          ? notYetReading
+          : JSON.stringify({ guard: 'proposed' }),
+    });
+    const runtime = createPairRuntimeFactory(host.construction);
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput(turn('Pick a cache design.')),
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      output: {
+        proposals: { alpha: 'alpha proposal', beta: 'beta proposal' },
+      },
+    });
+    expect(runtime.describe!().lastError).toBeUndefined();
+    expect(calls).toEqual({ alpha: 2, beta: 2 });
+    // The later exchanges never overlapped, the member read first going first.
+    expect(laterMost).toBe(1);
+    const second = first === 'alpha' ? 'beta' : 'alpha';
+    expect(later).toEqual([
+      { roleId: first, event: 'start' },
+      { roleId: first, event: 'finish' },
+      { roleId: second, event: 'start' },
+      { roleId: second, event: 'finish' },
+    ]);
+    expect(host.exclusiveCalls).toEqual(
+      first === 'alpha' ? ['askAlpha', 'askBeta'] : ['askBeta', 'askAlpha'],
+    );
+    await runtime.dispose();
+  });
+
   it('keeps several pending questions, offers each to the classifier, and requires the answered questionId', async () => {
     const host = cohortHost();
     let alphaCalls = 0;
@@ -11845,7 +12593,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           return classifierReplies.shift()!;
         }
         return JSON.stringify({
-          guard: prompt.includes('Need ') ? 'needsBossReply' : 'proposed',
+          guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
         });
       },
     });
@@ -11936,7 +12684,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         prompt.startsWith(PAIR_CLASSIFIER)
           ? JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askAlpha' })
           : JSON.stringify({
-              guard: prompt.includes('Need ') ? 'needsBossReply' : 'proposed',
+              guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
             }),
     });
     const source = createPairRuntimeFactory(host.construction);
@@ -12008,7 +12756,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       callJudge: async (prompt) => prompt.startsWith(PAIR_CLASSIFIER)
         ? JSON.stringify({ type: 'BOSS_REPLY', questionId: 'askAlpha' })
         : JSON.stringify({
-            guard: prompt.includes('Which cache should I use?')
+            guard: judgedOutput(prompt).includes('Which cache should I use?')
               ? 'needsBossReply' : 'proposed',
           }),
       recordStep: async (step, position) => {
@@ -12128,7 +12876,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
           return JSON.stringify({ type: 'BOSS_INTERRUPT', targetId: 'proposals' });
         }
         return JSON.stringify({
-          guard: prompt.includes('Need ') ? 'needsBossReply' : 'proposed',
+          guard: judgedOutput(prompt).includes('Need ') ? 'needsBossReply' : 'proposed',
         });
       },
     });
@@ -12146,8 +12894,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(host.cohortCalls).toHaveLength(2);
     expect(host.exclusiveCalls).toEqual([]);
     expect([...prompts.slice(2)].sort()).toEqual([
-      'Role: alpha\n\nPropose a design for Pick a queue design instead..',
-      'Role: beta\n\nPropose a design for Pick a queue design instead..',
+      'Role: alpha\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design instead..',
+      'Role: beta\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPropose a design for Pick a queue design instead..',
     ]);
     await runtime.dispose();
   });
@@ -12561,8 +13309,11 @@ describe('every role hears the Boss (DR-090)', () => {
     await expect(first.handleBossInput(turn('the spring launch'))).resolves
       .toMatchObject({ state: { stateId: 'awaitBossReply' } });
     expect(calls[0]!.prompt).toBe(
-      'Role: analyst · Model: gpt-6.1-sol\n\nPlan: the spring launch',
+      'Role: analyst · Model: gpt-6.1-sol\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPlan: the spring launch',
     );
+    // call-continuation-18: the block's second line is exactly the
+    // instruction to finish, wait, and verify.
+    expect(calls[0]!.prompt.split('\n')[1]).toBe(PLAYER_FINISH_INSTRUCTION);
     expect(first.exportSnapshot!()).not.toHaveProperty('bossExchanges');
 
     await expect(first.handleBossInput(turn(A1))).resolves.toMatchObject({
@@ -12572,7 +13323,7 @@ describe('every role hears the Boss (DR-090)', () => {
     // each after its marker line, no English framing (PBRT-92).
     expect(calls[1]!.prompt).toBe(
       [
-        'Role: analyst · Model: gpt-6.1-sol',
+        `Role: analyst · Model: gpt-6.1-sol\n${PLAYER_FINISH_INSTRUCTION}`,
         `? ⟶\n${Q1}`,
         `Boss ⟶\n${A1}`,
         'Plan: the spring launch',
@@ -12595,7 +13346,7 @@ describe('every role hears the Boss (DR-090)', () => {
     // The second continuation hears the first exchange before its own.
     expect(calls[2]!.prompt).toBe(
       [
-        'Role: analyst · Model: gpt-6.1-sol',
+        `Role: analyst · Model: gpt-6.1-sol\n${PLAYER_FINISH_INSTRUCTION}`,
         `? ⟶\n${Q1}`,
         `Boss ⟶\n${A1}`,
         `? ⟶\n${Q2}`,
@@ -12607,7 +13358,7 @@ describe('every role hears the Boss (DR-090)', () => {
     expect(calls[3]).toEqual({
       roleId: 'lead',
       prompt: [
-        'Role: lead · Model: claude-opus-5',
+        `Role: lead · Model: claude-opus-5\n${PLAYER_FINISH_INSTRUCTION}`,
         `? ⟶\n${Q1}`,
         `Boss ⟶\n${A1}`,
         `? ⟶\n${Q2}`,
@@ -12622,7 +13373,7 @@ describe('every role hears the Boss (DR-090)', () => {
     // A new entry event begins a run that has heard nothing.
     await restored.handleBossInput(turn('the autumn launch'));
     expect(calls[4]!.prompt).toBe(
-      'Role: analyst · Model: gpt-6.1-sol\n\nPlan: the autumn launch',
+      'Role: analyst · Model: gpt-6.1-sol\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPlan: the autumn launch',
     );
     await restored.dispose();
   });
@@ -12642,7 +13393,8 @@ describe('every role hears the Boss (DR-090)', () => {
     );
     await runtime.init(session);
     await runtime.handleBossInput(turn('the spring launch'));
-    expect(calls[0]).toBe('Role: analyst\n\nPlan: the spring launch');
+    expect(calls[0]).toBe('Role: analyst\n' + PLAYER_FINISH_INSTRUCTION + '\n\nPlan: the spring launch');
+    expect(calls[0]!.split('\n')[1]).toBe(PLAYER_FINISH_INSTRUCTION);
     const snapshot = JSON.parse(
       JSON.stringify(runtime.exportSnapshot!()),
     ) as PlaybookRuntimeSnapshot;
