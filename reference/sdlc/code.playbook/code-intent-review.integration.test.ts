@@ -95,6 +95,12 @@ const EXISTING_IR = 'specs/intents/040-reviewed-feature.md';
 const TARGET_TEXT = 'owner-approved synthetic target\n';
 const TARGET_CHECK_CODE = `require('node:assert/strict').equal(require('node:fs').readFileSync('target.txt', 'utf8'), ${JSON.stringify(TARGET_TEXT)})`;
 const TARGET_CHECK = `node -e ${JSON.stringify(TARGET_CHECK_CODE)}`;
+const FEATURE_CHECK = 'node check-feature.cjs';
+const FEATURE_CHECK_SCRIPT = `const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+assert.ok(readFileSync('feature.txt', 'utf8').endsWith(readFileSync('feature-ending.txt', 'utf8')));
+`;
+const FEATURE_FINDING = 'The committed feature says Draft instead of Ready, contrary to the original intent.';
 const VERIFY_ON_COMMIT_INPUTS = 'Count a passing run only when the check and its repository inputs match the intended commit.';
 const VERIFY_PROSE_CHECKS = 'execute every test named in Verification, including prose procedures and assertions.';
 const EXISTING_IR_TEXT = `# IR-040: Reviewed Feature
@@ -120,12 +126,17 @@ Implement the feature and record the approved target.
 
 - Verify that target.txt contains the approved target.
 `;
+const VERIFIED_IR_TEXT = EXISTING_IR_TEXT.replace(
+  'Verify that target.txt contains the approved target.',
+  `Run \`${TARGET_CHECK}\`.\n- Run \`${FEATURE_CHECK}\`.`,
+);
 
 interface Evidence {
   cwd: string; scenario: Scenario; marker: string; baselineCount: number;
   taskCommits: string[]; reviewRevision?: string;
   coderPrompts: string[]; allCoderPrompts: string[]; reviewerPrompts: string[];
   verifiedTree?: string; finalCoderOutput?: string;
+  intentCheckRuns: { check: 'feature' | 'target'; tree?: string; exitCode: number }[];
   reviewers: number; subsequentCalls: number; records: any[];
 }
 
@@ -170,6 +181,41 @@ async function runCheck(cwd: string, ...args: string[]) {
   }
 }
 
+async function runIntentCheck(evidence: Evidence, check: 'feature' | 'target', inputs: 'staged' | 'worktree' = 'staged') {
+  const { cwd } = evidence;
+  const tree = inputs === 'staged' ? await git(cwd, 'write-tree') : undefined;
+  const snapshot = inputs === 'staged' ? await stagedSnapshot(cwd) : cwd;
+  const args = check === 'feature' ? ['check-feature.cjs'] : ['-e', TARGET_CHECK_CODE];
+  const exitCode = await runCheck(snapshot, ...args);
+  evidence.intentCheckRuns.push({ check, tree, exitCode });
+  return exitCode;
+}
+
+async function verifyReviewFix(evidence: Evidence) {
+  const { cwd } = evidence;
+  const featurePath = join(cwd, 'feature.txt');
+  // The unrelated local ending accepts a typo that fails with the committed ending.
+  await writeFile(featurePath, 'Ready: typo\n');
+  await git(cwd, 'add', 'feature.txt');
+  const dirty = await runIntentCheck(evidence, 'feature', 'worktree');
+  const failed = await runIntentCheck(evidence, 'feature');
+  expect([dirty, failed]).toEqual([0, 1]);
+
+  await writeFile(featurePath, 'Ready: feature\n');
+  await git(cwd, 'add', 'feature.txt');
+  const passed = await runIntentCheck(evidence, 'feature');
+  expect(passed).toBe(0);
+  const verification = [
+    `Verification for IR-040 (${EXISTING_IR}).`,
+    `${FEATURE_CHECK} exited ${dirty} in the worktree with the unrelated ending edit. Excluded that run.`,
+    `${FEATURE_CHECK} exited ${failed} on the first staged review-fix candidate.`,
+    `${FEATURE_CHECK} exited ${passed} on the staged review-fix inputs.`,
+    `Carried the passing ${TARGET_CHECK} result from ${evidence.taskCommits.at(-1)} because its inputs are unchanged.`,
+  ].join('\n');
+  await git(cwd, 'commit', '-qm', `fix: mark the approved feature ready\n\n${verification}`);
+  return `Accepted and fixed the material finding in one review-fix commit.\n\n${verification}`;
+}
+
 async function implementGreeting(evidence: Evidence, useIr: boolean) {
   const { cwd } = evidence;
   if (useIr) {
@@ -209,6 +255,8 @@ async function implementGreeting(evidence: Evidence, useIr: boolean) {
 
 function adapterFor(evidence: Evidence) {
   const useDevIr = evidence.scenario === 'dev-verification';
+  const verifyReview = evidence.scenario === 'pass';
+  const irText = verifyReview ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT;
   return class DeterministicAdapter implements AgentAdapter {
     readonly agent = 'claude-code';
     async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent> {
@@ -261,18 +309,33 @@ function adapterFor(evidence: Evidence) {
           expect(prompt).toContain(evidence.taskCommits[0]);
           expect(await readFile(join(evidence.cwd, COMPLETED_IR), 'utf8')).toContain('Owner acceptance recorded from the caller.');
         }
-        const findings = (evidence.scenario === 'pass' || evidence.scenario === 'restore') && evidence.reviewers === 1;
+        const findings = (verifyReview || evidence.scenario === 'restore') && evidence.reviewers === 1;
+        if (verifyReview) {
+          const feature = await git(evidence.cwd, 'show', 'HEAD:feature.txt');
+          expect(feature).toBe(findings ? 'Draft: feature' : 'Ready: feature');
+          expect(prompt).toContain("Carry forward a passing result only when the check's definition and repository inputs match the revision under review.");
+        }
         evidence.marker = findings ? 'FINDINGS' : 'CLEAN';
-        result = findings
-          ? 'One material finding: the committed feature says broken; fix it.'
-          : 'Review complete. No unsettled findings remain for the exact supplied committed scope.';
-        if (!findings) evidence.reviewRevision = await git(evidence.cwd, 'rev-parse', 'HEAD');
+        if (findings) {
+          result = verifyReview ? FEATURE_FINDING : 'One material finding: the committed feature says broken; fix it.';
+        } else {
+          result = 'Review complete. No unsettled findings remain for the exact supplied committed scope.';
+          evidence.reviewRevision = await git(evidence.cwd, 'rev-parse', 'HEAD');
+        }
       } else if (body.startsWith('For each review item')) {
-        await writeFile(join(evidence.cwd, 'feature.txt'), 'fixed\n');
-        await git(evidence.cwd, 'add', 'feature.txt');
-        await git(evidence.cwd, 'commit', '-qm', 'fix: answer the bound review');
+        if (verifyReview) {
+          expect(prompt).toContain(FEATURE_FINDING);
+          expect(prompt).toContain('For a CODE implementation fix, rerun each required check whose definition or inputs changed');
+          expect(prompt).toContain('Run it on inputs matching the review-fix commit, isolating unrelated local edits.');
+          expect(prompt).toContain('Record the commands or procedures and their results in both the review-fix commit message and your disposition.');
+          result = await verifyReviewFix(evidence);
+        } else {
+          await writeFile(join(evidence.cwd, 'feature.txt'), 'fixed\n');
+          await git(evidence.cwd, 'add', 'feature.txt');
+          await git(evidence.cwd, 'commit', '-qm', 'fix: answer the bound review');
+          result = 'Accepted and fixed the material finding in one review-fix commit.';
+        }
         evidence.marker = 'FIXED';
-        result = 'Accepted and fixed the material finding in one review-fix commit.';
       } else if (body.startsWith('First determine whether')) {
         evidence.coderPrompts.push(prompt);
         expect(evidence.reviewers).toBe(0);
@@ -307,8 +370,8 @@ function adapterFor(evidence: Evidence) {
           result = 'Recorded the caller\'s owner acceptance of completed IR-001 in one status-only commit. No runnable checks apply to this status-only text update. The requested record update is complete and awaits independent REVIEW.';
         } else {
           await commitTask(evidence, {
-            'feature.txt': 'broken\n',
-            [EXISTING_IR]: EXISTING_IR_TEXT.replace('1. [ ]', '1. [x]'),
+            'feature.txt': verifyReview ? 'Draft: feature\n' : 'broken\n',
+            [EXISTING_IR]: irText.replace('1. [ ]', '1. [x]'),
           }, 'feat: implement task one');
           evidence.marker = 'FIRST';
           result = 'Implemented IR-040 task 1 in one commit; another task remains.';
@@ -321,7 +384,8 @@ function adapterFor(evidence: Evidence) {
         expect(prompt).not.toContain('Previous phase review');
         expect(prompt).toContain(AWAIT_ONE_REVIEW);
         expect(await git(evidence.cwd, 'rev-parse', 'HEAD')).toBe(evidence.taskCommits[0]);
-        expect(await git(evidence.cwd, 'status', '--porcelain=v1')).toBe(useDevIr ? 'M prefix.txt\n M recipient.txt' : '');
+        const existingChanges = useDevIr ? 'M prefix.txt\n M recipient.txt' : verifyReview ? 'M feature-ending.txt' : '';
+        expect(await git(evidence.cwd, 'status', '--porcelain=v1')).toBe(existingChanges);
         if (useDevIr) {
           expect(prompt).toContain(DEV_IR_REQUIREMENT);
           expect(prompt).toContain('IR number: 041');
@@ -337,16 +401,21 @@ function adapterFor(evidence: Evidence) {
         } else {
           const { cwd } = evidence;
           expect(prompt).toContain(VERIFY_PROSE_CHECKS);
-          expect(await readFile(join(cwd, EXISTING_IR), 'utf8')).toBe(EXISTING_IR_TEXT.replace('1. [ ]', '1. [x]'));
+          expect(await readFile(join(cwd, EXISTING_IR), 'utf8')).toBe(irText.replace('1. [ ]', '1. [x]'));
           await writeFile(join(cwd, 'target.txt'), TARGET_TEXT);
-          await writeFile(join(cwd, EXISTING_IR), EXISTING_IR_TEXT.replaceAll('[ ]', '[x]'));
+          await writeFile(join(cwd, EXISTING_IR), irText.replaceAll('[ ]', '[x]'));
           await git(cwd, 'add', 'target.txt', EXISTING_IR);
-          const checked = await runCheck(await stagedSnapshot(cwd), '-e', TARGET_CHECK_CODE);
+          const checked = await runIntentCheck(evidence, 'target');
           expect(checked).toBe(0);
-          const verification = `${TARGET_CHECK} exited ${checked} on the staged inputs.`;
-          await commitPhase(evidence, `docs: record task two target\n\nCompleted final task 2 of IR-040 (${EXISTING_IR}).\n\n${verification}`);
+          const verification = [`${TARGET_CHECK} exited ${checked} on the staged inputs.`];
+          if (verifyReview) {
+            const feature = await runIntentCheck(evidence, 'feature');
+            expect(feature).toBe(0);
+            verification.push(`${FEATURE_CHECK} exited ${feature} on the staged inputs.`);
+          }
+          await commitPhase(evidence, `docs: record task two target\n\nCompleted final task 2 of IR-040 (${EXISTING_IR}).\n\n${verification.join('\n')}`);
           evidence.marker = 'FINAL';
-          result = `Implemented final IR-040 task 2 in ${evidence.taskCommits.at(-1)}.\n\n${verification}`;
+          result = `Implemented final IR-040 task 2 in ${evidence.taskCommits.at(-1)}.\n\n${verification.join('\n')}`;
         }
       } else throw new Error(`Unexpected fixture call: ${prompt.slice(0, 90)}`);
       yield createEvent('done', this.agent, {
@@ -375,17 +444,23 @@ async function fixture(scenario: Scenario, run: (f: {
     await writeFile(join(cwd, 'recipient.txt'), 'everyone\n');
     await writeFile(join(cwd, 'check-greeting.cjs'), GREETING_CHECK_SCRIPT);
   } else {
-    await writeFile(join(cwd, EXISTING_IR), EXISTING_IR_TEXT);
+    await writeFile(join(cwd, EXISTING_IR), scenario === 'pass' ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT);
+    if (scenario === 'pass') {
+      await writeFile(join(cwd, 'feature-ending.txt'), 'feature\n');
+      await writeFile(join(cwd, 'check-feature.cjs'), FEATURE_CHECK_SCRIPT);
+    }
   }
   await git(cwd, 'add', '--all'); await git(cwd, 'commit', '-qm', 'baseline');
   if (verifyGreeting) {
     await writeFile(join(cwd, 'prefix.txt'), 'Bonjour\n');
     await writeFile(join(cwd, 'recipient.txt'), 'Ada\n');
+  } else if (scenario === 'pass') {
+    await writeFile(join(cwd, 'feature-ending.txt'), 'typo\n');
   }
   const evidence: Evidence = {
     cwd, scenario, marker: '', baselineCount: Number(await git(cwd, 'rev-list', '--count', 'HEAD')),
     taskCommits: [], coderPrompts: [], allCoderPrompts: [], reviewerPrompts: [],
-    reviewers: 0, subsequentCalls: 0, records: [],
+    intentCheckRuns: [], reviewers: 0, subsequentCalls: 0, records: [],
   };
   const loadModule = async (specifier: string) => {
     const entry = specifier.includes('/code/') ? codeEntry : reviewEntry;
@@ -520,9 +595,9 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       });
     });
   });
-  it('reviews every phase commit of a multi-task intent once, after its final task', async () => {
+  it('reviews every phase commit of a multi-task intent once and verifies its review fix', async () => {
     await fixture('pass', async ({ controller, evidence }) => {
-      const request = `Continue existing IR-040, task one then the final task. ${DEV_IR_REQUIREMENT}`;
+      const request = `Continue existing IR-040, task one then the final task. The feature should say Ready. ${DEV_IR_REQUIREMENT}`;
       const result = await controller.handleBossTurn(`/code ${request}`);
       expect(result.snapshot.frames ?? []).toEqual([]);
       expect(evidence.subsequentCalls).toBe(1);
@@ -532,22 +607,73 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       expect(codeTrace(evidence, 'playbook.call.started')).toHaveLength(1);
       const [first, second] = evidence.taskCommits;
       expect(evidence.taskCommits).toHaveLength(2);
-      expect(evidence.reviewerPrompts[0]).toContain(`namely ${first}, ${second}, and its resulting repository state`);
-      expect(evidence.reviewerPrompts[0]).toContain('IR number: 040');
-      expect(evidence.reviewerPrompts[0]).toContain(`${TARGET_CHECK} exited 0 on the staged inputs.`);
-      expect(await git(evidence.cwd, 'show', '-s', '--format=%B', second)).toContain(`${TARGET_CHECK} exited 0 on the staged inputs.`);
-      expect(evidence.coderPrompts[1]).not.toContain('Previous phase review');
       expect(evidence.coderPrompts[1]).toContain(AWAIT_ONE_REVIEW);
       expectNoPriorReviewRelay(evidence);
-      const head = await git(evidence.cwd, 'rev-parse', 'HEAD');
+      const { cwd } = evidence;
+      const [firstReview, cleanReview] = evidence.reviewerPrompts;
+      const fixPrompt = evidence.allCoderPrompts.at(-1);
+      const codeMessage = await git(cwd, 'show', '-s', '--format=%B', second);
+      for (const prompt of [firstReview, fixPrompt, cleanReview]) {
+        expect(prompt).toContain(`Original intent: ${request}`);
+        expect(prompt).toContain(`namely ${first}, ${second}, and its resulting repository state`);
+        expect(prompt).toContain('IR number: 040');
+        for (const check of [TARGET_CHECK, FEATURE_CHECK]) {
+          expect(prompt).toContain(`${check} exited 0 on the staged inputs.`);
+        }
+      }
+      for (const check of [TARGET_CHECK, FEATURE_CHECK]) {
+        expect(codeMessage).toContain(`${check} exited 0 on the staged inputs.`);
+      }
+
+      const head = await git(cwd, 'rev-parse', 'HEAD');
       expect(head).not.toBe(second);
-      expect(await git(evidence.cwd, 'rev-parse', 'HEAD^')).toBe(second);
+      expect(await git(cwd, 'rev-parse', 'HEAD^')).toBe(second);
+      expect(evidence.reviewRevision).toBe(head);
+      expect(cleanReview).toContain(`> Latest commit: ${head}`);
+      const fixMessage = await git(cwd, 'show', '-s', '--format=%B', head);
+      for (const line of [
+        `Verification for IR-040 (${EXISTING_IR}).`,
+        `${FEATURE_CHECK} exited 0 in the worktree with the unrelated ending edit. Excluded that run.`,
+        `${FEATURE_CHECK} exited 1 on the first staged review-fix candidate.`,
+        `${FEATURE_CHECK} exited 0 on the staged review-fix inputs.`,
+        `Carried the passing ${TARGET_CHECK} result from ${second} because its inputs are unchanged.`,
+      ]) {
+        expect(fixMessage).toContain(line);
+        expect(cleanReview).toContain(line);
+      }
+
+      // Only the feature changed, making its CODE-era pass stale and leaving the target's pass valid.
+      expect(await git(cwd, 'diff', second, head, '--name-only')).toBe('feature.txt');
+      const codeTree = await git(cwd, 'rev-parse', `${second}^{tree}`);
+      const fixTree = await git(cwd, 'rev-parse', 'HEAD^{tree}');
+      expect(evidence.intentCheckRuns).toEqual([
+        { check: 'target', tree: codeTree, exitCode: 0 },
+        { check: 'feature', tree: codeTree, exitCode: 0 },
+        { check: 'feature', tree: undefined, exitCode: 0 },
+        { check: 'feature', tree: expect.any(String), exitCode: 1 },
+        { check: 'feature', tree: fixTree, exitCode: 0 },
+      ]);
+      const failedTree = evidence.intentCheckRuns[3].tree;
+      expect(await git(cwd, 'show', `${failedTree}:feature.txt`)).toBe('Ready: typo');
+      expect(await git(cwd, 'show', 'HEAD:feature-ending.txt')).toBe('feature');
+      expect(await readFile(join(cwd, 'feature-ending.txt'), 'utf8')).toBe('typo\n');
+      expect(await git(cwd, 'status', '--porcelain=v1')).toBe('M feature-ending.txt');
+
+      const reviewBoundaries = result.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'review');
+      expect(reviewBoundaries).toMatchObject([
+        { sourceStateId: 'firstReview', physicalReceipt: { classification: 'unchanged', after: { head: second } } },
+        { sourceStateId: 'fixFindings', physicalReceipt: { classification: 'one-descendant-commit', commitOid: head } },
+        { sourceStateId: 'reviewAfterFix', physicalReceipt: { classification: 'unchanged', after: { head } } },
+      ]);
+      expect(codeTrace(evidence, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+        playbookId: 'review',
+        result: expect.objectContaining({ output: { noUnsettledFindings: true, evaluatedRevision: head } }),
+      }));
       expect(codeTerminal(evidence)).toMatchObject({
         outcome: 'terminal', state: { stateId: 'done' },
         output: { status: 'complete', lastCodeCommit: second, finalEvaluatedRevision: head, allReviewsPassed: true },
       });
-      expect(await git(evidence.cwd, 'status', '--porcelain=v1')).toBe('');
-      expect((await git(evidence.cwd, 'log', '--format=%s')).split('\n')).toHaveLength(4);
+      expect((await git(cwd, 'log', '--format=%s')).split('\n')).toHaveLength(4);
     });
   });
   it('restores a later task across a genuinely new owner question before the one REVIEW', async () => {

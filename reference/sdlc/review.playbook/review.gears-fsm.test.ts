@@ -494,6 +494,54 @@ describe('REVIEW GEARS to FSM compilation', () => {
     }
   });
 
+  it.each(['firstReview', 'reviewAfterFix', 'reviewAfterRejection'])(
+    'requires committed scope and CODE verification evidence in %s',
+    (stateId) => {
+      const input = states[stateId]?.invoke?.input?.({ context });
+      expect(input?.prompt.split('\n')).toEqual(
+        expect.arrayContaining([
+          'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
+          'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
+          "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
+          "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
+          "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
+          'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
+        ]),
+      );
+      expect(input?.result.hasFindings).toContain(
+        'identified the requested committed scope',
+      );
+      expect(input?.result.hasFindings).toContain(
+        'Missing, failed or stale required verification is a finding in a CODE implementation review',
+      );
+      expect(input?.result.noFindings).toContain(
+        'identified the requested committed scope',
+      );
+      expect(input?.result.noFindings).toContain(
+        'For CODE, every required check has passing evidence on the evaluated revision',
+      );
+      expect(input?.result.noFindings).toContain(
+        'taken from repository authority',
+      );
+      expect(input?.result.noFindings).toContain(
+        '`evaluatedRevision: <repository revision>`',
+      );
+    },
+  );
+
+  it('requires Coder to refresh and record CODE verification affected by a review fix', () => {
+    const input = states.fixFindings?.invoke?.input?.({ context });
+    expect(input?.prompt.split('\n')).toEqual(
+      expect.arrayContaining([
+        'For a CODE implementation fix, rerun each required check whose definition or inputs changed and obtain a passing result for any check with missing, failed or stale evidence. Run it on inputs matching the review-fix commit, isolating unrelated local edits. Fix failures before committing.',
+        'Record the commands or procedures and their results in both the review-fix commit message and your disposition. Identify the earlier passes carried forward on unchanged inputs and retain any original IR reference.',
+      ]),
+    );
+    expect(input?.result.committed).toContain(
+      'For a CODE implementation fix, the commit message and disposition record passing results on the fix inputs for each affected check and identify any earlier passes carried forward and original IR',
+    );
+  });
+
   it('has one load-bearing fixture for every ordered transition arm', () => {
     const actual = orderedTransitions(states);
     expect([...actual.keys()]).toEqual(Object.keys(transitionFixtures));
@@ -780,8 +828,23 @@ describe('REVIEW GEARS to FSM compilation', () => {
   it.each([
     ['Boss free text', 'Review the feature.\nRun result: focused suite passed.'],
     [
-      "a caller's quoted labelled request",
-      '> Original intent: Fix the bug.\n> Note: docs follow.\n> Review scope: the commit abc123.\n> Coder output: Committed the change.',
+      "CODE's request with implementation evidence",
+      [
+        '> Original intent: Fix the bug.',
+        '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.',
+        '> Coder output: Committed the fix. `pnpm test` passed.',
+        '',
+        '> IR number: 125',
+      ].join('\n'),
+    ],
+    [
+      "DECIDE's independent design-review request",
+      [
+        '> Original intent: Choose a design for delivery.',
+        '> Review scope: the `decide`-owned commit abc123 and its resulting repository state.',
+        "> Coder's independent proposal: Delegate publication to PR.",
+        '> Coder output: Committed the synthesized design.',
+      ].join('\n'),
     ],
   ] as const)('relays %s whole in every round', async (_name, callerInput) => {
     const inputs: PlayerInput[] = [];
@@ -819,6 +882,10 @@ describe('REVIEW GEARS to FSM compilation', () => {
     );
     expect(completed.context.callerInput).toBe(callerInput);
     expect(completed.context).not.toHaveProperty('originalIntent');
+    expect(completed.output).toEqual({
+      noUnsettledFindings: true,
+      evaluatedRevision: '2222222222222222222222222222222222222222',
+    });
     expect(inputs.map(({ sourceItem }) => sourceItem)).toEqual([
       'REVIEW-1',
       'REVIEW-2',
@@ -1023,9 +1090,9 @@ describe('REVIEW GEARS to FSM compilation', () => {
     });
     // DR-045: completion without a receipt-observed revision is guarded out;
     // the output derivation refuses to fabricate one.
-    expect(() => output({ context: request })).toThrow(
-      /without the evaluated repository revision/,
-    );
+    expect(() =>
+      output({ context: { ...request, latestCommit: context.latestCommit } }),
+    ).toThrow(/without the evaluated repository revision/);
     // playbook-62 / DR-102: the bound's stop returns the unsettled findings,
     // never a revision, and refuses to stop without them.
     expect(
