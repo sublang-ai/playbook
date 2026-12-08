@@ -109,12 +109,13 @@ const WAIT_ARGUMENTS = [
 ] as const;
 
 const FIX_ARGUMENT = ['reviewed-fix-head', 'reviewedFixHead'] as const;
+const MERGE_POLICY_ARGUMENT = ['merge-policy', 'mergePolicy'] as const;
 const SCRIPT_ARGUMENTS = {
   'PR-2': WAIT_ARGUMENTS,
   'PR-4': [...WAIT_ARGUMENTS, FIX_ARGUMENT],
   'PR-5': WAIT_ARGUMENTS,
-  'PR-6': [WAIT_ARGUMENTS[1]],
-  'PR-7': [],
+  'PR-6': [...WAIT_ARGUMENTS, MERGE_POLICY_ARGUMENT],
+  'PR-7': WAIT_ARGUMENTS,
 } as const;
 
 const rawStates = (prMachine as unknown as {
@@ -331,51 +332,41 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       command: scripts[2]?.getInput(CONTEXT).command,
       result: scripts[2]?.getInput(CONTEXT).result,
     });
-    const merge = scripts.find(({ sourceItem }) => sourceItem === 'PR-6')!;
-    expect(merge.getInput({ callerInput: CONTEXT.callerInput }).command)
-      .toContain("= '<pull-request-url>' ] || exit 1");
-    // Reported text binds as data: shell syntax in the value neither runs
-    // nor escapes its literal, and a value's own quote stays contained.
-    const hostile = merge
-      .getInput({ ...CONTEXT, pullRequestUrl: "https://x/1$(touch p)'; touch q; :'" })
-      .command;
-    expect(hostile).toContain(
-      String.raw`= 'https://x/1$(touch p)'\''; touch q; :'\''' ] || exit 1`,
-    );
-    expect(merge.getInput(CONTEXT).command).toBe(
-      "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
-    );
-    expect(scripts[4]?.getInput(CONTEXT).command).toBe('git pull --ff-only');
   });
 
-  it('passes both waits and fix publication their ordered required arguments as shell data', () => {
+  it.each(SCRIPT_ITEMS)('passes %s its ordered required arguments as shell data', (id) => {
     // Substitute a local shell function to observe precisely what the single
     // Node command receives after the shell interprets its quoting.
     const argumentsFromShell = (command: string) => execFileSync(
       '/bin/sh',
-      ['-c', `node() { shift 3; printf '%s\\n' "$@"; }\n${command}`],
+      ['-c', `node() { shift 3; printf '%s\\000' "$@"; }\n${command}`],
       { encoding: 'utf8', env: { PATH: '/nonexistent' } },
-    ).split('\n').slice(0, -1);
-    for (const id of ['PR-2', 'PR-4', 'PR-5'] as const) {
-      const script = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === id)!;
-      const argumentsForStep = SCRIPT_ARGUMENTS[id];
-      const hostileArguments = argumentsForStep.map(
-        ([name]) => `${name}$(printf changed)'; printf changed; #'`,
+    ).split('\0').slice(0, -1);
+    const script = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === id)!;
+    const argumentsForStep = SCRIPT_ARGUMENTS[id];
+    const hostileArguments = argumentsForStep.map(
+      ([name]) => `${name}$(printf changed)'; printf changed; #'\nnext line`,
+    );
+    const hostilePins = Object.fromEntries(
+      argumentsForStep.map(([, field], index) => [field, hostileArguments[index]]),
+    );
+    const command = script.getInput({ ...CONTEXT, ...hostilePins }).command;
+    expect(argumentsFromShell(command)).toEqual(hostileArguments);
+    for (const [, field] of argumentsForStep) {
+      const missing = script.getInput({ ...CONTEXT, [field]: undefined }).command;
+      expect(argumentsFromShell(missing), `without ${field}`).toEqual(
+        argumentsForStep.map(([, argument]) =>
+          argument === field ? '' : CONTEXT[argument],
+        ),
       );
-      const hostilePins = Object.fromEntries(
-        argumentsForStep.map(([, field], index) => [field, hostileArguments[index]]),
-      );
-      const command = script.getInput({ ...CONTEXT, ...hostilePins }).command;
-      expect(argumentsFromShell(command), script.sourceItem).toEqual(hostileArguments);
-      for (const [, field] of argumentsForStep) {
-        const missing = script.getInput({ ...CONTEXT, [field]: undefined }).command;
-        expect(argumentsFromShell(missing), `${script.sourceItem} without ${field}`).toEqual(
-          argumentsForStep.map(([, argument]) =>
-            argument === field ? '' : CONTEXT[argument],
-          ),
-        );
-      }
     }
+  });
+
+  it('requires the checked head in both GitHub merge submissions', () => {
+    const merge = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === 'PR-6')!;
+    const { command } = merge.getInput(CONTEXT);
+    expect(command).toMatch(/\benqueuePullRequest\s*\(\s*input:\s*\{[^}]*\bexpectedHeadOid:\s*\$head\b/);
+    expect(command).toMatch(/\bmergePullRequest\s*\(\s*input:\s*\{[^}]*\bexpectedHeadOid:\s*\$head\b/);
   });
 
   it('carries the script acting clause on exactly the five mechanical items', () => {
@@ -579,12 +570,9 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       expect(results?.[0]?.description).toMatch(/six observations ten seconds apart/i);
       expect(results?.[1]?.description).toContain('exited with a nonzero status');
     }
-    expect(source).toContain(
-      'Both complete `pr`: the pull request is merged either way, and the result states whether the local default branch was fast-forwarded to the merged head.',
-    );
-    expect(byId.get('pr-7')?.results[1]?.description).toContain(
-      'the workflow completes, since the pull request is merged either way,',
-    );
+    const localUpdate = byId.get('pr-7')?.results;
+    expect(localUpdate?.[0]?.description).toMatch(/local default branch.*(?:includes|contains).*\bmerge\b/i);
+    expect(localUpdate?.[1]?.description).toMatch(/pull request.*\bmerged\b/i);
   });
 
   it('publishes a distinct terminal meaning per authored outcome', () => {
@@ -641,19 +629,19 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       'completeMergeUnconfirmed',
     ]);
 
-    expect(rawStates.mergedLocalUpdated?.description).toContain(
-      'was fast-forwarded to the merged head',
+    expect(rawStates.mergedLocalUpdated?.description).toBe(
+      'GitHub confirmed the pull request merged and the local default branch includes the merge.',
     );
-    expect(rawStates.mergedLocalNotUpdated?.description).toContain(
-      'was not fast-forwarded',
+    expect(rawStates.mergedLocalNotUpdated?.description).toBe(
+      'GitHub confirmed the pull request merged and the local default branch could not be updated.',
     );
     expect(rawStates.notPublished?.description).toContain('was not published');
     for (const id of ['fixFailed', 'fixNotPublished']) {
       expect(rawStates[id]?.description, id).toContain('left the pull request open');
     }
     expect(rawStates.checksFailed?.description).toContain('with the pull request open');
-    expect(rawStates.mergeUnconfirmed?.description).toContain(
-      'the state GitHub reports',
+    expect(rawStates.mergeUnconfirmed?.description).toBe(
+      'GitHub did not confirm the merge of the checked pull request revision.',
     );
     for (const id of finalIds) {
       if (id === 'mergedLocalUpdated' || id === 'mergedLocalNotUpdated') continue;
@@ -662,9 +650,8 @@ describe('PR Source, GEARS, and FSM agreement', () => {
   });
 
   it('publishes stable descriptions and the correct runtime tags', () => {
-    // DR-048: every final state declares whether its outcome means success
-    // or failure. The pull request is merged either way on both success
-    // terminals; each failure leaves it in the state GitHub reports.
+    // DR-048: both confirmed merge terminals are successful, even when
+    // the local update exits nonzero.
     const terminalKinds: Readonly<Record<string, 'success' | 'failure'>> = {
       mergedLocalUpdated: 'success',
       mergedLocalNotUpdated: 'success',

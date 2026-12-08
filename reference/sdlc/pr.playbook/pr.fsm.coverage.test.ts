@@ -93,7 +93,7 @@ const CONTEXT: PrContext = {
   ...DELIVERY,
 };
 
-function waitArgumentLine(head: string): string {
+function deliveryArgumentLine(head: string): string {
   const {
     pullRequest, pullRequestUrl, pullRequestRepository, pullRequestBase, deliveryBranch,
   } = DELIVERY;
@@ -545,9 +545,10 @@ describe('PR FSM transition coverage', () => {
     }
   });
 
-  it('merges when the checks pass and fast-forwards the local default branch', async () => {
+  it('passes the accepted delivery pins from the check wait to merge and local update', async () => {
+    const opened = { ...OPENED, mergePolicy: 'rebase' } as const;
     const workflow = createWorkflow(
-      [OPENED],
+      [opened],
       [],
       [
         script('checksPassed', 0),
@@ -564,9 +565,10 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
-    expect(snapshot.output).toEqual(MERGED_OUTPUT);
+    expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
     expect(snapshot.context).toMatchObject({
       ...DELIVERY,
+      mergePolicy: opened.mergePolicy,
       originalEvaluatedRevision: DELIVERY.publishedHead,
       openingReport: OPENED.coderOutput,
     });
@@ -584,11 +586,11 @@ describe('PR FSM transition coverage', () => {
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7' },
     ]);
     expect(workflow.scriptInputs[0]?.command.split('\n').at(-1)).toBe(
-      waitArgumentLine(DELIVERY.publishedHead),
+      deliveryArgumentLine(DELIVERY.publishedHead),
     );
-    expect(workflow.scriptInputs.slice(1).map(({ command }) => command)).toEqual([
-      "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
-      'git pull --ff-only',
+    expect(workflow.scriptInputs.slice(1).map(({ command }) => command.split('\n').at(-1))).toEqual([
+      `${deliveryArgumentLine(DELIVERY.publishedHead)} '${opened.mergePolicy}'`,
+      deliveryArgumentLine(DELIVERY.publishedHead),
     ]);
   });
 
@@ -608,7 +610,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalNotUpdated');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       ...MERGED_OUTPUT,
       localDefaultUpdated: false,
     });
@@ -631,7 +633,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('notPublished');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'not-published',
       coderOutput: 'The push was rejected: the remote branch has newer commits.',
@@ -661,7 +663,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
-    expect(snapshot.output).toEqual(MERGED_OUTPUT);
+    expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
     expect(workflow.childInputs).toHaveLength(1);
     expect(workflow.childInputs[0]).toMatchObject({ stateId: 'fixChecks', sourceItem: 'PR-3', playbookId: 'code' });
     for (const relayed of [
@@ -691,12 +693,16 @@ describe('PR FSM transition coverage', () => {
     expect(snapshot.context.reviewedFixHead).toBeUndefined();
     const firstWait = workflow.scriptInputs[0]!.command.split('\n');
     const secondWait = workflow.scriptInputs[2]!.command.split('\n');
-    expect(firstWait.at(-1)).toBe(waitArgumentLine(DELIVERY.publishedHead));
-    expect(secondWait.at(-1)).toBe(waitArgumentLine(CODE_COMPLETE.finalEvaluatedRevision));
+    expect(firstWait.at(-1)).toBe(deliveryArgumentLine(DELIVERY.publishedHead));
+    expect(secondWait.at(-1)).toBe(deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision));
     expect(firstWait.slice(0, -1)).toEqual(
       secondWait.slice(0, -1),
     );
     expect(workflow.scriptInputs[2]?.result).toEqual(workflow.scriptInputs[0]?.result);
+    expect(workflow.scriptInputs.slice(3).map(({ command }) => command.split('\n').at(-1))).toEqual([
+      `${deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision)} '${DELIVERY.mergePolicy}'`,
+      deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision),
+    ]);
   });
 
   it('relays an authored CODE failure and leaves the pull request open', async () => {
@@ -719,7 +725,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-failed',
       pullRequest: '12',
@@ -770,7 +776,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-failed',
       pullRequest: '12',
@@ -794,7 +800,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-failed',
       pullRequest: '12',
@@ -818,7 +824,7 @@ describe('PR FSM transition coverage', () => {
     expect(snapshot.value).toBe('fixNotPublished');
     expect(snapshot.context.publishedHead).toBe(DELIVERY.publishedHead);
     expect(workflow.scriptInputs.some(({ stateId }) => stateId === 'waitForFixChecks')).toBe(false);
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-not-published',
       pullRequest: '12',
@@ -842,7 +848,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('checksFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'checks-failed',
       pullRequest: '12',
@@ -879,7 +885,7 @@ describe('PR FSM transition coverage', () => {
     const snapshot = await waitFor(workflow.actor, (value) => value.status === 'done');
     expect(snapshot.value).toBe('checksFailed');
     expect(snapshot.context.waitedHead).toBe(DELIVERY.publishedHead);
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged', reason: 'checks-failed', pullRequest: '12',
       pullRequestUrl: PULL_REQUEST_URL, coderOutput: secondReport,
     });
@@ -930,7 +936,7 @@ describe('PR FSM transition coverage', () => {
     );
     expect(snapshot.value).toBe('mergeUnconfirmed');
     // The command ran, so the machine claims neither a merge nor its absence.
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'merge-unconfirmed',
       pullRequest: '12',
       pullRequestUrl: PULL_REQUEST_URL,
@@ -975,7 +981,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
-    expect(snapshot.output).toEqual(MERGED_OUTPUT);
+    expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
     expect(workflow.playerInputs).toHaveLength(2);
     expect(workflow.playerInputs[1]?.pendingBossQuestion?.question).toBe(
       'Which remote is the GitHub remote?',
