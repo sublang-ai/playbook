@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -83,9 +83,9 @@ type RepositoryEffect =
   | 'rewritten'
   | 'residual';
 
-type PlayerFixture = PlayerResult & {
-  readonly repositoryEffect?: RepositoryEffect;
-};
+type PlayerFixture =
+  | (PlayerResult & { readonly repositoryEffect?: RepositoryEffect })
+  | ((repo: string) => Promise<PlayerResult>);
 
 interface Fixtures {
   players: PlayerFixture[];
@@ -269,6 +269,7 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       });
       const fixture = players.shift();
       if (fixture === undefined) throw new Error('missing player fixture');
+      if (typeof fixture === 'function') return fixture(repo);
       const { repositoryEffect = 'commit', ...result } = fixture;
       await applyRepositoryEffect(repositoryEffect);
       return result;
@@ -317,6 +318,7 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
     repo,
     players,
     judges,
+    children,
     ports,
     playerCalls,
     judgePrompts,
@@ -359,14 +361,17 @@ function rootSession(ports: PlaybookPorts): PlaybookSession {
   };
 }
 
-function approvedChild(index: number): PlaybookCallStart {
+function approvedChild(
+  index: number,
+  evaluatedRevision: string = APPROVED.evaluatedRevision,
+): PlaybookCallStart {
   return {
     state: 'settled',
     result: {
       status: 'ok',
       playbookId: 'review',
       childSessionId: `review-${index}`,
-      output: APPROVED,
+      output: { ...APPROVED, evaluatedRevision },
     },
   };
 }
@@ -633,6 +638,52 @@ describe('linked CODE runtime', () => {
       await runtime.dispose();
     }
   });
+
+  it.each(['omitted', 'failed', 'local-only'] as const)(
+    'holds the final IR task open on a qualifying commit when a required pass is %s',
+    async (evidence) => {
+      const command = 'git grep -q ready -- base.txt';
+      const host = await harness();
+      const { repo } = host;
+      await writeFile(join(repo, 'IR-009.md'), `# IR-009\n\n1. [ ] Mark base ready.\n\n## Verification\n\nRun \`${command}\`.\n`);
+      await git(repo, 'add', 'IR-009.md');
+      await git(repo, 'commit', '-qm', 'Plan IR-009');
+      if (evidence === 'local-only') await writeFile(join(repo, 'base.txt'), 'ready\n');
+
+      const account = {
+        omitted: 'The required check was omitted.',
+        failed: 'The required check failed.',
+        'local-only': 'The pass depended on an uncommitted change.',
+      }[evidence];
+      host.players.push(async () => {
+        if (evidence !== 'omitted') {
+          const run = git(repo, 'grep', '-q', 'ready', '--', 'base.txt');
+          if (evidence === 'failed') await expect(run).rejects.toMatchObject({ code: 1 });
+          else await run;
+        }
+        await git(repo, 'commit', '--allow-empty', '-qm', `Implement IR-009\n\n${account}`);
+        return { status: 'ok', finalText: `IR-009 final task: ${command}. ${account}` };
+      });
+      host.judges.push({ reading: 'not-yet', account });
+      const runtime = linkedRuntime(host);
+      await runtime.init(rootSession(host.ports));
+      try {
+        const result = await runtime.handleBossInput({ text: 'Complete the final task of IR-009.md.', signal: new AbortController().signal });
+        const head = await git(repo, 'rev-parse', 'HEAD');
+        expect(await git(repo, 'show', 'HEAD:base.txt')).toBe('base');
+        expect(host.judgePrompts[0]).toContain('Every required check has a recorded passing result on inputs matching the commit');
+        expect(host.judgePrompts[0]).toContain(account);
+        expect(result).toMatchObject({ outcome: 'failed' });
+        expect(runtime.describe?.().lastError?.message).toContain(account);
+        expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt).toMatchObject({ classification: 'one-descendant-commit', commitOid: head });
+        expect(host.effectLedger.snapshot().logicalOperations[0]?.logicalReceipt).toBeUndefined();
+        expect(acceptedOutcomes(host)).toEqual([]);
+        expect(host.childRequests).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
 
   // call-continuation-6 / -21: a question only Boss can answer is asked
   // whatever the call has already committed; the call waits open on it.
@@ -1513,6 +1564,187 @@ describe('linked CODE runtime', () => {
       },
     ]);
     await runtime.dispose();
+  });
+
+  it('repairs CI in one resumed direct phase and relays the completed IR verification to REVIEW', async () => {
+    const host = await harness({
+      judges: [
+        { guard: 'needsBossReply' },
+        { type: 'BOSS_REPLY' },
+        { guard: 'directCommit' },
+      ],
+    });
+    const { repo } = host;
+    const originalIr = 'specs/intents/017-retry-policy.md';
+    const originalChecks = ['retry-limit', 'backoff'];
+    const originalIrText = [
+      '# IR-017: Configure retries',
+      '## Status', 'Completed.',
+      '## Tasks', '1. [x] Configure application retries.',
+      '## Verification', ...originalChecks.map((check) => `- Run \`node verify.cjs ${check}\`.`),
+    ].join('\n\n');
+    const runCheck = async (cwd: string, check: string) => {
+      const { stdout } = await execFileAsync(process.execPath, ['verify.cjs', check], { cwd });
+      return `node verify.cjs ${check} passed (${stdout.trim()})`;
+    };
+    const branch = 'delivery/retry-policy';
+    await git(repo, 'switch', '--quiet', '-c', branch);
+    await mkdir(join(repo, 'specs/intents'), { recursive: true });
+    await writeFile(join(repo, originalIr), originalIrText);
+    await writeFile(join(repo, 'retry.json'), '{"retries":1,"backoffMs":100}');
+    await writeFile(join(repo, 'verify.cjs'), [
+      "const assert = require('node:assert/strict');",
+      "const { retries, backoffMs } = require('./retry.json');",
+      'const checks = {',
+      "  'retry-limit': () => assert(Number.isInteger(retries) && retries > 0),",
+      '  backoff: () => assert(backoffMs >= 100),',
+      "  'offline-ci': () => assert(retries >= 2, 'offline CI requires two attempts'),",
+      '};',
+      'checks[process.argv[2]]();',
+      'console.log(`${retries} retries, ${backoffMs} ms backoff`);',
+    ].join('\n'));
+    const originalResults = await Promise.all(originalChecks.map((check) => runCheck(repo, check)));
+    await git(repo, 'add', originalIr, 'retry.json', 'verify.cjs');
+    await git(repo, 'commit', '-qm', 'Implement completed IR-017', '-m', originalResults.join('\n'));
+    const publishedHead = await git(repo, 'rev-parse', 'HEAD');
+
+    await writeFile(join(repo, 'boss-notes.txt'), 'staged owner notes\n');
+    await git(repo, 'add', 'boss-notes.txt');
+    await writeFile(join(repo, 'local-ide.txt'), 'untracked IDE settings\n');
+    const unrelatedStatus = await git(repo, 'status', '--porcelain=v1');
+    const stagedDiff = await git(repo, 'diff', '--cached', '--binary');
+    const bossSettings = '{"retries":1,"backoffMs":200}';
+    await writeFile(join(repo, 'retry.json'), bossSettings);
+    const parkedStatus = await git(repo, 'status', '--porcelain=v1');
+
+    const request = [
+      `Repair PR #17 on ${branch} at its published head ${publishedHead}.`,
+      'Offline CI fails because retry.json allows only one attempt. Fix that cause directly.',
+      'Confirm the pinned checkout before editing and again after a suspension.',
+      `The original evaluated revision is ${publishedHead}. IR-017 (${originalIr}) is complete.`,
+      'Carry forward these original Verification checks and record their new results.',
+      ...originalResults,
+    ].join('\n');
+    const question = 'Should I include your local backoff adjustment in retry.json with the retry fix, ' +
+      'or leave retry.json untouched and use a CI-only retry override?';
+    const answer = 'Include my backoff adjustment in the retry.json repair.';
+    const irReference = `Verification from completed IR-017 (${originalIr}).`;
+    const reproducedFailure = `node verify.cjs offline-ci failed at ${publishedHead} (exit 1).`;
+    const repairedSettings = '{"retries":2,"backoffMs":200}';
+    const repairChecks = [...originalChecks, 'offline-ci'];
+    const repairResults = repairChecks.map((check) =>
+      `node verify.cjs ${check} passed (2 retries, 200 ms backoff)`,
+    );
+    host.players.push({
+      status: 'ok', finalText: question, resumeToken: 'retry-repair', repositoryEffect: 'unchanged',
+    });
+    host.players.push(async () => {
+      expect(await git(repo, 'branch', '--show-current')).toBe(branch);
+      expect(await git(repo, 'rev-parse', 'HEAD')).toBe(publishedHead);
+      expect(await readFile(join(repo, 'retry.json'), 'utf8')).toBe(bossSettings);
+      const inputs = await mkdtemp(join(tmpdir(), 'code-repair-checks-'));
+      tempDirs.push(inputs);
+      await writeFile(join(inputs, 'verify.cjs'), await git(repo, 'show', 'HEAD:verify.cjs'));
+      await writeFile(join(inputs, 'retry.json'), await git(repo, 'show', 'HEAD:retry.json'));
+      await expect(runCheck(inputs, 'offline-ci')).rejects.toMatchObject({
+        code: 1, stderr: expect.stringContaining('offline CI requires two attempts'),
+      });
+      const settings = JSON.parse(await readFile(join(repo, 'retry.json'), 'utf8'));
+      await writeFile(join(repo, 'retry.json'), JSON.stringify({ ...settings, retries: 2 }));
+      await git(repo, 'add', 'retry.json');
+      await writeFile(join(inputs, 'retry.json'), await git(repo, 'show', ':retry.json'));
+      const results = await Promise.all(repairChecks.map((check) => runCheck(inputs, check)));
+      expect(results).toEqual(repairResults);
+      const verification = [irReference, reproducedFailure, ...results];
+      await git(repo, 'commit', '--quiet', '--only',
+        '-m', 'Fix offline CI and carry the approved backoff in retry.json',
+        '-m', verification.join('\n'), '--', 'retry.json');
+      const head = await git(repo, 'rev-parse', 'HEAD');
+      for (const path of ['verify.cjs', 'retry.json']) {
+        expect(await git(repo, 'show', `${head}:${path}`)).toBe(await readFile(join(inputs, path), 'utf8'));
+      }
+      host.children.push(approvedChild(1, head));
+      return {
+        status: 'ok',
+        resumeToken: 'retry-repair-done',
+        finalText: ['Repaired offline CI in one commit and included the approved retry.json backoff.', ...verification].join('\n'),
+      };
+    });
+
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    const signal = new AbortController().signal;
+    try {
+      const parked = await runtime.handleBossInput({ text: request, signal });
+      expect(parked).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      expect(runtime.describe?.().pendingQuestions).toMatchObject([
+        { question, asker: { kind: 'role', roleId: 'coder' } },
+      ]);
+      expect(host.playerCalls).toHaveLength(1);
+      const firstPrompt = host.playerCalls[0]?.prompt;
+      expect(firstPrompt).toContain('ask one question naming the affected paths and the alternatives before acting on them');
+      expect(firstPrompt).toContain("also execute the original change's relayed checks and retain its IR reference");
+      for (const line of [
+        ...request.split('\n'), '- modified: retry.json', '- staged: boss-notes.txt', '- untracked: local-ide.txt',
+      ]) {
+        expect(firstPrompt).toContain(line);
+      }
+      expect(await readFile(join(repo, 'retry.json'), 'utf8')).toBe(bossSettings);
+      expect(await git(repo, 'rev-parse', 'HEAD')).toBe(publishedHead);
+      expect(await git(repo, 'status', '--porcelain=v1')).toBe(parkedStatus);
+      expect(host.childRequests).toEqual([]);
+      const [openOperation] = host.effectLedger.snapshot().logicalOperations;
+      expect(openOperation).toMatchObject({
+        originalBaseline: { head: publishedHead },
+        checkpoint: { head: publishedHead },
+        pendingQuestion: { question },
+      });
+
+      const completed = await runtime.handleBossInput({ text: answer, signal });
+      const head = await git(repo, 'rev-parse', 'HEAD');
+      assertWorkflowTerminal('code', completed);
+      expect(completed).toMatchObject({
+        outcome: 'terminal',
+        output: {
+          status: 'complete', lastCodeCommit: head, finalEvaluatedRevision: head, allReviewsPassed: true,
+        },
+      });
+      expect(host.playerCalls.map(({ resume }) => resume)).toEqual([false, 'retry-repair']);
+      expect(host.playerCalls[1]?.prompt).toContain(`Boss ⟶\n${answer}`);
+      expect(host.effectLedger.snapshot().logicalOperations[0]).toMatchObject({
+        operationId: openOperation?.operationId,
+        originalBaseline: openOperation?.originalBaseline,
+        logicalReceipt: {
+          classification: 'one-descendant-commit',
+          commitOid: head,
+          preExisting: { altered: ['retry.json'], lost: [] },
+        },
+      });
+      expect(acceptedOutcomes(host)).toEqual([
+        { source: 'firstPhase', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' },
+        { source: 'firstPhase', target: 'reviewIntent', acceptedOutcome: 'directCommit' },
+      ]);
+      expect(await git(repo, 'rev-parse', 'HEAD^')).toBe(publishedHead);
+      expect(await git(repo, 'diff', '--name-only', publishedHead, head)).toBe('retry.json');
+      expect(await git(repo, 'show', 'HEAD:retry.json')).toBe(repairedSettings);
+      expect(await readFile(join(repo, originalIr), 'utf8')).toBe(originalIrText);
+      expect(await git(repo, 'status', '--porcelain=v1')).toBe(unrelatedStatus);
+      expect(await git(repo, 'diff', '--cached', '--binary')).toBe(stagedDiff);
+      expect(await readFile(join(repo, 'local-ide.txt'), 'utf8')).toBe('untracked IDE settings\n');
+
+      expect(host.childRequests).toHaveLength(1);
+      const review = host.childRequests[0];
+      expect(review?.playbookId).toBe('review');
+      expect(review?.text).toContain(`namely ${head}, and its resulting repository state`);
+      expect(review?.text).toContain('> Coder output: Repaired offline CI in one commit');
+      const message = await git(repo, 'show', '-s', '--format=%B', head);
+      for (const line of [irReference, reproducedFailure, ...repairResults]) {
+        expect(message).toContain(line);
+        expect(review?.text).toContain(`> ${line}`);
+      }
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('validates and snapshots the small runtime option surface', async () => {

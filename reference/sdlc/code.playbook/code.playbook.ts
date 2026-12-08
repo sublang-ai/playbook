@@ -127,7 +127,7 @@ const runtimeSpec = {
     },
     "irTaskPhase": {
       "role": "coder",
-      "label": "Coder implements the identified IR's next unfinished task."
+      "label": "Coder implements the next IR task and verifies the completed implementation before REVIEW."
     }
   },
   "outcomeAuthority": {
