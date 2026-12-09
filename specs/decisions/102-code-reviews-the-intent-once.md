@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-11-08).
-Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-048](048-typed-terminal-outcomes.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
+Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
 Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
