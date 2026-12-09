@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { readFixtureManifest, writeFixtureFile } from './test-support/session-persistence.js';
+import { retainedBeforeStart } from './fixtures/retained-before-start.mjs';
+import type { PlaybookCaptainShellSnapshot } from './playbook-captain.js';
 import { createSessionStore } from './session-store.js';
 import {
   commitLine,
@@ -54,33 +56,6 @@ const QUESTION = 'Which name should the file take?';
 const respond = () => JSON.stringify({ action: 'respond', text: 'It stands as reported.' });
 /** Every marked commit line (`✓`/`~`) in `reply`. */
 const marked = (reply: string) => reply.split('\n').filter((line) => /^[✓~] /.test(line));
-/**
- * The generation a settled record retains of the run `progress` saved. That
- * snapshot was saved with its exchange's start, so its ledger holds that
- * exchange's started boundary without a receipt; a generation is retained
- * only between boundaries, so it holds the ledger before that start.
- */
-function retainedBeforeStart(progress: any): { effectLedger: any; frames: any[] } {
-  const saved = progress.effectLedger;
-  const started = new Set(saved.boundaries.filter((b: any) => b.physicalReceipt === undefined).map((b: any) => b.boundaryId));
-  const boundaries = saved.boundaries.filter((b: any) => !started.has(b.boundaryId));
-  const logicalOperations = saved.logicalOperations
-    .map((o: any) => ({ ...o, boundaryIds: o.boundaryIds.filter((id: string) => !started.has(id)) }))
-    .filter((o: any) => o.boundaryIds.length > 0);
-  const effectLedger = {
-    ...saved,
-    revision: boundaries.length + logicalOperations.length === 0 ? 0 : Math.max(1, saved.revision - started.size),
-    boundaries,
-    logicalOperations,
-  };
-  const frames = progress.frames.map((frame: any) => {
-    const { failedEffectAttempt: attempt, ...runtime } = frame.runtime;
-    const failedEffectAttempt = attempt === undefined ? undefined
-      : boundaries.some(({ sequence }: any) => sequence > attempt.boundaryPrefix) ? attempt : { ...attempt, attemptId: null };
-    return { ...frame, runtime: { ...runtime, effectLedger, ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }) } };
-  });
-  return { effectLedger, frames };
-}
 /** One later turn of talk, whose reply carries what is still owed. */
 async function laterReply(h: LedgerReportHarness): Promise<string> {
   const from = h.replies.length;
@@ -501,7 +476,9 @@ describe('a commit and a question in one turn (playbook-captain-87)', () => {
         h.judges.push(notYet('The result is not checked.', 'Check the result and report.'));
         expect((await h.turn('/flow make the file')).snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
         expect(h.replies).toHaveLength(1);
-        out = { reply: h.replies[0]!, line: commitLine([h.git('rev-parse', 'HEAD')]) };
+        // This test compares the model text and appended reports after the stop prefix.
+        const reply = h.replies[0]!.replace(/^Commits \/flow: [^\n]*\n+/, '');
+        out = { reply, line: commitLine([h.git('rev-parse', 'HEAD')]) };
       });
       return out;
     };
@@ -586,6 +563,140 @@ describe('commit facts beside a failure (playbook-captain-86)', () => {
       expect(prompt.slice(prompt.indexOf('Outcome report facts (verbatim):'))).toContain(`- ${statement}`);
       expect(prompt.split(statement)).toHaveLength(2);
       expect((await h.controller.read())?.unresolvedEffects).toEqual([]);
+    });
+  }, T);
+});
+
+describe('commit-only stop reports (delivered-runs-2, delivered-runs-3, playbook-captain-101)', () => {
+  const journalDeliveries = (journal: PlaybookCaptainShellSnapshot['journal'], turnId: number) =>
+    journal.flatMap((entry) => {
+      const { payload } = entry;
+      return entry.turnId === turnId && entry.kind === 'outcome' &&
+        payload !== null && typeof payload === 'object' && 'delivery' in payload
+        ? [payload.delivery]
+        : [];
+    });
+  const proofLines = (reply: string) => reply.split('\n').filter((line) => /^(Commits|Delivered|Progress) \//.test(line));
+
+  it.each(['model reply', 'fallback'] as const)('repeats already-reported commits as stop status with a %s and on a later parked turn', async (replyKind) => {
+    await withLedgerReports({
+      steps: [{ id: 'work', question: 'deferred' }, { id: 'verify' }],
+      includeRunRecord: false,
+    }, async (h) => {
+      const failVerification = () => { throw new Error('the verification process stopped'); };
+      h.players.push(
+        async (exchange) => {
+          await commits('a.txt')(exchange);
+          return commits('b.txt', QUESTION)(exchange);
+        },
+        () => 'Kept both files as committed.',
+        failVerification,
+        failVerification,
+      );
+      h.judges.push(guard('needsBossReply'), guard('committed'));
+      const asked = await h.turn('/flow make both files');
+      const rootSessionId = asked.snapshot.frames[0].sessionId;
+      const oids = h.git('rev-list', '--reverse', 'HEAD~2..HEAD').split('\n');
+      const reported = asked.snapshot.reportedEvidence;
+      const boundaryId = asked.effectLedger.boundaries[0].boundaryId;
+      expect(asked.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+      expect(asked.snapshot.frames[0].runtime.delivery).toMatchObject({ milestones: [], boundaryIds: [boundaryId] });
+      expect(marked(h.replies[0]!)).toEqual([commitLine(oids)]);
+      expect(reported).toEqual({ boundaries: [boundaryId], operations: [], named: [] });
+      expect(proofLines(h.replies[0]!)).toEqual([]);
+      expect(journalDeliveries(asked.snapshot.journal, asked.snapshot.sequences.turn)).toEqual([]);
+      expect(h.shellStates.filter((state) => 'delivery' in state)).toEqual([]);
+
+      const prefix = `Commits /flow: ${oids.map((oid) => `made ${oid} ⎇ main`).join(' · ')}`;
+      const delivery = {
+        rootSessionId,
+        command: '/flow',
+        complete: false,
+        milestones: [],
+        commits: oids.map((oid) => ({ oid, standing: 'made', branch: 'main' })),
+      };
+      const modelText = 'The follow-up stopped.';
+      h.close = () => replyKind === 'fallback' ? '' : modelText;
+      const closingCount = h.closingPrompts.length;
+
+      const stopped = await h.turn('Keep both files.');
+      expect(stopped.snapshot.mode).toBe('engaged.parked');
+      expect(stopped.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(stopped.snapshot.reportedEvidence).toEqual(reported);
+      const reply = h.replies[1]!;
+      const [first, ...body] = reply.split('\n');
+      expect(first).toBe(prefix);
+      expect(proofLines(reply)).toEqual([prefix]);
+      expect(marked(reply)).toEqual([]);
+      const controlsAt = body.findIndex((line) => /^[▸▹] /.test(line));
+      expect(controlsAt).toBeGreaterThan(0);
+      if (replyKind === 'model reply') {
+        expect(body.find((line) => line.trim())).toBe(modelText);
+        expect(body.slice(0, controlsAt).some((line) => line.startsWith('✕ '))).toBe(true);
+      } else {
+        expect(body.join('\n').trimStart()).toMatch(/^I could not finish reporting that turn/);
+        expect(body.slice(0, controlsAt).join('\n')).toContain('the verification process stopped');
+      }
+      const closingPrompts = h.closingPrompts.slice(closingCount);
+      expect(closingPrompts).toHaveLength(replyKind === 'fallback' ? 2 : 1);
+      for (const prompt of closingPrompts) {
+        expect(prompt).toContain(`Outcome report facts (verbatim):\n- ${prefix}\n`);
+        expect(prompt).toMatch(/(?:distinguish|separate)[^\n]*delivery[^\n]*(?:stop|fail)/i);
+      }
+      expect(journalDeliveries(stopped.snapshot.journal, stopped.snapshot.sequences.turn)).toEqual([delivery]);
+      const stopStates = h.shellStates.filter((state) => 'delivery' in state);
+      expect(stopStates).toHaveLength(1);
+      expect(stopStates[0]).toMatchObject({ to: 'engaged.parked', ledger: { rootSessionId } });
+      expect(stopStates[0]?.delivery).toEqual(delivery);
+
+      const stateCount = h.shellStates.length;
+      h.close = () => modelText;
+      const retry = h.controller.listRuntimeActions().find(({ id }) => id.startsWith('retry:'))!;
+      const repeated = await h.controller.submitRuntimeAction(retry.id);
+      const repeatedReply = h.replies[2]!;
+      expect(repeated.snapshot.mode).toBe('engaged.parked');
+      expect(repeated.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(repeatedReply.split('\n')[0]).toBe(prefix);
+      expect(proofLines(repeatedReply)).toEqual([prefix]);
+      expect(marked(repeatedReply)).toEqual([]);
+      expect(repeated.snapshot.reportedEvidence).toEqual(reported);
+      const repeatedStates = h.shellStates.slice(stateCount).filter((state) => 'delivery' in state);
+      expect(repeatedStates).toHaveLength(1);
+      expect(repeatedStates[0]).toMatchObject({
+        from: 'engaged.parked', to: 'engaged.parked', event: 'delivery-stop', ledger: { rootSessionId },
+      });
+      expect(repeatedStates[0]?.delivery).toEqual(delivery);
+      expect(h.playerPrompts).toHaveLength(4);
+
+      await h.reopen('continue');
+      const reopened = h.controller.shell.exportSnapshot()!;
+      expect(reopened.reportedEvidence).toEqual(reported);
+      expect(journalDeliveries(reopened.journal, stopped.snapshot.sequences.turn)).toEqual([delivery]);
+      expect(journalDeliveries(reopened.journal, repeated.snapshot.sequences.turn)).toEqual([delivery]);
+    });
+  }, T);
+
+  it('omits stop delivery for an unrelated receipt from an earlier root of the same command', async () => {
+    await withLedgerReports({ includeRunRecord: false }, async (h) => {
+      h.players.push(commits('a.txt'), () => { throw new Error('the player process stopped'); });
+      h.judges.push(guard('committed'));
+      const finished = await h.turn('/flow make the first file');
+      const oid = h.git('rev-parse', 'HEAD');
+      const unrelated = finished.effectLedger.boundaries[0];
+      expect(finished.snapshot.mode).toBe('chat');
+      expect(marked(h.replies[0]!)).toEqual([commitLine([oid])]);
+
+      const stopped = await h.turn('/flow make a different file');
+      expect(stopped.snapshot.frames[0].runtime.state.stateId).toBe('failed');
+      expect(stopped.snapshot.frames[0].sessionId).not.toBe(unrelated.runtimeSessionId);
+      expect(stopped.effectLedger.boundaries).toContainEqual(unrelated);
+      expect(stopped.snapshot.reportedEvidence).toEqual(finished.snapshot.reportedEvidence);
+      expect(h.replies[1]).toContain('✕ ');
+      expect(h.replies[1]).not.toContain(oid);
+      expect(proofLines(h.replies[1]!)).toEqual([]);
+      expect(h.closingPrompts.at(-1)).not.toContain('Commits /flow:');
+      expect(journalDeliveries(stopped.snapshot.journal, stopped.snapshot.sequences.turn)).toEqual([]);
+      expect(h.shellStates.filter((state) => 'delivery' in state)).toEqual([]);
     });
   }, T);
 });

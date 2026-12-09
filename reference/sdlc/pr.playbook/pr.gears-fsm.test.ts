@@ -489,6 +489,35 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     });
   });
 
+  it('binds the PR pins only to accepted opening, confirmed repair and confirmed merge', () => {
+    const declarations = Object.entries(rawStates).flatMap(([source, state]) =>
+      armList(state.invoke?.onDone).flatMap(({ guard, target, actions }) =>
+        (Array.isArray(actions) ? actions : [actions])
+          .filter((action) => action?.type === 'playbook.deliveryMilestone')
+          .map(({ params }) => ({ source, guard, target, params })),
+      ),
+    );
+    const identifiers = [
+      'pullRequest', 'pullRequestUrl', 'pullRequestRepository',
+      'pullRequestBase', 'deliveryBranch', 'publishedHead',
+    ].map((name) => ({ name, from: 'context', path: [name] }));
+    expect(declarations).toHaveLength(3);
+    expect(declarations).toEqual(expect.arrayContaining([
+      {
+        source: 'openPullRequest', guard: 'isOpened', target: 'waitForChecks',
+        params: { key: 'pr', meaning: 'PR opening reported and accepted', complete: false, identifiers },
+      },
+      {
+        source: 'publishFix', guard: 'fixPublished', target: 'waitForFixChecks',
+        params: { key: 'pr', meaning: 'Repaired PR head confirmed', complete: false, identifiers, scriptExit: 0 },
+      },
+      {
+        source: 'mergePullRequest', guard: 'merged', target: 'updateLocalDefault',
+        params: { key: 'pr', meaning: 'Pull request merged', complete: true, identifiers, scriptExit: 0 },
+      },
+    ]));
+  });
+
   it('routes both mechanical wait failures into the same governed diagnosis', () => {
     const scriptRoutes = Object.fromEntries(
       SCRIPT_ITEMS.map((id) => {
@@ -556,7 +585,8 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       },
     });
     expect(route(armList(rawStates.publishFix?.invoke?.onDone)[0])).toEqual({
-      guard: 'fixPublished', target: 'waitForFixChecks', actions: 'rememberPublishedFix',
+      guard: 'fixPublished', target: 'waitForFixChecks',
+      actions: ['rememberPublishedFix', expect.objectContaining({ type: 'playbook.deliveryMilestone' })],
     });
     const targetsOfFixChecks = Object.entries(rawStates).filter(([, state]) =>
       [...armList(state.invoke?.onDone), ...armList(state.invoke?.onError)].some(

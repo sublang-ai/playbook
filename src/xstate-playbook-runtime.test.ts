@@ -24,6 +24,7 @@ import type {
   PlaybookEffectLedger,
   PlaybookEffectLedgerCommandBatch,
   PlaybookAdoptionContext,
+  PlaybookDeliveryView,
   PlaybookPorts,
   PlaybookRepositoryObservation,
   PlaybookRepositoryReceipt,
@@ -8362,6 +8363,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     // DR-069 adds the interrupted invocation beside the parked machine.
     const snapshot = source.exportSnapshot!()!;
     expect(Object.keys(snapshot).sort()).toEqual([
+      'delivery',
       'effectLedger',
       'failedEffectAttempt',
       'machine',
@@ -8373,6 +8375,12 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
       'sequences',
       'state',
     ]);
+    expect(snapshot.effectLedger.boundaries).toHaveLength(1);
+    expect(snapshot.delivery).toEqual({
+      scopeId: expect.any(String),
+      milestones: [],
+      boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
+    });
     await source.dispose();
 
     // A fresh process holds no recorded event, and the same action derives
@@ -8383,6 +8391,7 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
     );
     await restored.restore!(session, snapshot);
     expect(restored.describe!().actions).toEqual(live);
+    expect(restored.describeDelivery!()).toEqual({ record: snapshot.delivery });
 
     const receipt = await restored.apply!({
       actionId: 'retry:START',
@@ -12699,6 +12708,62 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
+  it.each(['acknowledges', 'rejects'] as const)(
+    'gates cohort admission while the host %s the unavailable position',
+    async (save) => {
+      const host = cohortHost();
+      const release = deferredValue<void>();
+      const recordPosition = vi.fn(async () => {});
+      const recordUnavailablePosition = vi.fn(async () => {}).mockImplementationOnce(async () => {
+        await release.promise;
+        if (save === 'rejects') throw new Error('Unavailable position save failed.');
+      });
+      const recordStep = vi.fn<NonNullable<PlaybookPorts['recordStep']>>(async (step) => {
+        if (step.result === undefined) expect(host.ledger().boundaries).toHaveLength(2);
+      });
+      const callPlayer = vi.fn(async (roleId: string) => ({
+        status: 'ok' as const,
+        finalText: `${roleId} proposal`,
+      }));
+      const { ports } = makeRecordingPorts({
+        callPlayer,
+        callJudge: async () => JSON.stringify({ guard: 'proposed' }),
+        recordPosition,
+        recordUnavailablePosition,
+        recordStep,
+      });
+      const runtime = createPairRuntimeFactory(host.construction);
+      await runtime.init(makeSession(ports));
+      const run = runtime.handleBossInput(turn('Pick a cache design.'));
+      try {
+        await vi.waitFor(() => expect(recordUnavailablePosition.mock.calls).toEqual([[], []]));
+        expect(host.cohortCalls).toEqual([]);
+        expect(host.ledger().boundaries).toEqual([]);
+        expect(recordStep).not.toHaveBeenCalled();
+        expect(callPlayer).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+      }
+      if (save === 'rejects') {
+        await expect(run).resolves.toMatchObject({
+          outcome: 'failed',
+          error: { message: 'Unavailable position save failed.' },
+        });
+        expect(host.cohortCalls).toEqual([]);
+        expect(host.ledger().boundaries).toEqual([]);
+        expect(recordStep).not.toHaveBeenCalled();
+        expect(callPlayer).not.toHaveBeenCalled();
+      } else {
+        await expect(run).resolves.toMatchObject({ outcome: 'terminal' });
+        expect(host.cohortCalls).toHaveLength(1);
+        expect(recordStep).toHaveBeenCalledTimes(4);
+        expect(callPlayer).toHaveBeenCalledTimes(2);
+      }
+      expect(recordPosition).not.toHaveBeenCalled();
+      await runtime.dispose();
+    },
+  );
+
   it('exports a parked parallel state and restores it with every pending question', async () => {
     const host = cohortHost();
     let alphaCalls = 0;
@@ -12848,6 +12913,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     const host = cohortHost();
     const prompts: string[] = [];
     const positions: Array<PlaybookRuntimeSnapshot | undefined> = [];
+    const preBoundaryPositions: PlaybookRuntimeSnapshot[] = [];
+    const recordUnavailablePosition = vi.fn(async () => {});
     let followUpCalls = 0;
     const { ports } = makeRecordingPorts({
       callPlayer: async (roleId, prompt) => {
@@ -12858,6 +12925,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return { status: 'ok', finalText: `${roleId} proposal` };
       },
       callJudge: async () => JSON.stringify({ guard: 'proposed' }),
+      recordPosition: async (position) => { preBoundaryPositions.push(position); },
+      recordUnavailablePosition,
       recordStep: async (step, position) => {
         if (step.result === undefined) positions.push(position);
       },
@@ -12870,6 +12939,11 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     ).resolves.toMatchObject({ outcome: 'failed' });
     expect(positions.slice(0, 2)).toEqual([undefined, undefined]);
     expect(positions[2]?.recoveryCheckpoint?.stateId).toBe('followUp');
+    expect(preBoundaryPositions).toHaveLength(1);
+    expect(preBoundaryPositions[0]?.recoveryCheckpoint).toMatchObject({
+      stateId: 'followUp', call: { exchanges: 0 },
+    });
+    expect(recordUnavailablePosition).toHaveBeenCalledTimes(2);
     const snapshot = JSON.parse(
       JSON.stringify(source.exportSnapshot!()!),
     ) as PlaybookRuntimeSnapshot;
@@ -13632,4 +13706,414 @@ describe('classified entry lifecycle', () => {
     } finally { await runtime.dispose(); }
   });
 
+});
+
+function deliveryPublicationFixture({
+  declareMilestone = true,
+  revisionPin = 'revision',
+}: {
+  declareMilestone?: boolean;
+  revisionPin?: 'revision' | 'missing' | 'playerText';
+} = {}) {
+  const publication = {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: 'published',
+      meaning: 'The requested revision was published.',
+      complete: false,
+      identifiers: [
+        { name: 'ref', from: 'result', path: ['ref'] },
+        { name: 'revision', from: 'context', path: ['pins', revisionPin] },
+      ],
+    },
+  };
+  const start = {
+    guard: ({ event }: { event: { type: string; request?: string } }) => event.request !== 'refuse',
+    target: 'publish',
+    actions: 'startPublication',
+  };
+  const machine = createMachine({
+    id: 'delivery-publication',
+    initial: 'ready',
+    context: { request: '', pins: {}, lastError: undefined as unknown },
+    states: {
+      ready: {
+        meta: meta('ready'),
+        tags: ['playbook.parked'],
+        on: { START_DEV: start },
+      },
+      publish: {
+        meta: roleMeta('publish', 'publisher'),
+        tags: ['playbook.busy'],
+        invoke: {
+          src: 'player',
+          input: {
+            stateId: 'publish',
+            sourceItem: 'FIXTURE-1',
+            role: 'publisher',
+            prompt: 'Publish the requested revision.',
+            result: {
+              published: 'Output shall include `ref: <published ref>`, `revision: <observed revision>`, and `playerText: <verbatim final text>`.',
+            },
+          },
+          onDone: [
+            {
+              guard: ({ context, event }) =>
+                context.request !== 'reject arm' &&
+                (event.output as { guard: string; ref: unknown }).guard === 'published' &&
+                typeof (event.output as { ref: unknown }).ref === 'string',
+              target: 'verify',
+              actions: [
+                {
+                  type: 'playbook.acceptedOutcome',
+                  params: { source: 'publish', target: 'verify', acceptedOutcome: 'published' },
+                },
+                ...(declareMilestone ? [publication] : []),
+                'pinRevision',
+              ],
+            },
+            { target: 'verify', actions: 'pinRevision' },
+          ],
+          onError: {
+            target: 'failed',
+            actions: assign({ lastError: ({ event }) => event.error }),
+          },
+        },
+      },
+      verify: {
+        meta: meta('verify'),
+        tags: ['playbook.busy'],
+        invoke: {
+          src: 'script',
+          input: ({ context }) => ({
+            stateId: 'verify',
+            sourceItem: 'FIXTURE-2',
+            command: context.request === 'finish' ? 'exit 0' : 'exit 1',
+            result: { verified: 'The check passed.', failed: 'The check failed.' },
+          }),
+          onDone: [
+            { guard: ({ event }) => (event.output as { guard: string }).guard === 'verified', target: 'done' },
+            { target: 'failed', actions: assign({ lastError: () => new Error('verification failed') }) },
+          ],
+          onError: {
+            target: 'failed',
+            actions: assign({ lastError: ({ event }) => event.error }),
+          },
+        },
+      },
+      failed: {
+        meta: meta('failed'),
+        tags: ['playbook.parked'],
+        on: {
+          START_DEV: start,
+          CHANGE_PATH: {
+            target: 'alternate',
+            actions: { type: 'playbook.resetDelivery' },
+          },
+        },
+      },
+      alternate: { meta: meta('alternate'), tags: ['playbook.parked'] },
+      done: { meta: meta('done'), type: 'final' },
+    },
+  }, {
+    actions: {
+      startPublication: assign({
+        request: ({ event }) => (event as { type: string; request: string }).request,
+        pins: () => ({}),
+        lastError: () => undefined,
+      }),
+      pinRevision: assign({
+        pins: ({ event }) => {
+          const output = (event as { type: string; output: { revision: string; playerText: string } }).output;
+          return { revision: output.revision, playerText: output.playerText };
+        },
+      }),
+      'playbook.acceptedOutcome': () => undefined,
+      'playbook.deliveryMilestone': () => undefined,
+      'playbook.resetDelivery': () => undefined,
+    },
+  });
+  const createRuntime = createXStatePlaybookRuntime(machine, {
+    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    snapshotOptions: () => ({}),
+    classifyBossText: async (request) => request === 'change path'
+      ? { type: 'CHANGE_PATH' }
+      : { type: 'START_DEV', request },
+    roleStates: { publish: { role: 'publisher', label: 'publish state' } },
+    outcomeAuthority: {
+      governedPlayerStates: {
+        publish: {
+          published: {
+            fields: { ref: 'semantic', revision: 'effect', playerText: 'presentation' },
+            repositoryDisposition: 'unchanged',
+          },
+        },
+      },
+    },
+  });
+  return (ledger?: PlaybookEffectLedger) =>
+    createRuntime(governedRuntimeConstruction({}, 'fixture/delivery', [], ledger));
+}
+
+const deliveryPublicationPorts: Partial<PlaybookPorts> = {
+  callPlayer: async () => ({ status: 'ok', finalText: 'Published ' + 'f'.repeat(40) }),
+  callJudge: async () => '{"guard":"published","ref":"refs/heads/delivery"}',
+};
+
+const expectedPublication = {
+  key: 'fixture%2Fdelivery/published',
+  meaning: 'The requested revision was published.',
+  complete: false,
+  identifiers: [
+    { name: 'ref', value: 'refs/heads/delivery' },
+    { name: 'revision', value: CODE_EFFECT_OBSERVATION.head },
+  ],
+};
+
+describe('governed delivery evidence over the shared factory', () => {
+  const publicationSession = (ports: PlaybookPorts): PlaybookSession =>
+    ({ ...makeSession(ports), playbookId: 'fixture/delivery' });
+
+  it('publishes reconciled pins before downstream work and exposes a detached, frozen view', async () => {
+    const runtime = deliveryPublicationFixture()();
+    let duringVerify: PlaybookDeliveryView | undefined;
+    let recoveryPosition: PlaybookRuntimeSnapshot | undefined;
+    const { ports, telemetry, statuses } = makeRecordingPorts({
+      ...deliveryPublicationPorts,
+      recordStep: async (step, position) => {
+        if (step.stateId !== 'verify' || step.result !== undefined) return;
+        duringVerify = runtime.describeDelivery!();
+        recoveryPosition = position;
+      },
+    });
+    await runtime.init(publicationSession(ports));
+    try {
+      const initial = runtime.describeDelivery!();
+      expect(initial).toEqual({ record: { scopeId: expect.any(String), milestones: [], boundaryIds: [] } });
+      expect(runtime.describe!().delivery).toEqual(initial);
+      expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
+
+      const run = await runtime.handleBossInput(turn('publish'));
+      expect(run).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(run).not.toHaveProperty('delivery');
+      const snapshot = runtime.exportSnapshot!()!;
+      const view = runtime.describeDelivery!();
+      expect(view).toEqual({
+        record: {
+          scopeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          milestones: [expectedPublication],
+          boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
+        },
+      });
+      expect(view.record.scopeId).not.toBe(initial.record.scopeId);
+      expect(snapshot.effectLedger.boundaries).toHaveLength(1);
+      expect(snapshot.delivery).toEqual(view.record);
+      expect(duringVerify).toEqual(view);
+      expect(recoveryPosition?.delivery).toEqual(view.record);
+      expect(initial.record.milestones).toEqual([]);
+      expect(initial.record.boundaryIds).toEqual([]);
+
+      const milestone = view.record.milestones[0]!;
+      for (const item of [
+        view, view.record, view.record.boundaryIds, view.record.milestones,
+        milestone, milestone.identifiers, ...milestone.identifiers,
+      ]) {
+        expect(Object.isFrozen(item)).toBe(true);
+      }
+      expect(Reflect.set(milestone.identifiers[0]!, 'value', 'forged')).toBe(false);
+      const telemetryCount = telemetry.length;
+      const statusCount = statuses.length;
+      expect(runtime.describe!().delivery).toEqual(view);
+      expect(runtime.describeDelivery!()).toEqual(view);
+      expect(runtime.exportSnapshot!()).toEqual(snapshot);
+      expect(telemetry).toHaveLength(telemetryCount);
+      expect(statuses).toHaveLength(statusCount);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
+    { name: 'missing pin', revisionPin: 'missing', request: 'publish', accepted: true },
+    { name: 'presentation supplied as a pin', revisionPin: 'playerText', request: 'publish', accepted: true },
+    { name: 'rejected arm with a fallback to the same target', revisionPin: 'revision', request: 'reject arm', accepted: false },
+  ] as const)('withholds the whole milestone for $name', async ({ revisionPin, request, accepted }) => {
+    const runtime = deliveryPublicationFixture({ revisionPin })();
+    const { ports, telemetry } = makeRecordingPorts(deliveryPublicationPorts);
+    await runtime.init(publicationSession(ports));
+    try {
+      await expect(runtime.handleBossInput(turn(request))).resolves.toMatchObject({ outcome: 'failed' });
+      const snapshot = runtime.exportSnapshot!()!;
+      const [boundary] = snapshot.effectLedger.boundaries;
+      expect(snapshot.effectLedger.boundaries).toHaveLength(1);
+      expect(runtime.describeDelivery!().record).toMatchObject({
+        milestones: [],
+        boundaryIds: [boundary!.boundaryId],
+      });
+      expect(playbookTraces(telemetry).some(({ type }) => type === 'outcome.accepted')).toBe(accepted);
+      expect(telemetry.some(({ topic }) => topic === 'playbook.script')).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('retains accepted evidence when its public status sink rejects', async () => {
+    const runtime = deliveryPublicationFixture()();
+    const publicationError = new Error('publication sink unavailable');
+    const { ports } = makeRecordingPorts({
+      ...deliveryPublicationPorts,
+      emitStatus: async (message) => {
+        if (message === '→ published') throw publicationError;
+      },
+    });
+    await runtime.init(publicationSession(ports));
+    try {
+      await expect(runtime.handleBossInput(turn('publish'))).rejects.toBe(publicationError);
+      const snapshot = runtime.exportSnapshot!()!;
+      expect(runtime.describe!().delivery).toEqual(runtime.describeDelivery!());
+      expect(snapshot.delivery).toEqual({
+        scopeId: expect.any(String),
+        milestones: [expectedPublication],
+        boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('preserves the scope on retry and refusal, then replaces it on START_DEV and a path reset', async () => {
+    const runtime = deliveryPublicationFixture()();
+    const scopeAtPlayerStart: PlaybookDeliveryView[] = [];
+    const callPlayer = vi.fn(async () => {
+      scopeAtPlayerStart.push(runtime.describeDelivery!());
+      return { status: 'ok' as const, finalText: 'Published.' };
+    });
+    const { ports, statuses } = makeRecordingPorts({ ...deliveryPublicationPorts, callPlayer });
+    await runtime.init(publicationSession(ports));
+    try {
+      await expect(runtime.handleBossInput(turn('publish'))).resolves.toMatchObject({ outcome: 'failed' });
+      const first = runtime.describeDelivery!();
+      expect(first.record.milestones).toEqual([expectedPublication]);
+      const retry = runtime.describe!().actions.find(({ id }) => id === 'retry:step');
+      expect(retry).toMatchObject({ standing: 'ready' });
+      const retried = await runtime.apply!({
+        actionId: retry!.id,
+        key: 'retry-verification',
+        signal: turn('').signal,
+      });
+      expect(retried).toMatchObject({ disposition: 'failed' });
+      expect(callPlayer).toHaveBeenCalledTimes(1);
+      expect(runtime.describeDelivery!()).toEqual(first);
+
+      const statusCount = statuses.length;
+      const refused = await runtime.handleBossInput(turn('refuse'));
+      expect(refused.state.stateId).toBe('failed');
+      expect(statuses.slice(statusCount)).toContainEqual({ message: 'START_DEV' });
+      expect(runtime.describeDelivery!()).toEqual(first);
+      expect(callPlayer).toHaveBeenCalledTimes(1);
+
+      await expect(runtime.handleBossInput(turn('publish again'))).resolves.toMatchObject({ outcome: 'failed' });
+      const second = runtime.describeDelivery!();
+      expect(second.record.scopeId).not.toBe(first.record.scopeId);
+      const snapshot = runtime.exportSnapshot!()!;
+      expect(snapshot.effectLedger.boundaries).toHaveLength(2);
+      const newBoundaryId = snapshot.effectLedger.boundaries[1]!.boundaryId;
+      expect(second.record.boundaryIds).toEqual([newBoundaryId]);
+      expect(scopeAtPlayerStart[1]!.record).toMatchObject({
+        scopeId: second.record.scopeId,
+        milestones: [],
+      });
+      expect(scopeAtPlayerStart[1]!.record.boundaryIds.every((id) => id === newBoundaryId)).toBe(true);
+
+      await expect(runtime.handleBossInput(turn('change path'))).resolves.toMatchObject({
+        outcome: 'quiescent', state: { stateId: 'alternate' },
+      });
+      const alternate = runtime.describeDelivery!().record;
+      expect(alternate).toEqual({ scopeId: expect.any(String), milestones: [], boundaryIds: [] });
+      expect(alternate.scopeId).not.toBe(second.record.scopeId);
+      expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('replaces a terminal run’s scope when the same runtime starts a new run', async () => {
+    const runtime = deliveryPublicationFixture()();
+    const { ports } = makeRecordingPorts(deliveryPublicationPorts);
+    await runtime.init(publicationSession(ports));
+    try {
+      await expect(runtime.handleBossInput(turn('finish'))).resolves.toMatchObject({ outcome: 'terminal' });
+      const finished = runtime.describeDelivery!().record;
+      expect(finished.milestones).toEqual([expectedPublication]);
+      expect(finished.boundaryIds).toHaveLength(1);
+
+      await expect(runtime.handleBossInput(turn('reject arm'))).resolves.toMatchObject({ outcome: 'failed' });
+      const next = runtime.describeDelivery!().record;
+      expect(next.scopeId).not.toBe(finished.scopeId);
+      const ledger = runtime.exportSnapshot!()!.effectLedger;
+      expect(ledger.boundaries.map(({ boundaryId }) => boundaryId))
+        .toEqual([...finished.boundaryIds, ...next.boundaryIds]);
+      expect(next.boundaryIds).toHaveLength(1);
+      expect(next.milestones).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
+    { name: 'milestones plus receipts', declareMilestone: true, input: 'captured' },
+    { name: 'receipts only', declareMilestone: false, input: 'captured' },
+    { name: 'a legacy omission over existing receipts', declareMilestone: true, input: 'omitted' },
+    { name: 'an explicitly empty record over existing receipts', declareMilestone: true, input: 'empty' },
+  ] as const)('restores and adopts $name', async ({ declareMilestone, input }) => {
+    const createRuntime = deliveryPublicationFixture({ declareMilestone });
+    const source = createRuntime();
+    const player = vi.fn(deliveryPublicationPorts.callPlayer!);
+    const { ports } = makeRecordingPorts({ ...deliveryPublicationPorts, callPlayer: player });
+    const session = publicationSession(ports);
+    await source.init(session);
+    let snapshot: PlaybookRuntimeSnapshot;
+    try {
+      await expect(source.handleBossInput(turn('publish'))).resolves.toMatchObject({ outcome: 'failed' });
+      snapshot = JSON.parse(JSON.stringify(source.exportSnapshot!()));
+      expect(snapshot.schemaVersion).toBe(4);
+      expect(snapshot.delivery).toEqual({
+        scopeId: expect.any(String),
+        milestones: declareMilestone ? [expectedPublication] : [],
+        boundaryIds: [snapshot.effectLedger.boundaries[0]!.boundaryId],
+      });
+    } finally {
+      await source.dispose();
+    }
+    const { delivery, ...legacy } = snapshot;
+    const supplied = input === 'omitted' ? legacy
+      : input === 'empty' ? {
+        ...legacy,
+        delivery: { scopeId: delivery!.scopeId, milestones: [], boundaryIds: [] },
+      } : snapshot;
+
+    for (const mode of ['restore', 'adopt'] as const) {
+      const runtime = createRuntime(snapshot.effectLedger);
+      try {
+        if (mode === 'restore') await runtime.restore!(session, supplied);
+        else await runtime.adopt!(publicationSession(ports), supplied, adoptionFrom(session));
+        const record = runtime.describeDelivery!().record;
+        expect(runtime.describe!().state.stateId).toBe('failed');
+        if (input === 'captured') {
+          expect(record).toEqual(delivery);
+          expect(record).not.toBe(delivery);
+          expect(runtime.exportSnapshot!()!.delivery).toEqual(delivery);
+        } else {
+          expect(record).toEqual({ scopeId: expect.any(String), milestones: [], boundaryIds: [] });
+          expect(record.scopeId).not.toBe(delivery!.scopeId);
+          expect(runtime.exportSnapshot!()).not.toHaveProperty('delivery');
+        }
+        expect(runtime.exportSnapshot!()!.effectLedger.boundaries)
+          .toEqual(snapshot.effectLedger.boundaries);
+      } finally {
+        await runtime.dispose();
+      }
+    }
+    expect(player).toHaveBeenCalledTimes(1);
+  });
 });

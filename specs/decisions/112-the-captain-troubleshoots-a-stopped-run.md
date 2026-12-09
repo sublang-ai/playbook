@@ -7,6 +7,7 @@
 
 Accepted (2026-12-05); revised (2026-12-07).
 Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
+Amended by [DR-117](117-close-a-delivered-run.md).
 
 ## Context
 
@@ -88,7 +89,7 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
   An investigation is available where the host supplies the run's record and can end the call at its deadline, by cancelling that call or its turn; elsewhere none is advertised and none runs.
 - **Start.**
   It runs when Boss asks what a run within reach did, or why it stopped or ended, and the session's own findings do not answer him, or when he asks to look again [[troubleshooting-7](../packages/troubleshooting.md#troubleshooting-7)].
-  It never runs by itself: a turn that stops a run ends with the deterministic report, the failure line, and the open call's kept account ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+  It runs only on request, and the stop report includes the open call’s kept account ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - **Selection.**
   - It is an action the shell advertises as its own, beside its give-up, naming the run it reaches; the Captain selects it by its id, and a host may select it under [DR-051](051-host-selected-runtime-recovery.md).
   - For a run that ended short of success it is advertised while the shell is idle, where selecting it needs no engaged leaf, and behind a retained generation's fence the shell also routes it.
@@ -141,15 +142,16 @@ Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session
 | Authority | Covers |
 | --- | --- |
 | The task Boss started or continued | Reading the run's record; following up a player's reply and calling it afresh ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); the preparation of [DR-069](069-captain-prepares-step-recovery.md) |
-| Boss's word in the conversation | What he tells a player, delivered as his; each ending, reconciliation, and return to an earlier step that the run advertises; a fresh run |
-| No one | Inventing or editing a state, transition, outcome, receipt, or session record; accepting a result against files it was not produced on; reporting a completion the runtime did not establish; doing the stopped specialist's remaining work; patching the running playbook |
+| Boss's word in the conversation | What he tells a player, delivered as his; each ending, reconciliation, and return to an earlier step that the leaf advertises; a fresh run |
+| Boss’s selection through the host | Close a stopped run as delivered under [DR-117](117-close-a-delivered-run.md) |
+| No one | Inventing or editing a state, transition, outcome, receipt, or session record; accepting a result against files it was not produced on; reporting an authored terminal outcome the runtime did not reach; doing the stopped specialist's remaining work; patching the running playbook |
 
 ### 7. A turn that stops a run
 
 - The order is fixed [[troubleshooting-15](../packages/troubleshooting.md#troubleshooting-15)]:
   1. the open call's own follow-ups and fixed requests run within their allowance, as that record decides ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   2. the automatic recovery of [DR-069](069-captain-prepares-step-recovery.md) runs within its own bounds, two attempts each under the preparation limit, and within the call's allowance, never for a call whose allowance is spent or that no outcome can fit ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
-  3. the deterministic report and the closing reply end the turn.
+  3. the stop report gives readable delivery status and identifiers from the run’s durable proof first, then the failure and controls ([DR-117](117-close-a-delivered-run.md)), through the existing closing-reply path.
 
 ### 8. What changes in the records amended
 

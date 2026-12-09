@@ -137,9 +137,17 @@ export interface SessionStep {
   readonly playbookId: string;
   readonly result?: unknown;
 }
+export interface SessionPriorDelivery {
+  /** Live frame owning the loss, possibly absent from the pre-turn snapshot. */
+  readonly ownerSessionId: string;
+  /** Ordered prefix of pre-turn frame scopes, with relay on a parent-to-child edge. */
+  readonly path: readonly { readonly scopeId: string; readonly relay?: true }[];
+}
 export interface SessionProgressChange {
   readonly snapshot?: SessionSnapshot | null;
   readonly step?: SessionStep;
+  /** Loss attribution for a write with an explicit null snapshot. */
+  readonly priorDelivery?: SessionPriorDelivery;
 }
 export interface SessionRecovery {
   readonly schemaVersion: 6;
@@ -164,7 +172,12 @@ export interface SessionRecovery {
     readonly markedAt: string;
     readonly attemptedExecutionProjection: SessionExecutionProjection;
     readonly abandonment?: Readonly<Record<string, any>>;
-    readonly progress?: { readonly snapshot: SessionSnapshot | null; readonly steps: readonly SessionStep[]; readonly positionStepId?: string | null };
+    readonly progress?: {
+      readonly snapshot: SessionSnapshot | null;
+      readonly steps: readonly SessionStep[];
+      readonly positionStepId?: string | null;
+      readonly priorDelivery?: SessionPriorDelivery;
+    };
   };
 }
 export interface SessionReplayCheckpoint {

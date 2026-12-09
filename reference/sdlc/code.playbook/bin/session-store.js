@@ -3096,7 +3096,12 @@ async function createLease({
 
   const recordProgress = (value) => runExclusive(async () => {
     const change = requireRecord(snapshotJsonValue(value, 'Captain progress change'), 'Captain progress change');
-    exactOptionalKeys(change, [], ['snapshot', 'step'], 'Captain progress change');
+    exactOptionalKeys(change, [], ['snapshot', 'step', 'priorDelivery'], 'Captain progress change');
+    const writesSnapshot = Object.hasOwn(change, 'snapshot');
+    const hasPriorDelivery = Object.hasOwn(change, 'priorDelivery');
+    if (hasPriorDelivery && (!writesSnapshot || change.snapshot !== null)) {
+      throw new Error('Captain progress priorDelivery requires snapshot: null');
+    }
     await assertOwnerUnchecked();
     const prior = await readRecord(sessionId, { missing: 'undefined' });
     if (prior?.state !== 'uncertain' || prior.uncertain.abandonment) {
@@ -3104,18 +3109,24 @@ async function createLease({
     }
     const progress = structuredClone(prior.uncertain.progress ?? { snapshot: null, steps: [], positionStepId: null });
     const newStepStart = change.step && !Object.hasOwn(change.step, 'result') && !progress.steps.some(({ id }) => id === change.step.id);
-    if (Object.hasOwn(change, 'snapshot')) {
+    if (writesSnapshot) {
       if (change.snapshot !== null && !isDeepStrictEqual(change.snapshot.effectLedger, prior.effectLedger)) {
         throw new Error('Saved progress must contain the current effect ledger');
       }
       progress.snapshot = change.snapshot;
       progress.positionStepId = change.snapshot !== null && newStepStart ? change.step.id : null;
+      delete progress.priorDelivery;
+      if (hasPriorDelivery) {
+        // Check the closed shape before portable projection can strip fields.
+        validatePriorDelivery(change.priorDelivery, prior.snapshot.frames ?? []);
+        progress.priorDelivery = change.priorDelivery;
+      }
     }
     if (change.step !== undefined) {
       const step = snapshotJsonValue(change.step, 'Captain step');
       const index = progress.steps.findIndex(({ id }) => id === step.id);
       if (index < 0) {
-        if (!Object.hasOwn(change, 'snapshot')) throw new Error('A step start requires its position or explicit null');
+        if (!writesSnapshot) throw new Error('A step start requires its position or explicit null');
         if (Object.hasOwn(step, 'result') && !['completion', 'answer'].includes(step.kind)) throw new Error('A step result requires its saved start');
         progress.steps.push(step);
       } else {
@@ -3670,7 +3681,13 @@ function validateCanonicalCaptainSessionRecord(
     );
     if (uncertain.progress !== undefined) {
       const progress = requireRecord(uncertain.progress, 'Captain progress');
-      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId'], 'Captain progress');
+      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId', 'priorDelivery'], 'Captain progress');
+      if (Object.hasOwn(progress, 'priorDelivery')) {
+        if (progress.snapshot !== null) {
+          throw new Error('Captain progress priorDelivery requires snapshot: null');
+        }
+        validatePriorDelivery(progress.priorDelivery, snapshot.frames ?? []);
+      }
       if (!Array.isArray(progress.steps)) throw new Error('Captain steps must be an array');
       const ids = new Set();
       const workerBoundaryIds = new Set();
@@ -3893,6 +3910,39 @@ function validateCanonicalCaptainSessionRecord(
   }
 
   return record;
+}
+
+function validatePriorDelivery(value, frames) {
+  const label = 'Captain progress priorDelivery';
+  const witness = requireRecord(value, label);
+  rejectUnknownOrMissingKeys(witness, ['ownerSessionId', 'path'], label);
+  // The owner may be a live descendant whose step or effect is still to be recorded.
+  assertUuid(witness.ownerSessionId, `${label}.ownerSessionId`);
+  const { path } = witness;
+  if (!Array.isArray(path) || path.length === 0 || path.length > frames.length) {
+    throw new Error(`${label}.path must be a nonempty prefix of the pre-turn frames`);
+  }
+  for (const [index, item] of path.entries()) {
+    const entryLabel = `${label}.path[${index}]`;
+    const entry = requireRecord(item, entryLabel);
+    exactOptionalKeys(entry, ['scopeId'], ['relay'], entryLabel);
+    assertUuid(entry.scopeId, `${entryLabel}.scopeId`);
+    const frame = frames[index];
+    if (frame.runtime.delivery && entry.scopeId !== frame.runtime.delivery.scopeId) {
+      throw new Error(`${entryLabel}.scopeId must match the pre-turn frame's delivery scope`);
+    }
+    if (Object.hasOwn(entry, 'relay')) {
+      if (entry.relay !== true) throw new Error(`${entryLabel}.relay must be true`);
+      if (index + 1 === path.length) throw new Error(`${entryLabel}.relay requires another path entry`);
+      const child = frames[index + 1];
+      const call = frame.runtime.suspendedCall;
+      if (!call || child.parentSessionId !== frame.sessionId ||
+          call.callId !== child.parentCallId || call.playbookId !== child.playbookId ||
+          call.childSessionId !== child.sessionId) {
+        throw new Error(`${entryLabel}.relay must match the pre-turn suspended call and child`);
+      }
+    }
+  }
 }
 
 // PBCLI-51 (DR-115 §3): a record whose settled snapshot holds no

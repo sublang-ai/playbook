@@ -6,13 +6,20 @@ export type { TmuxPlayApprovalHandler, TmuxPlayApprovalRequest } from '@sublang/
 import type { SessionTurnInput } from './session-assets.js';
 export type { SessionTurnInput, SessionAssetRef, SessionRecord, PlaybookEvidenceRecord } from './session-assets.js';
 import type { PlaybookControlAction } from '@sublang/playbook/runtime';
-import type { PlaybookCaptainShell, PlaybookCaptainShellSnapshot } from './playbook-captain.js';
+import type { PlaybookCaptainSettlement, PlaybookCaptainShell, PlaybookCaptainShellSnapshot } from './playbook-captain.js';
 import type { PlaybookEffectLedger } from './host-capabilities.js';
 import type { PlaybookSessionLifecycle, SessionExecutionProjection, SessionStructuralProjection, SessionFreshBoundary, SessionRecovery } from './session-store.js';
 
 export interface SessionHost {
   readonly shell: PlaybookCaptainShell;
-  readonly host: { runBossTurn(input: string): Promise<void>; abortActiveTurn(): void; dispose(): Promise<void>; [key: string]: any };
+  readonly host: {
+    runBossTurn(input: string): Promise<void>;
+    /** A delivered close has already settled the specified attempt when this returns its record. */
+    runBossTurn(input: string, attemptId: string): Promise<{ record: SessionRecovery; settlement: PlaybookCaptainSettlement } | undefined>;
+    abortActiveTurn(reason?: string): void;
+    dispose(): Promise<void>;
+    [key: string]: any;
+  };
   readonly snapshot: PlaybookCaptainShellSnapshot;
   reconcileRepositoryEffects(): Promise<PlaybookEffectLedger>;
 }
@@ -99,17 +106,16 @@ export interface SessionHostController {
    */
   submitRuntimeAction(actionId: string): Promise<SessionRecovery>;
   /**
-   * The controls the shell offers on its own behalf, read live between turns;
-   * today one `ready` give-up while a root is engaged, and empty while idle or
-   * while a turn is active. Disjoint from `listRuntimeActions`, which reads the
-   * leaf.
+   * List the shell's advertised controls between turns. An eligible parked
+   * run with complete delivery proof offers `close-delivered`. Render its
+   * advertised label and standing. `listRuntimeActions` reads the leaf.
    */
   listShellActions(): readonly PlaybookControlAction[];
   /**
    * Submit one currently advertised shell control as the session's next turn.
-   * The turn is the same durable transaction `handleBossTurn` runs; both its
-   * decision and its closing reply are the shell's, so the turn makes no model
-   * call and a give-up survives a provider that is refusing everything.
+   * Give-up and close use the shell's decision and reply without a model
+   * call. A successful delivered close returns the saved session. Observers
+   * receive success after the journal ending and retention clear are durable.
    */
   submitShellAction(actionId: string): Promise<SessionRecovery>;
   retry(): Promise<SessionRecovery>;

@@ -3,12 +3,12 @@ import { type RepositoryEntryMap } from './registry-repository-entry.js';
 import type { RepositoryCapability } from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
 import type { Effort, PermissionPolicy } from '@sublang/cligent';
-import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
+import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookDeliveryRecord, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
 import { type CaptainControllerPort } from '../captain.playbook/captain.playbook.js';
 import type { PlaybookSummaryPolicy } from './code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import type { SessionAssetRef } from './session-assets.js';
-import { type ReportedEvidence } from './ledger-facts.js';
+import { type DeliveryProjection, type ReportedEvidence } from './ledger-facts.js';
 import { type RunRecordRead } from './run-record.js';
 interface SessionAgent {
     /** Mutable next-turn execution capability; never structural identity. */
@@ -53,7 +53,16 @@ interface PlaybookCaptainUnresolvedEffectSettlementInput {
 }
 type SnapshotAgentEnvelope = DeepReadonly<Omit<SessionAgent, TuningKey | 'browser' | 'skills'>>;
 type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
+interface SavedDeliveryScope {
+    readonly scopeId: string;
+    /** This frame's bound call relays the next frame in the saved path. */
+    readonly relay?: true;
+}
 export interface ProgressChange {
+    priorDelivery?: {
+        readonly ownerSessionId: string;
+        readonly path: readonly SavedDeliveryScope[];
+    };
     snapshot?: PlaybookCaptainShellSnapshot | null;
     step?: Omit<PlaybookStepRecord, 'kind'> & {
         kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
@@ -67,6 +76,7 @@ export interface ProgressChange {
 }
 export interface InterruptedReport {
     text: string;
+    delivery?: DeliveryProjection;
     /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
     investigation?: {
         readonly rootSessionId: string;
@@ -301,6 +311,8 @@ export interface PlaybookCaptainShell extends Captain {
      * that publishes no reader advertises nothing.
      */
     describeRuntimeActions?(): readonly PlaybookControlAction[];
+    /** The active root's scoped proof, folded over its currently owned calls. */
+    describeRootDelivery?(): PlaybookDeliveryRecord | undefined;
     /**
      * Select one currently advertised runtime action as the next Boss turn's
      * decision and return that turn's Boss text, which the host submits through

@@ -133,6 +133,9 @@ export interface PlaybookPendingCall {
     playbookId: string;
     childSessionId: string;
 }
+export interface PlaybookChildDelivery extends PlaybookPendingCall {
+    readonly delivery: PlaybookDeliveryRecord;
+}
 export interface PlaybookSuspendedCall extends PlaybookPendingCall {
     stateId: string;
     text: string;
@@ -206,10 +209,14 @@ export interface PlaybookPorts {
      * exchange's step being recorded only once admitted (call-continuation-16).
      */
     recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>;
+    /** Acknowledge an unavailable position before effect admission, with no step started. */
+    recordUnavailablePosition?(): Promise<void>;
     callPlayer(roleId: string, prompt: string, signal: AbortSignal, options: PlayerCallOptions): Promise<PlayerResult>;
     callCaptain(prompt: string, signal: AbortSignal, options: CaptainCallOptions): Promise<CaptainResult>;
     callJudge(prompt: string, signal: AbortSignal): Promise<string>;
     callPlaybook(request: PlaybookCallRequest, signal: AbortSignal): Promise<PlaybookCallStart>;
+    /** Read the actual owned child frame's current identity and record synchronously at handoff. */
+    readChildDelivery?(callId: string): PlaybookChildDelivery | undefined;
     /** Mark question presentation with data.kind = "boss-question"; Captain relays it from pendingQuestions. */
     emitStatus(message: string, data?: unknown): Promise<void>;
     emitTelemetry(event: {
@@ -426,6 +433,25 @@ export interface PlaybookBossExchange {
     readonly question?: string;
     readonly reply: string;
 }
+export interface PlaybookDeliveryIdentifier {
+    readonly name: string;
+    readonly value: string;
+}
+export interface PlaybookDeliveryMilestone {
+    readonly key: string;
+    readonly meaning: string;
+    readonly complete: boolean;
+    readonly identifiers: readonly PlaybookDeliveryIdentifier[];
+}
+export interface PlaybookDeliveryRecord {
+    readonly scopeId: string;
+    readonly milestones: readonly PlaybookDeliveryMilestone[];
+    readonly boundaryIds: readonly string[];
+}
+export interface PlaybookDeliveryView {
+    readonly record: PlaybookDeliveryRecord;
+    readonly relay?: PlaybookPendingCall;
+}
 export interface PlaybookRuntimeSnapshot {
     schemaVersion: 4;
     playbookId: string;
@@ -444,6 +470,7 @@ export interface PlaybookRuntimeSnapshot {
     state: PlaybookState;
     pendingBossQuestions: readonly PlaybookPendingBossQuestion[];
     effectLedger: PlaybookEffectLedger;
+    readonly delivery?: PlaybookDeliveryRecord;
     /** Original runtime identity retained across schema-3 adoption lineage. */
     retainedEffectSourceSessionId?: string;
     /**
@@ -534,6 +561,7 @@ export interface PlaybookControlView {
     pendingQuestions: readonly PlaybookPendingBossQuestion[];
     lastError?: NormalizedError;
     actions: readonly PlaybookControlAction[];
+    readonly delivery?: PlaybookDeliveryView;
     /** Context only for an explicitly authorized Captain preparation call. */
     recovery?: PlaybookRecoveryOffer;
 }
@@ -560,6 +588,10 @@ export interface PlaybookRuntime {
     adopt?(session: PlaybookSession, snapshot: PlaybookRuntimeSnapshot, context: PlaybookAdoptionContext): Promise<void>;
     readonly retainedGenerationMetadata?: PlaybookRetainedGenerationMetadata;
     describe?(): PlaybookControlView;
+    /** Host-only view of the current run's committed local evidence and suspended relay edge. */
+    describeDelivery?(): PlaybookDeliveryView;
+    /** Host-only admission of the departing child's current delivery record before return routing. */
+    acceptChildDelivery?(input: PlaybookChildDelivery): void;
     /**
      * Host-only identities of the durable envelopes that still require
      * unresolved-effect settlement. The host owns their bounded projection
