@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-011](011-composable-playbook-execution.md), [DR-012](012-default-captain-playbook.md), [DR-013](013-routing-only-captain-control.md), [DR-025](025-resilient-captain-control-adjudication.md).
-Amended by [DR-034](034-durable-failure-retry-continuity.md), [DR-035](035-truthful-terminal-meaning.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Amended by [DR-034](034-durable-failure-retry-continuity.md), [DR-035](035-truthful-terminal-meaning.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-049](049-portable-session-contract.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md).
 
 ## Context
 
@@ -20,7 +20,7 @@ The Boss requires the Captain to know the whole session, converse naturally whil
 
 1. **A built-in shell hosts registered playbook runtimes.**
    - The shell is the host-side Captain over a registry of compiled `PlaybookRuntime` factories ([DR-009](009-generic-playbook-cli-and-registry.md)); each engaged playbook is a runtime session, not an XState child state, because a linked playbook's quiescent states are return-to-Boss states rather than `invoke` completion states.
-   - It parks an engaged runtime that returns quiescent and disposes one that reaches a final state or that Boss dismisses.
+   - It parks an engaged runtime that returns quiescent and disposes one that reaches a final state, that Boss dismisses, or whose run the host closes as delivered ([DR-117](117-close-a-delivered-run.md)).
    - It keeps a bounded deterministic control ledger mirrored from the runtime's `playbook.fsm.state` telemetry and the runtime-owned `describe` view, never a copy of the Boss conversation.
    - It passes each runtime's status and telemetry through to the host and publishes its own FSM telemetry under the distinct `playbook.captain.fsm.state` topic.
    - It delivers Boss text to a runtime or applies an action that runtime currently advertises through the runtime-owned `describe`/`apply` pair; it never fabricates or pre-classifies an FSM event, since each runtime classifies its own Boss events.
@@ -49,7 +49,9 @@ The Boss requires the Captain to know the whole session, converse naturally whil
    Each working runtime owns its current state and the recovery actions valid from that state.
 
 6. **Every selected action returns through one result path.**
-   Success, rejection, failure, and partial completion are reported to the same Captain conversation, and its reply is grounded only in those reported facts.
+   Success, rejection, failure, and partial completion are reported to the same Captain conversation, and a model-composed reply is grounded only in those reported facts.
+   The host-selected close of a delivered run records a distinct successful shell ending and presents a deterministic reply without a model call or a synthesized runtime terminal result ([DR-117](117-close-a-delivered-run.md)).
+   That turn joins the conversation through durable catch-up.
    CODE, REVIEW, and DECIDE results are grounded in accepted outcomes and canonical structured settlements rather than aggregate player or judge prose, and the reply reports the exact receipt identity available ([DR-040](040-outcome-authority-effect-reconciliation.md)).
    A report may quote bounded, attributed visible player prose only once its accepted outcome matches its acknowledged repository receipt ([DR-077](077-portable-assets-and-inspection.md)); a diagnosis quotes its run's record as [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) admits.
    Input acceptance and the repository changes presented to Boss are recorded at their source ([DR-073](073-durable-step-progress.md)).

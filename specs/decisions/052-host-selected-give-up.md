@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-051](051-host-selected-runtime-recovery.md).
-Amended by [DR-063](063-failures-explain-themselves.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Amended by [DR-063](063-failures-explain-themselves.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md).
 
 ## Context
 
@@ -23,7 +23,9 @@ An exit that works only while the provider is healthy is not an exit.
 
 ## Decision
 
-- The shell publishes Boss-facing controls of its own between turns, disjoint from the leaf's advertised runtime actions and each carrying its standing like every advertised action ([DR-063](063-failures-explain-themselves.md)): a give-up while a root is engaged, an investigation wherever [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) makes one available, an ended run's while idle included, and nothing while a turn is active.
+- The shell publishes Boss-facing controls of its own between turns, disjoint from the leaf's advertised runtime actions and each carrying its standing like every advertised action ([DR-063](063-failures-explain-themselves.md)): a give-up while a root is engaged, an investigation wherever [DR-112](112-the-captain-troubleshoots-a-stopped-run.md) makes one available, including an ended run while idle.
+  It offers a distinct control for a stopped run whose delivery is proved complete under [DR-117](117-close-a-delivered-run.md).
+  The shell publishes no controls while a turn is active.
 - A host may select the give-up as the next Boss turn's decision, exactly as it may select a runtime action. The turn enters decided, reaches the shell through the controller port as `dismiss`, and every validation that selection carries is unchanged.
 - A give-up turn makes no model call. Its decision is the host's, and its closing reply is the shell's own deterministic rendering of that settlement, presented through the one presentation seam under the same single-attempt rule. The durable conversation learns of the turn through the catch-up this shell already defines, never through a second memory channel.
 - A give-up clears the root's retained generation instead of retaining it. An ordinary dismissal preserves the turn-start candidate so the work can resume; a Boss who gave up is not offered it back on their next message.
@@ -34,7 +36,7 @@ An exit that works only while the provider is healthy is not an exit.
 ## Consequences
 
 - The Boss has an exit that does not depend on a provider, which is what "give up" has to mean when the provider is what failed.
-- Only a give-up settles without the result-phase call. Every other turn keeps it, so DR-051's recovery keeps its own exposure to a refusing provider and the give-up is its backstop rather than its repair.
+- Host-selected runtime recovery under [DR-051](051-host-selected-runtime-recovery.md) still uses the result-phase call and can be blocked by a refusing provider.
 - The conversation records the gesture in words the Boss can read — the control's label as the turn's text, and the shell's own stopped line — without a Captain call being asked to describe it.
 - Giving up is not resumable: re-running the command starts fresh work, and nothing durable offers the abandoned generation back.
 - A session already holding an uncertain turn refuses every turn, so the route there stays Discard first, then give up.

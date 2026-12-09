@@ -12,7 +12,7 @@ The project-specific source is `reference/sdlc/captain.md`, compiled through `sl
 
 ### captain-playbook-1
 
-When a Boss turn reaches the default Captain for decision — every turn that deterministic command parsing does not resolve ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]) — the Captain shall decide it from the exact Boss text, the supplied runtime and catalog digests, and its remembered session conversation, selecting exactly one of `respond`, `resume`, `start`, `switch`, `dismiss`, `deliver`, `runtime`, or `recover`; it shall chat as naturally as its underlying agent [[captain-playbook-15](#captain-playbook-15)] while operating the playbooks, and it shall not investigate the task, inspect the workspace, use tools, or perform the specialized work itself.
+When a Boss turn reaches the default Captain for decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)], the Captain shall decide it from the exact Boss text, the supplied runtime and catalog digests, and its remembered session conversation, selecting exactly one of `respond`, `resume`, `start`, `switch`, `dismiss`, `deliver`, `runtime`, or `recover`; it shall chat as naturally as its underlying agent [[captain-playbook-15](#captain-playbook-15)] while operating the playbooks, and it shall not investigate the task, inspect the workspace, use tools, or perform the specialized work itself.
 A command turn the parse resolves shall reach the Captain with its
 decision already made: the parsed decision object enters the
 controller loop as that turn's decision with no decision call, and
@@ -91,12 +91,11 @@ When Boss asks a question whose answer lies in the project's content, the defaul
 Where the package ships the default Captain playbook, the maintained source shall be `reference/sdlc/captain.md` and `slc playbook` shall compile it into `reference/sdlc/captain.playbook/` GEARS, XState FSM, linked runtime, and verification artifacts; the repository shall retain the complete generated verification bundle, while the published npm subset and public runtime export shall follow [[release-20](release.md#release-20)].
 When extending the maintained Captain, the repository shall retain its released state topology, event bridge and persisted snapshot compatibility while reconciling source-authored additions from an authenticated SLC compilation, preserving the complete fresh generated bundle and hashes as compilation evidence without claiming the reconciled artifact is verbatim compiler output ([DR-077](../decisions/077-portable-assets-and-inspection.md)).
 The FSM shall implement a session loop, not a finite errand: a parked
-conversational hub carrying `playbook.parked` that receives every Boss
-turn of the shell session; per turn, one decision over the closed
+conversational hub carrying `playbook.parked` that receives the Boss
+turns routed to it by the shell [[playbook-captain-7](playbook-captain.md#playbook-captain-7)]; per such turn, one decision over the closed
 action set `respond` | `resume` | `start` | `switch` | `dismiss` |
-`deliver` | `runtime` | `recover` — made by the hidden decision call, or, for a turn the
-shell's command parse resolved, taken from the injected
-parse-resolved decision object with no decision call
+`deliver` | `runtime` | `recover` — made by the hidden decision call or
+taken from the shell's injected deterministic decision with no decision call
 ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]); for a model-decided
 `respond`, settlement of the turn in that single decision call,
 whose validated `text` is the turn's captain speech; for a
@@ -104,8 +103,8 @@ parse-resolved `respond`, one durable prose call whose validated
 text is the turn's captain speech; for every non-`respond` selection —
 parse-resolved or model-decided, accepted or rejected — submission
 through the controller port ([[captain-playbook-9](#captain-playbook-9)]), receipt of the
-settlement as the outcome report, and one closing-reply call grounded
-in that report and current pending questions before the machine returns to the hub.
+settlement as the outcome report, and, where the shell calls for a result phase [[playbook-captain-20](playbook-captain.md#playbook-captain-20)],
+one closing-reply call grounded in that report and current pending questions before the machine returns to the hub.
 The machine shall declare no terminal `{ response }` output and shall
 keep exactly one reachable `type: 'final'` shutdown state entered only
 by the shell's teardown event, satisfying
@@ -136,7 +135,7 @@ The compiled session Captain shall declare artifact schema `3` under runtime ABI
 
 ### captain-playbook-9
 
-Where the shell initializes ([[playbook-captain-16](playbook-captain.md#playbook-captain-16)]), the session Captain runtime shall be constructed with the host-supplied controller port among its options and shall run for the whole shell session outside the engagement stack, receiving every nonempty Boss turn, with attachment-only clarification owned by the shell [[playbook-captain-78](playbook-captain.md#playbook-captain-78)] — a parse-resolved turn carrying its injected decision object, the others decided by the hidden decision call ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]) — and disposed last at teardown.
+Where the shell initializes ([[playbook-captain-16](playbook-captain.md#playbook-captain-16)]), the session Captain runtime shall be constructed with the host-supplied controller port among its options and shall run for the whole shell session outside the engagement stack, receiving the turns the shell routes to it with any injected decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)] and shall be disposed last at teardown.
 Per Boss turn the runtime shall submit at most one selection through
 the controller port —
 `{ action: 'respond', text }`,
@@ -150,11 +149,11 @@ separately in the result-phase prompt; the public `PlaybookPorts` contract stays
 six members, the port arriving as a linker-exposed option member
 ([slc/link.md](../../slc/link.md#playbookruntime-contract)).
 That same port shall carry the turn's inbound direction: the shell's
-deterministic parse resolution ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)])
+deterministic resolution ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)])
 shall reach the runtime only as the port's resolution member, which the
 runtime shall consult during `handleBossInput` — whose input [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)] defines — and map to the
 machine's hub entry: an unresolved turn, a parse-resolved `respond`, a
-parse-resolved acting decision carrying the injected decision object, or the
+resolved acting decision carrying the injected decision object, or the
 shell's teardown, each carrying the exact Boss text on the runtime-owned
 textual field and invoking no classifier judge call
 ([slc/link.md](../../slc/link.md#boss-event-mapping)).
