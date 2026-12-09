@@ -290,6 +290,9 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
     type: "authoredReviewFailure";
     params: unknown;
 } | {
+    type: "reviewReadyWithFindings";
+    params: unknown;
+} | {
     type: "committed";
     params: unknown;
 } | {
@@ -327,9 +330,6 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
     params: unknown;
 } | {
     type: "reviewApproved";
-    params: unknown;
-} | {
-    type: "reviewReadyWithFindings";
     params: unknown;
 }, never, "done" | "failed" | "ready" | "awaitBossReply" | "passedWithFindings" | "synthesizeCommit" | "reviewCommit" | "reportedReviewFailure" | {
     independentProposals: {

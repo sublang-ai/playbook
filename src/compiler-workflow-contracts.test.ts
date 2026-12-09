@@ -263,6 +263,62 @@ it("publishes separate clean, conditional, and failure DECIDE output shapes", ()
   expect(matches(output, { ...failure, sourceReviewId, reviewerOutput })).toBe(false);
 });
 
+it("publishes exact CODE success variants with an optional design witness", () => {
+  const output = catalog.workflows.code.output;
+  const lastCodeCommit = "a".repeat(40);
+  const finalEvaluatedRevision = "b".repeat(40);
+  const sourceReviewId = "00000000-0000-4000-8000-000000000001";
+  const reviewerOutput = "Finding 1 belongs to delivery.";
+  const verifiedDesign = {
+    sourceReviewId: "00000000-0000-4000-8000-000000000002",
+    designRevision: "c".repeat(40),
+    firstImplementationCommit: "d".repeat(40),
+  };
+  const clean = {
+    status: "complete",
+    lastCodeCommit,
+    finalEvaluatedRevision,
+    allReviewsPassed: true,
+  };
+  const conditional = {
+    status: "ready-with-findings",
+    lastCodeCommit,
+    finalEvaluatedRevision,
+    sourceReviewId,
+    reviewerOutput,
+  };
+  const failure = {
+    status: "review-failed",
+    lastCodeCommit,
+    error: { name: "ReviewNotEstablished", message: "Review did not pass." },
+  };
+  for (const success of [clean, conditional]) {
+    expect(matches(output, success)).toBe(true);
+    expect(matches(output, { ...success, verifiedDesign })).toBe(true);
+    expect(matches(output, {
+      ...success,
+      verifiedDesign: { ...verifiedDesign, finalEvaluatedRevision },
+    })).toBe(false);
+    for (const key of Object.keys(verifiedDesign)) {
+      const incomplete: Record<string, string> = { ...verifiedDesign };
+      delete incomplete[key];
+      expect(matches(output, { ...success, verifiedDesign: incomplete }),
+        `design witness requires ${key}`).toBe(false);
+    }
+  }
+  for (const key of Object.keys(conditional)) {
+    const incomplete: Partial<typeof conditional> = { ...conditional };
+    delete incomplete[key as keyof typeof conditional];
+    expect(matches(output, incomplete), `conditional success requires ${key}`).toBe(false);
+  }
+  expect(matches(output, { ...conditional, allReviewsPassed: true })).toBe(false);
+  expect(matches(output, { ...conditional, reviewKind: "implementation" })).toBe(false);
+  expect(matches(output, { ...clean, sourceReviewId, reviewerOutput })).toBe(false);
+  expect(matches(output, failure)).toBe(true);
+  expect(matches(output, { ...failure, verifiedDesign })).toBe(false);
+  expect(matches(output, { ...failure, sourceReviewId, reviewerOutput })).toBe(false);
+});
+
 it("keeps dependency-interface failures distinct from authored behavioral ambiguity", () => {
   const definition = readFileSync(join(root, "slc/gears2fsm.md"), "utf8");
   expect(definition).toContain("[workflow contracts](workflow-contracts.json)");
@@ -367,7 +423,7 @@ describe.runIf(compiler !== undefined)("real SLC closure discovery", () => {
       const catalogPath = join(pipeline, "workflow-contracts.json");
       const original = await readFile(catalogPath, "utf8");
       const before = await harness.pipelineInputIdentity(pipeline, discovery);
-      const ready = catalog.workflows.decide.output.anyOf.find(
+      const ready = catalog.workflows.code.output.anyOf.find(
         (arm: Schema) => arm.properties?.status?.const === "ready-with-findings",
       );
       const description = ready.properties.reviewerOutput.description;

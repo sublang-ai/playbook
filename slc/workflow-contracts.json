@@ -346,6 +346,9 @@
               },
               "allReviewsPassed": {
                 "const": true
+              },
+              "verifiedDesign": {
+                "$ref": "#/$defs/verifiedDesign"
               }
             },
             "required": [
@@ -353,6 +356,41 @@
               "lastCodeCommit",
               "finalEvaluatedRevision",
               "allReviewsPassed"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "ready-with-findings"
+              },
+              "lastCodeCommit": {
+                "type": "string",
+                "description": "Exact last CODE-owned commit; excludes REVIEW-owned fix commits."
+              },
+              "finalEvaluatedRevision": {
+                "type": "string",
+                "description": "Exact receipt-observed repository revision evaluated by the final implementation review."
+              },
+              "sourceReviewId": {
+                "type": "string",
+                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+              },
+              "reviewerOutput": {
+                "type": "string",
+                "description": "Complete Reviewer report assigning the remaining implementation findings to delivery, preserved verbatim."
+              },
+              "verifiedDesign": {
+                "$ref": "#/$defs/verifiedDesign"
+              }
+            },
+            "required": [
+              "status",
+              "lastCodeCommit",
+              "finalEvaluatedRevision",
+              "sourceReviewId",
+              "reviewerOutput"
             ],
             "additionalProperties": false
           },

@@ -514,7 +514,7 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
     expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(baseline);
     const authoringBoundaries = entry.saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId !== 'dev');
     expect(authoringBoundaries.map(({ playbookId, sourceStateId }) => [playbookId, sourceStateId]))
-      .toEqual([['code', 'firstPhase'], ['review', 'firstReviewUnclassified']]);
+      .toEqual([['code', 'firstPhase'], ['review', 'firstReview']]);
     expect(authoringBoundaries[0]).toMatchObject({
       baseline: { head: baseline },
       physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, preExisting: { absorbed: ['pre-existing.txt'] } },

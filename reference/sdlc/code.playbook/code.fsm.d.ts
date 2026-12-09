@@ -1,3 +1,4 @@
+import { type ReviewReport } from '@sublang/playbook/xstate-runtime';
 import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
@@ -39,6 +40,8 @@ interface PlayerInputBase {
     readonly callerInput?: string;
     /** `<run-results>`: relevant run results; empty when none were supplied. */
     readonly runResults: string;
+    /** Quoted while the first actual implementation commit still owes these findings. */
+    readonly designFindings?: string;
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
 }
@@ -86,10 +89,21 @@ export interface PlaybookInput {
 }
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
-/** Public output interface of the packaged builtin `review`. */
+/** Clean approval from REVIEW. */
 export interface ReviewPassOutput {
     readonly noUnsettledFindings: true;
     readonly evaluatedRevision: string;
+    readonly verifiedDesign?: VerifiedDesign;
+}
+type VerifiedDesign = {
+    readonly sourceReviewId: string;
+    readonly designRevision: string;
+    readonly firstImplementationCommit: string;
+};
+interface ApprovedReview {
+    readonly evaluatedRevision: string;
+    readonly verifiedDesign?: VerifiedDesign;
+    readonly implementationFindings?: Pick<ReviewReport, 'sourceReviewId' | 'reviewerOutput'>;
 }
 export interface CompactError {
     readonly name: string;
@@ -116,6 +130,14 @@ export type CodeOutput = {
     readonly lastCodeCommit: string;
     readonly finalEvaluatedRevision: string;
     readonly allReviewsPassed: true;
+    readonly verifiedDesign?: VerifiedDesign;
+} | {
+    readonly status: 'ready-with-findings';
+    readonly lastCodeCommit: string;
+    readonly finalEvaluatedRevision: string;
+    readonly sourceReviewId: string;
+    readonly reviewerOutput: string;
+    readonly verifiedDesign?: VerifiedDesign;
 } | {
     readonly status: 'review-failed';
     readonly lastCodeCommit: string;
@@ -125,11 +147,15 @@ export interface CodeInput {
     /** Optional seed for `<run-results>`; `START_CODE` may supply its own. */
     readonly runResults?: string;
 }
-export interface CodeContext {
+export interface CodeContext extends Partial<ApprovedReview> {
     /** `<run-results>`: relevant run results relayed to every phase. */
     readonly runResults: string;
     /** `<caller-input>`: the caller's coding request and relevant context. */
     readonly callerInput?: string;
+    readonly designReport?: ReviewReport;
+    readonly firstImplementationCommit?: string;
+    /** Absent on historical calls already suspended at REVIEW without a declaration. */
+    readonly reviewDeclared?: true;
     /** The accepted `latestCommit` of the latest phase: the last `code`-owned commit. */
     readonly codeCommit?: string;
     /** `<code-commits>`: every phase's accepted commit of this run, oldest first. */
@@ -144,8 +170,6 @@ export interface CodeContext {
     readonly irTask?: string;
     /** The accepted outcome of the latest phase. */
     readonly phaseOutcome?: PhaseOutcome;
-    /** Revision evaluated by the passing review. */
-    readonly evaluatedRevision?: string;
     /** Compact failure CODE reports when review did not pass a phase. */
     readonly reviewError?: CompactError;
     /** Sanitized evidence of the review result that ended CODE. */
@@ -158,6 +182,9 @@ export type CodeEvent = {
     readonly type: 'START_CODE';
     readonly callerInput: string;
     readonly runResults?: string;
+} | {
+    readonly type: 'START_NESTED_CODE';
+    readonly wire: string;
 } | {
     readonly type: 'BOSS_INTERRUPT';
     readonly targetId: JumpableStateId;
@@ -175,6 +202,9 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
     readonly type: "START_CODE";
     readonly callerInput: string;
     readonly runResults?: string;
+} | {
+    readonly type: "START_NESTED_CODE";
+    readonly wire: string;
 } | {
     readonly type: "BOSS_INTERRUPT";
     readonly targetId: JumpableStateId;
@@ -221,6 +251,9 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
     type: "startCode";
     params: import("xstate").NonReducibleUnknown;
 } | {
+    type: "readNestedCode";
+    params: import("xstate").NonReducibleUnknown;
+} | {
     type: "rememberPhaseCommit";
     params: import("xstate").NonReducibleUnknown;
 } | {
@@ -264,11 +297,22 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
 } | {
     type: "emptyBossReply";
     params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "firstPhase" | "irTaskPhase" | "reviewIntent" | "reviewFailed", string, CodeInput, {
+} | {
+    type: "reviewReadyWithFindings";
+    params: unknown;
+}, never, "done" | "failed" | "ready" | "awaitBossReply" | "firstPhase" | "irTaskPhase" | "reviewIntent" | "checkEntry" | "reviewFailed" | "passedWithFindings", string, CodeInput, {
     readonly status: "complete";
     readonly lastCodeCommit: string;
     readonly finalEvaluatedRevision: string;
     readonly allReviewsPassed: true;
+    readonly verifiedDesign?: VerifiedDesign;
+} | {
+    readonly status: "ready-with-findings";
+    readonly lastCodeCommit: string;
+    readonly finalEvaluatedRevision: string;
+    readonly sourceReviewId: string;
+    readonly reviewerOutput: string;
+    readonly verifiedDesign?: VerifiedDesign;
 } | {
     readonly status: "review-failed";
     readonly lastCodeCommit: string;
@@ -279,6 +323,7 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
         readonly ready: {
             id: "ready";
         };
+        readonly checkEntry: {};
         readonly firstPhase: {
             id: "firstPhase";
         };
@@ -299,6 +344,9 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
         };
         readonly done: {
             id: "done";
+        };
+        readonly passedWithFindings: {
+            id: "passedWithFindings";
         };
     };
 }>;
