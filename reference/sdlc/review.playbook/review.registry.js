@@ -3,6 +3,7 @@
 import createPlaybookRuntime from './review.playbook.js';
 export const reviewStateCountLabels = {
     firstReview: 'review round',
+    firstReviewUnclassified: 'review round',
     reviewAfterFix: 'review round',
     reviewAfterRejection: 'rebuttal',
 };
@@ -55,7 +56,10 @@ export const reviewPlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [],
-    repositoryEntry: Object.freeze({ firstReview: 'existing-work' }),
+    repositoryEntry: Object.freeze({
+        firstReview: 'existing-work',
+        firstReviewUnclassified: 'existing-work',
+    }),
     summaryPolicy: reviewSummaryPolicy,
     validateOptions: validateReviewOptions,
     createRuntime(options, hostCapabilities) {
