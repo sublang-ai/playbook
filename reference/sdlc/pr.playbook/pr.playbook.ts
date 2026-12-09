@@ -60,6 +60,7 @@ const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([
   "notPublished",
   "fixFailed",
   "fixNotPublished",
+  "followUpUnrecorded",
   "checksFailed",
   "mergeUnconfirmed"
 ]);
@@ -88,7 +89,7 @@ function renderPlayerPrompt(input: SourcePlayerInput, promptIdentity: XStateProm
   const fields = input as unknown as Readonly<Record<string, unknown>>;
   const mapping: Readonly<Record<string, string>> = {};
   const identities: Readonly<Record<string, string>> = {};
-  const omitted = new Set<string>([]);
+  const omitted = new Set<string>(["> Implementation review revision: <implementation-review-revision>","> Implementation follow-up: <implementation-follow-up>"]);
   const fieldFor = (token: string): string => Object.hasOwn(mapping, token) ? mapping[token]! : (token === '#' ? 'irNumber' : token.replace(/-([A-Za-z0-9_$])/g, (_match: string, next: string) => next.toUpperCase()));
   const parts = input.prompt.split(/(\r?\n)/);
   let body = '';
@@ -120,6 +121,10 @@ const runtimeSpec = {
     "type": "START_PR",
     "textField": "callerInput",
     "contextField": "callerInput"
+  },
+  "nestedEntryEvent": {
+    "type": "START_NESTED_PR",
+    "textField": "wire"
   },
   "bossEvents": [],
   "roleStates": {

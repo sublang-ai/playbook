@@ -18,6 +18,8 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
+import { encodeReviewHandoff } from '../../../src/review-handoff.js';
+import type { PlaybookScriptConfirmation, PlaybookStepRecord } from '../../../src/runtime.js';
 
 import {
   assertPlaybookEffectLedger,
@@ -72,6 +74,12 @@ const RETRY_REPORT = 'GitHub is reachable again and the checks on this exact hea
 const ORIGINAL_IR = 'specs/intents/042-retry-with-backoff.md';
 const VERIFICATION_COMMAND = 'test -s retry.txt';
 const VERIFICATION_RESULT = `Verification: ${VERIFICATION_COMMAND} PASS`;
+const PR_BODY = 'Retry with backoff.\n\nVerification passed.\n\nCloses #12\n';
+const OPENING_REVIEW_ID = '10000000-0000-4000-8000-000000000001';
+const REPAIR_REVIEW_ID = '10000000-0000-4000-8000-000000000002';
+const OPENING_FOLLOW_UP = 'Retire the stale référence.\n> SDLC-Review/2 marker\nLeave `<published-head>` literal.\n';
+const REPAIR_FOLLOW_UP = 'Update the CI troubleshooting note at the next delivery.\n';
+const DESIGN_REPORT = 'Design follow-up previously checked by independent review.';
 
 const MERGED_DESCRIPTION =
   'GitHub confirmed the pull request merged and the local default branch includes the merge.';
@@ -484,6 +492,7 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
   const shim = join(root, 'bin');
   await mkdir(control);
   await mkdir(shim);
+  await writeFile(join(control, 'pr.body'), PR_BODY, 'utf8');
   const serverMerge = join(shim, 'server-merge');
   await writeExecutable(serverMerge, mergeOnServerScript(remote, control));
   await writeExecutable(
@@ -513,6 +522,10 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       'case "$1 $2" in',
       "  'api --hostname') [ \"$3/$4\" = github.com/apps/ci ] || exit 64; echo '{\"slug\":\"ci\",\"id\":17}'; exit 0 ;;",
       "  'api graphql')",
+      '    if [ "$3 $4 $5 $6 $7 $8" = "--hostname github.com --method POST --input -" ]; then',
+      "      log 'api graphql (record follow-up)'",
+      `      exec node -e 'const fs = require("node:fs"); const { query, variables } = JSON.parse(fs.readFileSync(0, "utf8")); if (!query.includes("updatePullRequest") || variables.id !== "${PULL_REQUEST_ID}") process.exit(64); fs.writeFileSync(process.argv[1], variables.body);' "$control/pr.body"`,
+      '    fi',
       '    case "$*" in',
       "      *'mutation EnqueueChecked'*|*'mutation MergeChecked'*)",
       "        case \"$*\" in *' --hostname github.com '*) ;; *) exit 64 ;; esac",
@@ -554,6 +567,10 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       '    esac',
       `    remote_head=$(git --git-dir='${remote}' rev-parse --verify 'refs/heads/${BRANCH}' 2>/dev/null || cat "$control/merge.head") || exit 64`,
       '    case "$*" in',
+      "      *'pullRequest('*body*)",
+      "        log 'api graphql (read follow-up)'",
+      '        [ ! -f "$control/body.unreadable" ] || exit 1',
+      `        exec node -e 'const fs = require("node:fs"); const [file, head] = process.argv.slice(1); console.log(JSON.stringify({ data: { repository: { url: "${REPOSITORY_URL}", pullRequest: { id: "${PULL_REQUEST_ID}", state: "OPEN", number: 12, url: "${PULL_REQUEST_URL}", baseRefName: "main", headRefName: "${BRANCH}", headRefOid: head, headRepository: { url: "${REPOSITORY_URL}" }, body: fs.readFileSync(file, "utf8") } } } }));' "$control/pr.body" "$remote_head" ;;`,
       "      *'query ObserveMerge'*)",
       "        log 'api graphql (merge observation)'",
       '        index=$(cat "$control/merge.index") || exit 64',
@@ -790,6 +807,8 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
     },
     setPullRequestBase,
     setObservedPullRequestHead,
+    pullRequestBody: () => readFile(join(control, 'pr.body'), 'utf8'),
+    setBodyUnreadable: () => writeFile(join(control, 'body.unreadable'), '', 'utf8'),
     ghLog: () => readLines(join(control, 'gh.log')),
     pushLog: () => readLines(join(control, 'push.log')),
     sleepLog: () => readLines(join(control, 'sleep.log')),
@@ -852,6 +871,37 @@ function rootSession(ports: PlaybookPorts): PlaybookSession {
     },
     ports,
   };
+}
+
+function nestedSession(ports: PlaybookPorts): PlaybookSession {
+  return {
+    ...rootSession(ports),
+    sessionId: '40000000-0000-4000-8000-000000000002',
+    parentSessionId: '40000000-0000-4000-8000-000000000001',
+    parentCallId: 'dev-pr',
+    depth: 1,
+  };
+}
+
+function implementationHandoff(head: string, request = CALLER_INPUT) {
+  return encodeReviewHandoff('pr', request, {
+    kind: 'implementation',
+    report: {
+      sourceReviewId: OPENING_REVIEW_ID,
+      evaluatedRevision: head,
+      reviewerOutput: OPENING_FOLLOW_UP,
+    },
+  });
+}
+
+function expectedConfirmation(head: string, sourceReviewId = OPENING_REVIEW_ID) {
+  return {
+    kind: 'pr-recorded',
+    sourceReviewId,
+    evaluatedRevision: head,
+    pullRequestUrl: PULL_REQUEST_URL,
+    publishedHead: head,
+  } as const satisfies PlaybookScriptConfirmation;
 }
 
 const publishedCoder: PlayerFixture = {
@@ -1014,6 +1064,345 @@ async function runDelivery(host: PrHarness, ports = host.ports) {
 }
 
 describe('linked PR runtime', () => {
+  it('records only the nested implementation report before the first check wait', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    const steps: PlaybookStepRecord[] = [];
+    const runtime = linkedRuntime(host);
+    await runtime.init(nestedSession({
+      ...host.ports,
+      async recordStep(step, position) {
+        if (step.kind !== 'script') return;
+        steps.push(structuredClone(step));
+        if (step.stateId === 'waitForChecks' && step.result === undefined) {
+          expect(position?.recoveryCheckpoint?.machine).toMatchObject({
+            context: { publishedHead: head },
+          });
+          expect(position?.recoveryCheckpoint?.machine).not.toHaveProperty('context.pendingReport');
+        }
+      },
+    }));
+    const request = `${CALLER_INPUT}\nPreviously verified design evidence:\n> ${DESIGN_REPORT}`;
+    try {
+      expect(terminalOf(await runtime.handleBossInput({
+        text: implementationHandoff(head, request), signal: new AbortController().signal,
+      })).output).toEqual(merged());
+      expect(steps.slice(0, 3)).toStrictEqual([
+        { id: expect.any(String), kind: 'script', stateId: 'recordFollowUp' },
+        {
+          id: steps[0]?.id,
+          kind: 'script',
+          stateId: 'recordFollowUp',
+          result: { guard: 'followUpRecorded', exitStatus: 0 },
+          confirmation: expectedConfirmation(head),
+        },
+        { id: expect.any(String), kind: 'script', stateId: 'waitForChecks' },
+      ]);
+      const body = await host.pullRequestBody();
+      expect(body.startsWith(PR_BODY)).toBe(true);
+      expect(body).toContain(head);
+      expect(body.split(OPENING_FOLLOW_UP)).toHaveLength(2);
+      expect(body).not.toContain(DESIGN_REPORT);
+      expect(host.playerCalls[0]?.prompt).toContain(`> > ${DESIGN_REPORT}`);
+      expect(host.playerCalls[0]?.prompt).not.toContain(`{"kind":"implementation"`);
+      expect(acceptedOutcomes(host)).toEqual([
+        { source: 'openPullRequest', target: 'recordFollowUp', acceptedOutcome: 'opened' },
+      ]);
+      expect(host.playerCalls).toHaveLength(1);
+      expect(host.judgePrompts).toHaveLength(1);
+      expect(host.effectLedger.snapshot().boundaries).toHaveLength(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each(['valid-looking header', 'malformed header', 'nested literal', 'unframed nested'] as const)(
+    'takes the ordinary publication path for %s', async (entry) => {
+      const host = await harness({
+        players: [{ ...publishedCoder, finalText: `${publishedCoder.finalText}\n${OPENING_FOLLOW_UP}` }],
+        judges: [OPENED],
+      });
+      const head = await git(host.repo, 'rev-parse', 'HEAD');
+      const malformed = `SDLC-Review/9 {\n${CALLER_INPUT}`;
+      const ordinary = entry === 'valid-looking header' ? implementationHandoff(head)
+        : entry === 'unframed nested' ? CALLER_INPUT : malformed;
+      const text = entry === 'nested literal' ? encodeReviewHandoff('pr', ordinary) : ordinary;
+      const session = entry.endsWith('nested') || entry === 'nested literal' ? nestedSession : rootSession;
+      const runtime = linkedRuntime(host);
+      const controller = new AbortController();
+      const scripts: string[] = [];
+      await runtime.init(session({
+        ...host.ports,
+        async recordStep(step) {
+          if (step.kind !== 'script') return;
+          scripts.push(step.stateId);
+          controller.abort();
+          controller.signal.throwIfAborted();
+        },
+      }));
+      try {
+        expect(await runtime.handleBossInput({ text, signal: controller.signal })).toMatchObject({ outcome: 'aborted' });
+        expect(host.playerCalls[0]?.prompt).toContain(`> Original request: ${ordinary.replaceAll('\n', '\n> ')}`);
+        expect(scripts).toEqual(['waitForChecks']);
+        expect(await host.pullRequestBody()).toBe(PR_BODY);
+        expect(await host.ghLog()).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ['unsupported version', `SDLC-Review/2 {}\n${CALLER_INPUT}`],
+    ['malformed JSON', `SDLC-Review/1 {\n${CALLER_INPUT}`],
+    ['wrong review kind', `SDLC-Review/1 {"kind":"review-implementation"}\n${CALLER_INPUT}`],
+    ['invalid report revision', implementationHandoff('a'.repeat(40)).replace('a'.repeat(40), 'short')],
+  ])('rejects %s before opening a nested delivery', async (_scenario, text) => {
+    const host = await harness();
+    const runtime = linkedRuntime(host);
+    await runtime.init(nestedSession(host.ports));
+    try {
+      expect(await runtime.handleBossInput({ text, signal: new AbortController().signal })).toMatchObject({
+        outcome: 'failed', state: { stateId: 'failed' },
+      });
+      expect(host.playerCalls).toEqual([]);
+      expect(host.judgePrompts).toEqual([]);
+      expect(host.childRequests).toEqual([]);
+      expect(await host.pushLog()).toEqual([]);
+      expect(await host.ghLog()).toEqual([]);
+      expect(scriptEvents(host)).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('refuses an opened result when its receipt disagrees with the nested report revision', async () => {
+    const host = await harness({
+      players: [{ ...publishedCoder, repositoryEffect: 'unchanged' }],
+      judges: [OPENED, OPENED],
+    });
+    const staleHead = await git(host.repo, 'rev-parse', 'main');
+    const runtime = linkedRuntime(host);
+    await runtime.init(nestedSession(host.ports));
+    try {
+      expect(await runtime.handleBossInput({
+        text: implementationHandoff(staleHead), signal: new AbortController().signal,
+      })).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(host.playerCalls).toHaveLength(1);
+      expect(host.playerCalls[0]?.prompt).toContain(staleHead);
+      expect(acceptedOutcomes(host)).toEqual([]);
+      expect(scriptEvents(host)).toEqual([]);
+      expect(await host.pushLog()).toEqual([]);
+      expect(await host.ghLog()).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('reports an unrecorded follow-up and lets a later direct entry deliver the independently reviewed candidate', async () => {
+    const host = await harness({ players: [publishedCoder, publishedCoder], judges: [OPENED, OPENED] });
+    await host.setBodyUnreadable();
+    const head = await git(host.repo, 'rev-parse', 'HEAD');
+    const records: PlaybookStepRecord[] = [];
+    const runtime = linkedRuntime(host);
+    await runtime.init(nestedSession({
+      ...host.ports,
+      async recordStep(step) { records.push(structuredClone(step)); },
+    }));
+    try {
+      const stopped = terminalOf(await runtime.handleBossInput({
+        text: implementationHandoff(head), signal: new AbortController().signal,
+      }));
+      expect(stopped.terminal).toMatchObject({ stateId: 'followUpUnrecorded', kind: 'failure' });
+      expect(stopped.output).toStrictEqual({
+        status: 'not-merged', reason: 'follow-up-unrecorded', pullRequest: '12', pullRequestUrl: PULL_REQUEST_URL,
+      });
+      const scriptRecords = records.filter(({ kind }) => kind === 'script');
+      expect(scriptRecords).toStrictEqual([
+        { id: expect.any(String), kind: 'script', stateId: 'recordFollowUp' },
+        {
+          id: scriptRecords[0]?.id,
+          kind: 'script',
+          stateId: 'recordFollowUp',
+          result: { guard: 'followUpUnrecorded', exitStatus: expect.any(Number) },
+        },
+      ]);
+      expect(await host.waitLog()).toEqual([]);
+      expect(await remoteBranchHead(host)).toBe(head);
+      expect(await host.pullRequestBody()).toBe(PR_BODY);
+    } finally {
+      await runtime.dispose();
+    }
+
+    const result = await runDelivery(host);
+    expect(result.output).toEqual(merged());
+    expect(await host.pullRequestBody()).toBe(PR_BODY);
+    expect(await ghCommands(host)).not.toContain('api graphql (record follow-up)');
+  });
+
+  it.each(['implementation follow-up', 'unsolicited design witness'] as const)(
+    'validates a conditional CODE repair with %s before deciding whether to publish', async (scenario) => {
+      let output: Record<string, unknown> = {};
+      let repairHead = '';
+      const host = await harness({
+        ...diagnose(actionable),
+        children: [async () => {
+          repairHead = await simulateFix(host);
+          output = {
+            status: 'ready-with-findings',
+            lastCodeCommit: repairHead,
+            finalEvaluatedRevision: repairHead,
+            sourceReviewId: REPAIR_REVIEW_ID,
+            reviewerOutput: REPAIR_FOLLOW_UP,
+            ...(scenario === 'unsolicited design witness' ? {
+              verifiedDesign: {
+                sourceReviewId: '10000000-0000-4000-8000-000000000003',
+                designRevision: originalHead,
+                firstImplementationCommit: repairHead,
+              },
+            } : {}),
+          };
+          return settledCode(1, output);
+        }],
+      });
+      await host.setChecks({ rollup: 'FAILURE' });
+      const originalHead = await git(host.repo, 'rev-parse', 'HEAD');
+      const records: PlaybookStepRecord[] = [];
+      const runtime = linkedRuntime(host);
+      await runtime.init(nestedSession({
+        ...host.ports,
+        async recordStep(step) {
+          if (step.kind === 'script' && step.result !== undefined) records.push(structuredClone(step));
+        },
+      }));
+      try {
+        const result = terminalOf(await runtime.handleBossInput({
+          text: implementationHandoff(originalHead), signal: new AbortController().signal,
+        }));
+        expect(host.childRequests[0]?.text).not.toMatch(/^SDLC-Review\//);
+        const body = await host.pullRequestBody();
+        expect(body.split(OPENING_FOLLOW_UP)).toHaveLength(2);
+        if (scenario === 'unsolicited design witness') {
+          expect(result.output).toStrictEqual({
+            status: 'not-merged', reason: 'fix-failed', pullRequest: '12', pullRequestUrl: PULL_REQUEST_URL,
+            childResult: { playbookId: 'code', status: 'ok', output },
+          });
+          expect(records.map(({ stateId }) => stateId)).toEqual(['recordFollowUp', 'waitForChecks']);
+          expect(await host.pushLog()).toHaveLength(1);
+          expect(body).not.toContain(REPAIR_FOLLOW_UP);
+        } else {
+          expect(result.output).toEqual(merged());
+          expect(records.map(({ stateId }) => stateId)).toEqual([
+            'recordFollowUp', 'waitForChecks', 'publishFix', 'recordFollowUp', 'waitForFixChecks',
+            'mergePullRequest', 'updateLocalDefault',
+          ]);
+          expect(records.filter(({ confirmation }) => confirmation).map(({ confirmation }) => confirmation)).toEqual([
+            expectedConfirmation(originalHead), expectedConfirmation(repairHead, REPAIR_REVIEW_ID),
+          ]);
+          expect(body.split(REPAIR_FOLLOW_UP)).toHaveLength(2);
+          expect(body).toContain(repairHead);
+          expect(await host.waitLog()).toEqual([`poll ${originalHead}`, `poll ${repairHead}`]);
+        }
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
+
+  it.each(['saved result', 'withheld acknowledgement'] as const)(
+    'restores recording after %s and advances a clean repair without another edit', async (interruption) => {
+      let repairHead = '';
+      const host = await harness({
+        ...diagnose(actionable),
+        children: [async () => {
+          repairHead = await simulateFix(host);
+          return settledCode(1, codeComplete(repairHead));
+        }],
+      });
+      const originalHead = await git(host.repo, 'rev-parse', 'HEAD');
+      await host.setChecks({ rollup: 'FAILURE' });
+      const runtime = linkedRuntime(host);
+      const controller = new AbortController();
+      const withhold = interruption === 'withheld acknowledgement';
+      const recorded: PlaybookStepRecord[] = [];
+      let saved: PlaybookRuntimeSnapshot | undefined;
+      await runtime.init(nestedSession({
+        ...host.ports,
+        async recordStep(step) {
+          if (step.kind !== 'script') return;
+          recorded.push(structuredClone(step));
+          if (step.stateId !== 'recordFollowUp' || step.result === undefined) return;
+          if (withhold) throw new Error('Could not persist the recording confirmation');
+          controller.abort();
+        },
+      }));
+      try {
+        const stopped = await runtime.handleBossInput({
+          text: implementationHandoff(originalHead), signal: controller.signal,
+        });
+        expect(stopped.outcome).toBe(withhold ? 'failed' : 'aborted');
+        saved = structuredClone(runtime.exportSnapshot!());
+      } finally {
+        await runtime.dispose();
+      }
+      if (!saved) throw new Error('expected a saved recording checkpoint');
+      const result = { guard: 'followUpRecorded', exitStatus: 0 };
+      const confirmation = expectedConfirmation(originalHead);
+      expect(recorded).toStrictEqual([
+        { id: expect.any(String), kind: 'script', stateId: 'recordFollowUp' },
+        { ...recorded[0], result, confirmation },
+      ]);
+      expect(saved.recoveryCheckpoint).toMatchObject({ id: recorded[0]?.id, stateId: 'recordFollowUp' });
+      expect(saved.recoveryCheckpoint?.result).toEqual(withhold ? undefined : result);
+      expect(saved.recoveryCheckpoint?.confirmation).toEqual(withhold ? undefined : confirmation);
+      expect(await host.waitLog()).toEqual([]);
+      expect(await host.pushLog()).toHaveLength(1);
+      const body = await host.pullRequestBody();
+      expect(body.split(OPENING_FOLLOW_UP)).toHaveLength(2);
+
+      const restored = linkedRuntime(host);
+      const replayed: PlaybookStepRecord[] = [];
+      try {
+        await restored.restore!(nestedSession({
+          ...host.ports,
+          async recordStep(step, position) {
+            if (step.kind !== 'script') return;
+            replayed.push(structuredClone(step));
+            if (!step.stateId.startsWith('waitFor') || step.result !== undefined) return;
+            expect(position?.recoveryCheckpoint?.machine).not.toHaveProperty('context.pendingReport');
+          },
+        }), saved);
+        const retry = restored.describe!().actions.find(({ id }) => id.startsWith('retry:'));
+        expect(retry?.label.includes('saved result')).toBe(!withhold);
+        const receipt = await restored.apply!({
+          actionId: retry!.id, key: 'retry-follow-up', signal: new AbortController().signal,
+        });
+        expect(receipt.disposition).toBe('executed');
+        if (receipt.disposition !== 'executed') throw new Error('expected restored delivery to run');
+        expect(terminalOf(receipt.run).output).toEqual(merged());
+      } finally {
+        await restored.dispose();
+      }
+
+      const replayedRecording = replayed.filter(({ stateId }) => stateId === 'recordFollowUp');
+      if (withhold) {
+        expect(replayedRecording).toStrictEqual([
+          { id: expect.any(String), kind: 'script', stateId: 'recordFollowUp' },
+          { ...replayedRecording[0], result, confirmation },
+        ]);
+        expect(replayedRecording[0]?.id).not.toBe(recorded[0]?.id);
+      } else {
+        expect(replayedRecording).toEqual([]);
+      }
+      const commands = await ghCommands(host);
+      expect(commands.filter((command) => command === 'api graphql (record follow-up)')).toHaveLength(1);
+      expect(commands.filter((command) => command === 'api graphql (read follow-up)')).toHaveLength(withhold ? 4 : 2);
+      expect(await host.waitLog()).toEqual([`poll ${originalHead}`, `poll ${repairHead}`]);
+      expect(await host.pushLog()).toHaveLength(2);
+      expect(await host.pullRequestBody()).toBe(body);
+    },
+  );
+
   it.each<[string, MergeObservation]>([
     ['no acceptance', {}],
     ['unreadable state', 'network failure'],
@@ -1512,6 +1901,14 @@ describe('linked PR runtime', () => {
   it.each([
     { ...OPENED, pullRequestRepository: undefined },
     { ...OPENED, publishedHead: 'f'.repeat(40) },
+    {
+      ...OPENED,
+      pendingReport: {
+        sourceReviewId: OPENING_REVIEW_ID,
+        evaluatedRevision: 'f'.repeat(40),
+        reviewerOutput: OPENING_FOLLOW_UP,
+      },
+    },
   ])('corrects an invalid opening candidate %# before starting the check wait', async (candidate) => {
     const host = await harness({
       players: [publishedCoder],
@@ -1534,6 +1931,7 @@ describe('linked PR runtime', () => {
     });
     expect(host.judgePrompts).toHaveLength(2);
     expect(host.playerCalls).toHaveLength(1);
+    expect(scriptEvents(host)[0]).toMatchObject({ stateId: 'waitForChecks' });
     expect(host.effectLedger.snapshot().boundaries[0]?.semanticCandidate).toEqual(OPENED);
     await runtime.dispose();
   });

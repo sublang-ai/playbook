@@ -16,14 +16,18 @@ The caller supplies the original request, including any named issue, and may als
 - the intended GitHub remote repository and its default base branch;
 - relevant context.
 
-`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it publishes the branch, waits for the pull request's checks, diagnoses failed checks and calls `code` for each supported repair, and merges.
+`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request. It publishes the branch, records any pending CODE follow-up, waits for checks, diagnoses failed checks and calls `code` for each supported repair, and merges.
 PR makes no file edits or commits of its own. CODE returns the evaluated repair revision, including any REVIEW fixes.
-The check waits, the fix publication, the merge, and the local update are mechanical steps: each runs one fixed command whose exit status alone decides its two outcomes, reads no conversation, and produces no prose.
-Each wait and each fix publication queries the pinned repository and pull request directly. A fresh push also checks the attached branch and reviewed HEAD because the checkout can change while CODE is suspended. The merge uses the pinned GitHub pull request and the checked OID.
+Follow-up recording, the check waits, fix publication, the merge, and the local update are mechanical steps. Each runs one fixed command whose exit status alone decides its two outcomes, reads no conversation, and produces no prose.
+Recording, each wait, and each fix publication query the pinned repository and pull request directly. A fresh repair push also checks the attached branch and reviewed HEAD because the checkout can change while CODE is suspended. The merge uses the pinned GitHub pull request and the checked OID.
 Each command binds the identities it uses as inert single-quoted shell literals.
 
-When the caller gives its input, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
+On a typed nested entry, `pr` decodes the review handoff once, rejects invalid or inapplicable frames and conflicts with typed delivery pins before any acting call, and retains the ordinary request separately from any pending implementation report. Only a validated conditional CODE handoff supplies the opening report, including its source review ID, evaluated revision and complete Reviewer text. Neither Coder's prose nor the Judge's publication result supplies the report. On direct entry `pr` treats the entire request as ordinary text and imports no report. Previously delivered findings can appear in the ordinary request without supplying a new pending report.
 
+When the caller gives its input, Captain shall relay the complete ordinary request and applicable delivery context in quotes (`>`) to Coder, including the implementation review revision and full report only when supplied by the typed handoff, along with the following instruction:
+
+> Implementation review revision: <implementation-review-revision>
+> Implementation follow-up: <implementation-follow-up>
 > Original request: <caller-input>
 
 ```markdown
@@ -35,9 +39,11 @@ Before pushing, check for any open pull request for the delivery branch. If it e
 Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.
 Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
 Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Accept canonical review results relayed by DEV as evidence of the corresponding reviews. Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
+When an implementation follow-up is relayed, confirm before pushing that it covers the proposed delivery scope and that the implementation review revision equals the candidate OID. Refuse publication on either mismatch.
 Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.
 Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.
 Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.
+Leave publication of any pending implementation follow-up to the dedicated recording step.
 Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
 Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.
 If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
@@ -53,7 +59,87 @@ For opened, `pr` accepts the confirmed `pullRequest` number from the Judge as a 
 For not published, `pr` fails and reports Coder's complete result with its reason to its caller.
 When Boss answers Coder's question, `pr` resumes the same governed publication call with that answer.
 
-When the pull request opens or a diagnosis permits another wait, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
+When the pull request opens or a repair push is confirmed and a CODE follow-up is pending, Captain shall record the follow-up by running exactly the following command in the repository, with no other action and without reading its output:
+
+> node -e '
+> const { execFileSync, spawnSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head, source, revision, report] = process.argv.slice(1);
+> const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+> const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+> const repoUrl = "https://" + repository;
+> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
+>     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) || url !== repoUrl + "/pull/" + number ||
+>     !base || !branch || base === branch || !oid.test(head) || revision !== head || !uuid.test(source) || !report?.trim()) {
+>   process.exit(1);
+> }
+> const [host, owner, name] = repository.split("/");
+> const api = ["api", "graphql", "--hostname", host];
+> const query = `query($owner:String!, $name:String!, $number:Int!) {
+>   repository(owner:$owner, name:$name) {
+>     url
+>     pullRequest(number:$number) {
+>       id number url state baseRefName headRefName headRefOid headRepository { url } body
+>     }
+>   }
+> }`;
+> function observe() {
+>   const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
+>   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }));
+>   const repo = response.data?.repository;
+>   const pr = repo?.pullRequest;
+>   if (response.errors?.length || repo?.url !== repoUrl || pr?.number !== Number(number) || pr.url !== url ||
+>       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl ||
+>       pr.headRefName !== branch || pr.headRefOid !== head || typeof pr.id !== "string" || !pr.id ||
+>       typeof pr.body !== "string") process.exit(1);
+>   return pr;
+> }
+> const footer = "\n<!-- /SDLC-PR-Follow-Up/1 -->\n";
+> const reportBytes = Buffer.from(report, "utf8").toString("latin1");
+> const frame = "\n\n<!-- SDLC-PR-Follow-Up/1 " + source + " " + revision + " " + reportBytes.length +
+>   " -->\n### CODE follow-up for `" + revision + "`\n\n" + report + footer;
+> function containsReport(body) {
+>   // Use one character per UTF-8 byte so offsets also work for Unicode reports.
+>   const bytes = Buffer.from(body, "utf8").toString("latin1");
+>   const header = /\n\n<!-- SDLC-PR-Follow-Up\/1 ([a-f0-9-]{36}) ([a-f0-9]{40}|[a-f0-9]{64}) ([1-9][0-9]*) -->\n### CODE follow-up for `\2`\n\n/g;
+>   for (let match; (match = header.exec(bytes)) !== null;) {
+>     const start = header.lastIndex;
+>     const size = Number(match[3]);
+>     const end = start + size;
+>     if (!Number.isSafeInteger(size) || !bytes.startsWith(footer, end)) continue;
+>     if (match[1] === source && match[2] === revision && size === reportBytes.length &&
+>         bytes.startsWith(reportBytes, start)) return true;
+>     // A complete prior frame owns its contents, including any marker look-alikes.
+>     header.lastIndex = end + footer.length;
+>   }
+>   return false;
+> }
+> try {
+>   for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+>   const before = observe();
+>   const alreadyRecorded = containsReport(before.body);
+>   if (!alreadyRecorded) {
+>     const mutation = `mutation($id:ID!, $body:String!) {
+>       updatePullRequest(input:{pullRequestId:$id, body:$body}) { pullRequest { id } }
+>     }`;
+>     const input = JSON.stringify({ query: mutation, variables: { id: before.id, body: before.body + frame } });
+>     // A lost update acknowledgement says nothing about the saved body.
+>     spawnSync("gh", [...api, "--method", "POST", "--input", "-"], { input, stdio: ["pipe", "ignore", "ignore"] });
+>   }
+>   const after = observe();
+>   if (after.id !== before.id || (!alreadyRecorded && !after.body.startsWith(before.body)) || !containsReport(after.body)) {
+>     process.exit(1);
+>   }
+> } catch {
+>   process.exit(1);
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<source-review-id>' '<evaluated-revision>' '<reviewer-output>'
+
+On each entry the command requires the report revision to equal the published head, then reads the actual body of the open pull request under its pinned number, URL, base repository and branch, head repository and branch, and published head. It appends only the complete pending report attributed to its evaluated revision, preserving every byte of the existing body. A second observation under the same pins confirms the full attributed report, including when it was already present or the update acknowledgement was lost. Earlier body text is preserved without requiring revalidation of earlier reports. The correction remains open.
+
+The recording step's zero exit shall confirm `pr-recorded` for the pending report's source review ID `<source-review-id>` and evaluated revision `<evaluated-revision>`, with the pull request URL `<pull-request-url>` and published head `<published-head>`.
+On acknowledgement or replay of the successful recording, clear the pending report and go to the initial or post-repair check wait for the current published head. A nonzero exit ends at `followUpUnrecorded` before checks. The pull request was opened or reused, and recording its CODE follow-up could not be confirmed. Return `status: 'not-merged'`, `reason: 'follow-up-unrecorded'`, and the retained pull request number and URL.
+
+When the pull request opens with no pending follow-up, follow-up recording succeeds for the opening head, or a diagnosis permits another wait, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
 
 > node -e '
 > const { execFileSync } = require("node:child_process");
@@ -202,7 +288,7 @@ When the diagnosis identifies a supported repair, Captain shall call playbook `c
 > Diagnosis: <diagnosis>
 > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original verification obligations and IR reference, run the required checks, and have CODE review the complete repair. Return the canonical CODE result for the verified, reviewed revision.
 
-Only after `code` succeeds shall `pr` publish the fix and wait for the checks again.
+Only a canonical clean or conditional `code` success authorizes fix publication, at its verified and independently reviewed `finalEvaluatedRevision` as a strict descendant of the current published head. A conditional repair replaces the pending report with that repair's complete validated report, its source review ID and evaluated revision. A clean repair clears the pending report.
 When `code` returns an authored abort or failure, or a terminal result that does not prove its success, `pr` shall fail relaying that canonical result and shall leave the pull request open.
 When the nested `code` call fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.
 
@@ -332,7 +418,9 @@ A push requires the pinned branch checked out at the reviewed revision and sends
 The command checks an uncertain push result against the remote and polls up to twelve times, five seconds apart, for GitHub to confirm the reviewed revision on the pinned pull request and remote ref.
 The exit status alone decides the outcome. Zero means the fix is published. Nonzero means fix not published, an authored failure that leaves the pull request open.
 
-When the fix is published, Captain shall wait for the pull request's checks again by running exactly the same command as the first wait in the repository, with no other action and without reading its output:
+Only confirmed fix publication replaces the published head with the candidate OID. The other delivery pins, original evaluated revision and verification evidence survive repairs and resumption.
+
+When the fix is published with no pending report, or recording succeeds for the repaired head, Captain shall wait for the pull request's checks again by running exactly the same command as the first wait in the repository, with no other action and without reading its output:
 
 > node -e '
 > const { execFileSync } = require("node:child_process");

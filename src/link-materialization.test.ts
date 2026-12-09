@@ -226,8 +226,8 @@ describe('optional link materialization integration', () => {
     if (gears) args.push('--gears', gears);
     return spawnSync(process.execPath, args, { cwd: root, input: JSON.stringify(value), encoding: 'utf8' });
   }
-  function verifyRecording(gears: string, helper = cli) {
-    return spawnSync(process.execPath, [helper, '--verify-script-confirmations', '--fsm', fsm, '--gears', gears],
+  function verifyRecording(gears: string, helper = cli, artifact = fsm) {
+    return spawnSync(process.execPath, [helper, '--verify-script-confirmations', '--fsm', artifact, '--gears', gears],
       { cwd: root, encoding: 'utf8' });
   }
   function execute(code: string) {
@@ -597,6 +597,19 @@ void missing;
       '--url', publicationPins.pullRequestUrl, '--head', publicationPins.publishedHead,
       '--body', publicationPins.pendingReport.reviewerOutput,
     ]);
+  });
+
+  it('verifies the maintained PR recording declaration in TypeScript and emitted JavaScript (compiler-optimization-5)', () => {
+    const pr = join(packageRoot, 'reference/sdlc/pr.playbook');
+    const gears = join(pr, 'pr.gears.md');
+    const missing = verifyRecording(gears);
+    expect(missing.status, missing.stderr).toBe(1);
+    expect(JSON.parse(missing.stderr).message).toContain('missing declaration for pr-42');
+
+    for (const artifact of ['pr.fsm.ts', 'pr.fsm.js']) {
+      const verified = verifyRecording(gears, cli, join(pr, artifact));
+      expect(verified.status, `${artifact}: ${verified.stderr}`).toBe(0);
+    }
   });
 
   it('links an unannotated dynamic script with or without optimized GEARS (compiler-optimization-5)', () => {
