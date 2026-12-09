@@ -81,6 +81,7 @@ node "<definition-directory>/materialize-link.mjs" --fsm "<source.fsm.ts>" --out
     "governedPlayerStates": {
       "work": {
         "done": { "fields": {}, "repositoryDisposition": "one-descendant-commit" },
+        "reviewed": { "fields": { "origin": "runtime" }, "repositoryDisposition": "unchanged", "runtimeFieldSources": { "origin": "acceptedPhysicalBoundaryId" } },
         "needsBossReply": { "fields": { "question": "presentation" }, "repositoryDisposition": "deferred" }
       }
     }
@@ -126,7 +127,7 @@ An explicit `entryEvent: null` selects the shared classifier only where this
 definition permits no deterministic entry; it does not relax entry rules.
 `bossEvents` retains the exact additional erased event fields, source ownership,
 requiredness, and closed values specified under Output.
-The state/outcome/field authority map, placeholder exceptions, transition and
+The state/outcome/field authority and runtime field source maps, placeholder exceptions, transition and
 verbatim fields, resumable states, unfinished finals, and safe ordered context
 projection retain their exact obligations under Output.
 The tool copies role labels and identities from the machine and never guesses
@@ -659,9 +660,16 @@ Every replace command's exact `{ expected, next }` pair shall compare-and-swap o
 After a governed operation settles, the host shall retain any exact proposed completion batch only in live memory until it is acknowledged and the cooperative claim retires; an indeterminate same-process write shall retry or recognize that batch under the still-owned claim, while recovery after process death shall reconstruct only evidence provable from the durable baseline and current repository observation before source restoration.
 
 `governedPlayerStates` shall name every delegated-player state declared by `roleStates`, or shall be exactly empty for an artifact with no delegated-player state; it shall name no other state.
-Each state shall name exactly the outcomes in that state's `invoke.input.result`, and each outcome shall contain exactly `fields` and `repositoryDisposition`.
+Each state shall name exactly the outcomes in that state's `invoke.input.result`, and each outcome shall contain exactly `fields`, `repositoryDisposition`, and `runtimeFieldSources` where required below.
 The outcome key owns the semantic discriminator, so `guard` shall not appear in `fields`; the `fields` keys shall equal every additional payload field named by that outcome's result description.
 Each field shall have exactly one authority from `presentation`, `semantic`, `effect`, or `runtime`; every linker-declared verbatim payload field and `question` shall be `presentation`, `latestCommit` shall be `effect`, and the payload fields `irNumber` and `irTask` shall be `semantic`, while outcome keys such as `moreTasks` and `finalTask` remain semantic discriminators.
+For each field declared with the exact marker `<accepted physical boundary ID>` in its `Output shall include` clause, emit `fields[fieldName] = 'runtime'` and `runtimeFieldSources[fieldName] = 'acceptedPhysicalBoundaryId'` on that state and outcome, using the declared field name.
+`runtimeFieldSources` shall be an own nonempty plain-JSON data record containing exactly the annotated field keys and their source values, excluding `guard` and fields of any other authority.
+Omit `runtimeFieldSources` from an outcome with no such annotation and preserve its existing runtime-field evidence contract.
+Link conformance shall compare the emitted field authorities and source maps against the exact compiled result annotations before artifact acceptance, with or without the materializer.
+Read the result map directly from a static `invoke.input`.
+For an annotated delegated player with dynamic `invoke.input`, verify that `meta.playbook.result` and `invoke.input.result` both use the same complete constant result map so the shared factory can validate the binding before execution.
+Reject missing or additional mappings, unknown source values, and mappings on fields of another authority.
 Each repository disposition shall be exactly `unchanged`, `one-descendant-commit`, or `deferred`; an effect-owned field is valid on `one-descendant-commit` and `unchanged` and never on `deferred`, and `deferred` is valid only on `needsBossReply` with presentation-owned `question` and another outcome in that state declaring `one-descendant-commit`.
 The linker shall derive each disposition from the source-derived operation and the outcome's required repository effect, independently of whether its result description declares an effect-owned payload field.
 A completion that requires committing the result to Git shall declare `one-descendant-commit` even when its outcome is simply `done` with `fields: {}`; its eligible `needsBossReply` arm shall declare `deferred` under the rule above.
@@ -1408,9 +1416,14 @@ shall receive the canonical `finalText.trim()` value; every effect-owned
 field shall receive only the qualifying receipt's repository fact selected by
 the accepted outcome's declared disposition — the exact new-descendant commit
 OID on `one-descendant-commit`, or the matching `unchanged` receipt's
-observed HEAD OID on `unchanged` — never a value keyed on the field's name;
-and no authority may supply, overwrite, or contradict another authority's
-field.
+observed HEAD OID on `unchanged` — never a value keyed on the field's name.
+A runtime-owned field mapped to `acceptedPhysicalBoundaryId` shall receive the exact `boundaryId` UUID of the physical exchange that produced the candidate.
+The shared engine reads that source from the complete, host-acknowledged ledger boundary for the exact live invocation and exchange, or from the complete boundary of the retained envelope at its verified source state and lineage.
+For a cumulative receipt, use the producing exchange's physical boundary; for a cohort, use the producing member's own boundary.
+Reject missing or inconsistent boundary evidence and any attempt to supply a mapped field in the semantic candidate or in `runtimeFields`.
+Unmapped runtime-owned fields continue to require their exact string values in `runtimeFields`, which contains only those fields.
+The mapped value remains part of the reconciled output until the FSM accepts that outcome.
+No authority may supply, overwrite, or contradict another authority's field.
 It shall reject an absent required field, an undeclared or extra field, a
 field supplied by the wrong authority, an invalid value, or any mutually
 inconsistent candidate before FSM delivery.
@@ -2715,7 +2728,7 @@ The thin emitted module:
   source-derived `meta.playbook.role` (an empty map when there is no such
   state); the exact schema-3 `outcomeAuthority` map derived
   from every such state's `invoke.input.result` contract and its linked field
-  authorities and repository dispositions (an explicit empty governed map
+  authorities, repository dispositions, and annotated runtime field sources (an explicit empty governed map
   when there is no such state); the
   `verbatimPayloadFields` set derived from annotated result fields above; the
   explicitly empty or populated `unfinishedFinalStateIds` set declared above;

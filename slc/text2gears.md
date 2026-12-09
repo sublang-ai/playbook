@@ -315,6 +315,11 @@ The annotation makes the field runtime-owned: the adjudicator selects the result
 A distinct typed field extracted from that response remains judge-authored even when a later prompt quotes its exact value; quoting a field does not turn it into the player's whole final response.
 One property name shall not be annotated as verbatim in one result contract and judge-authored in another; text2gears shall choose distinct properties or report that the Source cannot be represented by the current contract.
 
+Where Source requires a delegated-player result field to carry the UUID of its accepted producing physical boundary, use the authored property name in a complete backticked declaration such as `` `origin: <accepted physical boundary ID>` `` inside `Output shall include` on the producing result bullet.
+Keep the marker `<accepted physical boundary ID>` in its fixed English form.
+The field belongs to the linked runtime, so the acting prompt and the judge contract request no value for it.
+A property name alone does not declare this source.
+
 A Source statement that qualifies an authored domain outcome's evidence — what affirmatively
 supports it, what supports no outcome, such as "a progress report, status
 update, or promise of a later result supports no review outcome" — shall be

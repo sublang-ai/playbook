@@ -1262,6 +1262,28 @@ function finalTextNamesCommit(finalText, oid) {
     }
     return false;
 }
+function acknowledgedPhysicalBoundaryId(input, receipt, candidate) {
+    try {
+        const source = snapshotJsonValue(input.producingBoundary, 'producing boundary evidence');
+        if (!isRecord(source) || !isRecord(source.boundary))
+            return undefined;
+        const sequence = effectInteger(source.boundary.sequence, 'producing boundary sequence', 1);
+        const boundary = effectBoundary(source.boundary, sequence - 1);
+        if (boundary.boundaryId !== source.expectedBoundaryId ||
+            boundary.physicalReceipt === undefined ||
+            boundary.check === 'failed' ||
+            !isRecord(boundary.sourceOutcomeSchema) ||
+            !own(boundary.sourceOutcomeSchema, String(candidate.guard)) ||
+            boundary.finalText !== input.finalText ||
+            !isDeepStrictEqual(boundary.semanticCandidate, candidate) ||
+            !isDeepStrictEqual(boundary.callReceipt ?? boundary.physicalReceipt, receipt))
+            return undefined;
+        return boundary.boundaryId;
+    }
+    catch {
+        return undefined;
+    }
+}
 /**
  * Reconcile one exact semantic candidate with host-owned effect evidence.
  * Presentation prose remains opaque: it is retained verbatim and only its
@@ -1349,10 +1371,21 @@ export function reconcilePlaybookSemanticEvidence(input) {
         }
     }
     const declaredRuntimeFields = Object.entries(outcome.fields)
-        .filter(([, authority]) => authority === 'runtime')
+        .filter(([field, authority]) => authority === 'runtime' && !Object.hasOwn(outcome.runtimeFieldSources ?? {}, field))
         .map(([field]) => field);
     if (Object.keys(runtimeFields).some((field) => !declaredRuntimeFields.includes(field))) {
         return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
+    }
+    const sources = outcome.runtimeFieldSources;
+    let producingId;
+    if (sources !== undefined) {
+        if (input.producingBoundary === undefined) {
+            return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
+        }
+        producingId = acknowledgedPhysicalBoundaryId(input, receipt, candidate);
+        if (producingId === undefined) {
+            return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
+        }
     }
     const output = {};
     defineEnumerableDataProperty(output, 'guard', candidate.guard);
@@ -1385,8 +1418,11 @@ export function reconcilePlaybookSemanticEvidence(input) {
                 return unresolvedSemanticEvidence('missing-effect-evidence', evidence);
             }
         }
+        else if (sources !== undefined && Object.hasOwn(sources, field)) {
+            value = producingId;
+        }
         else {
-            const runtimeValue = runtimeFields[field];
+            const runtimeValue = Object.hasOwn(runtimeFields, field) ? runtimeFields[field] : undefined;
             if (runtimeValue === undefined) {
                 return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
             }

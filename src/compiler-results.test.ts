@@ -144,9 +144,52 @@ it("activates the measured guidance exactly once and preserves the nested-call e
   );
 });
 
+it("publishes the accepted physical boundary source contract across all three phase definitions", () => {
+  const phase = (name: string) =>
+    readFileSync(new URL(`../slc/${name}.md`, import.meta.url), "utf8").replace(/\s+/g, " ");
+  const annotation = "`origin: <accepted physical boundary ID>`";
+  expect(phase("text2gears")).toContain(annotation);
+  const gears2fsm = phase("gears2fsm");
+  expect(gears2fsm).toContain(annotation);
+  expect(gears2fsm).toMatch(/required `string` in that guard's `PlayerOutput`/);
+  expect(gears2fsm).toContain("same constant in `invoke.input.result` and `meta.playbook.result`");
+
+  const link = phase("link");
+  const descriptor = JSON.parse(link.match(/<<'JSON' (\{.+?\}) JSON/)![1]);
+  expect(descriptor.outcomeAuthority.governedPlayerStates.work).toMatchObject({
+    reviewed: {
+      fields: { origin: "runtime" },
+      runtimeFieldSources: { origin: "acceptedPhysicalBoundaryId" },
+    },
+  });
+  expect(descriptor.outcomeAuthority.governedPlayerStates.work.done)
+    .not.toHaveProperty("runtimeFieldSources");
+  expect(link).toContain("runtimeFieldSources[fieldName] = 'acceptedPhysicalBoundaryId'");
+  expect(link).toMatch(/compare the emitted field authorities and source maps against the exact compiled result annotations/);
+});
+
 describe.runIf(compiler !== undefined)(
   "the supplied SLC parser checks the existing Results boundary",
   () => {
+    it("preserves the exact physical source marker on an arbitrarily named result field", async () => {
+      const { checkGearsResultContract, parseGearsItems } = await import(
+        pathToFileURL(join(compiler!, "dist/verify.js")).href
+      );
+      const { defaultExtractRequiredFields } = await import("./xstate-playbook-runtime.js");
+      const delegated =
+        "When inspection is needed, Captain shall prompt Inspector:\n\n> Inspect the supplied evidence.";
+      const description = "Inspection completed. Output shall include `producerExchange: <accepted physical boundary ID>`.";
+      const oldDescription = "Inspection completed. Output shall include `sourceReviewId`.";
+      const gears = `${heading}${delegated}\n\nResults:\n- \`inspected\`: ${description}\n- \`previous\`: ${oldDescription}\n`;
+
+      expect(checkGearsResultContract(gears)).toEqual([]);
+      const [item] = parseGearsItems(gears);
+      expect(item.prompt).toBe("Inspect the supplied evidence.");
+      expect(item.result).toEqual({ inspected: description, previous: oldDescription });
+      expect(defaultExtractRequiredFields(item.result.inspected)).toEqual(["producerExchange"]);
+      expect(defaultExtractRequiredFields(item.result.previous)).toEqual(["sourceReviewId"]);
+    });
+
     it("reserves output-clause backticks for declarations without reinterpreting ambiguous guidance", async () => {
       const { checkGearsResultContract, parseGearsItems } = await import(
         pathToFileURL(join(compiler!, "dist/verify.js")).href
