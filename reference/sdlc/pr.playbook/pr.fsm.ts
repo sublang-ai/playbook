@@ -72,8 +72,8 @@ export type PlayerInput = {
 
 export type PrMergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
 
-type PrDeliveryPins = {
-  readonly pullRequest: string;
+type PrDeliveryPins<PullRequest extends string | number = string> = {
+  readonly pullRequest: PullRequest;
   readonly pullRequestUrl: string;
   readonly pullRequestRepository: string;
   readonly pullRequestBase: string;
@@ -83,7 +83,7 @@ type PrDeliveryPins = {
 };
 
 export type PlayerOutput =
-  | ({ readonly guard: 'opened'; readonly coderOutput: string } & PrDeliveryPins)
+  | ({ readonly guard: 'opened'; readonly coderOutput: string } & PrDeliveryPins<string | number>)
   | { readonly guard: 'notPublished' | 'actionable' | 'blocked' | 'waitAgain'; readonly coderOutput: string }
   | { readonly guard: 'needsBossReply'; readonly question: string };
 
@@ -255,7 +255,7 @@ const OPEN_PULL_REQUEST_PROMPT = [
 
 const OPEN_PULL_REQUEST_RESULTS = {
   opened:
-    "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.",
+    "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <confirmed pull request number as a JSON integer from 1 through 2147483647 or an ASCII decimal digit string representing an integer in that range>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.",
   notPublished:
     "Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
   needsBossReply:
@@ -1139,11 +1139,19 @@ function isMergePolicy(value: unknown): value is PrMergePolicy {
   );
 }
 
+function canonicalPullRequestNumber(value: unknown): string | undefined {
+  const number = typeof value === 'string' && /^[0-9]+$/.test(value) ? Number(value) : value;
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < 1 || number > 2_147_483_647) {
+    return undefined;
+  }
+  return String(number);
+}
+
 function openedDelivery(event: unknown): PrDeliveryPins | undefined {
   const output = actorOutput(event);
   if (output?.guard !== 'opened' || !isNonEmptyString(output.coderOutput)) return undefined;
+  const pullRequest = canonicalPullRequestNumber(output.pullRequest);
   const {
-    pullRequest,
     pullRequestUrl,
     pullRequestRepository,
     pullRequestBase,
@@ -1152,7 +1160,7 @@ function openedDelivery(event: unknown): PrDeliveryPins | undefined {
     publishedHead,
   } = output;
   if (
-    !isNonEmptyString(pullRequest) ||
+    pullRequest === undefined ||
     !isNonEmptyString(pullRequestUrl) ||
     !isNonEmptyString(pullRequestRepository) ||
     !/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(pullRequestRepository) ||

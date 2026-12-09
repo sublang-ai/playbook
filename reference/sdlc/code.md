@@ -90,6 +90,10 @@ Credit every AI that contributed to this commit: Coder <coder-llm>.
 Every new-intent phase has two semantic outcomes: direct implementation and new IR; the new-IR outcome identifies the created IR.
 Every IR-task phase, including the first phase for an existing IR, identifies the IR and the implemented task, and has two semantic outcomes: more tasks and final task.
 The first phase therefore has four semantic outcomes — direct implementation, new IR, more tasks, and final task — plus a question when a required Boss choice prevents completion.
+For any outcome that identifies an IR, `irNumber` from the Judge shall be a nonblank string or a nonnegative JSON safe integer.
+Retain the string verbatim or convert the integer to decimal padded on the left to at least three digits.
+For any outcome that identifies the implemented task, `irTask` from the Judge shall be a nonblank string naming the task or a positive JSON safe integer identifying its ordinal.
+Retain the string verbatim or convert the ordinal to unpadded decimal.
 Each semantic outcome requires affirmative support in Coder's result, but no phase transition shall depend on a fixed presentation format of Coder's reply.
 A commit statement alone does not establish semantic completion, and contradictory or insufficient evidence supports no forced commit outcome.
 Direct implementation requires that the caller allowed the direct path. A direct or final-task result must account for every required check on inputs matching the commit, including inherited CI-repair checks. A missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
