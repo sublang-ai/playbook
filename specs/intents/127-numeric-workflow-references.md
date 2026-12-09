@@ -5,7 +5,7 @@
 
 ## Status
 
-Planned.
+In progress.
 DECIDE recorded the design in `efe77c66` and the evaluated revision is `5062b2f5`.
 
 ## Intent
@@ -18,7 +18,7 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 
 ## Deliverables
 
-- [ ] PR accepts either supported representation on the first adjudication and carries its canonical string through checks and delivery.
+- [x] PR accepts either supported representation on the first adjudication and carries its canonical string through checks and delivery.
 - [ ] The shared runtime recognizes a field that admits both scalar shapes and preserves the Judge's original JSON type and value.
 - [ ] CODE carries numeric IR `48` as `"048"` and task ordinal `2` as `"2"`, preserving supplied text references. The six-workflow audit and regression results are recorded for REVIEW.
 
@@ -26,7 +26,7 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 
 Each task is one commit and includes any refinement its implementation requires in the cited specs.
 
-1. [ ] **Fix PR opening.** First reproduce the numeric failure through the linked PR runtime. Update the PR Source, GEARS, opening guard and context assignment together, rebuild the shipping artifacts and cover the accepted and rejected cases in [[playbook-49](../packages/playbook.md#playbook-49)] and [[playbook-51](../packages/playbook.md#playbook-51)].
+1. [x] **Fix PR opening.** First reproduce the numeric failure through the linked PR runtime. Update the PR Source, GEARS, opening guard and context assignment together, rebuild the shipping artifacts and cover the accepted and rejected cases in [[playbook-49](../packages/playbook.md#playbook-49)] and [[playbook-51](../packages/playbook.md#playbook-51)].
 2. [ ] **Recognize scalar string-or-number fields.** Update shape inference, Judge guidance, validation and the shipped runtime exports. Exercise the same-outcome probe, strict and unrevealed shapes, correction and preservation of original evidence through the shared factory under [[playbook-runtime-48](../packages/playbook-runtime.md#playbook-runtime-48)], [[playbook-runtime-77](../packages/playbook-runtime.md#playbook-runtime-77)] and [[playbook-runtime-103](../packages/playbook-runtime.md#playbook-runtime-103)].
 3. [ ] **Carry CODE references through the next phase.** Update CODE's Source, GEARS, FSM and shipping artifacts for every outcome that carries `irNumber` or `irTask`. Test the first and later Coder phases and the handoff to REVIEW under [[playbook-32](../packages/playbook.md#playbook-32)] and [[playbook-33](../packages/playbook.md#playbook-33)]. Complete the audit and run Verification on the final inputs.
 

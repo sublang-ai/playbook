@@ -24,13 +24,14 @@ const REPOSITORY = 'github.com/acme/widgets';
 const BASE = 'main';
 const BRANCH = 'issue-12-fix-retry';
 const REQUEST = 'Fix the retry described in issue #12 and publish the change.';
-const PR = {
-  pullRequest: '12',
-  pullRequestUrl: `https://${REPOSITORY}/pull/12`,
+const pullRequestPins = (pullRequest: string) => ({
+  pullRequest,
+  pullRequestUrl: `https://${REPOSITORY}/pull/${pullRequest}`,
   pullRequestRepository: REPOSITORY,
   pullRequestBase: BASE,
   deliveryBranch: BRANCH,
-};
+});
+const PR = pullRequestPins('12');
 type MergeMethod = 'merge' | 'squash' | 'rebase';
 type MergePolicy = MergeMethod | 'repository';
 type PullRequest = typeof PR & { headRepository: string; head: string };
@@ -59,7 +60,7 @@ function gate() {
   return { wait, release };
 }
 
-function controlledGitHub() {
+function controlledGitHub(delivery: typeof PR) {
   const observations: string[] = [];
   const creations: { title: string; body: string; base: string; branch: string }[] = [];
   let open: PullRequest | undefined;
@@ -73,7 +74,7 @@ function controlledGitHub() {
     create(title: string, body: string, head: string) {
       if (open) throw new Error('there is already an open pull request');
       creations.push({ title, body, base: BASE, branch: BRANCH });
-      open = { ...PR, headRepository: REPOSITORY, head };
+      open = { ...delivery, headRepository: REPOSITORY, head };
     },
     observe() {
       if (!open) throw new Error('there is no open pull request to confirm');
@@ -83,7 +84,7 @@ function controlledGitHub() {
   };
 }
 
-async function fixture({ nested = false, dirty = false } = {}) {
+async function fixture({ nested = false, dirty = false, delivery = PR } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pr-opening-'));
   temporary.push(root);
   const repo = join(root, 'work');
@@ -132,7 +133,7 @@ async function fixture({ nested = false, dirty = false } = {}) {
     await writeFile(join(repo, 'ide.txt'), 'untracked work\n');
   }
 
-  const github = controlledGitHub();
+  const github = controlledGitHub(delivery);
   const capabilities = await createWorktreeHostCapabilities({ cwd: repo, playbookId: 'pr', requiredRoleIds: ['coder'] });
   const controller = new AbortController();
   const calls: { prompt: string; options: PlayerCallOptions }[] = [];
@@ -191,7 +192,7 @@ async function fixture({ nested = false, dirty = false } = {}) {
   const branchHeads = () => git(remote, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads');
   const addExisting = async (pins: Partial<PullRequest> = {}) => {
     await git(repo, 'push', '-q', 'origin', `${lastCodeCommit}:refs/heads/${BRANCH}`);
-    github.setOpen({ ...PR, headRepository: REPOSITORY, head: lastCodeCommit, ...pins });
+    github.setOpen({ ...delivery, headRepository: REPOSITORY, head: lastCodeCommit, ...pins });
   };
   const push = async () => {
     await git(repo, 'push', '-q', 'origin', `${head}:refs/heads/${BRANCH}`);
@@ -232,7 +233,7 @@ async function fixture({ nested = false, dirty = false } = {}) {
     ].join('\n');
   };
 
-  return { repo, remote, baseRevision, lastCodeCommit, head, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, send, branchHeads, addExisting, requireExactEvidence, deliver };
+  return { repo, remote, baseRevision, lastCodeCommit, head, delivery, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, send, branchHeads, addExisting, requireExactEvidence, deliver };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -254,27 +255,27 @@ function devInput(host: Fixture, supplied: Partial<typeof PR & { finalEvaluatedR
   ].join('\n');
 }
 
-function opened(policy: MergePolicy) {
-  return { guard: 'opened', ...PR, mergePolicy: policy };
+function opened(policy: MergePolicy, delivery = PR) {
+  return { guard: 'opened', ...delivery, mergePolicy: policy };
 }
 
 function accepted(target: string, outcome: string) {
   return { source: 'openPullRequest', target, acceptedOutcome: outcome };
 }
 
-function expectOpening(host: Fixture, policy: MergePolicy) {
+function expectOpening(host: Fixture, policy: MergePolicy, candidate: unknown = opened(policy, host.delivery)) {
+  expect(host.waits).toHaveLength(1);
   expect(host.accepted.at(-1)).toEqual(accepted('waitForChecks', 'opened'));
   expect(host.statuses).toContain('→ opened');
-  expect(host.waits).toHaveLength(1);
   expect(host.waits[0]).toMatchObject({
     recoveryCheckpoint: {
       stateId: 'waitForChecks',
-      machine: { context: { ...PR, mergePolicy: policy, publishedHead: host.head } },
+      machine: { context: { ...host.delivery, mergePolicy: policy, publishedHead: host.head } },
     },
   });
   expect(host.capabilities.effectLedger.snapshot().boundaries.at(-1)).toMatchObject({
     sourceStateId: 'openPullRequest',
-    semanticCandidate: opened(policy),
+    semanticCandidate: candidate,
     physicalReceipt: { classification: 'unchanged', baseline: { head: host.head }, after: { head: host.head } },
   });
 }
@@ -297,6 +298,46 @@ async function expectRefusal(host: Fixture, input: string, report: string) {
 }
 
 describe('governed PR opening with Git and controlled GitHub (playbook-51)', () => {
+  it.each([
+    { label: 'number 108', raw: 108, canonical: '108' },
+    { label: 'string "108"', raw: '108', canonical: '108' },
+    { label: 'string "00108"', raw: '00108', canonical: '108' },
+    { label: 'minimum number', raw: 1, canonical: '1' },
+    { label: 'maximum number as a string', raw: '2147483647', canonical: '2147483647' },
+  ])('starts the first check wait with Judge pullRequest $label', async ({ raw, canonical }) => {
+    const delivery = pullRequestPins(canonical);
+    const host = await fixture({ delivery });
+    const candidate = { ...opened('repository', delivery), pullRequest: raw };
+    host.coder.push(() => host.deliver('repository'));
+    host.judge.push(candidate);
+
+    await host.send(REQUEST);
+
+    expectOpening(host, 'repository', candidate);
+    expect(host.judgePrompts).toHaveLength(1);
+    const saved = host.waits[0]!;
+    expect(saved.effectLedger.boundaries).toMatchObject([
+      { semanticCandidate: candidate, correctionBudget: { limit: 1, spent: false } },
+    ]);
+    // A script checkpoint's prompt is the command with its arguments bound.
+    expect(saved.recoveryCheckpoint?.prompt).toContain(` -- '${canonical}' '${delivery.pullRequestUrl}' `);
+  });
+
+  it.each([0, -1, 108.5, 2147483648, true, '#108', '0', '2147483648', ' 108', '1e2'])(
+    'starts no check wait with invalid Judge pullRequest %j', async (pullRequest) => {
+      const delivery = pullRequestPins('108');
+      const host = await fixture({ delivery });
+      host.coder.push(() => host.deliver('repository'));
+      host.judge.push({ ...opened('repository', delivery), pullRequest });
+
+      expect(await host.send(REQUEST)).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+
+      expect(host.judgePrompts).toHaveLength(1);
+      expect(host.waits).toEqual([]);
+      expect(host.accepted).toEqual([]);
+    },
+  );
+
   it.each([
     { label: 'no fixed method', policy: 'repository' },
     { label: 'Boss alone', boss: 'rebase', policy: 'rebase' },
