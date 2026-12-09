@@ -106,6 +106,7 @@ describe('CODE player prompt composition', () => {
           .replace('<caller-input>', `${intent}\n> ${irRequirement}`)
           .replace('<ir-number>', '048')
           .replace('<run-results>', 'tests passed')
+          .replace('> Inherited design findings: <design-findings>\n', '')
           .replace('<coder-llm>', 'GPT-5.6 Sol'),
       );
       expect(prompt).toContain(

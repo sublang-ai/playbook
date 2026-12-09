@@ -5,6 +5,7 @@ import { createActor, fromPromise, waitFor } from 'xstate';
 import { describe, expect, it } from 'vitest';
 
 import { ACCEPTED_OUTCOME_ACTION_TYPE } from '../../../src/accepted-outcome.js';
+import { encodeReviewHandoff } from '../../../src/review-handoff.js';
 import {
   codeMachine,
   type CodeContext,
@@ -21,6 +22,7 @@ interface RawInvoke {
 
 interface RawState {
   invoke?: RawInvoke;
+  always?: RawTransition | readonly RawTransition[];
   on?: Record<string, RawTransition | readonly RawTransition[]>;
   states?: Record<string, RawState>;
 }
@@ -39,8 +41,16 @@ interface TransitionFixture {
 }
 
 const APPROVED = {
-  evaluatedRevision: 'rev123',
+  evaluatedRevision: 'a'.repeat(40),
   noUnsettledFindings: true,
+} as const;
+
+const IMPLEMENTATION_FOLLOW_UP = {
+  status: 'ready-with-findings',
+  reviewKind: 'implementation',
+  evaluatedRevision: APPROVED.evaluatedRevision,
+  sourceReviewId: '8c5cab76-2039-47b8-98f1-e4ce903e678a',
+  reviewerOutput: 'Replace the stale test link and check that it resolves.',
 } as const;
 
 // A terminal REVIEW result without the DR-045 evaluated revision does not
@@ -52,10 +62,10 @@ const APPROVED_WITHOUT_REVISION = { noUnsettledFindings: true } as const;
 const REVIEW_NOT_PASSED = {
   name: 'ReviewNotPassed',
   message:
-    'review returned a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings.',
+    'The implementation review did not establish readiness for delivery with the required evidence.',
 } as const;
 const APPROVED_TASK4 = {
-  evaluatedRevision: 'task4rev',
+  evaluatedRevision: 'b'.repeat(40),
   noUnsettledFindings: true,
 } as const;
 
@@ -115,6 +125,20 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       target: '#irTaskPhase',
       context: CONTEXT,
       event: { type: 'BOSS_INTERRUPT', targetId: 'irTaskPhase' },
+    },
+  ],
+  'checkEntry.always': [
+    {
+      guard: '<inline>',
+      target: 'failed',
+      context: { ...CONTEXT, lastError: { name: 'TypeError', message: 'Malformed nested request.' } },
+      event: { type: 'START_NESTED_CODE', wire: 'SDLC-Review/2 {}\nFix it.' },
+    },
+    {
+      guard: '<fallback>',
+      target: 'firstPhase',
+      context: CONTEXT,
+      event: { type: 'START_NESTED_CODE', wire: 'Fix it.' },
     },
   ],
   'firstPhase.invoke.onDone': [
@@ -216,14 +240,20 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
     {
       guard: 'reviewPassed',
       target: 'done',
-      context: { ...CONTEXT, phaseOutcome: 'finalTask' },
+      context: { ...CONTEXT, phaseOutcome: 'finalTask', reviewDeclared: true },
       event: done(APPROVED),
+    },
+    {
+      guard: 'reviewReadyWithFindings',
+      target: 'passedWithFindings',
+      context: { ...CONTEXT, phaseOutcome: 'directCommit', reviewDeclared: true },
+      event: done(IMPLEMENTATION_FOLLOW_UP),
     },
     {
       guard: '<fallback>',
       target: 'reviewFailed',
       context: { ...CONTEXT, phaseOutcome: 'directCommit' },
-      event: done({ evaluatedRevision: 'rev123', noUnsettledFindings: false }),
+      event: done({ ...APPROVED, noUnsettledFindings: false }),
     },
   ],
   'reviewIntent.invoke.onError': [
@@ -285,6 +315,9 @@ function orderedTransitions(
   const found = new Map<string, readonly RawTransition[]>();
   for (const [key, state] of Object.entries(current)) {
     const path = parent === '' ? key : `${parent}.${key}`;
+    if (Array.isArray(state.always)) {
+      found.set(`${path}.always`, state.always);
+    }
     if (Array.isArray(state.invoke?.onDone)) {
       found.set(`${path}.invoke.onDone`, state.invoke.onDone);
     }
@@ -517,15 +550,16 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'complete',
       lastCodeCommit: 'abc123',
-      finalEvaluatedRevision: 'rev123',
+      finalEvaluatedRevision: APPROVED.evaluatedRevision,
       allReviewsPassed: true,
     });
     // A direct intent names its one commit and relays no IR block.
-    expect(workflow.reviewInputs[0]?.text).toBe(
+    expect(workflow.reviewInputs[0]?.text).toBe(encodeReviewHandoff('review',
       '> Original intent: Fix the bug.\n' +
         '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.\n' +
         '> Coder output: Committed the change.',
-    );
+      { kind: 'review-implementation' },
+    ));
     expect(snapshot.context.codeCommits).toEqual(['abc123']);
   });
 
@@ -563,7 +597,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'complete',
       lastCodeCommit: 'task2',
-      finalEvaluatedRevision: 'rev123',
+      finalEvaluatedRevision: APPROVED.evaluatedRevision,
       allReviewsPassed: true,
     });
     // DR-102: three phases, each with its own Coder call, then one REVIEW.
@@ -582,13 +616,14 @@ describe('CODE FSM transition coverage', () => {
     ]);
     // CODE-3 names every phase commit oldest first and relays the IR number
     // as the Source's second, separate quote block.
-    expect(workflow.reviewInputs[0]?.text).toBe(
+    expect(workflow.reviewInputs[0]?.text).toBe(encodeReviewHandoff('review',
       '> Original intent: Large change.\n' +
         '> Review scope: every commit of this coding intent, namely ir040, task1, task2, and its resulting repository state.\n' +
         '> Coder output: Completed task 2.\n' +
         '\n' +
         '> IR number: 040',
-    );
+      { kind: 'review-implementation' },
+    ));
     expect(snapshot.context.codeCommits).toEqual(['ir040', 'task1', 'task2']);
   });
 
@@ -620,7 +655,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'complete',
       lastCodeCommit: 'task4',
-      finalEvaluatedRevision: 'task4rev',
+      finalEvaluatedRevision: APPROVED_TASK4.evaluatedRevision,
       allReviewsPassed: true,
     });
     expect(workflow.playerInputs.map(({ stateId }) => stateId)).toEqual([

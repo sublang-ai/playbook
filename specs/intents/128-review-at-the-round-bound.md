@@ -5,7 +5,7 @@
 
 ## Status
 
-Tasks 1 through 7 are complete, and Tasks 8 through 11 remain open.
+Tasks 1 through 8 are complete, and Tasks 9 through 11 remain open.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
 One independent REVIEW will cover the implementation commits together.
 Boss retains acceptance and manual publication.
@@ -41,7 +41,7 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
 5. [x] **Confirm script publication.** Carry Task 1’s zero-exit declaration through optimization, compilation, linking and the step-record port. Test that only the acknowledged matching result and event can advance a restored recording step. [[playbook-runtime-112](../packages/playbook-runtime.md#playbook-runtime-112)]
 6. [x] **Implement the bounded REVIEW verdict.** Update REVIEW and both repository entries. Cover clean, ready and unsettled terminals, standalone kind inference, caller-declared next steps, receipt-bound reports, and the independent first-commit and final-revision check for inherited design findings. [[playbook-34](../packages/playbook.md#playbook-34)] [[playbook-62](../packages/playbook.md#playbook-62)]
 7. [x] **Pass reviewed designs through DECIDE.** Declare the design review’s next step and return the complete eligible report with its source and design revision. Test clean success, conditional success and failure propagation. [[playbook-22](../packages/playbook.md#playbook-22)]
-8. [ ] **Settle design findings in CODE.** Account for every inherited item in the first actual implementation commit on new IR, existing IR and direct paths. Have CODE’s single review verify that commit and the delivered revision. Check the witness on both success variants and stop on missing corrections or verification. [[playbook-67](../packages/playbook.md#playbook-67)]
+8. [x] **Settle design findings in CODE.** Account for every inherited item in the first actual implementation commit on new IR, existing IR and direct paths. Have CODE’s single review verify that commit and the delivered revision. Check the witness on both success variants and stop on missing corrections or verification. [[playbook-67](../packages/playbook.md#playbook-67)]
 9. [ ] **Record implementation follow-ups in PR.** Implement and test pinned body recording and readback for new and reused PRs and CI repairs. Cover failed recording, interrupted saves and a clean repair after a conditional opening. [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-46](../packages/playbook.md#playbook-46)]
 10. [ ] **Report sources and dispositions to Boss.** Bind accepted REVIEW, CODE, PR and local delivery evidence to the durable events. Render each owed report and its disposition once in the settled reply, including fallback and restored replies. Check that Captain prompts retain their evidence bounds. [[playbook-captain-99](../packages/playbook-captain.md#playbook-captain-99)] [[playbook-captain-101](../packages/playbook-captain.md#playbook-captain-101)]
 11. [ ] **Connect DEV and prove both incidents.** Wire the design and implementation handoffs through DEV’s local and PR paths. Add the composed regressions and live cases below, run Verification on the final implementation inputs, and record commands and results for the single independent REVIEW of the entire intent, including Task 1.

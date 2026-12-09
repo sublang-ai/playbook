@@ -5,7 +5,7 @@
 // It declares only the machine, its actor contracts, and typed inputs; the
 // linked runtime supplies the `player` and `playbook` actor implementations.
 import { assign, fromPromise, setup } from 'xstate';
-import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
+import { decodeReviewHandoff, encodeReviewHandoff, validatePlaybookCallResult, } from '@sublang/playbook/xstate-runtime';
 /** One role-id array per parallel group; CODE declares no parallel group. */
 export const concurrentRoleSets = [];
 /** The literal nested-call target shared by both call states and guards. */
@@ -39,6 +39,8 @@ const FIRST_PHASE_PROMPT = [
     'Keep to the original intent and follow what it asks.',
     "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
     '',
+    "If this phase creates an IR, record every supplied design finding in the IR and assign settlement to its first implementation task. If this phase implements a direct change or an IR task, settle every design finding supplied for this phase. Identify each correction's location or the evidence that the condition already holds in the implementation commit, and report each disposition in your final output.",
+    '',
     'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later delivery milestones pending until they occur.',
     "In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.",
     'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.',
@@ -52,6 +54,7 @@ const FIRST_PHASE_PROMPT = [
     'Credit every AI that contributed to this commit: Coder <coder-llm>.',
     '',
     '> Original request: <caller-input>',
+    '> Inherited design findings: <design-findings>',
     '> Run results: <run-results>',
 ].join('\n');
 const IR_TASK_PHASE_PROMPT = [
@@ -67,6 +70,8 @@ const IR_TASK_PHASE_PROMPT = [
     'Keep to the original intent and follow what it asks.',
     "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
     '',
+    "If this phase creates an IR, record every supplied design finding in the IR and assign settlement to its first implementation task. If this phase implements a direct change or an IR task, settle every design finding supplied for this phase. Identify each correction's location or the evidence that the condition already holds in the implementation commit, and report each disposition in your final output.",
+    '',
     'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later delivery milestones pending until they occur.',
     "In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.",
     'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.',
@@ -81,6 +86,7 @@ const IR_TASK_PHASE_PROMPT = [
     '',
     '> Original request: <caller-input>',
     '> IR number: <ir-number>',
+    '> Inherited design findings: <design-findings>',
     '> Run results: <run-results>',
 ].join('\n');
 const REVIEW_INTENT_TEMPLATE = [
@@ -92,19 +98,20 @@ const REVIEW_INTENT_TEMPLATE = [
 ].join('\n');
 const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
 const FIRST_PHASE_RESULT = {
-    directCommit: "Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including the inherited checks and original IR reference when supplied for a CI repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
-    irCommit: "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.",
-    moreTasks: "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
-    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    directCommit: "Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including the inherited checks and original IR reference when supplied for a CI repair. If inherited design findings are supplied for this phase, its commit accounts for every finding with the correction's location or evidence that the stated condition already holds, and Coder's result reports every disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
+    irCommit: "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. If inherited design findings are supplied, the new IR records every obligation and assigns settlement to its first implementation task. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.",
+    moreTasks: "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished. If inherited design findings are supplied for this phase, its commit accounts for every finding with the correction's location or evidence that the stated condition already holds, and Coder's result reports every disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. If inherited design findings are supplied for this phase, its commit accounts for every finding with the correction's location or evidence that the stated condition already holds, and Coder's result reports every disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
     needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 };
 const IR_TASK_PHASE_RESULT = {
-    moreTasks: "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
-    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    moreTasks: "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished. If inherited design findings are supplied for this phase, its commit accounts for every finding with the correction's location or evidence that the stated condition already holds, and Coder's result reports every disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. If inherited design findings are supplied for this phase, its commit accounts for every finding with the correction's location or evidence that the stated condition already holds, and Coder's result reports every disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
     needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 };
 const STATE_DESCRIPTIONS = {
     ready: 'Waiting for a coding request.',
+    checkEntry: 'Checking the nested coding request.',
     firstPhase: 'Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
     irTaskPhase: "Coder implements the next IR task and verifies the completed implementation before REVIEW.",
     reviewIntent: 'REVIEW examines every commit of this coding intent.',
@@ -112,6 +119,7 @@ const STATE_DESCRIPTIONS = {
     failed: 'CODE parked after a control-plane failure and waits for Boss to restart or resume it.',
     reviewFailed: "CODE stopped because review did not pass the intent's commits and reports the failure with its last code-owned commit.",
     done: "CODE completed: the intent's review passed with no unsettled findings.",
+    passedWithFindings: 'The implementation is ready for delivery with a follow-up to record.',
 };
 const RESUME_METADATA = {
     firstPhase: { sourceItem: 'CODE-1' },
@@ -119,7 +127,7 @@ const RESUME_METADATA = {
 };
 const REVIEW_NOT_PASSED = {
     name: 'ReviewNotPassed',
-    message: 'review returned a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings.',
+    message: 'The implementation review did not establish readiness for delivery with the required evidence.',
 };
 // ---------------------------------------------------------------------------
 // Structural helpers
@@ -250,20 +258,50 @@ function errorRecord(value) {
 // ---------------------------------------------------------------------------
 // Nested `review` results
 // ---------------------------------------------------------------------------
-/**
- * Source-authored acceptance on `review`'s declared public output: the
- * result returns the exact evaluated repository revision and affirmatively
- * establishes that no unsettled findings remain. The shared bridge correlates
- * the result with the supplied review scope.
- */
-function reviewPassOf(event) {
+const GIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const SOURCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function isRevision(value) {
+    return typeof value === 'string' && GIT_OID.test(value);
+}
+function hasExactFields(record, ...fields) {
+    return Object.keys(record).length === fields.length && fields.every((field) => Object.hasOwn(record, field));
+}
+/** The shared bridge correlates the REVIEW call. Its final receipt owns the revision. */
+function reviewPassOf({ context, event }) {
     const output = doneOutputOf(event);
-    if (!isRecord(output))
+    if ((context.phaseOutcome !== 'directCommit' && context.phaseOutcome !== 'finalTask') ||
+        !isNonEmptyString(context.codeCommit) || !isRecord(output) || !isRevision(output.evaluatedRevision)) {
         return undefined;
-    return output.noUnsettledFindings === true &&
-        isNonEmptyString(output.evaluatedRevision)
-        ? { noUnsettledFindings: true, evaluatedRevision: output.evaluatedRevision }
-        : undefined;
+    }
+    const { evaluatedRevision, verifiedDesign, ...verdict } = output;
+    let witness;
+    if (context.designReport !== undefined) {
+        const { sourceReviewId, evaluatedRevision: designRevision } = context.designReport;
+        const firstImplementationCommit = context.firstImplementationCommit;
+        if (!context.reviewDeclared || !isRevision(firstImplementationCommit) ||
+            !isRecord(verifiedDesign) || !hasExactFields(verifiedDesign, 'sourceReviewId', 'designRevision', 'firstImplementationCommit') ||
+            verifiedDesign.sourceReviewId !== sourceReviewId || verifiedDesign.designRevision !== designRevision ||
+            verifiedDesign.firstImplementationCommit !== firstImplementationCommit) {
+            return undefined;
+        }
+        witness = { sourceReviewId, designRevision, firstImplementationCommit };
+    }
+    else if (Object.hasOwn(output, 'verifiedDesign')) {
+        return undefined;
+    }
+    const approval = { evaluatedRevision, ...(witness && { verifiedDesign: witness }) };
+    if (verdict.noUnsettledFindings === true && hasExactFields(verdict, 'noUnsettledFindings'))
+        return approval;
+    if (context.reviewDeclared && hasExactFields(verdict, 'status', 'reviewKind', 'sourceReviewId', 'reviewerOutput') &&
+        verdict.status === 'ready-with-findings' && verdict.reviewKind === 'implementation' &&
+        typeof verdict.sourceReviewId === 'string' && SOURCE_ID.test(verdict.sourceReviewId) &&
+        isNonEmptyString(verdict.reviewerOutput)) {
+        return {
+            ...approval,
+            implementationFindings: { sourceReviewId: verdict.sourceReviewId, reviewerOutput: verdict.reviewerOutput },
+        };
+    }
+    return undefined;
 }
 /**
  * Recognizes an authored rejected child result: an aborted or error call, or
@@ -338,14 +376,52 @@ function composeReviewText(template, values) {
         lines.pop();
     return lines.join('\n');
 }
-const acceptsOutcome = (outcome) => ({ event }) => playerOutputOf(event)?.guard === outcome;
+function reviewHandoff(context) {
+    if (context.designReport) {
+        if (!context.reviewDeclared || !isRevision(context.firstImplementationCommit)) {
+            throw new Error('CODE cannot verify the design without its first implementation receipt');
+        }
+        return { kind: 'verify-design', report: context.designReport, firstImplementationCommit: context.firstImplementationCommit };
+    }
+    return context.reviewDeclared ? { kind: 'review-implementation' } : undefined;
+}
+function pendingDesignFindings(context) {
+    return context.firstImplementationCommit === undefined ? context.designReport?.reviewerOutput ?? '' : '';
+}
+function newCode(callerInput, runResults, designReport) {
+    return {
+        callerInput,
+        runResults,
+        designReport,
+        codeCommit: undefined,
+        codeCommits: [],
+        codeCommitsText: '',
+        coderOutput: undefined,
+        irNumber: undefined,
+        irTask: undefined,
+        phaseOutcome: undefined,
+        firstImplementationCommit: undefined,
+        reviewDeclared: undefined,
+        evaluatedRevision: undefined,
+        reviewError: undefined,
+        reviewEvidence: undefined,
+        implementationFindings: undefined,
+        verifiedDesign: undefined,
+        lastError: undefined,
+        pendingBossQuestion: undefined,
+        bossReply: undefined,
+    };
+}
+const acceptsOutcome = (outcome) => ({ context, event }) => {
+    const output = playerOutputOf(event);
+    return output?.guard === outcome && (context.designReport === undefined || outcome === 'irCommit' ||
+        isRevision(context.firstImplementationCommit ?? output.latestCommit));
+};
 const needsBossReplyWithQuestion = ({ event }) => playerOutputOf(event)?.guard === 'needsBossReply';
-// The review state is entered only through an accepting final-phase arm, which
-// records the phase outcome and the run's non-empty code-owned commits.
-const reviewPassed = ({ context, event }) => (context.phaseOutcome === 'directCommit' ||
-    context.phaseOutcome === 'finalTask') &&
-    isNonEmptyString(context.codeCommit) &&
-    reviewPassOf(event) !== undefined;
+const reviewPassed = (args) => {
+    const approval = reviewPassOf(args);
+    return approval !== undefined && approval.implementationFindings === undefined;
+};
 const authoredReviewFailure = ({ event }) => authoredReviewFailureOf(event) !== undefined;
 const validStartCode = ({ event }) => event.type === 'START_CODE' &&
     isNonEmptyString(event.callerInput) &&
@@ -470,27 +546,27 @@ export const codeMachine = setup({
     actions: {
         'playbook.acceptedOutcome': (_args, _params) => undefined,
         startCode: assign(({ context, event }) => event.type === 'START_CODE'
-            ? {
-                callerInput: event.callerInput,
-                runResults: event.runResults ?? context.runResults,
-                codeCommit: undefined,
-                codeCommits: [],
-                codeCommitsText: '',
-                coderOutput: undefined,
-                irNumber: undefined,
-                irTask: undefined,
-                phaseOutcome: undefined,
-                evaluatedRevision: undefined,
-                reviewError: undefined,
-                reviewEvidence: undefined,
-                lastError: undefined,
-                pendingBossQuestion: undefined,
-                bossReply: undefined,
-            }
+            ? newCode(event.callerInput, event.runResults ?? context.runResults)
             : {}),
+        readNestedCode: assign(({ context, event }) => {
+            if (event.type !== 'START_NESTED_CODE')
+                return {};
+            try {
+                const { request, handoff } = decodeReviewHandoff('code', event.wire);
+                if (!isNonEmptyString(request))
+                    throw new Error('The coding request is empty');
+                return newCode(request, context.runResults, handoff?.kind === 'design' ? handoff.report : undefined);
+            }
+            catch (error) {
+                return { ...newCode('', context.runResults), lastError: errorRecord(error) };
+            }
+        }),
         resetForInterrupt: assign({
             phaseOutcome: undefined,
             evaluatedRevision: undefined,
+            reviewDeclared: undefined,
+            implementationFindings: undefined,
+            verifiedDesign: undefined,
             reviewError: undefined,
             reviewEvidence: undefined,
             lastError: undefined,
@@ -506,6 +582,9 @@ export const codeMachine = setup({
                 codeCommit: output.latestCommit,
                 codeCommits,
                 codeCommitsText: codeCommits.join(', '),
+                ...(context.designReport && context.firstImplementationCommit === undefined && output.guard !== 'irCommit'
+                    ? { firstImplementationCommit: output.latestCommit } : {}),
+                reviewDeclared: output.guard === 'directCommit' || output.guard === 'finalTask' ? true : undefined,
                 coderOutput: output.coderOutput,
                 phaseOutcome: output.guard,
                 irNumber: output.guard === 'directCommit' ? undefined : output.irNumber,
@@ -533,12 +612,7 @@ export const codeMachine = setup({
             pendingBossQuestion: undefined,
             bossReply: undefined,
         }),
-        rememberReviewPass: assign(({ event }) => {
-            const pass = reviewPassOf(event);
-            return pass === undefined
-                ? {}
-                : { evaluatedRevision: pass.evaluatedRevision, lastError: undefined };
-        }),
+        rememberReviewPass: assign((args) => ({ ...reviewPassOf(args), lastError: undefined })),
         rememberReviewNotPassed: assign(({ event }) => {
             const output = doneOutputOf(event);
             const reviewEvidence = {
@@ -586,6 +660,7 @@ export const codeMachine = setup({
         acceptMoreTasks: acceptsOutcome('moreTasks'),
         acceptFinalTask: acceptsOutcome('finalTask'),
         reviewPassed,
+        reviewReadyWithFindings: (args) => reviewPassOf(args)?.implementationFindings !== undefined,
         authoredReviewFailure,
         validStartCode,
         emptyBossReply,
@@ -612,10 +687,17 @@ export const codeMachine = setup({
         if (!isNonEmptyString(context.evaluatedRevision)) {
             throw new Error('CODE completed without the final evaluated revision');
         }
-        return {
-            status: 'complete',
+        const checked = {
             lastCodeCommit: context.codeCommit,
             finalEvaluatedRevision: context.evaluatedRevision,
+            ...(context.verifiedDesign && { verifiedDesign: context.verifiedDesign }),
+        };
+        if (context.implementationFindings) {
+            return { status: 'ready-with-findings', ...checked, ...context.implementationFindings };
+        }
+        return {
+            status: 'complete',
+            ...checked,
             allReviewsPassed: true,
         };
     },
@@ -634,7 +716,16 @@ export const codeMachine = setup({
                     target: 'firstPhase',
                     actions: 'startCode',
                 },
+                START_NESTED_CODE: { target: 'checkEntry', actions: 'readNestedCode' },
             },
+        },
+        checkEntry: {
+            description: STATE_DESCRIPTIONS.checkEntry,
+            meta: meta('checkEntry'),
+            always: [
+                { guard: ({ context }) => context.lastError !== undefined, target: 'failed' },
+                { target: 'firstPhase' },
+            ],
         },
         firstPhase: {
             id: 'firstPhase',
@@ -653,6 +744,7 @@ export const codeMachine = setup({
                         ? { callerInput: context.callerInput }
                         : {}),
                     runResults: context.runResults,
+                    designFindings: pendingDesignFindings(context),
                     ...bossReplyFields(context),
                 }),
                 onDone: [
@@ -686,6 +778,7 @@ export const codeMachine = setup({
                         ? { irNumber: context.irNumber }
                         : {}),
                     runResults: context.runResults,
+                    designFindings: pendingDesignFindings(context),
                     ...bossReplyFields(context),
                 }),
                 onDone: [
@@ -708,18 +801,23 @@ export const codeMachine = setup({
                     stateId: 'reviewIntent',
                     sourceItem: 'CODE-3',
                     playbookId: REVIEW_PLAYBOOK_ID,
-                    text: composeReviewText(REVIEW_INTENT_TEMPLATE, {
+                    text: encodeReviewHandoff(REVIEW_PLAYBOOK_ID, composeReviewText(REVIEW_INTENT_TEMPLATE, {
                         '<caller-input>': context.callerInput,
                         '<code-commits>': context.codeCommitsText ?? (context.codeCommits ?? []).join(', '),
                         '<coder-output>': context.coderOutput,
                         // An IR relays its number; a direct intent contributes no line.
                         '<ir-number>': context.irNumber ?? '',
-                    }),
+                    }), reviewHandoff(context)),
                 }),
                 onDone: [
                     {
                         guard: 'reviewPassed',
                         target: 'done',
+                        actions: 'rememberReviewPass',
+                    },
+                    {
+                        guard: 'reviewReadyWithFindings',
+                        target: 'passedWithFindings',
                         actions: 'rememberReviewPass',
                     },
                     { target: 'reviewFailed', actions: 'rememberReviewNotPassed' },
@@ -772,6 +870,12 @@ export const codeMachine = setup({
             type: 'final',
             description: STATE_DESCRIPTIONS.done,
             meta: finalMeta('done', 'success'),
+        },
+        passedWithFindings: {
+            id: 'passedWithFindings',
+            type: 'final',
+            description: STATE_DESCRIPTIONS.passedWithFindings,
+            meta: finalMeta('passedWithFindings', 'success'),
         },
     },
 });

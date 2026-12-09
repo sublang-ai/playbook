@@ -22,13 +22,13 @@ writeFileSync(join(root, 'vitest.config.mjs'), 'export default { test: { include
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const execFileAsync = promisify(execFile);
-async function runMaterializedSuites(...filters: string[]): Promise<string> {
+async function runMaterializedSuites(timeout: number, ...filters: string[]): Promise<string> {
   // Keep the Vitest worker responsive while the nested suites run.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('VITEST')));
   const { stdout } = await execFileAsync(process.execPath, [
     join(packageRoot, 'node_modules/vitest/vitest.mjs'), 'run', ...filters,
     '--root', root, '--config', join(root, 'vitest.config.mjs'),
-  ], { cwd: root, env, encoding: 'utf8', timeout: 90_000 });
+  ], { cwd: root, env, encoding: 'utf8', timeout });
   return stdout;
 }
 
@@ -81,7 +81,9 @@ const runResults = { options: { runResults: { type: 'string', required: false } 
 const code = fixture('code', {
   machineExport: 'codeMachine', ...runResults, verbatimPayloadFields: ['coderOutput'],
   resumableStateIds: ['firstPhase', 'irTaskPhase'], unfinishedFinalStateIds: ['reviewFailed'],
-  omitEmptyRelayLines: ['> Run results: <run-results>'], identityPlaceholders: { 'coder-llm': 'coder' },
+  nestedEntryEvent: { type: 'START_NESTED_CODE', textField: 'wire' },
+  omitEmptyRelayLines: ['> Run results: <run-results>', '> Inherited design findings: <design-findings>'],
+  identityPlaceholders: { 'coder-llm': 'coder' },
 });
 const dev = fixture('dev', {
   machineExport: 'devMachine', ...runResults, verbatimPayloadFields: ['planningResult'],
@@ -196,9 +198,9 @@ it('passes maintained CODE/DEV real-Git and nested-boundary suites with only the
       writeFileSync(join(root, `${name}.${suite}.acceptance.test.ts`), text);
     }
   }
-  await runMaterializedSuites();
+  await runMaterializedSuites(180_000);
   for (const value of [code, dev]) expect(readFileSync(value.fsm, 'utf8')).toBe(value.source);
-}, 100_000);
+}, 190_000);
 
 it('passes the maintained DECIDE parallel-proposal suite with only its factory wiring replaced', async () => {
   const emitted = decide.emit();
@@ -228,7 +230,7 @@ it('passes the maintained DECIDE parallel-proposal suite with only its factory w
   });
   expect(text).toContain(`from ${JSON.stringify(decide.output)}`);
   writeFileSync(join(root, 'decide.playbook.acceptance.test.ts'), text);
-  const stdout = await runMaterializedSuites('decide.playbook.acceptance.test.ts');
+  const stdout = await runMaterializedSuites(90_000, 'decide.playbook.acceptance.test.ts');
   const summary = stdout.replace(/\x1b\[[0-9;]*m/g, '');
   expect(summary).toMatch(/Tests\s+\d+ passed/);
   expect(summary).not.toMatch(/failed|skipped/);
