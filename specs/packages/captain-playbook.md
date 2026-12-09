@@ -49,16 +49,14 @@ While a playbook engagement is active or parked, when the Boss submits ordinary 
 
 ### captain-playbook-5
 
-When the default Captain closes a non-`respond` turn, including a rejected, failed, or partly completed selection, its closing reply shall communicate what actually happened, composed from the turn's reported outcome and current pending questions [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and shall claim no unperformed work; when the turn settles as `respond`, that single reply is the turn's captain speech.
-When the shell supplies the reply to a host-selected close [[captain-playbook-6](#captain-playbook-6)], it shall compose it deterministically from the authoritative settlement facts, assembled and presented once through the ordinary reply seam [[playbook-captain-19](playbook-captain.md#playbook-captain-19)] [[playbook-captain-69](playbook-captain.md#playbook-captain-69)]:
-
-- On successful settlement, state the delivered ending and proved meaning, distinguishing any later diagnostic or unfinished follow-up from that ending [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
-- On rejection or failed settlement, state that the close did not settle, give the recorded reason and any remaining choices, and claim no successful close; when reporting the stop, lead with the proved delivery as usual [[delivered-runs-3](delivered-runs.md#delivered-runs-3)].
+When the default Captain composes a closing reply, including for a rejected, failed, or partly completed selection, it shall communicate what actually happened from the turn's reported outcome and current pending questions [[playbook-captain-9](playbook-captain.md#playbook-captain-9)] and claim no unperformed work.
+When the turn settles as `respond`, that single reply shall be the turn's captain speech.
+For a host-selected close, the compiled Captain shall use the shell-composed closing reply [[playbook-captain-99](playbook-captain.md#playbook-captain-99)] as the turn's captain speech.
 
 Where the closing reply presents a step's ending, it shall give every fact that step reported — paths, record ids, commit hashes, names — as reported and before any Captain comment on them, omitting none and adding none.
 Where the outcome report states a step's commits [[playbook-captain-83](playbook-captain.md#playbook-captain-83)] [[playbook-captain-85](playbook-captain.md#playbook-captain-85)] and the closing reply relays no pending question, it shall name each commit by its hash and the branch it landed on, exactly as the report gives them ([DR-090](../decisions/090-every-role-hears-the-boss.md) §4).
 Captain shall write every reply in plain language, shall claim in none of them work that was not done, and shall say so in a reply that rests on something it has not seen.
-A closing reply, and a `respond` reply that reports a run's progress or status or explains a pending question ([DR-070](../decisions/070-captain-relays-player-questions.md)), shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
+A Captain-composed closing reply, and a `respond` reply that reports a run's progress or status or explains a pending question ([DR-070](../decisions/070-captain-relays-player-questions.md)), shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
 Every other `respond` reply shall be as long as the question deserves, in Markdown, with no word limit ([DR-113](../decisions/113-the-captain-converses-freely.md)).
 Where the turn's product is an answer for Boss — an accepted worker report that answers his question [[playbook-captain-79](playbook-captain.md#playbook-captain-79)] or a diagnosis [[troubleshooting-10](troubleshooting.md#troubleshooting-10)] — the closing reply shall relay that answer as the supplied evidence holds it, attributed to its producer and not as a summary of it, shall say so where that evidence is an excerpt, and shall never complete an excerpt from memory.
 Automatic-answer disclosure shall follow [[recovery-14](recovery.md#recovery-14)].
@@ -112,8 +110,7 @@ parse-resolved or model-decided, accepted or rejected — submission
 through the controller port ([[captain-playbook-9](#captain-playbook-9)]), receipt of the
 settlement as the outcome report, and one closing-reply request
 grounded in that report and current pending questions before the machine returns to the hub [[playbook-captain-20](playbook-captain.md#playbook-captain-20)].
-When a host selects close as delivered [[delivered-runs-4](delivered-runs.md#delivered-runs-4)], the machine shall still request its closing reply, and the shell shall supply the deterministic reply through the Captain port without a provider call [[delivered-runs-5](delivered-runs.md#delivered-runs-5)] [[captain-playbook-5](#captain-playbook-5)].
-The durable conversation shall learn of that turn through the ordinary catch-up suffix [[playbook-captain-35](playbook-captain.md#playbook-captain-35)].
+When a host selects close as delivered [[delivered-runs-4](delivered-runs.md#delivered-runs-4)], the machine shall request its closing reply through the same Captain port [[captain-playbook-8](#captain-playbook-8)] and return to the hub after receiving the shell-owned reply [[captain-playbook-5](#captain-playbook-5)].
 The machine shall declare no terminal `{ response }` output and shall
 keep exactly one reachable `type: 'final'` shutdown state entered only
 by the shell's teardown event, satisfying
@@ -139,7 +136,7 @@ The shell shall additionally reject `resume` unless that target's retained gener
 
 ### captain-playbook-8
 
-Where a compiled GEARS behavior has Captain decide a turn or compose a reply, the FSM shall invoke a first-class `captain` actor and the linked runtime shall call `PlaybookPorts.callCaptain` hidden; the shell shall answer a host-selected close through that port [[captain-playbook-6](#captain-playbook-6)] and run provider-backed Captain calls on the durable session conversation with the pinned resume token and the DR-013 A1 tool posture ([[playbook-captain-31](playbook-captain.md#playbook-captain-31)]); where a compiled GEARS behavior delegates to a named player, the FSM shall invoke a distinct `player` actor and the runtime shall call `callPlayer` — the session Captain's source declares no player behavior; the host shall serialize all Captain and judge work through one abort-aware concurrency-one queue, fail closed when an adapter asked for the empty allowlist cannot enforce it, and trace Captain calls with paired `captain.call.started` and `captain.call.finished` events.
+Where a compiled GEARS behavior has Captain decide a turn or compose a reply, the FSM shall invoke a first-class `captain` actor and the linked runtime shall call `PlaybookPorts.callCaptain` hidden; the shell shall run provider-backed Captain calls on the durable session conversation with the pinned resume token and the DR-013 A1 tool posture ([[playbook-captain-31](playbook-captain.md#playbook-captain-31)]); where a compiled GEARS behavior delegates to a named player, the FSM shall invoke a distinct `player` actor and the runtime shall call `callPlayer` — the session Captain's source declares no player behavior; the host shall serialize all Captain and judge work through one abort-aware concurrency-one queue, fail closed when an adapter asked for the empty allowlist cannot enforce it, and trace Captain calls with paired `captain.call.started` and `captain.call.finished` events.
 The compiled session Captain shall declare artifact schema `3` under runtime ABI `1` with the explicit empty governed-player set of [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], and its roleless runtime shall carry the canonical empty effect ledger and invoke no repository-governed operation under [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)].
 
 ### captain-playbook-9
@@ -228,7 +225,7 @@ chain-of-thought, outside a quote of supplied evidence that reply validation adm
 the surfaced captain speech shall be the exact validated prose of the
 corresponding call ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]), which
 no hidden call replaces.
-The compiled decision prompt shall distinguish a prose request to close as delivered from a host selection and state the response rule of [[captain-playbook-1](#captain-playbook-1)].
+The compiled decision prompt shall state the prose-close response rule [[captain-playbook-1](#captain-playbook-1)] and distinguish it from host selection [[delivered-runs-4](delivered-runs.md#delivered-runs-4)].
 
 ### captain-playbook-18
 
@@ -383,5 +380,5 @@ When integration tests drive the compiled Captain and shell with a prose request
 
 When integration tests drive a valid host close, a selection rejected on revalidation, and a failed close through the compiled Captain and shell with the provider unavailable, they shall verify the closing reply:
 
-- In each case the machine requests the closing reply and returns to its hub, and the shell presents one deterministic reply from the settlement through the Captain port, with neither a decision nor a closing provider call and with the turn available for conversation catch-up [[captain-playbook-6](#captain-playbook-6)] [[captain-playbook-8](#captain-playbook-8)].
-- The successful reply states the proved ending and distinguishes the later failure, and the rejection and failure replies explain the unsuccessful close and any remaining choices without claiming a successful settlement [[captain-playbook-5](#captain-playbook-5)].
+- In each case the compiled machine takes the injected decision without a decision request, makes one closing-reply request through the Captain port, and returns to its hub after that reply [[captain-playbook-6](#captain-playbook-6)] [[captain-playbook-8](#captain-playbook-8)].
+- The turn's captain speech uses the shell's returned reply in each case [[captain-playbook-5](#captain-playbook-5)].
