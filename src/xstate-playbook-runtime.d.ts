@@ -1,6 +1,6 @@
 import type { AnyStateMachine, EventObject, PromiseActorLogic } from 'xstate';
 import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticOutcomeSpec, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
-import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
+import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookScriptConfirmation, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
 export interface PlaybookPendingBossQuestionContext {
     questionId: string;
     resumeStateId: string;
@@ -40,6 +40,7 @@ export interface PlaybookScriptInput {
     sourceItem: string;
     command: string;
     result: Readonly<Record<string, string>>;
+    confirmOnZero?: PlaybookScriptConfirmation;
 }
 /** Adjudicated actor output: the selected guard plus payload fields. */
 export type PlaybookActorOutput = Record<string, unknown> & {

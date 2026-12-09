@@ -57,7 +57,7 @@ type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
 export interface ProgressChange {
     snapshot?: PlaybookCaptainShellSnapshot | null;
     reviewEvents?: readonly ReviewEvent[];
-    step?: Omit<PlaybookStepRecord, 'kind'> & {
+    step?: Omit<PlaybookStepRecord, 'kind' | 'confirmation'> & {
         kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
         runtimeSessionId: string;
         playbookId: string;

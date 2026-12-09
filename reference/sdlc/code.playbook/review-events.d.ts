@@ -1,4 +1,4 @@
-import type { PlaybookEffectLedger } from '../../../src/runtime.js';
+import type { PlaybookEffectLedger, PlaybookRecoveryCheckpoint, PlaybookScriptConfirmation } from '../../../src/runtime.js';
 interface ReviewRevision {
     readonly evaluatedRevision: string;
 }
@@ -31,6 +31,14 @@ export type ReviewEvent = {
         readonly kind: Kind;
     } & ReviewEventFields[Kind];
 }[ReviewEventKind];
+export declare function isRecordingStep(step: {
+    kind: string;
+    playbookId: string;
+    stateId: string;
+}): boolean;
+/** A recording step confirms one publication, across recovery and adoption. */
+export declare function savedPublication(events: readonly ReviewEvent[], stepId: string): PlaybookScriptConfirmation | undefined;
+export declare function assertPublicationCheckpoint(playbookId: string, checkpoint: PlaybookRecoveryCheckpoint | undefined, events: readonly ReviewEvent[]): void;
 interface ReviewState {
     readonly reviewEvents: readonly ReviewEvent[];
     readonly reportedReviewEvents: readonly ReviewEventIdentity[];

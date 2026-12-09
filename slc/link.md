@@ -96,6 +96,11 @@ node "<definition-directory>/materialize-link.mjs" --fsm "<source.fsm.ts>" --out
 JSON
 ```
 
+Supply `--gears "<optimized.gears.md>"` for script publication confirmation
+conformance whenever the optimized GEARS is available, and require it for a
+workflow that declares a confirmation as described in
+[Zero-exit publication confirmation](#zero-exit-publication-confirmation).
+
 This descriptor is an example shape, not default workflow semantics.
 Select `flat-defaults` for the unchanged shared player composer, or
 `flat-quoted-relays` when the source requires standalone `> <token>` relay lines.
@@ -1776,6 +1781,35 @@ only in that `playbook.script` event, for hosts and people, and shall not
 place them in the actor's result, machine context, a saved step result,
 prompts, status lines, or trace payloads. Guard selection reads the exit
 status alone.
+
+### Zero-exit publication confirmation
+
+Pass the [compiled script invocation](gears2fsm.md#zero-exit-publication-confirmation)
+to the shared factory unchanged, including its `confirmOnZero` when present.
+Before emitting a linked artifact for an annotated workflow, verify the FSM
+against the optimized GEARS which carries its preserved requirement and
+zero-exit annotation. Use the materializer with `--gears` or, for an ordinary
+link, run the same conformance check directly:
+
+```sh
+node "<definition-directory>/materialize-link.mjs" --verify-script-confirmations --fsm "<source.fsm.ts>" --gears "<optimized.gears.md>"
+```
+
+Reject a missing, extra, misplaced, malformed or differently bound
+confirmation. Compare the command's raw URL, head and report bindings, its
+compiled template, and both result descriptions with the optimized action and
+its preserved requirement. An unannotated invocation shall omit
+`confirmOnZero`. The linker shall never repair a mismatch by changing the
+FSM, passing substitute values, or assigning a confirmation to the nonzero
+exit.
+
+On the annotated invocation, the shared runtime checks the typed
+confirmation and requires an installed step recorder before starting the
+command. It records the detached confirmation against the original step ID
+with an accepted zero exit and waits for the recorder's acknowledgement
+before delivering the unchanged actor result. A start, nonzero exit, or
+abort before acceptance carries no confirmation. This is host-port evidence
+under [playbook-runtime-112](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-runtime.md#playbook-runtime-112).
 
 ## Typed nested entry
 

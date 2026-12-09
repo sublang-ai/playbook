@@ -1,5 +1,5 @@
 import { type AnyActorRef, type PromiseActorLogic, type SnapshotFrom } from 'xstate';
-import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
+import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookScriptConfirmation, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
 export * from './xstate-playbook-runtime.js';
 export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
 export type { ReviewHandoff, ReviewReport } from './review-handoff.js';
@@ -49,6 +49,8 @@ export declare function normalizePlaybookSnapshot(snapshot: unknown, options?: S
 export declare function detachPersistedMachineSnapshot(persisted: unknown, completion?: {
     readonly lastError?: NormalizedError;
 }): JsonValue;
+/** Validate and detach the evidence emitted by a declared recording script. */
+export declare function assertPlaybookScriptConfirmation(value: unknown, path?: string): PlaybookScriptConfirmation;
 /** Authority for one governed delegated-player output field (DR-040 §1). */
 export type PlaybookSemanticFieldAuthority = 'presentation' | 'semantic' | 'effect' | 'runtime';
 /** One already-validated state-local governed outcome declaration. */

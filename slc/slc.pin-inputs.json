@@ -6,8 +6,12 @@
     ],
     "gears2fsm": [
       "text2gears.md",
+      "optimize.md",
       "link.md",
       "workflow-contracts.json"
+    ],
+    "optimize": [
+      "text2gears.md"
     ],
     "prefix": [
       "prefix-prompts.mjs"
