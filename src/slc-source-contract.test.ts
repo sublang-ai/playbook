@@ -150,6 +150,7 @@ const linkedWorkflows = [
       'notPublished',
       'fixFailed',
       'fixNotPublished',
+      'followUpUnrecorded',
       'checksFailed',
       'mergeUnconfirmed',
     ],

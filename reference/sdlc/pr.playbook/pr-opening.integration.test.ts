@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { encodeReviewHandoff } from '../../../src/review-handoff.js';
 import { createWorktreeHostCapabilities } from '../code.playbook/host-capabilities.js';
 import createRuntime, {
   type PlaybookPorts,
@@ -84,7 +85,7 @@ function controlledGitHub(delivery: typeof PR) {
   };
 }
 
-async function fixture({ nested = false, dirty = false, delivery = PR } = {}) {
+async function fixture({ nested = false, dirty = false, delivery = PR, firstScript = 'waitForChecks' } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pr-opening-'));
   temporary.push(root);
   const repo = join(root, 'work');
@@ -160,7 +161,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR } = {}) {
     async callPlaybook() { throw new Error('publication must finish before calling a child'); },
     async recordStep(step, position) {
       if (step.kind !== 'script') return;
-      expect(step.stateId).toBe('waitForChecks');
+      expect(step.stateId).toBe(firstScript);
       waits.push(position);
       controller.abort();
       controller.signal.throwIfAborted();
@@ -263,13 +264,18 @@ function accepted(target: string, outcome: string) {
   return { source: 'openPullRequest', target, acceptedOutcome: outcome };
 }
 
-function expectOpening(host: Fixture, policy: MergePolicy, candidate: unknown = opened(policy, host.delivery)) {
+function expectOpening(
+  host: Fixture,
+  policy: MergePolicy,
+  candidate: unknown = opened(policy, host.delivery),
+  firstScript = 'waitForChecks',
+) {
   expect(host.waits).toHaveLength(1);
-  expect(host.accepted.at(-1)).toEqual(accepted('waitForChecks', 'opened'));
+  expect(host.accepted.at(-1)).toEqual(accepted(firstScript, 'opened'));
   expect(host.statuses).toContain('→ opened');
   expect(host.waits[0]).toMatchObject({
     recoveryCheckpoint: {
-      stateId: 'waitForChecks',
+      stateId: firstScript,
       machine: { context: { ...host.delivery, mergePolicy: policy, publishedHead: host.head } },
     },
   });
@@ -423,6 +429,68 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expect(host.github.observations).toEqual([host.lastCodeCommit, host.head]);
     expect(host.github.creations).toEqual([]);
     expectOpening(host, 'repository');
+  });
+
+  it.each(['opened', 'reused'] as const)('hands the exact pending implementation report to recording after the PR is %s', async (opening) => {
+    const host = await fixture({ nested: true, dirty: true, firstScript: 'recordFollowUp' });
+    if (opening === 'reused') await host.addExisting();
+    const report = {
+      sourceReviewId: randomUUID(),
+      evaluatedRevision: host.head,
+      reviewerOutput: 'Remove the stale vérification reference.\n> Keep the scope unchanged.',
+    };
+    const designReport = 'Previously resolved design evidence applies to the first implementation commit.';
+    const request = `${devInput(host)}\n> ${designReport}`;
+    const candidate = opened('repository');
+    host.coder.push(async () => {
+      const prompt = host.calls[0]!.prompt;
+      expect(prompt).toContain(`> Implementation review revision: ${host.head}`);
+      expect(prompt).toContain(`> Implementation follow-up: ${report.reviewerOutput.replaceAll('\n', '\n> ')}`);
+      expect(prompt).toContain('confirm before pushing that it covers the proposed delivery scope');
+      expect(prompt).toContain('Leave publication of any pending implementation follow-up to the dedicated recording step.');
+      return host.deliver('repository', async () => {
+        expect(host.waits).toEqual([]);
+        if (opening === 'reused') host.github.setOpen({ ...PR, headRepository: REPOSITORY, head: host.head });
+      });
+    });
+    host.judge.push(candidate);
+
+    await host.send(encodeReviewHandoff('pr', request, { kind: 'implementation', report }));
+
+    expectOpening(host, 'repository', candidate, 'recordFollowUp');
+    const position = host.waits[0]?.recoveryCheckpoint;
+    expect(position?.machine).toMatchObject({ context: { callerInput: request, pendingReport: report } });
+    expect(position?.prompt).toContain(report.reviewerOutput);
+    expect(position?.prompt).not.toContain(designReport);
+    expect(host.github.creations).toHaveLength(opening === 'opened' ? 1 : 0);
+    for (const { body } of host.github.creations) {
+      expect(body).not.toContain(report.reviewerOutput);
+      expect(body).not.toContain(designReport);
+    }
+    expect(host.github.observations).toEqual([host.head]);
+    expect(await host.branchHeads()).toContain(`${host.head} refs/heads/${BRANCH}`);
+  });
+
+  it.each(['stale report revision', 'wrong report scope'] as const)('refuses a nested publication with a %s before pushing', async (mismatch) => {
+    const host = await fixture({ nested: true });
+    const before = await host.branchHeads();
+    const report = {
+      sourceReviewId: randomUUID(),
+      evaluatedRevision: mismatch === 'stale report revision' ? host.lastCodeCommit : host.head,
+      reviewerOutput: mismatch === 'stale report revision' ? 'Retain this finding on the retry implementation.' : 'Reviewed the unrelated logging package.',
+    };
+    const refusal = `Publication evidence has a ${mismatch}.\nNo push was attempted.`;
+    host.coder.push(() => {
+      const prompt = host.calls[0]!.prompt;
+      expect(prompt).toContain(`> Implementation review revision: ${report.evaluatedRevision}`);
+      expect(prompt).toContain(`> Implementation follow-up: ${report.reviewerOutput}`);
+      expect(prompt).toContain('Refuse publication on either mismatch.');
+      return refusal;
+    });
+
+    await expectRefusal(host, encodeReviewHandoff('pr', devInput(host), { kind: 'implementation', report }), refusal);
+
+    expect(await host.branchHeads()).toBe(before);
   });
 
   it('restores the first wait with the published pins after the local checkout changes', async () => {

@@ -24,6 +24,7 @@ interface RawInvoke {
 interface RawState {
   invoke?: RawInvoke;
   on?: Record<string, RawTransition | readonly RawTransition[]>;
+  always?: RawTransition | readonly RawTransition[];
   states?: Record<string, RawState>;
 }
 
@@ -93,6 +94,29 @@ const CONTEXT: PrContext = {
   ...DELIVERY,
 };
 
+const REPORT_CONTEXT: PrContext = {
+  ...CONTEXT,
+  pendingReport: {
+    sourceReviewId: '10000000-0000-4000-8000-000000000001',
+    evaluatedRevision: DELIVERY.publishedHead,
+    reviewerOutput: 'Keep the retry documentation current on the next delivery.',
+  },
+};
+
+const REPAIR_CONTEXT: PrContext = {
+  ...REPORT_CONTEXT,
+  publishedHead: CODE_COMPLETE.finalEvaluatedRevision,
+  pendingReport: {
+    ...REPORT_CONTEXT.pendingReport!,
+    evaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
+  },
+  repairHistory: [{
+    publishedHead: DELIVERY.publishedHead,
+    diagnosis: ACTIONABLE.coderOutput,
+    finalEvaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
+  }],
+};
+
 function deliveryArgumentLine(head: string): string {
   const {
     pullRequest, pullRequestUrl, pullRequestRepository, pullRequestBase, deliveryBranch,
@@ -159,7 +183,27 @@ const scriptFixtures = (
 });
 
 const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
+  'checkEntry.always': [
+    {
+      guard: '<inline>',
+      target: 'failed',
+      context: { ...CONTEXT, lastError: { name: 'TypeError', message: 'Invalid implementation handoff' } },
+      event: { type: 'START_NESTED_PR', wire: 'SDLC-Review/1 {' },
+    },
+    {
+      guard: '<fallback>',
+      target: 'openPullRequest',
+      context: REPORT_CONTEXT,
+      event: { type: 'START_NESTED_PR', wire: CONTEXT.callerInput },
+    },
+  ],
   'openPullRequest.invoke.onDone': [
+    {
+      guard: 'isOpenedWithReport',
+      target: 'recordFollowUp',
+      context: REPORT_CONTEXT,
+      event: done(OPENED),
+    },
     {
       guard: 'isOpened',
       target: 'waitForChecks',
@@ -192,6 +236,23 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       context: CONTEXT,
       event: done({ guard: 'opened', pullRequest: '12' }),
     },
+  ],
+  'recordFollowUp.invoke.onDone': [
+    {
+      guard: 'followUpRecordedAfterRepair',
+      target: 'waitForFixChecks',
+      context: REPAIR_CONTEXT,
+      event: done(script('followUpRecorded', 0)),
+    },
+    ...scriptFixtures(
+      'recordFollowUp.invoke.onDone',
+      'followUpRecorded',
+      'followUpRecorded',
+      'waitForChecks',
+      'followUpUnrecorded',
+      'followUpUnrecorded',
+      'followUpUnrecorded',
+    )['recordFollowUp.invoke.onDone']!.map((fixture) => ({ ...fixture, context: REPORT_CONTEXT })),
   ],
   'awaitBossReply.on.BOSS_REPLY': [
     {
@@ -301,15 +362,27 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       },
     },
   ],
-  ...scriptFixtures(
-    'publishFix.invoke.onDone',
-    'fixPublished',
-    'fixPublished',
-    'waitForFixChecks',
-    'fixNotPublished',
-    'fixNotPublished',
-    'fixNotPublished',
-  ),
+  'publishFix.invoke.onDone': [
+    {
+      guard: 'fixPublishedWithReport',
+      target: 'recordFollowUp',
+      context: {
+        ...REPORT_CONTEXT,
+        reviewedFixHead: CODE_COMPLETE.finalEvaluatedRevision,
+        pendingReport: REPAIR_CONTEXT.pendingReport,
+      },
+      event: done(script('fixPublished', 0)),
+    },
+    ...scriptFixtures(
+      'publishFix.invoke.onDone',
+      'fixPublished',
+      'fixPublished',
+      'waitForFixChecks',
+      'fixNotPublished',
+      'fixNotPublished',
+      'fixNotPublished',
+    )['publishFix.invoke.onDone']!,
+  ],
   ...scriptFixtures(
     'waitForFixChecks.invoke.onDone',
     'waitForChecksPassed',
@@ -351,6 +424,9 @@ function orderedTransitions(
     }
     if (Array.isArray(state.invoke?.onError)) {
       found.set(`${path}.invoke.onError`, state.invoke.onError);
+    }
+    if (Array.isArray(state.always)) {
+      found.set(`${path}.always`, state.always);
     }
     for (const [event, transitions] of Object.entries(state.on ?? {})) {
       if (Array.isArray(transitions)) {
@@ -506,6 +582,7 @@ describe('PR FSM transition coverage', () => {
     }).config.states;
     const accepted = {
       openPullRequest: [
+        ['opened', 'recordFollowUp'],
         ['opened', 'waitForChecks'],
         ['notPublished', 'notPublished'],
         ['needsBossReply', 'awaitBossReply'],
@@ -529,6 +606,7 @@ describe('PR FSM transition coverage', () => {
     // Script states are not player calls and hold no governance boundary;
     // the nested call's outcome is the child's own.
     for (const stateId of [
+      'recordFollowUp',
       'waitForChecks',
       'fixChecks',
       'publishFix',
