@@ -10386,7 +10386,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     }
   });
 
-  describe('stop delivery replay', () => {
+  describe('delivery journal replay', () => {
     const replacedRootId = '30000000-0000-4000-8000-00000000000A';
     const partial = {
       key: 'dev/branch', meaning: 'Local branch prepared', complete: false,
@@ -10499,6 +10499,180 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')], { loadModule });
       await expect(shell.restore(stubSession(roster).session, snapshot)).rejects.toThrow(/duplicates a delivery outcome/);
       expect(loadModule).not.toHaveBeenCalled();
+    });
+
+    describe('delivered endings', () => {
+      type Outcome = Omit<PlaybookCaptainShellSnapshot['journal'][number], 'seq'>;
+      const priorStop: readonly Outcome[] = [
+        { turnId: 2, kind: 'boss', payload: '/Ship_2 ship these changes' },
+        { turnId: 2, kind: 'outcome', payload: { delivery, facts: ['Updating the local checkout failed.'] } },
+      ];
+      const closeBoss: Outcome = { turnId: 3, kind: 'boss', payload: 'Close /Ship_2 as delivered' };
+      const closeAction: Outcome = { turnId: 3, kind: 'action', payload: { action: 'runtime', actionId: 'close-delivered' } };
+      const ending = { kind: 'delivered', delivery };
+      const closeOutcome: Outcome = {
+        turnId: 3,
+        kind: 'outcome',
+        payload: { facts: ['Closed /Ship_2 as delivered.'], ending },
+      };
+
+      async function closedSnapshot(...records: Outcome[]): Promise<PlaybookCaptainShellSnapshot> {
+        const snapshot = await snapshotWithOutcomes(...priorStop, closeBoss, ...records);
+        if (snapshot.mode !== 'engaged.parked') throw new Error('Expected the engaged fixture');
+        const { frames: _frames, ...chat } = snapshot;
+        return { ...chat, mode: 'chat', lastAction: 'runtime', lastSettlementStatus: 'ok' };
+      }
+
+      it('restores the exact ending and the prior diagnostic as frozen history', async () => {
+        const snapshot = await closedSnapshot(closeAction, closeOutcome, {
+          turnId: 3, kind: 'reply', payload: 'The pull request merged. The later checkout step remained stopped.',
+        });
+        const input = JSON.parse(JSON.stringify(snapshot));
+        const replay = assertPlaybookCaptainShellSnapshot(input);
+        expect(replay).toEqual(snapshot);
+        const recorded = replay.journal.at(-2)!.payload as { ending: typeof ending };
+        expect(recorded.ending).not.toBe(input.journal.at(-2).payload.ending);
+        expect(Object.isFrozen(recorded.ending)).toBe(true);
+        expect(Object.isFrozen(recorded.ending.delivery.milestones[1]!.identifiers[0])).toBe(true);
+
+        const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')]);
+        await shell.restore(stubSession(roster).session, replay);
+        expect(shell.exportSnapshot()).toEqual(replay);
+        await shell.dispose?.();
+      });
+
+      it('accepts an earlier ending alongside a later engagement of another root', async () => {
+        const snapshot = await snapshotWithOutcomes(...priorStop, closeBoss, closeAction, closeOutcome,
+          { turnId: 4, kind: 'boss', payload: '/code start fresh' },
+          { turnId: 4, kind: 'outcome', payload: { delivery: target } },
+        );
+        expect(assertPlaybookCaptainShellSnapshot({ ...snapshot, lastAction: 'start' }).journal).toEqual(snapshot.journal);
+      });
+
+      it('saves the first step of a new root over the prior delivered ending', async () => {
+        const closed = await closedSnapshot(closeAction, closeOutcome);
+        const newRootId = '30000000-0000-4000-8000-00000000000B';
+        const firstStep = {
+          id: '30000000-0000-4000-8000-00000000000c',
+          kind: 'player',
+          stateId: 'firstStep',
+        } as const;
+        const code = fakeCodeEntry(async (runtime) => {
+          const state = playbookState(firstStep.stateId);
+          const position = runtimeSnapshot('code', state, {
+            turn: 1,
+            roleResumeTokens: runtime.session?.playerSessions?.snapshot(),
+          });
+          await runtime.ports!.recordStep!(firstStep, position);
+          runtime.snapshot = position;
+          return { outcome: 'quiescent', state };
+        });
+        const recordProgress = vi.fn<NonNullable<PlaybookCaptainDeps['recordProgress']>>(async () => {});
+        const shell = makeShell([code, fakePlaybookEntry('review', 'review')], {
+          restoredSession: true,
+          sessionIds: [newRootId],
+          recordProgress,
+        });
+        try {
+          await shell.restore(stubSession(roster).session, closed);
+          await shell.handleBossTurn(turn('/code start fresh', 4), stubContext().context);
+
+          const position = recordProgress.mock.calls.find(([change]) => change.step?.id === firstStep.id)?.[0].snapshot;
+          expect(position).toMatchObject({
+            mode: 'engaged.parked',
+            frames: [{ sessionId: newRootId, rootSessionId: newRootId }],
+            journal: closed.journal,
+            sequences: closed.sequences,
+            lastAction: 'runtime',
+            lastSettlementStatus: 'ok',
+          });
+          expect(assertPlaybookCaptainShellSnapshot(JSON.parse(JSON.stringify(position)))).toEqual(position);
+        } finally {
+          await shell.dispose?.();
+        }
+      });
+
+      it('rejects malformed, incomplete and unattributable endings', async () => {
+        const malformed: readonly [JsonValue, RegExp][] = [
+          [null, /ending must be an object/],
+          [{ kind: 'delivered' }, /ending\.delivery must be an object/],
+          [{ ...ending, kind: 'dismissed' }, /ending\.kind must be "delivered"/],
+          [{ ...ending, diagnostic: 'later failure' }, /unknown field "diagnostic"/],
+          [{ ...ending, delivery: { ...delivery, complete: false, milestones: [partial] } }, /must prove complete delivery/],
+          [{ ...ending, delivery: { ...delivery, milestones: [partial] } }, /complete.*milestone completeness/],
+          [{ ...ending, delivery: { ...delivery, rootSessionId: 'bad-id' } }, /rootSessionId.*UUID/],
+          [{ ...ending, delivery: { ...delivery, rootSessionId: '30000000-0000-4000-8000-000000000099' } }, /issued workflow session/],
+          [{ ...ending, delivery: { ...delivery, rootSessionId: SESSION_CAPTAIN_ID } }, /issued workflow session/],
+          [{ ...ending, delivery: { ...delivery, command: '/Ship_2 task' } }, /command.*registered slash command/],
+        ];
+        for (const [value, error] of malformed) {
+          const snapshot = await closedSnapshot(closeAction, { ...closeOutcome, payload: { ending: value } });
+          expect(() => assertPlaybookCaptainShellSnapshot(snapshot)).toThrow(error);
+        }
+      });
+
+      it('rejects duplicate endings within a turn and repeated closes across turns', async () => {
+        const secondEnding: Outcome = {
+          ...closeOutcome,
+          payload: { ending: { ...ending, delivery: { ...delivery, rootSessionId: ROOT_ID } } },
+        };
+        const duplicate = await closedSnapshot(closeAction, closeOutcome, secondEnding);
+        expect(() => assertPlaybookCaptainShellSnapshot(duplicate)).toThrow(/duplicates an ending in this turn/);
+
+        const repeated = await closedSnapshot(closeAction, closeOutcome,
+          { ...closeBoss, turnId: 4 }, { ...closeAction, turnId: 4 }, { ...closeOutcome, turnId: 4 },
+        );
+        expect(() => assertPlaybookCaptainShellSnapshot(repeated)).toThrow(/duplicates a delivered ending for this root/);
+      });
+
+      it('rejects stop projections beside, before, or after the ending in one turn', async () => {
+        const stop: Outcome = { turnId: 3, kind: 'outcome', payload: { delivery: target } };
+        const conflicts = [
+          [{ ...closeOutcome, payload: { ending, delivery } }],
+          [stop, closeOutcome],
+          [closeOutcome, stop],
+        ];
+        for (const records of conflicts) {
+          const snapshot = await closedSnapshot(closeAction, ...records);
+          expect(() => assertPlaybookCaptainShellSnapshot(snapshot)).toThrow(/both a stop projection and a delivered ending/);
+        }
+      });
+
+      it('rejects contradictory actions and outcomes in the close turn', async () => {
+        const conflicts: readonly Outcome[] = [
+          { ...closeAction, payload: { action: 'dismiss', playbookId: 'dev' } },
+          { ...closeAction, payload: { action: 'switch', playbookId: 'code' } },
+          { ...closeAction, payload: { action: 'runtime', actionId: 'abandon:unresolved-effect' } },
+          { ...closeAction, payload: { action: 'runtime', actionId: 'close-delivered', refused: true } },
+          { ...closeOutcome, payload: { status: 'failed' } },
+        ];
+        for (const record of conflicts) {
+          const snapshot = await closedSnapshot(closeOutcome, record);
+          expect(() => assertPlaybookCaptainShellSnapshot(snapshot)).toThrow(/incompatible with a delivered ending/);
+        }
+        const wrongStatus = await closedSnapshot(closeAction, { ...closeOutcome, payload: { status: 'rejected', ending } });
+        expect(() => assertPlaybookCaptainShellSnapshot(wrongStatus)).toThrow(/status must be "ok"/);
+        const misplaced = await closedSnapshot({ ...closeOutcome, kind: 'reply' });
+        expect(() => assertPlaybookCaptainShellSnapshot(misplaced)).toThrow(/belongs on an outcome record/);
+      });
+
+      it('rejects a delivered root identity on an active frame and a mismatched settlement summary', async () => {
+        for (const rootSessionId of [ROOT_ID, CHILD_ID]) {
+          const engaged = await snapshotWithOutcomes(...priorStop, closeBoss, closeAction,
+            { ...closeOutcome, payload: { ending: { ...ending, delivery: { ...delivery, rootSessionId } } } },
+          );
+          expect(() => assertPlaybookCaptainShellSnapshot({
+            ...engaged, lastAction: 'runtime', lastSettlementStatus: 'ok',
+          })).toThrow(/ending rootSessionId identifies an active frame/);
+        }
+        const closed = await closedSnapshot(closeAction, closeOutcome);
+        for (const snapshot of [
+          { ...closed, lastAction: 'dismiss' },
+          { ...closed, lastSettlementStatus: 'failed' },
+        ]) {
+          expect(() => assertPlaybookCaptainShellSnapshot(snapshot)).toThrow(/latest delivered ending requires a successful runtime settlement/);
+        }
+      });
     });
   });
 
