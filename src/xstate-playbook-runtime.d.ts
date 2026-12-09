@@ -543,6 +543,11 @@ interface XStatePlaybookRuntimeSpecBase<TOptions> {
         /** @deprecated Step checkpoints now carry the accepted input directly. */
         contextField?: string;
     };
+    /** Private text entry declared by the FSM for a freshly called child. */
+    nestedEntryEvent?: {
+        type: string;
+        textField: string;
+    };
     /**
      * Exact flat Boss-event contracts whose non-text fields the judge may
      * select. `entryEvent` and scalar `BOSS_REPLY` contracts are supplied by

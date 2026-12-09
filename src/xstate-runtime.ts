@@ -48,6 +48,8 @@ import type {
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
 export * from './xstate-playbook-runtime.js';
+export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
+export type { ReviewHandoff, ReviewReport } from './review-handoff.js';
 
 const BUSY_TAG = 'playbook.busy';
 const SUSPENDED_TAG = 'playbook.suspended';

@@ -431,9 +431,10 @@ output interface before compiling a Source-authored acceptance or relay
 predicate; do not infer field names from the desired meaning or inspect the
 callee implementation. A local basename or a custom target reusing an id does
 not establish that dependency binding.
-The shared bridge correlates the invocation and its supplied input scope;
-the builtin REVIEW result attests to that scope with `noUnsettledFindings: true`
-and `evaluatedRevision`. Do not invent `reviewedCommit` or require the final
+The shared bridge correlates the invocation and its supplied input scope.
+Use the declared REVIEW result variant and its `evaluatedRevision`; a clean
+result's `noUnsettledFindings: true` does not belong to a conditional success.
+Do not invent `reviewedCommit` or require the final
 evaluated revision to equal the caller's earlier commit, since REVIEW may make
 its own fixes. Retain every Source-authored predicate on the declared fields.
 If an output-dependent call needs an external interface that is unavailable or
@@ -458,8 +459,9 @@ for `captain` and `player`; the linked runtime provides the actor
 implementation.
 
 A literal call shall retain the existing representation: `playbookId` is the
-literal target and `text` is the composed GEARS blockquote.
-Composing that text follows the quoted-relay rules of [link](link.md): a
+literal target and `text` is the composed GEARS blockquote, framed or escaped
+only as required under [Typed text handoffs](#typed-text-handoffs).
+Composing the ordinary request follows the quoted-relay rules of [link](link.md): a
 relayed value that is empty contributes no line, a multi-line value is quoted
 line by line, and the composer inserts no empty quoted line of its own.
 
@@ -622,6 +624,48 @@ validation state between the Captain actor and the call state: it obscures the
 authored Captain entry edge from deterministic coverage and adds no XState
 safety beyond the guarded direct transition.
 
+### Typed text handoffs
+
+Compile GEARS handoff requirements into typed FSM state and transitions. For
+each required sender path, form the declared variant only from typed values
+retained after the authored acceptance checks and from the applicable scope,
+revision, and commit pins. Prose, including report text, cannot decide the
+variant or supply a missing field or pin. Stop on the authored failure path
+before entering the call state if any required data is absent or invalid.
+Compose the ordinary request first, then encode it with the handoff and pass
+the complete text to the `playbook` actor. For a dynamic call, prepare that
+complete text in the named `textContext` field before the invoke mapper reads it.
+
+When the resolved dependency's entry recognizes the protocol, escape an
+ordinary nested request beginning with the reserved `SDLC-Review/` prefix as
+`literal`. Pass ordinary requests without the prefix unchanged. A dependency
+whose entry does not recognize the protocol receives unchanged ordinary text
+even when it starts with the prefix. Use the actual dependency binding to
+determine which entry recognizes the protocol. Pass the bound protocol target
+to the codec; a custom dependency does not acquire protocol support by reusing
+a builtin call id.
+
+Compile a distinct typed entry event for the raw complete nested text. In the
+FSM entry path, decode and validate it exactly once before removing any quote
+layer, deriving a labelled section, or starting an acting call or publication.
+Reject unsupported versions, malformed or inapplicable variants, and conflicts
+with supplied typed revision or commit pins through the authored failure path.
+Preserve the exact ordinary request separately from the accepted handoff and its
+report. Use the decoded variant and validated pins for routing, and derive
+labelled sections from the decoded request alone. A marker exposed by
+dequoting, or contained anywhere in the decoded request or report, is data.
+Relay or publish a report from its report text field alone. Ordinary Boss
+entry, including later Boss turns, never decodes an apparent header. Restore
+and adoption continue with the saved typed state.
+
+For this review protocol generated FSMs may import the stateless
+`encodeReviewHandoff(target, request, handoff?)`,
+`decodeReviewHandoff(target, text, pins?)` (returning `{ request, handoff? }`),
+and the `ReviewHandoff` and `ReviewReport` types from
+`@sublang/playbook/xstate-runtime`. The FSM owns route predicates, typed state,
+and validation failure routing. The bridge, shell, acting roles, and scripts
+never parse the wire frame.
+
 ## Context and prompts
 
 Context fields used to drive guards or compose prompts shall be **typed and named**.
@@ -652,7 +696,8 @@ definition names the label that opens the section and the labels that end it —
 which runs to the `Review scope:` line or to the end of the request. The
 machine derives the field deterministically in the entry action or transition
 that stores the text and again in every action that replaces it, such as a
-fresh entry directive or an interrupt that restarts with new text:
+fresh entry directive or an interrupt that restarts with new text. For a typed
+nested entry, the input to this derivation is the decoded ordinary request:
 
 - the text as read is the text itself, except that where every non-blank line
   begins with `>`, each line is read without that marker and one optional space

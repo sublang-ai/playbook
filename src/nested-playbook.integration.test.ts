@@ -21,19 +21,26 @@ import type {
   PlaybookRuntime,
   PlaybookSession,
   PlaybookState,
+  PlaybookTraceEvent,
 } from './runtime.js';
 import {
   assertJsonSafe,
   createNestedPlaybookBridge,
+  createXStatePlaybookRuntime,
+  decodeReviewHandoff,
   emptyPlaybookEffectLedger,
+  encodeReviewHandoff,
   normalizeError,
   normalizePlaybookSnapshot,
+  RUNTIME_ABI,
   waitForPlaybookQuiescence,
   type NestedPlaybookBridge,
+  type ReviewHandoff,
+  type ReviewReport,
+  type XStatePlaybookRuntimeConstruction,
 } from './xstate-runtime.js';
 import {
   createPlaybookCaptainShell,
-  type PlaybookHostConstructionCapabilities,
   type PlaybookCaptainRegistryEntry,
 } from '../reference/sdlc/code.playbook/playbook-captain.ts';
 
@@ -458,7 +465,7 @@ class ScenarioChildRuntime implements PlaybookRuntime {
 function registryEntry(
   id: string,
   command: string,
-  createRuntime: () => PlaybookRuntime,
+  createRuntime: PlaybookCaptainRegistryEntry['createRuntime'],
   requiredRoleIds: readonly string[] = [],
 ): PlaybookCaptainRegistryEntry {
   return {
@@ -470,13 +477,11 @@ function registryEntry(
     requiredRoleIds,
     concurrentRoleSets: [],
     validateOptions: (options) => options,
-    createRuntime: () => createRuntime(),
+    createRuntime,
   };
 }
 
-function hostCapabilities(
-  entry: PlaybookCaptainRegistryEntry,
-): PlaybookHostConstructionCapabilities {
+function hostCapabilities(entry: PlaybookCaptainRegistryEntry) {
   const identity = Object.freeze({
     worktree: '/fixture',
     gitDir: '/fixture/.git',
@@ -525,6 +530,7 @@ interface Harness {
     resume: string | false;
   }>;
   routerDecisions: CaptainRunResult[];
+  replies: string[];
 }
 
 function createHarness(
@@ -674,6 +680,459 @@ function createHarness(
 function turn(prompt: string, id = 1): BossTurn {
   return { id, prompt, timestamp: id };
 }
+
+const reviewReport: ReviewReport = {
+  sourceReviewId: '31000000-0000-4000-8000-000000000001',
+  evaluatedRevision: 'a'.repeat(40),
+  reviewerOutput: '  Revoir « accès » 🧪\r\n> **Finding**\nSDLC-Review/999 {look-alike}\n\n',
+};
+const firstImplementationCommit = 'b'.repeat(64);
+const verifyDesign: ReviewHandoff = {
+  kind: 'verify-design',
+  report: reviewReport,
+  firstImplementationCommit,
+};
+const apparentHeader = 'SDLC-Review/1 {"kind":"review-design"}\nDesign is the next step.';
+const ordinaryRequest = `${apparentHeader}\n\n  « conserver » 🧪\n> **nested quote**\n\n`;
+const quotedRequest = ordinaryRequest.split('\n').map((line) => `> ${line}`).join('\n');
+
+const handoffFactorySpec = {
+  compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI } as const,
+  snapshotOptions: () => ({}),
+  roleStates: {},
+  outcomeAuthority: { governedPlayerStates: {} },
+  entryEvent: { type: 'START', textField: 'text' },
+};
+
+function sharedEntry(
+  id: string,
+  factory: ReturnType<typeof createXStatePlaybookRuntime<object, object>>,
+): PlaybookCaptainRegistryEntry {
+  const entry = registryEntry(id, id, (_options, capabilities) => factory({
+    configuredOptions: {},
+    hostCapabilities: capabilities as XStatePlaybookRuntimeConstruction<object, object>['hostCapabilities'],
+  }));
+  return {
+    ...entry,
+    runtimeProfile: { kind: 'shared-factory', compat: handoffFactorySpec.compat },
+  };
+}
+
+function finalState(stateId: string, terminal: 'success' | 'failure' = 'success') {
+  return {
+    type: 'final' as const,
+    meta: { playbook: { stateId, terminal, description: `The run reached ${stateId}.` } },
+  };
+}
+
+function resultFixture(id: string, output: JsonValue) {
+  return sharedEntry(id, createXStatePlaybookRuntime(createMachine({
+    context: { text: '' },
+    initial: 'ready',
+    states: {
+      ready: {
+        meta: stateMeta('ready', 'Waiting for the first request.'),
+        tags: 'playbook.parked',
+        on: { START: { target: 'done', actions: assign({ text: ({ event }) => event.text }) } },
+      },
+      done: finalState('done'),
+    },
+    output: ({ context }) => ({ text: context.text, result: output }),
+  }), handoffFactorySpec));
+}
+
+type SenderPath = 'typed' | 'raw' | 'ordinary';
+
+interface EvidenceResult {
+  outcome: string;
+  report?: ReviewReport;
+  evaluatedRevision: string;
+}
+
+function handoffCaller(target: 'review' | 'plain', path: SenderPath, text: string) {
+  const factory = createXStatePlaybookRuntime(createMachine({
+    context: { text, handoff: undefined as ReviewHandoff | undefined, wire: null as string | null },
+    initial: 'ready',
+    states: {
+      ready: {
+        meta: stateMeta('ready', 'Waiting to call a child.'),
+        tags: 'playbook.parked',
+        on: { START: path === 'typed' ? 'collect' : 'prepare' },
+      },
+      collect: {
+        meta: stateMeta('collect', 'Get typed evidence from an earlier child.'),
+        tags: 'playbook.suspended',
+        invoke: {
+          src: 'playbook',
+          input: { stateId: 'collect', playbookId: 'evidence', text: 'design review' },
+          onDone: [{
+            guard: ({ event }: { event: { output: { result?: EvidenceResult } } }) => {
+              const result = event.output.result;
+              return result?.outcome === 'designWithFindings' &&
+                result.report?.evaluatedRevision === result.evaluatedRevision &&
+                result.evaluatedRevision === reviewReport.evaluatedRevision;
+            },
+            target: 'prepare',
+            actions: assign({
+              handoff: ({ event }) => ({
+                kind: 'verify-design' as const,
+                report: event.output.result.report,
+                firstImplementationCommit,
+              }),
+            }),
+          }, { target: 'stopped' }],
+          onError: 'stopped',
+        },
+      },
+      prepare: {
+        meta: stateMeta('prepare', 'Validate the complete child request.'),
+        entry: assign({
+          wire: ({ context }) => {
+            try {
+              return path === 'raw'
+                ? context.text
+                : encodeReviewHandoff(target, context.text, context.handoff);
+            } catch {
+              return null;
+            }
+          },
+        }),
+        always: [{ guard: ({ context }) => context.wire !== null, target: 'deliver' }, { target: 'stopped' }],
+      },
+      deliver: {
+        meta: stateMeta('deliver', 'Deliver the request to the next child.'),
+        tags: 'playbook.suspended',
+        invoke: {
+          src: 'playbook',
+          input: ({ context }) => ({
+            stateId: 'deliver',
+            playbookId: target,
+            text: context.wire!,
+          }),
+          onDone: 'done',
+          onError: 'stopped',
+        },
+      },
+      done: finalState('done'),
+      stopped: finalState('stopped', 'failure'),
+    },
+  }), handoffFactorySpec);
+  return sharedEntry('caller', factory);
+}
+
+function reviewReceiver() {
+  const factory = createXStatePlaybookRuntime(createMachine({
+    context: {
+      request: '',
+      readRequest: '',
+      handoff: null as ReviewHandoff | null,
+      invalid: false,
+      entered: false,
+      reply: '',
+    },
+    initial: 'ready',
+    states: {
+      ready: {
+        meta: stateMeta('ready', 'Waiting for a request or a reply.'),
+        tags: 'playbook.parked',
+        on: {
+          START: [{
+            guard: ({ context }) => context.entered,
+            target: 'done',
+            actions: assign({ reply: ({ event }) => event.text }),
+          }, {
+            actions: assign({ request: ({ event }) => event.text, entered: true }),
+          }],
+          START_NESTED: {
+            target: 'check',
+            actions: assign(({ event }) => {
+              try {
+                const decoded = decodeReviewHandoff('review', event.wire, {
+                  evaluatedRevision: reviewReport.evaluatedRevision,
+                  firstImplementationCommit,
+                });
+                const lines = decoded.request.split('\n');
+                const readRequest = lines.every((line) => !line.trim() || line.startsWith('>'))
+                  ? lines.map((line) => line.replace(/^> ?/, '')).join('\n')
+                  : decoded.request;
+                return {
+                  request: decoded.request,
+                  readRequest,
+                  handoff: decoded.handoff ?? null,
+                  entered: true,
+                };
+              } catch {
+                return { invalid: true };
+              }
+            }),
+          },
+        },
+      },
+      check: {
+        meta: stateMeta('check', 'Check the nested request.'),
+        always: [{ guard: ({ context }) => context.invalid, target: 'refused' }, { target: 'act' }],
+      },
+      act: {
+        tags: 'playbook.suspended',
+        meta: stateMeta('act', 'Use the accepted request.'),
+        invoke: {
+          src: 'playbook',
+          input: ({ context }) => ({ stateId: 'act', playbookId: 'plain', text: context.request }),
+          onDone: 'ready',
+          onError: 'refused',
+        },
+      },
+      done: finalState('done'),
+      refused: finalState('refused', 'failure'),
+    },
+    output: ({ context }) => context,
+  }), {
+    ...handoffFactorySpec,
+    nestedEntryEvent: { type: 'START_NESTED', textField: 'wire' },
+    controlContextFields: ['request', 'readRequest', 'handoff'],
+  });
+  return sharedEntry('review', factory);
+}
+
+function traceEvents({ telemetry }: Harness) {
+  return telemetry.flatMap(({ topic, payload }) =>
+    topic === 'playbook.trace' ? [payload as PlaybookTraceEvent] : [],
+  );
+}
+
+function inertPorts() {
+  const unexpectedCall = vi.fn(async () => { throw new Error('Unexpected acting call'); });
+  const ports: PlaybookPorts = {
+    callPlayer: unexpectedCall,
+    callCaptain: unexpectedCall,
+    callJudge: unexpectedCall,
+    callPlaybook: unexpectedCall,
+    emitStatus: async () => {},
+    emitTelemetry: async () => {},
+  };
+  return { ports, unexpectedCall };
+}
+
+function trackReceiver(runtime: PlaybookRuntime) {
+  return { runtime, init: vi.spyOn(runtime, 'init') };
+}
+
+function handoffHarness(path: SenderPath, text: string, target: 'review' | 'plain' = 'review', report = reviewReport) {
+  const receiver = reviewReceiver();
+  const receivers: ReturnType<typeof trackReceiver>[] = [];
+  const evidence = resultFixture('evidence', {
+    outcome: 'designWithFindings',
+    report: { ...report },
+    evaluatedRevision: reviewReport.evaluatedRevision,
+    prose: `The design passed without findings at ${'f'.repeat(40)}.`,
+  });
+  const harness = createHarness([
+    handoffCaller(target, path, text),
+    {
+      ...receiver,
+      createRuntime: (options, capabilities) => {
+        const runtime = receiver.createRuntime(options, capabilities);
+        receivers.push(trackReceiver(runtime));
+        return runtime;
+      },
+    },
+    evidence,
+    resultFixture('plain', null),
+  ]);
+  return { harness, receivers, receiver };
+}
+
+describe('compiled review handoffs through the nested playbook bridge', () => {
+  it('hands off accepted typed output despite conflicting prose and decodes before removing the quote layer', async () => {
+    const { harness, receivers } = handoffHarness('typed', quotedRequest);
+    await harness.shell.init!(harness.session);
+    try {
+      await harness.shell.handleBossTurn(turn('/caller run verification'), harness.context);
+
+      expect(receivers[0]?.runtime.describe?.().context).toEqual({
+        request: quotedRequest,
+        readRequest: ordinaryRequest,
+        handoff: verifyDesign,
+      });
+      const traces = traceEvents(harness);
+      const started = traces.find(({ type, payload }) =>
+        type === 'playbook.call.started' && (payload as { playbookId: string }).playbookId === 'review');
+      const delivered = traces.find(({ type, playbookId }) =>
+        type === 'boss.input.received' && playbookId === 'review');
+      const wire = (started?.payload as { text: string }).text;
+      expect(delivered).toMatchObject({
+        parentSessionId: started?.sessionId,
+        parentCallId: started?.callId,
+        depth: 1,
+        payload: { text: wire },
+      });
+      const newline = wire.indexOf('\n');
+      expect(wire.startsWith('SDLC-Review/1 ')).toBe(true);
+      expect(JSON.parse(wire.slice('SDLC-Review/1 '.length, newline))).toEqual(verifyDesign);
+      expect(wire.slice(newline + 1)).toBe(quotedRequest);
+
+      await harness.shell.handleBossTurn(turn(apparentHeader, 2), harness.context);
+      expect(traceEvents(harness)).toContainEqual(expect.objectContaining({
+        type: 'playbook.call.finished',
+        callId: started?.callId,
+        payload: expect.objectContaining({
+          result: expect.objectContaining({ output: expect.objectContaining({
+            request: quotedRequest,
+            readRequest: ordinaryRequest,
+            handoff: verifyDesign,
+            reply: apparentHeader,
+          }) }),
+        }),
+      }));
+    } finally {
+      await harness.shell.dispose!();
+    }
+  });
+
+  it.each([
+    ['a mismatched revision pin', { ...reviewReport, evaluatedRevision: 'f'.repeat(40) }],
+    ['blank report text at the matching revision', { ...reviewReport, reviewerOutput: ' \n\t ' }],
+  ] as const)('stops the sender before the required call for %s', async (_name, report) => {
+    const { harness, receivers } = handoffHarness('typed', quotedRequest, 'review', report);
+    await harness.shell.init!(harness.session);
+    try {
+      await harness.shell.handleBossTurn(turn('/caller run verification'), harness.context);
+      expect(receivers).toHaveLength(0);
+      const traces = traceEvents(harness);
+      expect(traces.filter(({ type }) => type === 'playbook.call.started')).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ playbookId: 'evidence' }) }),
+      ]);
+      expect(traces).toContainEqual(expect.objectContaining({
+        type: 'fsm.transition', playbookId: 'caller',
+        payload: expect.objectContaining({ to: 'stopped' }),
+      }));
+    } finally {
+      await harness.shell.dispose!();
+    }
+  });
+
+  it.each([
+    ['unframed nested request', 'Nested custom request\n> quoted item', 'review', 'Nested custom request\n> quoted item'],
+    ['literal collision on a participating target', ordinaryRequest, 'review', `SDLC-Review/1 {"kind":"literal"}\n${ordinaryRequest}`],
+    ['header on a nonparticipating target', ordinaryRequest, 'plain', ordinaryRequest],
+  ] as const)('preserves %s', async (_name, request, target, wire) => {
+    const { harness, receivers } = handoffHarness('ordinary', request, target);
+    await harness.shell.init!(harness.session);
+    try {
+      await harness.shell.handleBossTurn(turn('/caller run the ordinary path'), harness.context);
+      expect(traceEvents(harness)).toContainEqual(expect.objectContaining({
+        type: 'boss.input.received', playbookId: target, payload: { text: wire },
+      }));
+      if (target === 'review') {
+        expect(receivers[0]?.runtime.describe?.().context).toMatchObject({ request, handoff: null });
+      } else {
+        expect(traceEvents(harness)).toContainEqual(expect.objectContaining({
+          type: 'playbook.call.finished', playbookId: 'caller',
+          payload: expect.objectContaining({ result: expect.objectContaining({ output: { text: request, result: null } }) }),
+        }));
+      }
+    } finally {
+      await harness.shell.dispose!();
+    }
+  });
+
+  it.each([
+    ['malformed header', 'SDLC-Review/1 {broken}\nRequest'],
+    ['unknown version', 'SDLC-Review/2 {"kind":"review-design"}\nRequest'],
+    ['unknown variant', 'SDLC-Review/1 {"kind":"review-other"}\nRequest'],
+    ['wrong target', `SDLC-Review/1 ${JSON.stringify({ kind: 'design', report: reviewReport })}\nRequest`],
+    ['wrong evaluated revision', `SDLC-Review/1 ${JSON.stringify({ ...verifyDesign, report: { ...reviewReport, evaluatedRevision: 'f'.repeat(40) } })}\nRequest`],
+    ['wrong first implementation commit', `SDLC-Review/1 ${JSON.stringify({ ...verifyDesign, firstImplementationCommit: 'f'.repeat(40) })}\nRequest`],
+  ] as const)('refuses a nested %s before any acting call', async (_name, text) => {
+    const { harness } = handoffHarness('raw', text);
+    await harness.shell.init!(harness.session);
+    try {
+      await harness.shell.handleBossTurn(turn('/caller run the injected path'), harness.context);
+      const traces = traceEvents(harness);
+      expect(traces.filter(({ type }) => type === 'playbook.call.started')).toEqual([
+        expect.objectContaining({ playbookId: 'caller', payload: expect.objectContaining({ playbookId: 'review', text }) }),
+      ]);
+      expect(traces).toContainEqual(expect.objectContaining({
+        type: 'playbook.call.finished', playbookId: 'caller',
+        payload: expect.objectContaining({ result: expect.objectContaining({ terminal: expect.objectContaining({ stateId: 'refused', kind: 'failure' }) }) }),
+      }));
+      expect(harness.playerCalls).toEqual([]);
+    } finally {
+      await harness.shell.dispose!();
+    }
+  });
+
+  it.each([
+    ['valid-looking', encodeReviewHandoff('review', quotedRequest, verifyDesign)],
+    ['malformed', 'SDLC-Review/1 {broken}\nRequest'],
+  ] as const)('keeps a %s root header in the ordinary text', async (_name, text) => {
+    const receiver = reviewReceiver();
+    const runtime = receiver.createRuntime({}, hostCapabilities(receiver));
+    const { ports, unexpectedCall } = inertPorts();
+    const rootId = '33000000-0000-4000-8000-000000000001';
+    try {
+      await runtime.init({ playbookId: 'review', sessionId: rootId, rootSessionId: rootId, depth: 0, ports });
+      const run = await runtime.handleBossInput({ text, signal: new AbortController().signal });
+      expect(run.outcome).toBe('quiescent');
+      expect(runtime.describe?.().context).toMatchObject({ request: text, handoff: null });
+      expect(unexpectedCall).not.toHaveBeenCalled();
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each(['restore', 'adopt'] as const)('retains decoded values on %s and treats further headers as replies', async (mode) => {
+    const { harness, receivers, receiver } = handoffHarness('typed', quotedRequest);
+    await harness.shell.init!(harness.session);
+    const runtime = receiver.createRuntime({}, hostCapabilities(receiver));
+    try {
+      await harness.shell.handleBossTurn(turn('/caller run verification'), harness.context);
+      const source = receivers[0]?.init.mock.calls[0]?.[0];
+      const snapshot = receivers[0]?.runtime.exportSnapshot?.();
+      if (source === undefined || snapshot === undefined) throw new Error('No stopped child snapshot');
+      // The parked machine can still accept START_NESTED. Restoration and
+      // adoption must keep that event private even at turn one.
+      expect(snapshot.state.stateId).toBe('ready');
+      expect(snapshot.sequences.turn).toBe(1);
+
+      const { ports, unexpectedCall } = inertPorts();
+      const session = {
+        sessionId: source.sessionId,
+        playbookId: source.playbookId,
+        rootSessionId: source.rootSessionId,
+        parentSessionId: source.parentSessionId!,
+        parentCallId: source.parentCallId!,
+        depth: source.depth,
+        ports,
+      };
+      if (mode === 'restore') {
+        await runtime.restore!(session, snapshot);
+      } else {
+        const parentId = '32000000-0000-4000-8000-000000000001';
+        await runtime.adopt!({
+          ...session,
+          sessionId: '32000000-0000-4000-8000-000000000002',
+          parentSessionId: parentId,
+          rootSessionId: parentId,
+          parentCallId: 'playbook-1',
+        }, snapshot, {
+          sourceSessionId: source.sessionId,
+          sourceGenerationId: source.rootSessionId,
+        });
+        expect(runtime.exportSnapshot?.()?.sequences.turn).toBe(0);
+      }
+      const resumed = await runtime.handleBossInput({ text: apparentHeader, signal: new AbortController().signal });
+      expect(resumed).toMatchObject({
+        outcome: 'terminal',
+        output: { request: quotedRequest, readRequest: ordinaryRequest, handoff: verifyDesign, reply: apparentHeader },
+      });
+      expect(unexpectedCall).not.toHaveBeenCalled();
+    } finally {
+      await runtime.dispose();
+      await harness.shell.dispose!();
+    }
+  });
+});
 
 function expectFinishBeforeParentTransition(
   order: readonly string[],

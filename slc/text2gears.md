@@ -428,7 +428,7 @@ When Boss gives a topic, Captain shall prompt Coder:
 Where Source requires one playbook to call a statically known playbook,
 text2gears shall emit an item whose behavior uses
 `Captain shall call playbook <playbook-id>:` and whose blockquote is the
-complete JSON-safe input-text template for that call.
+complete JSON-safe ordinary request template for that call.
 The literal target id shall be a stable configured playbook id, not a slash
 command or module specifier.
 In both literal and dynamic nested-call forms, the behavior's verb phrase shall
@@ -460,7 +460,7 @@ first-class dynamic form
 The backtick-delimited name identifies a typed FSM context field whose runtime
 value is the target playbook id; it is not itself a target id.
 The blockquote shall be exactly one placeholder naming the typed context field
-whose runtime string is the complete child input text.
+whose runtime string supplies the complete ordinary request.
 
 Example:
 
@@ -476,6 +476,23 @@ Here `nextPlaybookId` and `nextPlaybookInput` are stable context-field names.
 The dynamic form shall not use a slash command, module specifier, opaque
 expression, or prose from which a downstream compiler would have to infer
 either field.
+
+#### Typed text handoffs
+
+Where Source declares a typed handoff on a nested call, keep the ordinary
+request in the call's blockquote. State the wire format and exact variants,
+which sender paths require each variant, the accepted typed result fields and
+receipt-owned pins each variant takes in requirement items citing the call.
+Bind the receiver's validation and rejection checks to its entry in receiving
+requirements. Preserve the authored meaning of each variant, including any review kind,
+next step, or report obligation it establishes. State the required stop before
+child invocation if a required handoff cannot be formed and before the receiver
+acts or publishes if validation fails.
+
+Preserve the Source's target-aware literal escape and ordinary paths, including
+direct entry and later Boss turns. Keep the wire frame out of the request
+blockquote and acting prompts. If an acting prompt needs the report, relay its
+Source-declared text field through the usual quoted placeholder.
 
 ### Script behaviors (optimizer-introduced)
 
