@@ -84,6 +84,13 @@ import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import type { SessionAssetRef } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
 import {
+  compactReviewState,
+  mergeReviewEvents,
+  validateReviewState,
+  type ReviewEvent,
+  type ReviewEventIdentity,
+} from './review-events.js';
+import {
   addReportedEvidence,
   assertReportedEvidence,
   emptyReportedEvidence,
@@ -181,10 +188,12 @@ type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
 
 export interface ProgressChange {
   snapshot?: PlaybookCaptainShellSnapshot | null;
+  reviewEvents?: readonly ReviewEvent[];
   step?: Omit<PlaybookStepRecord, 'kind'> & { kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer'; runtimeSessionId: string; playbookId: string; workerEvidence?: { boundaryId: string; playerId: string } };
 }
 export interface InterruptedReport {
   text: string;
+  reviewEvents?: readonly ReviewEvent[];
   /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
   investigation?: { readonly rootSessionId: string; readonly diagnosis?: string; readonly failure?: string };
   effects: readonly PlaybookCaptainUnresolvedEffect[];
@@ -347,6 +356,8 @@ interface PlaybookCaptainShellSnapshotFields {
    */
   /** DR-115 §3: the identities of reported evidence, each kind kept apart. */
   readonly reportedEvidence: ReportedEvidence;
+  readonly reviewEvents?: readonly ReviewEvent[];
+  readonly reportedReviewEvents?: readonly ReviewEventIdentity[];
   readonly captain: {
     readonly sessionId: string;
     readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
@@ -476,6 +487,7 @@ export interface PlaybookCaptainShell extends Captain {
       Record<string, PlaybookCaptainRetainedGeneration>
     >,
     reported?: PlaybookCaptainShellSnapshot['reportedEvidence'],
+    review?: Pick<PlaybookCaptainShellSnapshot, 'reviewEvents' | 'reportedReviewEvents'>,
   ): Promise<void>;
   exportSnapshot(): PlaybookCaptainShellSnapshot | undefined;
   exportSettlement(): PlaybookCaptainSettlement | undefined;
@@ -3586,6 +3598,8 @@ export function assertPlaybookCaptainShellSnapshot(
     'schemaVersion',
     'effectLedger',
     'reportedEvidence',
+    'reviewEvents',
+    'reportedReviewEvents',
     'presentedEffectPrefix',
     'captain',
     'playerSessions',
@@ -3634,6 +3648,7 @@ export function assertPlaybookCaptainShellSnapshot(
     INTERNAL_CAPTAIN_ID,
   );
   const effectLedger = assertPlaybookEffectLedger(snapshot.effectLedger);
+  const reviewState = validateReviewState(snapshot.reviewEvents, snapshot.reportedReviewEvents, effectLedger);
   // CAPTAIN-41 (DR-115 §3): `reportedEvidence` names complete evidence of
   // its own ledger; a release before it wrote `presentedEffectPrefix`, or
   // neither, read here against the ledger that snapshot's writer left.
@@ -3929,6 +3944,7 @@ export function assertPlaybookCaptainShellSnapshot(
     schemaVersion: 4,
     effectLedger,
     reportedEvidence,
+    ...compactReviewState(reviewState),
     captain: {
       sessionId: captainSessionId,
       runtime: captainRuntime,
@@ -5116,6 +5132,7 @@ export function createPlaybookCaptainShell(
   // DR-115 §3: the evidence whose facts a settled reply carried. It changes
   // only at installation, restore, and a turn's settlement decision.
   let reportedEvidence: ReportedEvidence = emptyReportedEvidence();
+  let reviewState: ReturnType<typeof validateReviewState> = { reviewEvents: [], reportedReviewEvents: [] };
   // The turn awaiting its settlement decision, which its first
   // `exportSettlement()` takes once (CAPTAIN-97).
   // CAPTAIN-46: a restored shell takes no transferred reported evidence.
@@ -11988,6 +12005,7 @@ export function createPlaybookCaptainShell(
         schemaVersion: 4 as const,
         effectLedger,
         reportedEvidence,
+        ...compactReviewState(reviewState),
         captain: {
           sessionId: captainSessionId,
           runtime: captainSnapshot,
@@ -12209,6 +12227,7 @@ export function createPlaybookCaptainShell(
     lastAction = undefined;
     lastSettlementStatus = undefined;
     reportedEvidence = emptyReportedEvidence();
+    reviewState = { reviewEvents: [], reportedReviewEvents: [] };
     shuttingDown = false;
     if (cleanupFailures.length > 0) {
       terminallyDisposed = true;
@@ -12359,6 +12378,7 @@ export function createPlaybookCaptainShell(
       lastAction = snapshot.lastAction;
       lastSettlementStatus = snapshot.lastSettlementStatus;
       reportedEvidence = snapshot.reportedEvidence;
+      reviewState = { reviewEvents: snapshot.reviewEvents ?? [], reportedReviewEvents: snapshot.reportedReviewEvents ?? [] };
       restoredShell = true;
       mode = snapshot.mode;
       if (snapshot.mode === 'engaged.parked') {
@@ -12389,6 +12409,7 @@ export function createPlaybookCaptainShell(
       Record<string, PlaybookCaptainRetainedGeneration>
     >,
     reported?: PlaybookCaptainShellSnapshot['reportedEvidence'],
+    review?: Pick<PlaybookCaptainShellSnapshot, 'reviewEvents' | 'reportedReviewEvents'>,
   ): Promise<void> => {
     if (lifecycle !== 'ready' || terminallyDisposed) {
       throw new Error(
@@ -12409,6 +12430,14 @@ export function createPlaybookCaptainShell(
     // CAPTAIN-46: a fresh shell takes the reported evidence of the session
     // its ledger was transferred from, validated against the host mirror.
     let installedReported: ReportedEvidence | undefined;
+    let installedReview: typeof reviewState | undefined;
+    if (review !== undefined) {
+      if (restoredShell) throw new Error('a restored Captain shell keeps its own review evidence');
+      const path = 'transferred review evidence';
+      const supplied = snapshotRecord(snapshotJsonValue(review, path), path);
+      rejectSnapshotKeys(supplied, ['reviewEvents', 'reportedReviewEvents'], path);
+      installedReview = validateReviewState(supplied.reviewEvents, supplied.reportedReviewEvents, currentEffectLedger());
+    }
     if (reported !== undefined) {
       if (restoredShell) {
         throw new Error(
@@ -12433,6 +12462,7 @@ export function createPlaybookCaptainShell(
       await prepareRetainedGenerationOffers();
       retainedGenerationsInstalled = true;
       if (installedReported !== undefined) reportedEvidence = installedReported;
+      if (installedReview !== undefined) reviewState = installedReview;
     } catch (error) {
       const preparationCleanupFailed =
         error instanceof RetainedRuntimeCleanupError;
@@ -12534,7 +12564,12 @@ export function createPlaybookCaptainShell(
     selectInterruptedReport(input, report) {
       if (activeTurn) throw new Error('A Captain turn is already active');
       if ((!input.trim() && nextTurnAttachments.length === 0) || !report.text.trim()) throw new Error('Interruption report requires its recorded input and explanation');
-      pendingHostSelection = { kind: 'report', text: input, report };
+      pendingHostSelection = { kind: 'report', text: input, report: {
+        ...report,
+        ...(report.reviewEvents === undefined ? {} : {
+          reviewEvents: snapshotJsonValue(report.reviewEvents, 'interrupted review events') as unknown as readonly ReviewEvent[],
+        }),
+      } };
     },
 
     recordMediaEvidence(reference, runtimeSessionId) {
@@ -12577,6 +12612,16 @@ export function createPlaybookCaptainShell(
           'cannot handle a Boss turn while retained generations are installing',
         );
       }
+      // A recovery report belongs only to its recorded input. Validate the
+      // recovered evidence before changing the turn or consuming attachments.
+      const selected = pendingHostSelection;
+      const decided = selected?.text === turn.prompt ? selected : undefined;
+      let recoveredReview: typeof reviewState | undefined;
+      if (decided?.kind === 'report' && decided.report.reviewEvents !== undefined) {
+        const ledger = currentEffectLedger();
+        const events = mergeReviewEvents(reviewState.reviewEvents, decided.report.reviewEvents, ledger);
+        recoveredReview = validateReviewState(events, reviewState.reportedReviewEvents, ledger);
+      }
       // Empty or whitespace-only input allocates no call, session, or
       // telemetry (CAPTAIN-7).
       retentionSettlementReady = false;
@@ -12586,6 +12631,7 @@ export function createPlaybookCaptainShell(
       nextTurnAttachments = [];
       if (turn.prompt.trim().length === 0 && attachments.length === 0) return;
       const progressBase = exportShellSnapshot();
+      if (recoveredReview !== undefined) reviewState = recoveredReview;
       settledTurnUnresolvedEffects = undefined;
       retainedGenerationInstallationClosed = true;
       for (const update of pendingRetentionUpdates.values()) {
@@ -12602,12 +12648,7 @@ export function createPlaybookCaptainShell(
       // CAPTAIN-7: one host selection is consumed by one turn. It decides only
       // the turn carrying the exact text the selection was made for; any other
       // turn drops it and resolves normally.
-      const selected = pendingHostSelection;
       pendingHostSelection = undefined;
-      const decided =
-        selected !== undefined && selected.text === turn.prompt
-          ? selected
-          : undefined;
       const hostRuntimeActionId =
         decided?.kind === 'runtime' ? decided.actionId : undefined;
       const hostGiveUp = decided?.kind === 'give-up' ? true : undefined;
