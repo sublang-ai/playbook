@@ -14,8 +14,10 @@ import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
 import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, assertPlaybookScriptConfirmation, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
+import { decodeReviewHandoff } from '../../../src/review-handoff.js';
+import { projectReviewReport } from './review-report.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
-import { assertPublicationCheckpoint, compactReviewState, isRecordingStep, mergeReviewEvents, validateReviewState, } from './review-events.js';
+import { assertPublicationCheckpoint, compactReviewState, isRecordingStep, mergeReviewEvents, qualifyReviewTerminal, restoredReviewWorkerStep, validateReviewState, } from './review-events.js';
 import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, } from './ledger-facts.js';
 import { adoptionLineage, boundedRecordText, createRunRecordIndex, endedRunWithinReach, lastRecordedFailure, recordRoots, renderRunOutline, renderRunRecord, runReceipts, scopeRun, unplacedReceiptsStatement, } from './run-record.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
@@ -72,6 +74,21 @@ async function prepareRepositoryForPlayer(repository, mode, signal, emitStatus) 
         }
         throw repositoryEntryFailure(phase, reason);
     }
+}
+function bindReviewCall(parent, child, call) {
+    if (child.entry.id !== 'review' || call?.playbookId !== 'review')
+        return;
+    // The receiver owns admission. The shell retains the caller's pins only
+    // as evidence to compare with a later success, including after restore.
+    let handoff;
+    try {
+        ({ handoff } = decodeReviewHandoff('review', call.text));
+    }
+    catch { /* An invalid handoff provides no evidence. */ }
+    if (parent.entry.id === 'code')
+        parent.verifyDesign = handoff?.kind === 'verify-design' ? handoff : undefined;
+    if (handoff)
+        child.reviewKind = handoff.kind === 'review-design' ? 'design' : 'implementation';
 }
 class VisibilityControlError extends Error {
     constructor(cause) {
@@ -381,7 +398,12 @@ function pendingQuestionIds(pending) {
 // output, so bounding at this seam would silently forget a long Boss
 // requirement. The one bounding CAPTAIN-35 permits is applied where the shell
 // quotes foreign output into a payload (`compactEvidence`).
-function renderJournalPayload(payload) {
+function renderJournalPayload({ kind, payload }) {
+    // The journal retains the entire presentation attempt. Only its ordinary
+    // narrative belongs in a Captain conversation, even after a lost reply.
+    if (kind === 'reply' && payload && typeof payload === 'object' && 'reviewBlock' in payload &&
+        typeof payload.reviewBlock === 'string' && 'text' in payload && typeof payload.text === 'string')
+        return payload.text;
     // troubleshooting-10: an investigation's outcome names the run it reached
     // by its root session for the shell's history alone; a recap names no
     // session identifier.
@@ -391,7 +413,7 @@ function renderJournalPayload(payload) {
     return raw ?? 'null';
 }
 function renderJournalDigest(records, heading) {
-    const lines = records.map((record) => `${record.seq}. turn ${record.turnId} ${record.kind}: ${renderJournalPayload(record.payload)}`);
+    const lines = records.map((record) => `${record.seq}. turn ${record.turnId} ${record.kind}: ${renderJournalPayload(record)}`);
     return [
         heading,
         'The labeled ControlView and catalog digest blocks outrank conversation memory.',
@@ -2292,6 +2314,7 @@ export function assertPlaybookCaptainShellSnapshot(value) {
             'attachments',
             'options',
             'roleBindings',
+            'reviewWorkerEvidence',
             'runtime',
         ], `Captain shell snapshot.frames[${index}]`);
         const playbookId = snapshotString(frame.playbookId, `Captain shell snapshot.frames[${index}].playbookId`);
@@ -2323,8 +2346,10 @@ export function assertPlaybookCaptainShellSnapshot(value) {
             ...(frame.attachments === undefined ? {} : { attachments: validateAssetRefs(frame.attachments) }),
             options,
             roleBindings,
+            ...(frame.reviewWorkerEvidence === undefined ? {} : { reviewWorkerEvidence: frame.reviewWorkerEvidence }),
             runtime,
         });
+        restoredReviewWorkerStep(normalizedFrames[index]);
     }
     let normalizedLastError;
     if (snapshot.lastError !== undefined) {
@@ -3350,6 +3375,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     'attachments',
                     'options',
                     'roleBindings',
+                    'reviewWorkerEvidence',
                     'runtime',
                 ], framePath);
                 const playbookId = snapshotString(frame.playbookId, `${framePath}.playbookId`);
@@ -3436,8 +3462,10 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     ...(frame.attachments === undefined ? {} : { attachments: validateAssetRefs(frame.attachments) }),
                     options,
                     roleBindings,
+                    ...(frame.reviewWorkerEvidence === undefined ? {} : { reviewWorkerEvidence: frame.reviewWorkerEvidence }),
                     runtime,
                 });
+                restoredReviewWorkerStep(normalizedFrames[index]);
             }
             const sourceRootSessionId = normalizedFrames[0].sessionId;
             for (const [index, frame] of normalizedFrames.entries()) {
@@ -3949,6 +3977,14 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         const ledger = currentEffectLedger();
         const previous = turn.progressBase?.effectLedger;
+        if (frame.entry.id === 'review') {
+            frame.reviewTransition = {
+                runtimeSessionId: frame.sessionId,
+                source: receipt.source,
+                target: receipt.target,
+                acceptedOutcome: receipt.acceptedOutcome,
+            };
+        }
         for (const call of turn.workerCalls.values()) {
             if (call.frame !== frame || call.stateId !== receipt.source)
                 continue;
@@ -3982,7 +4018,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     };
     let callNestedPlaybook;
     const createPorts = (frame) => ({
-        ...(recordProgress === undefined ? {} : { recordStep: async (recorded, position) => {
+        ...(!recordProgress && frame.entry.id !== 'review' ? {} : { recordStep: async (recorded, position) => {
                 // call-continuation-16: each exchange of a player's call is its own
                 // step, carrying `exchange` through to the journal (recovery-18).
                 const { confirmation, ...step } = recorded;
@@ -3991,7 +4027,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 if (confirmation !== undefined) {
                     const producingStep = { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id };
                     try {
-                        if (!turn || turn.interruptedReport || !isRecordingStep(producingStep) ||
+                        if (!recordProgress || !turn || turn.interruptedReport || !isRecordingStep(producingStep) ||
                             payloadRecord(step.result)?.exitStatus !== 0) {
                             throw new Error('A publication confirmation requires the active PR recording step and its zero exit');
                         }
@@ -4030,7 +4066,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     if (candidates.length === 1)
                         workerEvidence = candidates[0];
                 }
-                await saveProgress(step.result === undefined ? { frame, position } : undefined, { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, ...(workerEvidence === undefined ? {} : { workerEvidence }) });
+                const producingStep = { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id,
+                    ...(workerEvidence === undefined ? {} : { workerEvidence }) };
+                await saveProgress(step.result === undefined ? { frame, position } : undefined, producingStep);
+                if (frame.entry.id === 'review' && step.kind === 'player')
+                    frame.reviewWorkerStep = producingStep;
             } }),
         // recovery-18: the position a player exchange starts from, saved before
         // its host admits it.
@@ -4386,6 +4426,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             enablement,
             runtime,
             sessionId: snapshot.sessionId,
+            reviewWorkerStep: restoredReviewWorkerStep(snapshot),
             effectOwnerSessionId: snapshot.runtime.retainedEffectSourceSessionId ?? snapshot.sessionId,
             rootSessionId: snapshot.rootSessionId,
             depth: snapshot.depth,
@@ -4866,6 +4907,38 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         await runEffect(() => unresolvedEffectSettlement.complete(settlement));
         abandonmentSettlementUnsafe = false;
     };
+    async function acceptReviewEvidence(frame, result) {
+        if (!['review', 'code', 'dev'].includes(frame.entry.id))
+            return;
+        const ledger = currentEffectLedger();
+        const batch = qualifyReviewTerminal({
+            playbookId: frame.entry.id,
+            runtimeSessionId: frame.sessionId,
+            effectOwnerSessionId: frame.effectOwnerSessionId,
+            root: !frame.parent,
+            result,
+            reviewerPlayerId: frame.playerBindings.get('reviewer')?.playerId,
+            reviewKind: frame.reviewKind,
+            acceptedTransition: frame.reviewTransition,
+            workerStep: frame.reviewWorkerStep,
+            verifyDesign: frame.verifyDesign,
+            ledger,
+            events: reviewState.reviewEvents,
+        });
+        if (batch.length === 0)
+            return;
+        const reviewEvents = mergeReviewEvents(reviewState.reviewEvents, batch, ledger);
+        if (reviewEvents.length === reviewState.reviewEvents.length)
+            return;
+        try {
+            await recordProgress?.({ reviewEvents: batch });
+        }
+        catch (error) {
+            abortPreparation?.('Review evidence could not be saved before returning the result');
+            throw error;
+        }
+        reviewState = { ...reviewState, reviewEvents };
+    }
     const callResultFor = (frame, result) => {
         if (result.outcome === 'unresolved-effect') {
             throw new Error(`playbook ${frame.entry.id} unresolved-effect result cannot resume a parent`);
@@ -5045,6 +5118,24 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return;
         }
         if (result.outcome === 'terminal') {
+            try {
+                await acceptReviewEvidence(frame, result);
+            }
+            catch (error) {
+                // A final actor cannot be parked for retry. Return a failed call to
+                // a suspended caller, or close a rejected root without claiming its
+                // authored completion. An interrupted save keeps its recovery point.
+                if (context.signal.aborted)
+                    throw error;
+                if (frame.parent)
+                    return returnBoundaryFailure(frame, error, context);
+                if (!runtimeRetainsGenerations(frame.runtime) ||
+                    retainedGenerationCandidates.get(frame.entry.id)?.status === 'captured') {
+                    retainOrClearDisposedRoot(frame);
+                }
+                await runEffect(() => disposeStack('failure'));
+                throw error;
+            }
             if (frame.parent) {
                 await resumeParent(frame, callResultFor(frame, result), context);
             }
@@ -5185,6 +5276,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 frame: parent,
                 callId: request.callId,
             });
+            bindReviewCall(parent, child, request);
         }
         catch (error) {
             pendingChildParents.delete(parent);
@@ -5206,6 +5298,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             // destroy its suspended caller while the child is draining to a pause.
             const result = await driveFrame(child, request.text, activeContext, AbortSignal.any([invocationSignal, activeContext.signal]), () => { resumeCancellation = parent.pauseCancellation?.(); childAccepted = true; });
             if (result.outcome === 'terminal' || (result.outcome === 'aborted' && (!childAccepted || child.runtime.exportSnapshot?.() === undefined))) {
+                if (result.outcome === 'terminal')
+                    await acceptReviewEvidence(child, result);
                 const callResult = callResultFor(child, result);
                 returnStatusHandled = true;
                 const returned = await popChild(child, result.outcome === 'aborted' ? 'stopped' : 'returned');
@@ -5776,13 +5870,19 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ? settlement.text
             : [settlement.text.trimEnd(), ...appended].join('\n\n');
         const terminalText = turn?.terminalText;
-        const visibleText = terminalText === undefined || summary.split(/\r?\n/u).includes(terminalText)
+        const narrative = terminalText === undefined || summary.split(/\r?\n/u).includes(terminalText)
             ? summary : `${summary.trimEnd()}\n\n${terminalText}`;
-        appendJournal('reply', visibleText);
+        const review = projectReviewReport(reviewState);
+        const reviewBlock = review.lines.join('\n');
+        const visibleText = reviewBlock ? `${narrative}\n\n${reviewBlock}` : narrative;
+        appendJournal('reply', reviewBlock ? { text: narrative, reviewBlock } : narrative);
         try {
             await trackTurnCall(settlement.context.emitReply(visibleText));
-            if (turn)
+            if (turn) {
                 turn.carriedEvidence = facts.map(({ evidence }) => evidence);
+                if (reviewBlock)
+                    turn.reviewDelivery = review;
+            }
         }
         catch (error) {
             conversation = { kind: 'needsSeeding' };
@@ -6695,6 +6795,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 enablement,
                 runtime: offer.runtimes[index],
                 sessionId: targetSessionIds[index],
+                reviewWorkerStep: restoredReviewWorkerStep(sourceFrame),
                 effectOwnerSessionId: sourceFrame.runtime.retainedEffectSourceSessionId ?? sourceFrame.sessionId,
                 rootSessionId: targetRootSessionId,
                 depth: index,
@@ -6708,6 +6809,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 state: sourceFrame.runtime.state,
                 inFlightHostCalls: new Set(),
             });
+            if (parent)
+                bindReviewCall(parent, adoptedFrames[index], generation.frames[index - 1].runtime.suspendedCall);
         }
         retainedGenerationOffers.delete(rootPlaybookId);
         let installed = false;
@@ -8541,6 +8644,10 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     ...(frame.request === undefined ? {} : { request: frame.request }),
                     ...(frame.inputs === undefined ? {} : { inputs: [...frame.inputs] }),
                     ...(frame.attachments === undefined ? {} : { attachments: [...frame.attachments] }),
+                    ...(frame.reviewWorkerStep?.workerEvidence && runtime.recoveryCheckpoint?.result !== undefined &&
+                        runtime.recoveryCheckpoint.id === frame.reviewWorkerStep.id &&
+                        payloadRecord(runtime.recoveryCheckpoint.result)?.sourceReviewId !== undefined
+                        ? { reviewWorkerEvidence: frame.reviewWorkerStep.workerEvidence } : {}),
                     options: frame.enablement.options,
                     roleBindings: Object.fromEntries([...frame.playerBindings].map(([role, binding]) => [
                         role,
@@ -8834,9 +8941,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         settlementDecision = undefined;
         if (decision !== undefined &&
             decision.returned &&
-            !decision.signal.aborted &&
-            decision.evidence.length > 0) {
-            reportedEvidence = addReportedEvidence(reportedEvidence, decision.evidence);
+            !decision.signal.aborted) {
+            if (decision.evidence.length)
+                reportedEvidence = addReportedEvidence(reportedEvidence, decision.evidence);
+            if (decision.reviewDelivery) {
+                const { localRecorded, reported } = decision.reviewDelivery;
+                reviewState = validateReviewState([...reviewState.reviewEvents, ...localRecorded], [...reviewState.reportedReviewEvents, ...reported], currentEffectLedger());
+            }
         }
         const snapshot = exportShellSnapshot();
         if (snapshot === undefined)
@@ -9029,6 +9140,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         throw new Error(`playbook ${frame.entry.id} runtime does not support restore`);
                     }
                     frames.push(frame);
+                    if (parentFrame)
+                        bindReviewCall(parentFrame, frame, snapshot.frames[index - 1].runtime.suspendedCall);
                     if (parentFrame)
                         pendingChildParents.add(parentFrame);
                 }
@@ -9461,6 +9574,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     signal: context.signal,
                     returned,
                     evidence: settlingTurn.carriedEvidence ?? [],
+                    reviewDelivery: settlingTurn.reviewDelivery,
                 };
                 retentionSettlementReady = true;
             }

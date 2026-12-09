@@ -208,6 +208,10 @@ export interface PlaybookCaptainFrameSnapshot {
     readonly attachments?: readonly SessionAssetRef[];
     readonly options: JsonValue;
     readonly roleBindings: Readonly<Record<string, string>>;
+    readonly reviewWorkerEvidence?: {
+        readonly boundaryId: string;
+        readonly playerId: string;
+    };
     readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
 }
 interface PlaybookCaptainShellSnapshotFields {

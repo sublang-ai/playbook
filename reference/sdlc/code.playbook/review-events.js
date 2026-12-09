@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 import { isDeepStrictEqual } from 'node:util';
-import { snapshotJsonValue } from '../../../src/xstate-runtime.js';
+import { defaultExtractRequiredFields, snapshotJsonValue } from '../../../src/xstate-runtime.js';
 export function isRecordingStep(step) {
     return step.kind === 'script' && step.playbookId === 'pr' && step.stateId === 'recordFollowUp';
 }
@@ -122,6 +122,265 @@ function requireSourceBoundary(event, boundary, label) {
         boundary.finalText?.trim() !== event.reviewerOutput) {
         throw new TypeError(`${label} does not match a producing Reviewer boundary and unchanged receipt`);
     }
+}
+/** Recover the original acknowledged step, without claiming its result reached a terminal. */
+export function restoredReviewWorkerStep(frame) {
+    const evidence = frame.reviewWorkerEvidence;
+    if (evidence === undefined)
+        return undefined;
+    const label = 'Restored Reviewer step';
+    if (!isRecord(evidence))
+        throw new TypeError(`${label} evidence must be an object`);
+    requireFields(evidence, ['boundaryId', 'playerId'], `${label} evidence`);
+    const { boundaryId, playerId } = evidence;
+    const { recoveryCheckpoint: checkpoint, effectLedger, retainedEffectSourceSessionId = frame.sessionId } = frame.runtime;
+    const result = checkpoint?.result;
+    if (frame.playbookId !== 'review' || !UUID.test(frame.sessionId) || !UUID.test(retainedEffectSourceSessionId) ||
+        checkpoint?.id === undefined || !UUID.test(checkpoint.id) || !FINAL_ROUND_STATE.test(checkpoint.stateId) ||
+        !isRecord(result) || (result.guard !== 'hasFindings' && result.guard !== 'readyWithFindings') ||
+        typeof playerId !== 'string' || playerId.trim() === '' || playerId !== frame.roleBindings.reviewer ||
+        result.sourceReviewId !== boundaryId) {
+        throw new TypeError(`${label} does not match its checkpoint and bound Reviewer`);
+    }
+    const boundary = effectLedger.boundaries.find((entry) => entry.boundaryId === boundaryId);
+    const candidate = readEvent({
+        kind: result.guard === 'hasFindings' ? 'blocked' : 'implementation-open',
+        sourceReviewId: boundaryId,
+        producerId: boundaryId,
+        evaluatedRevision: result.evaluatedRevision,
+        reviewerOutput: result.reviewerOutput,
+    }, label);
+    requireSourceBoundary(candidate, boundary, label);
+    const operationId = checkpoint.call?.operationId;
+    if (!boundary || !boundary.callId || boundary.runtimeSessionId !== retainedEffectSourceSessionId ||
+        boundary.sourceStateId !== checkpoint.stateId || (operationId !== undefined && !UUID.test(operationId)) ||
+        (boundary.logicalOperationId !== undefined && boundary.logicalOperationId !== operationId)) {
+        throw new TypeError(`${label} does not match its producing call and runtime`);
+    }
+    return {
+        id: checkpoint.id, kind: 'player', stateId: checkpoint.stateId, result: checkpoint.result,
+        runtimeSessionId: frame.sessionId, playbookId: frame.playbookId, workerEvidence: evidence,
+        ...(operationId === undefined ? {} : { operationId }),
+    };
+}
+function inferredReviewKind(ledger, source) {
+    for (let index = source.sequence - 2; index >= 0; index--) {
+        const boundary = ledger.boundaries[index];
+        const receipt = boundary.callReceipt ?? boundary.physicalReceipt;
+        const candidate = boundary.semanticCandidate;
+        if (boundary.runtimeSessionId === source.runtimeSessionId && boundary.playbookId === 'review' &&
+            boundary.roleId === 'reviewer' && boundary.sourceStateId === 'firstReviewUnclassified' &&
+            boundary.check !== 'failed' && boundary.physicalReceipt !== undefined && receipt?.classification === 'unchanged' &&
+            isRecord(candidate) && candidate.guard === 'hasFindings' &&
+            (candidate.reviewKind === 'design' || candidate.reviewKind === 'implementation')) {
+            return candidate.reviewKind;
+        }
+    }
+    return undefined;
+}
+function requireTerminal(result, stateId, kind, label) {
+    if (result.state.status !== 'done' || result.state.stateId !== stateId ||
+        result.state.activeStateIds.length !== 1 || result.state.activeStateIds[0] !== stateId ||
+        result.terminal?.stateId !== stateId || result.terminal.kind !== kind) {
+        throw new TypeError(`${label} conflicts with the reached terminal state or kind`);
+    }
+}
+function readVerifiedDesign(value, label) {
+    if (!isRecord(value))
+        throw new TypeError(`${label} must be an object`);
+    requireFields(value, ['sourceReviewId', 'designRevision', 'firstImplementationCommit'], label);
+    if (typeof value.sourceReviewId !== 'string' || !UUID.test(value.sourceReviewId)) {
+        throw new TypeError(`${label}.sourceReviewId must be a canonical UUID`);
+    }
+    requireRevision(value.designRevision, `${label}.designRevision`);
+    requireRevision(value.firstImplementationCommit, `${label}.firstImplementationCommit`);
+    return value;
+}
+function terminalReviewSource(evidence) {
+    const { result, runtimeSessionId, effectOwnerSessionId = runtimeSessionId, reviewerPlayerId, acceptedTransition, workerStep, ledger } = evidence;
+    const output = isRecord(result.output) ? result.output : {};
+    const target = result.terminal?.stateId ?? result.state.stateId;
+    const blocked = target === 'unsettled' || result.state.stateId === 'unsettled' || output.noUnsettledFindings === false;
+    const conditional = target === 'passedWithFindings' || result.state.stateId === 'passedWithFindings' || output.status === 'ready-with-findings';
+    if (!blocked && !conditional && !Object.hasOwn(output, 'sourceReviewId')) {
+        return undefined;
+    }
+    const label = 'REVIEW findings terminal';
+    requireTerminal(result, blocked ? 'unsettled' : 'passedWithFindings', blocked ? 'failure' : 'success', label);
+    if (blocked && output.noUnsettledFindings === false && !Object.hasOwn(output, 'sourceReviewId') &&
+        !Object.hasOwn(output, 'evaluatedRevision')) {
+        requireFields(output, ['noUnsettledFindings', 'reviewerOutput'], label);
+        requireNonblank(output.reviewerOutput, `${label}.reviewerOutput`);
+        // The historical blocked shape has no witness. A current Reviewer arm
+        // declares the required runtime field even when its step proof is lost.
+        const modern = ledger.boundaries.some((boundary) => {
+            if (boundary.playbookId !== 'review' || boundary.runtimeSessionId !== effectOwnerSessionId ||
+                boundary.roleId !== 'reviewer' || !FINAL_ROUND_STATE.test(boundary.sourceStateId) ||
+                !isRecord(boundary.sourceOutcomeSchema))
+                return false;
+            const declaration = boundary.sourceOutcomeSchema.hasFindings;
+            return Object.hasOwn(boundary.sourceOutcomeSchema, 'readyWithFindings') ||
+                (typeof declaration === 'string' && defaultExtractRequiredFields(declaration).includes('sourceReviewId'));
+        });
+        if (modern || (isRecord(workerStep?.result) && Object.hasOwn(workerStep.result, 'sourceReviewId'))) {
+            throw new TypeError(`${label} lacks its required source witness`);
+        }
+        return undefined;
+    }
+    const reportFields = ['sourceReviewId', 'evaluatedRevision', 'reviewerOutput'];
+    let kind;
+    if (blocked && output.noUnsettledFindings === false) {
+        requireFields(output, ['noUnsettledFindings', ...reportFields], label);
+        kind = 'blocked';
+    }
+    else if (!blocked && output.status === 'ready-with-findings' &&
+        (output.reviewKind === 'design' || output.reviewKind === 'implementation')) {
+        const fields = ['status', 'reviewKind', ...reportFields];
+        if (output.reviewKind === 'implementation' && Object.hasOwn(output, 'verifiedDesign')) {
+            fields.push('verifiedDesign');
+            readVerifiedDesign(output.verifiedDesign, `${label}.verifiedDesign`);
+        }
+        requireFields(output, fields, label);
+        kind = output.reviewKind === 'design' ? 'design-open' : 'implementation-open';
+    }
+    else {
+        throw new TypeError(`${label} lacks its canonical verdict`);
+    }
+    const { sourceReviewId, evaluatedRevision, reviewerOutput } = output;
+    const event = readEvent({ kind, sourceReviewId, producerId: sourceReviewId, evaluatedRevision, reviewerOutput }, label);
+    const guard = blocked ? 'hasFindings' : 'readyWithFindings';
+    const boundary = ledger.boundaries.find((entry) => entry.boundaryId === sourceReviewId);
+    requireSourceBoundary(event, boundary, label);
+    if (!boundary || boundary.runtimeSessionId !== effectOwnerSessionId || !boundary.callId ||
+        acceptedTransition?.runtimeSessionId !== runtimeSessionId || acceptedTransition.target !== target ||
+        acceptedTransition.source !== boundary.sourceStateId || acceptedTransition.acceptedOutcome !== guard ||
+        reviewerPlayerId === undefined) {
+        throw new TypeError(`${label} does not match its accepted Reviewer transition`);
+    }
+    if (!blocked && (evidence.reviewKind ?? inferredReviewKind(ledger, boundary)) !== output.reviewKind) {
+        throw new TypeError(`${label} does not match the accepted review kind`);
+    }
+    const prior = evidence.events.find((entry) => entry.sourceReviewId === sourceReviewId &&
+        (entry.kind === 'design-open' || entry.kind === 'implementation-open' || entry.kind === 'blocked'));
+    if (prior !== undefined && !isDeepStrictEqual(prior, event)) {
+        throw new TypeError(`${label} conflicts with the saved source report`);
+    }
+    // An acknowledged copy already survived qualification before it was
+    // written. Restoring it can replay the transition without a new player step.
+    if (prior !== undefined && workerStep === undefined)
+        return event;
+    const stepResult = workerStep?.result;
+    if (workerStep?.kind !== 'player' || workerStep.playbookId !== 'review' ||
+        (workerStep.runtimeSessionId !== runtimeSessionId && workerStep.runtimeSessionId !== effectOwnerSessionId) ||
+        workerStep.stateId !== boundary.sourceStateId || workerStep.workerEvidence?.boundaryId !== sourceReviewId ||
+        workerStep.workerEvidence?.playerId !== reviewerPlayerId ||
+        (boundary.logicalOperationId !== undefined &&
+            (workerStep.operationId ?? workerStep.exchange?.operationId) !== boundary.logicalOperationId) ||
+        !isRecord(stepResult) || stepResult.guard !== guard || stepResult.sourceReviewId !== sourceReviewId ||
+        stepResult.evaluatedRevision !== evaluatedRevision || stepResult.reviewerOutput !== reviewerOutput) {
+        throw new TypeError(`${label} does not match its accepted transition and saved Reviewer step`);
+    }
+    return event;
+}
+function readCodeSuccess(value, label) {
+    if (!isRecord(value))
+        throw new TypeError(`${label} lacks its canonical CODE success`);
+    const fields = ['status', 'lastCodeCommit', 'finalEvaluatedRevision'];
+    requireRevision(value.lastCodeCommit, `${label}.lastCodeCommit`);
+    requireRevision(value.finalEvaluatedRevision, `${label}.finalEvaluatedRevision`);
+    if (Object.hasOwn(value, 'verifiedDesign')) {
+        fields.push('verifiedDesign');
+        readVerifiedDesign(value.verifiedDesign, `${label}.verifiedDesign`);
+    }
+    if (value.status === 'complete' && value.allReviewsPassed === true) {
+        fields.push('allReviewsPassed');
+    }
+    else if (value.status === 'ready-with-findings') {
+        fields.push('sourceReviewId', 'reviewerOutput');
+        requireNonblank(value.reviewerOutput, `${label}.reviewerOutput`);
+    }
+    else {
+        throw new TypeError(`${label} lacks its canonical CODE success`);
+    }
+    requireFields(value, fields, label);
+    return value;
+}
+function requireSavedReport(events, kind, report, label) {
+    const source = events.find((event) => event.sourceReviewId === report.sourceReviewId && event.kind === kind);
+    if (source?.kind !== kind || source.evaluatedRevision !== report.evaluatedRevision || source.reviewerOutput !== report.reviewerOutput) {
+        throw new TypeError(`${label} does not match the saved ${kind === 'design-open' ? 'design' : 'implementation'} report`);
+    }
+}
+function localDue(evidence, output) {
+    return readEvent({
+        kind: 'local-due',
+        sourceReviewId: output.sourceReviewId,
+        producerId: evidence.runtimeSessionId,
+        evaluatedRevision: output.finalEvaluatedRevision,
+    }, 'local delivery');
+}
+function requireImplementationReport(evidence, output, label) {
+    requireSavedReport(evidence.events, 'implementation-open', {
+        sourceReviewId: output.sourceReviewId,
+        evaluatedRevision: output.finalEvaluatedRevision,
+        reviewerOutput: output.reviewerOutput,
+    }, label);
+}
+/** Qualify a maintained workflow's terminal before the host returns or disposes it. */
+export function qualifyReviewTerminal(evidence) {
+    const { result, playbookId, runtimeSessionId, root, events, verifyDesign } = evidence;
+    if (playbookId === 'review') {
+        const source = terminalReviewSource(evidence);
+        return source === undefined ? [] : [source];
+    }
+    const output = isRecord(result.output) ? result.output : {};
+    if (playbookId === 'code') {
+        const target = result.terminal?.stateId ?? result.state.stateId;
+        const conditional = target === 'passedWithFindings' || result.state.stateId === 'passedWithFindings' || output.status === 'ready-with-findings';
+        const expectedVerification = verifyDesign !== undefined &&
+            (target === 'done' || result.state.stateId === 'done' || output.status === 'complete' || result.terminal?.kind === 'success');
+        if (!conditional && !expectedVerification && !Object.hasOwn(output, 'verifiedDesign'))
+            return [];
+        const label = 'CODE review success';
+        const code = readCodeSuccess(output, label);
+        requireTerminal(result, code.status === 'complete' ? 'done' : 'passedWithFindings', 'success', label);
+        const verified = code.verifiedDesign;
+        const accepted = [];
+        if (verifyDesign === undefined) {
+            if (verified !== undefined)
+                throw new TypeError(`${label} has an unrequested design witness`);
+        }
+        else {
+            const { report, firstImplementationCommit } = verifyDesign;
+            requireSavedReport(events, 'design-open', report, label);
+            if (verified === undefined || verified.sourceReviewId !== report.sourceReviewId ||
+                verified.designRevision !== report.evaluatedRevision || verified.firstImplementationCommit !== firstImplementationCommit) {
+                throw new TypeError(`${label} lacks its matching verifiedDesign witness`);
+            }
+            accepted.push(readEvent({
+                kind: 'design-verified', sourceReviewId: verified.sourceReviewId, producerId: runtimeSessionId,
+                firstImplementationCommit, finalEvaluatedRevision: code.finalEvaluatedRevision,
+            }, label));
+        }
+        if (code.status === 'ready-with-findings') {
+            requireImplementationReport(evidence, code, label);
+            if (root)
+                accepted.push(localDue(evidence, code));
+        }
+        return accepted;
+    }
+    if (playbookId === 'dev' && root && output.status === 'complete' && output.childPlaybookId === 'code' &&
+        isRecord(output.childOutput) && output.childOutput.status === 'ready-with-findings') {
+        const label = 'DEV local delivery';
+        requireTerminal(result, 'done', 'success', label);
+        requireFields(output, ['status', 'childPlaybookId', 'childOutput'], label);
+        const code = readCodeSuccess(output.childOutput, label);
+        if (code.status === 'ready-with-findings') {
+            requireImplementationReport(evidence, code, label);
+            return [localDue(evidence, code)];
+        }
+    }
+    return [];
 }
 function createReviewHistory(ledger) {
     let boundaries;

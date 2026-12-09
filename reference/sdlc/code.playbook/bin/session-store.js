@@ -44,7 +44,7 @@ import {
   assertPlaybookCaptainShellSnapshot,
   assertPlaybookCaptainUnresolvedEffects,
 } from '../playbook-captain.js';
-import { assertPublicationCheckpoint, isRecordingStep, mergeReviewEvents, savedPublication, validateReviewState } from '../review-events.js';
+import { assertPublicationCheckpoint, isRecordingStep, mergeReviewEvents, restoredReviewWorkerStep, savedPublication, validateReviewState } from '../review-events.js';
 import {
   classifyOwnerMachine,
   describeOwnerMachine,
@@ -3835,7 +3835,13 @@ function validateCanonicalCaptainSessionRecord(
           }
         }
         if (!Object.hasOwn(event, 'reviewerOutput')) continue;
-        const worker = workerStepsByBoundary.get(event.sourceReviewId);
+        let worker = workerStepsByBoundary.get(event.sourceReviewId);
+        if (!worker) {
+          const frame = snapshot.frames?.find(({ reviewWorkerEvidence }) => reviewWorkerEvidence?.boundaryId === event.sourceReviewId);
+          const step = frame && restoredReviewWorkerStep(frame);
+          const boundary = effectLedger.boundaries.find(({ boundaryId }) => boundaryId === event.sourceReviewId);
+          if (step && boundary && !progress.steps.some(({ id }) => id === step.id)) worker = { step, boundary };
+        }
         if (!worker) throw new Error('A review source requires its accepted Reviewer step');
         const { step, boundary } = worker;
         // Adoption settles before work resumes, so the immutable baseline
@@ -5891,7 +5897,7 @@ function validateRetainedGenerationFrame(
       'roleBindings',
       'runtime',
     ],
-    ['parentSessionId', 'parentCallId', 'request', 'inputs', 'attachments'],
+    ['parentSessionId', 'parentCallId', 'request', 'inputs', 'attachments', 'reviewWorkerEvidence'],
     path,
   );
   if (frame.attachments !== undefined) validateAssetRefs(frame.attachments);
@@ -5949,6 +5955,7 @@ function validateRetainedGenerationFrame(
       cause,
     });
   }
+  restoredReviewWorkerStep({ ...frame, runtime });
   const runtimeReconciliation = runtime.retainedEffectReconciliation;
   if (
     artifactSchemas === PRE_EFFECT_ARTIFACT_SCHEMAS &&
