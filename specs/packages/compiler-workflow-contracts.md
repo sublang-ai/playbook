@@ -14,7 +14,7 @@ It changes neither the shared nested-call protocol nor the maintained workflow i
 
 When publishing the compiler definitions, Playbook shall include an independently readable `slc/workflow-contracts.json` catalog with schema `sublang.playbook.workflow-contracts.v1`, package identity `@sublang/playbook`, artifact schema `3`, runtime ABI `1` [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], `literalTargetBindings` mapping `review`, `decide`, `code`, `branch`, `pr`, and `inspect` to their same-named packaged workflows, and their exact public success/failure output shapes, including field meanings and optionality, while excluding prompts, acting results, state identities, transition logic, and implementation imports.
 Its JSON-schema vocabulary shall be limited to object properties and required keys, false or schema-valued `additionalProperties`, string/boolean/null/number/array types and array `items`, string or boolean constants, string enums, `anyOf` unions, local `$defs`/`$ref`, and descriptions; its recursive JSON value describes opaque child output rather than a callee implementation.
-The output shapes shall preserve the maintained public return contracts [[playbook-22](playbook.md#playbook-22)], [[playbook-20](playbook.md#playbook-20)], [[playbook-24](playbook.md#playbook-24)], [[playbook-25](playbook.md#playbook-25)], [[playbook-26](playbook.md#playbook-26)], [[playbook-62](playbook.md#playbook-62)], [[playbook-44](playbook.md#playbook-44)], [[playbook-48](playbook.md#playbook-48)], [[playbook-49](playbook.md#playbook-49)], [[playbook-58](playbook.md#playbook-58)].
+The output shapes shall preserve the maintained public return contracts [[playbook-22](playbook.md#playbook-22)], [[playbook-20](playbook.md#playbook-20)], [[playbook-24](playbook.md#playbook-24)], [[playbook-25](playbook.md#playbook-25)], [[playbook-26](playbook.md#playbook-26)], [[playbook-62](playbook.md#playbook-62)], [[playbook-67](playbook.md#playbook-67)], [[playbook-44](playbook.md#playbook-44)], [[playbook-48](playbook.md#playbook-48)], [[playbook-49](playbook.md#playbook-49)], [[playbook-58](playbook.md#playbook-58)].
 
 ### compiler-workflow-contracts-2
 
@@ -24,6 +24,7 @@ The compiler shall distinguish clean approval with `noUnsettledFindings: true` f
 Both attest to the supplied scope at the exact `evaluatedRevision`, which may include REVIEW-owned fixes.
 A caller shall use that revision directly, without inventing a `reviewedCommit` field or requiring equality with its own earlier commit.
 A caller requiring clean approval shall accept only the clean variant.
+A caller that handed a design report to CODE or to CODE's independent REVIEW shall require the matching `verifiedDesign` witness on either success [[playbook-67](playbook.md#playbook-67)].
 A local basename or a custom target reusing a builtin's id shall establish no nested-call binding for a caller; the compiled workflow's own interface under that id is governed by [[compiler-workflow-contracts-6](#compiler-workflow-contracts-6)].
 
 ### compiler-workflow-contracts-3
@@ -44,6 +45,7 @@ When the integration suite checks the published catalog, it shall verify its dec
 
 When compiler-input integration checks the package and definition closure, it shall verify independent catalog inclusion, reference discovery and changed catalog identity in the declared semantic inputs [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)], explicit source-owned predicate and invocation-correlation guidance [[compiler-workflow-contracts-2](#compiler-workflow-contracts-2)], and separate missing-interface versus missing-behavior guidance [[compiler-workflow-contracts-3](#compiler-workflow-contracts-3)].
 When a caller compiled to require clean approval receives a canonical success with findings, the integration suite shall verify that the child completes successfully but the caller rejects that result and starts no later step [[compiler-workflow-contracts-2](#compiler-workflow-contracts-2)].
+With a relayed design report, both success variants shall pass the compiled caller's check with the matching witness and fail it if the witness is absent or identifies a different report or first implementation commit [[compiler-workflow-contracts-2](#compiler-workflow-contracts-2)].
 
 ### compiler-workflow-contracts-7
 

@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-029](029-session-scoped-conversational-captain.md).
-Amended by [DR-037](037-terminal-result-meaning.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-118](118-review-at-the-round-bound.md).
+Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 

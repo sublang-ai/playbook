@@ -120,7 +120,7 @@ When a runtime calls `handleBossInput.onAccepted` [[playbook-runtime-34](playboo
 
 ### recovery-18
 
-Before external work, a durable host shall atomically save the uncertain attempt's progress as `{snapshot,steps,positionStepId}` ([DR-073](../decisions/073-durable-step-progress.md)):
+Before external work, a durable host shall atomically save the uncertain attempt's progress as `{snapshot,steps,positionStepId,reviewEvents?}` ([DR-073](../decisions/073-durable-step-progress.md)):
 
 - `snapshot` is the runtime-owned full working stack, or `null` when a frame cannot represent its position; the shell joins parent/child identities without interpreting machine context;
 - the snapshot retains the preceding settled Captain, journal and sequences, the current ledger, player ledger, issued identities, and accepted runtime input;
@@ -129,19 +129,24 @@ Before external work, a durable host shall atomically save the uncertain attempt
 - a `player` start for an exchange of a call [[call-continuation-16](call-continuation.md#call-continuation-16)] carries `exchange`, naming the call's stable operation UUID, the exchange's one-based place in it, and whether it spent the turn's allowance; an `investigation` start names the root of the run it reaches and that run's current or final state, and its result holds the diagnosis or the failure [[troubleshooting-9](troubleshooting.md#troubleshooting-9)];
 - `completion` stores the final root state, optional authored description and terminal outcome, and the runtime's retention decision (`clear` or `keep`, with older omission meaning `clear`); `answer` stores the pending asker/question objects and exact selected instruction; these known facts are written once with their results;
 - preparation saves its parked position before tools; custom runtime calls without a supplied position record starts and returned status with an unavailable position;
-- a result save does not move the saved position; after work drains, an optional save advances to the actual stopped stack or completed root without changing the action result on failure;
-- progress changes no durable retained generations, unresolved effects or reported evidence; a progress write applies only already-decided retention updates — pending updates and decided root clears, never a capture of the live root — to the in-memory offer catalog, and settlement alone captures the live root; the record remains token-free [[session-storage-7](session-storage.md#session-storage-7)]; all lease writes serialize;
+- a result or review-event save alone does not move the saved position; after work drains, an optional save advances to the actual stopped stack or completed root without changing the action result on failure;
+- `reviewEvents` is the ordered collection of the attempt's immutable review evidence [[playbook-captain-101](playbook-captain.md#playbook-captain-101)], empty when omitted and independent of the availability of `snapshot`. When a producing result and its event become known at the same boundary, the host shall acknowledge both in one atomic progress write after validating the event against the settled review history and the attempt's evidence. An exact repeat under the same event identity shall acknowledge the existing entry without appending it again. A conflict shall reject the whole write.
+- the root completion that proves local delivery is due and its `local-due` event shall be saved together before root disposal, including when the saved position is unavailable. The event shall preserve the validated projection of that root result under [[playbook-captain-100](playbook-captain.md#playbook-captain-100)] so a later reply can deliver the full source report after that completion's journal is gone;
+- progress changes no durable retained generations, unresolved effects or reported evidence, including reported review events. A progress snapshot shall keep the preceding settled review events and their reported identities unchanged [[playbook-captain-41](playbook-captain.md#playbook-captain-41)]. A progress write applies only already-decided retention updates — pending updates and decided root clears, never a capture of the live root — to the in-memory offer catalog, and settlement alone captures the live root. The record remains token-free [[session-storage-7](session-storage.md#session-storage-7)]. All lease writes serialize;
+- before releasing the evidence's producing frame, continuing its caller or admitting a later effect, the host shall acknowledge the required review-event save [[playbook-captain-101](playbook-captain.md#playbook-captain-101)];
 - required save failure stops further work; atomic write loss preserves either the previous complete record or the next complete record;
-- the shared exported `isUncertainTurnDiscardable(record)` shall allow an uncertain turn only with no abandonment, no recorded steps and a ledger equal to its pre-turn snapshot; store discard, CLI/SDK guidance and no-work restoration shall use it; retry never chooses discard automatically, and a stopped snapshot alone does not forbid discard.
+- the shared exported `isUncertainTurnDiscardable(record)` shall allow an uncertain turn only with no abandonment, no recorded steps or review events and a ledger equal to its pre-turn snapshot; store discard, CLI/SDK guidance and no-work restoration shall use it; retry never chooses discard automatically, and a stopped snapshot alone does not forbid discard.
 
-The shell shall export `ProgressChange` for `recordProgress`, containing optional `snapshot` and `step`, with the same shapes defined above; `abortPreparation(reason?)` shall cancel the active turn on a preparation deadline or required save failure.
+The shell shall export `ProgressChange` for `recordProgress`, containing optional `snapshot`, `step`, and `reviewEvents`, with `step` an entry of `steps` and `reviewEvents` the ordered batch to append under the rules above.
+`abortPreparation(reason?)` shall cancel the active turn on a preparation deadline or required save failure.
 
-The host shall store no continuation selection or copied report.
+The host shall store no continuation selection or separately rendered report text.
 
 ### recovery-20
 
 When a turn throws or its signal is aborted while progress exists, including cancellation after reply emission followed by a normal shell return, after admitted calls drain the shared host shall settle its current exportable stack and acknowledged evidence before disposal, preserving completed results and preparation edits and allowing a new Boss instruction [[playbook-cli-23](playbook-cli.md#playbook-cli-23)].
 A reply that the turn returned and this settlement withholds shall leave its facts unreported where the abort preceded the turn's settlement export [[playbook-captain-97](playbook-captain.md#playbook-captain-97)].
+This settlement shall carry accepted review events into the settled snapshot and leave any review events from the withheld reply owed under the same cancellation boundary [[playbook-captain-44](playbook-captain.md#playbook-captain-44)] [[playbook-captain-101](playbook-captain.md#playbook-captain-101)].
 Settlement failure shall preserve the original failure and attempt safe disposal, the record staying uncertain unless the store kept the complete settled one [[playbook-cli-23](playbook-cli.md#playbook-cli-23)]; process loss shall retain acknowledged progress [[recovery-18](#recovery-18)].
 
 ### recovery-21
@@ -160,18 +165,20 @@ A live controller newly left uncertain shall require disposal and explicit reope
 When explicit uncertain retry opens an interrupted attempt, the shared host shall restore and report only, never automatically repeat work or run preparation, even when receipts show no repository change ([DR-073](../decisions/073-durable-step-progress.md)):
 
 - reconstruct incomplete receipts and require monotonic ledger evidence before restoration; a failed check retains uncertainty [[playbook-cli-23](playbook-cli.md#playbook-cli-23)];
-- when no step is recorded and the ledger is unchanged, restore the exact pre-turn stack and pending questions, explaining that the last message was not processed;
+- when the attempt meets the shared discard predicate [[recovery-18](#recovery-18)], restore the exact pre-turn stack and pending questions, explaining that the last message was not processed;
 - otherwise restore a saved supported stack with the current ledger, attaching a completed result only for the checkpoint named by `positionStepId`, with matching step, runtime, playbook and source identity, and rebuilding the causal attempt for that checkpoint and for a frame whose saved attempt names none, as the position saved before an exchange's boundary does [[call-continuation-16](call-continuation.md#call-continuation-16)]; every other frame keeps its position unchanged;
 - absent a supported position, restore Captain conversation in chat, preserve files and repository evidence, and clear only retained generations containing current or adopted-source identities owning the attempt's changed evidence or steps;
 - derive retained-root clears from completion records that decided `clear` and from the lost-position owner rule above, applying them only in the report settlement; an unfinished final state that decided `keep` preserves its preceding generation;
 - admit the recorded attempt and report through the shell without a Captain decision, player, script or preparation call, and without writing progress; the Captain conversation shall catch up on its next ordinary turn;
 - report changed boundaries and logical operations in ledger order, counting logical chains once, through the bounded evidence projection [[playbook-captain-58](playbook-captain.md#playbook-captain-58)];
+- reconstruct the ordered review evidence from the settled snapshot and acknowledged progress, including any event the saved producing result and its position prove under the review evidence rules [[playbook-captain-101](playbook-captain.md#playbook-captain-101)]. Apply the same event identity and conflict checks [[recovery-18](#recovery-18)], include the events still owed in the interrupted report even when the position is unavailable, and preserve the complete accepted collection at settlement [[playbook-captain-44](playbook-captain.md#playbook-captain-44)]. A legacy snapshot or an incomplete producing result shall supply no inferred event;
 - derive completed roots, unfinished calls, preparation and selected answers from the journal, stating of a selected answer that is the attempt's last step while the ledger still binds the question under the session that owns its run's effects, an adopted run's source, that it did not reach the player, and either that the question is pending again, where the restored position holds it, or that the restored run no longer holds its question, the published controls saying what Boss may do, leaving commits and carried Boss edits to the lines the shell adds to the report [[playbook-captain-97](playbook-captain.md#playbook-captain-97)]; preserve complete pending questions and validate no host-written evidence as model prose;
 - record a truthful report outcome through the ordinary single-reply failure path;
 - explain the restored position or lost-position limit, publish available controls, and require Boss to check outside actions and stop any surviving worker before repeating unfinished work;
 - only a later explicit Boss input or action may continue; a second crash follows the same rule.
 
-The shell shall export `InterruptedReport` for `selectInterruptedReport(input, report)`, containing `text`, ordered `effects`, and optional `retentionUpdates` and `unresolvedEffects`; the host selects it before admitting the exact recorded input.
+The shell shall export `InterruptedReport` for `selectInterruptedReport(input, report)`, containing `text`, ordered `effects`, and optional `retentionUpdates`, `unresolvedEffects`, and ordered `reviewEvents` for the events still owed.
+The host shall select it before admitting the exact recorded input, and the shell shall merge its review events by identity with events it already holds, presenting an identical overlap once [[playbook-captain-101](playbook-captain.md#playbook-captain-101)].
 A missing result shall mean unfinished work, never evidence of no effect; a repository observation shall not prove that an outside action did not occur or that a worker has stopped.
 
 ## Verification
@@ -183,6 +190,7 @@ When integration tests interrupt preparation, they shall reopen the store and re
 ### recovery-23
 
 When integration tests cancel or fail a turn with saved progress, they shall verify drained settlement through CLI, interactive and SDK, including immediate disposal, completed results and retained-root changes surviving closing cancellation, cancellation after reply emission even when the shell returns normally, whose settlement leaves the withheld reply's facts unreported where the abort preceded the turn's settlement export, settlement failure preserving both errors, and no report of an earlier attempt [[recovery-20](#recovery-20)] [[recovery-21](#recovery-21)].
+The tests shall verify that a stopped turn's settlement without a reply preserves the accepted review events and leaves the full local delivery due on the next ordinary turn after the root is gone [[recovery-20](#recovery-20)].
 
 ### recovery-24
 
@@ -193,10 +201,12 @@ When system tests kill real hosts during ordinary and nested player or script wo
 When system tests kill root and nested DECIDE runs during parallel proposals without a supported position, they shall verify preserved commits and evidence, no stale runtime or player execution, and an explained safe exit to Captain [[recovery-27](#recovery-27)].
 When a system test kills a host after a step's receipt proves a commit that carried a pre-existing file and before any reply, it shall verify that the retried report carries that commit and that file once each, in the lines the shell adds, and nowhere in the report's own text [[recovery-27](#recovery-27)].
 When loss instead occurs in the sequential step after the join, they shall verify restoration of that step without repeating its proposals [[recovery-1](#recovery-1)] [[recovery-27](#recovery-27)].
+When system tests lose the host with a saved review event and no supported position, they shall verify that an acknowledged event survives repeated report recovery, that the interrupted report and the settled snapshot retain its source evidence without rerunning the producing step, that a saved `local-due` can discharge only on the recovered reply's settlement, and that a recovered result lacking proof of an event adds none [[recovery-27](#recovery-27)].
 
 ### recovery-25
 
 When integration tests validate progress, they shall isolate controller, journal, identity, current-ledger, monotonic extension, step kind, playbook id, completion and answer shape, position-step identity, exact current-turn worker-evidence references, duplicate-reference rejection and immutable-result checks with otherwise-valid snapshots and verify that failed optional stopped-position saves preserve the action result [[recovery-18](#recovery-18)].
+The tests shall verify atomic save of a producing result and its review event, idempotent acknowledgement of a repeat, rejection of a conflicting event or a change to the settled review baseline, and refusal of discard where an event is the only recorded progress [[recovery-18](#recovery-18)].
 
 ### recovery-26
 
