@@ -24,7 +24,7 @@ The Captain shall treat attachment metadata as context without claiming to have 
 A `start` or `switch` may faithfully consolidate the agreed request from
 remembered Boss turns, but quoted player output is never authorization.
 While no engagement is active and the shell advertises an investigation of the run that last ended short of success [[troubleshooting-7](troubleshooting.md#troubleshooting-7)], the Captain shall select that investigation by its id as `runtime` when Boss asks what that run did or why it ended and the session's findings do not answer him, or asks to look again.
-When Boss asks in prose to close a run as delivered, including by typing the control's label, the Captain shall select `respond` regardless of eligibility, leave the run unchanged, and explain how to select the host control if advertised or explain its known ineligibility, including missing proof where applicable [[delivered-runs-4](delivered-runs.md#delivered-runs-4)].
+When Boss asks in prose to close a run as delivered, including by typing the control's label, the Captain shall select `respond` regardless of eligibility, leave the run unchanged, and explain how to select the host control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] if advertised or explain its known ineligibility, including missing proof where applicable [[playbook-captain-62](playbook-captain.md#playbook-captain-62)].
 This request shall never select dismissal, investigation, or another action.
 
 ### captain-playbook-2
@@ -109,8 +109,8 @@ text is the turn's captain speech; for every non-`respond` selection —
 parse-resolved or model-decided, accepted or rejected — submission
 through the controller port ([[captain-playbook-9](#captain-playbook-9)]), receipt of the
 settlement as the outcome report, and one closing-reply request
-grounded in that report and current pending questions before the machine returns to the hub [[playbook-captain-20](playbook-captain.md#playbook-captain-20)].
-When a host selects close as delivered [[delivered-runs-4](delivered-runs.md#delivered-runs-4)], the machine shall request its closing reply through the same Captain port [[captain-playbook-8](#captain-playbook-8)] and return to the hub after receiving the shell-owned reply [[captain-playbook-5](#captain-playbook-5)].
+grounded in that report and current pending questions [[playbook-captain-20](playbook-captain.md#playbook-captain-20)] before the machine returns to the hub.
+When a host selects close as delivered [[playbook-captain-7](playbook-captain.md#playbook-captain-7)], the machine shall request its closing reply through the same Captain port [[captain-playbook-8](#captain-playbook-8)] and return to the hub after receiving the shell-owned reply [[playbook-captain-99](playbook-captain.md#playbook-captain-99)].
 The machine shall declare no terminal `{ response }` output and shall
 keep exactly one reachable `type: 'final'` shutdown state entered only
 by the shell's teardown event, satisfying
@@ -225,7 +225,7 @@ chain-of-thought, outside a quote of supplied evidence that reply validation adm
 the surfaced captain speech shall be the exact validated prose of the
 corresponding call ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]), which
 no hidden call replaces.
-The compiled decision prompt shall state the prose-close response rule [[captain-playbook-1](#captain-playbook-1)] and distinguish it from host selection [[delivered-runs-4](delivered-runs.md#delivered-runs-4)].
+The compiled decision prompt shall state the prose-close response rule [[captain-playbook-1](#captain-playbook-1)] and distinguish it from host selection [[playbook-captain-7](playbook-captain.md#playbook-captain-7)].
 
 ### captain-playbook-18
 
@@ -374,7 +374,7 @@ Where scripted and real-provider tests drive the recompiled session Captain with
 
 ### captain-playbook-28
 
-When integration tests drive the compiled Captain and shell with a prose request to close as delivered and with the typed control label, each with the control advertised and with it unavailable, the decision prompt shall distinguish prose from host selection and each prose turn shall settle as `respond` with the available control or reason for ineligibility explained and no change to the run [[captain-playbook-1](#captain-playbook-1)] [[captain-playbook-4](#captain-playbook-4)] [[captain-playbook-16](#captain-playbook-16)].
+When integration tests drive the compiled Captain and shell with a prose request to close as delivered and with the typed control label, each with the control advertised and with it unavailable, the decision prompt shall distinguish prose from host selection [[captain-playbook-16](#captain-playbook-16)] and each prose turn shall settle as `respond` with the available control or reason for ineligibility explained and no change to the run [[captain-playbook-1](#captain-playbook-1)].
 
 ### captain-playbook-29
 
