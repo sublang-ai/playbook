@@ -55,11 +55,11 @@ export interface PlaybookSemanticOutcomeSpec {
     readonly repositoryDisposition: PlaybookRepositoryDisposition;
 }
 /**
- * The JSON value shape a compiled machine admits for one semantic-owned field
- * (DR-089). A field the machine admits as a string is `string`; a field whose
- * shape the machine does not reveal has none (DR-091).
+ * The JSON value shape revealed by probing the compiled machine's guards for
+ * one semantic-owned field (DR-089). If the probe reveals no shape, the field
+ * has no recorded shape (DR-091).
  */
-export type PlaybookSemanticValueShape = 'string' | 'string-array' | 'number-array' | 'string-or-number-array' | 'number' | 'boolean';
+export type PlaybookSemanticValueShape = 'string' | 'string-array' | 'number-array' | 'string-or-number-array' | 'number' | 'string-or-number' | 'boolean';
 /**
  * Per outcome, the shapes of its semantic-owned fields; a field left out has
  * no revealed shape and takes any JSON value, the machine's own validator
