@@ -103,7 +103,7 @@ While an investigation runs, it shall change no file, move no machine, and consu
 - what the adapter cannot enforce, natively configured servers and the runtime's own delegation included, rests on the authored prompt's restriction alone;
 - the failure cause it is given is the one its run stands stopped on, an engaged run's leaf's, and for a run that has ended the cause of the latest transition the record holds for it where that transition failed: a failure the run went on from is among its steps, and is never given as why it ended;
 - it may read its run's record as the shell supplies it, with that failure cause and its evidence, the run's receipts [[troubleshooting-2](#troubleshooting-2)], the unresolved effects, the pending questions, the Boss exchanges, an engaged run's attachment references, of which the shell keeps none once a run has ended and says so, and the earlier diagnoses of that run;
-- the shell shall give it the reached run's authorized delivery projection where proved [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and whether the host currently offers close for that run [[delivered-runs-4](delivered-runs.md#delivered-runs-4)]; absent that projection, it shall infer no delivery proof from the record;
+- the shell shall give it the reached run's authorized delivery projection where proved [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and whether the host currently offers close for that run [[playbook-captain-62](playbook-captain.md#playbook-captain-62)]; absent that projection, it shall infer no delivery proof from the record;
 - the shell supplies that record within 60000 characters, the latest step first and each text keeping its end within 4000 characters: the latest step is always present, with its latest entries where it alone exceeds the bound, and the record states how many earlier steps, entries, and characters it leaves out;
 - each call's start is shown with its own finish, a finish being that of the latest start of its call identifier in its own session that has none, and a start the record holds no finish for is shown as unfinished;
 - each exchange of a player call is shown under the role and player its own start names.
@@ -154,7 +154,7 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 | Recommended | Carried out when |
 | --- | --- |
 | An action the run's leaf advertises: a continuation, a return to an earlier step, a reconciliation, an ending | The Captain selects the advertised action Boss asks for, or a host selects it |
-| Closing a delivered run | The host selects the advertised `close-delivered` control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)]. Prose follow-ups use the Captain's response path [[captain-playbook-1](captain-playbook.md#captain-playbook-1)]. |
+| Closing a delivered run | The host selects the advertised `close-delivered` control [[playbook-captain-7](playbook-captain.md#playbook-captain-7)]. Prose follow-ups use the Captain's response path [[captain-playbook-1](captain-playbook.md#captain-playbook-1)]. |
 | What Boss could tell the stopped step's player | His words to the player of an open call are delivered as his [[call-continuation-11](call-continuation.md#call-continuation-11)] |
 | A fresh run | An ordinary start, or a switch where one is admitted, which the Captain requests from the diagnosis, adding no work Boss did not ask for |
 
@@ -165,7 +165,7 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 Where a diagnosed run cannot go on, the diagnosis shall say so and, where work remains, what the run's record shows was done and what remains:
 
 - a playbook that holds no correct transition, or contradicts itself, is explained as a defect;
-- where delivery is proved complete [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], recommend selecting the host's close control if eligible [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] and otherwise explain why it is unavailable to the extent known; do not recommend giving up or repeating delivered work;
+- where delivery is proved complete [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], recommend selecting the host's close control if eligible [[playbook-captain-62](playbook-captain.md#playbook-captain-62)] and otherwise explain why it is unavailable to the extent known; do not recommend giving up or repeating delivered work;
 - where delivery is not proved complete, recommend ending the defective run and, where work remains, starting a fresh one;
 - a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes, which it may build on or commit and may not discard, and where the diagnosis finds it wrong it says so and leaves removing it to Boss before the start;
 - where the run held attachments, or has ended so that the shell no longer holds what it held, a diagnosis that recommends a fresh run tells Boss that attachments do not carry over.

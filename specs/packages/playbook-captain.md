@@ -98,7 +98,7 @@ the shell shall emit Boss-visible Captain status lines
 `◇ /<command> stopped` when the engagement is dismissed, and
 `◇ /<command> finished` when it disposes the playbook after final
 completion, and `◇ /<command> delivered` when it closes the root as
-delivered [[delivered-runs-5](delivered-runs.md#delivered-runs-5)],
+delivered,
 using the registered slash command such as `/code`
 rather than the internal playbook id, without changing or reusing
 the engaged runtime's glyph vocabulary.
@@ -349,7 +349,7 @@ When a turn reports a stop with a delivery projection [[delivered-runs-2](delive
 - If a coincident ordinary transition conveys the stop, attach the projection to that transition's record and preserve its `from`, `to`, and `event` values.
 - Otherwise emit `event: 'delivery-stop'` with `from` and `to` both equal to the current shell mode.
 
-When a switch reports stops for both the replaced root and its target [[playbook-captain-7](#playbook-captain-7)], their telemetry shall follow stop order, so the last stop identifies the latest affected root.
+When a switch reports stops for both the replaced root and its target [[playbook-captain-41](#playbook-captain-41)], their telemetry shall follow stop order, so the last stop identifies the latest affected root.
 When a close settles successfully [[playbook-captain-99](#playbook-captain-99)], the shell shall produce the `delivered` event to `chat` with `delivery` equal to the journal ending's projection [[playbook-captain-41](#playbook-captain-41)] and the ledger reflecting the cleared stack.
 The shell shall reserve `playbook.fsm.state` for sub-runtime
 telemetry that it passes through.
@@ -372,7 +372,7 @@ parsing the command:
 | bare `/<command>`, enabled command | any | `respond` only — status or clarification, never a restart |
 | the text a host selection of an advertised runtime action returned, on the turn carrying it [[playbook-captain-60](#playbook-captain-60)] | engaged | `runtime` that selected action id |
 | the text a host selection of the shell's give-up control returned, on the turn carrying it [[playbook-captain-62](#playbook-captain-62)] | engaged | `dismiss` |
-| the text a host selection of `close-delivered` returned, on the turn carrying it [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] | any, subject to the binding and revalidation below | `runtime` the shell control's id |
+| the text a host selection of `close-delivered` returned, on the turn carrying it | any, subject to the binding and revalidation below | `runtime` the shell control's id |
 | the text a host selection of the shell's investigation returned, on the turn carrying it [[troubleshooting-7](troubleshooting.md#troubleshooting-7)] | any | `runtime` that investigation's id |
 | exact input armed by `selectInterruptedReport(text, report)` [[recovery-27](recovery.md#recovery-27)] | any | reporting only, without calling the Captain runtime |
 | empty or whitespace-only text with attachment references | any | the shell-owned clarification `respond`, with no model call [[playbook-captain-78](#playbook-captain-78)] |
@@ -389,7 +389,7 @@ A host selection of the shell's own give-up control
 ([DR-052](../decisions/052-host-selected-give-up.md)) shall obey those same
 rules against the control the shell currently advertises
 [[playbook-captain-62](#playbook-captain-62)].
-A host selection of `close-delivered` shall obey those same rules against the advertised shell control [[playbook-captain-62](#playbook-captain-62)], binding to the advertised root session, the current request's contributing scope IDs [[playbook-runtime-113](playbook-runtime.md#playbook-runtime-113)], and the exact delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)].
+A host selection of `close-delivered` shall obey those same rules [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] against the advertised shell control [[playbook-captain-62](#playbook-captain-62)], binding to the advertised root session, the current request's contributing scope IDs [[playbook-runtime-113](playbook-runtime.md#playbook-runtime-113)], and the exact delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)].
 Immediately before disposal, the shell shall revalidate that binding and the root's eligibility [[playbook-captain-62](#playbook-captain-62)].
 On its matching turn a stale or ineligible selection shall settle through the shell's `close-delivered` rejection path [[playbook-captain-99](#playbook-captain-99)].
 A selection of the shell's own investigation, the Captain's or a host's, shall obey them against the investigation the shell currently advertises for the run within reach [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
@@ -518,10 +518,10 @@ While no Boss turn is active, when its embedding host asks which controls the sh
 | Shell state | Answer |
 | --- | --- |
 | idle | an investigation of the run that last ended short of success, where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] |
-| an engaged root | one `ready` give-up control, its Boss-facing label naming the root's registered command, an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `{ id: 'close-delivered', label: 'Close /<command> as delivered', standing: 'ready' }` exactly for roots meeting the close eligibility checks below, with `/<command>` the root's registered slash command [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] |
+| an engaged root | one `ready` give-up control, its Boss-facing label naming the root's registered command, an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `{ id: 'close-delivered', label: 'Close /<command> as delivered', standing: 'ready' }` exactly for roots meeting the close eligibility checks below, with `/<command>` the root's registered slash command |
 
 - while a Boss turn is active the shell shall advertise nothing here, as it advertises no runtime action then [[playbook-captain-60](#playbook-captain-60)];
-- close eligibility requires an engaged root with a leaf parked in its failure state [[playbook-captain-67](#playbook-captain-67)] and complete current delivery proof for that root [[delivered-runs-2](delivered-runs.md#delivered-runs-2)];
+- close eligibility requires an engaged root with a leaf parked in its failure state [[playbook-runtime-41](playbook-runtime.md#playbook-runtime-41)] and complete current delivery proof for that root [[delivered-runs-2](delivered-runs.md#delivered-runs-2)];
 - the shell shall also require the entire live stack to be free of the retained-effect fence [[playbook-captain-54](#playbook-captain-54)] and of outstanding outcome-unresolved envelopes on every frame [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)], using the all-frame evidence validation of [[playbook-captain-58](#playbook-captain-58)];
 - unreadable, invalid, or contradictory proof or effect evidence makes the root ineligible;
 - the answer shall enter no shell snapshot or settlement, so nothing durable claims a control the shell no longer offers [[playbook-captain-41](#playbook-captain-41)].
@@ -537,11 +537,11 @@ Where a Boss turn's decision came from a give-up selection [[playbook-captain-62
 
 #### playbook-captain-99
 
-When a Boss turn carries the exact text of a host-selected `close-delivered` [[playbook-captain-7](#playbook-captain-7)], the shell shall settle it without a model call or prerequisite recovery and answer the compiled Captain's closing-reply request through `PlaybookPorts.callCaptain` [[captain-playbook-6](captain-playbook.md#captain-playbook-6)] with one deterministic reply from authoritative settlement facts, using the ordinary assembly [[playbook-captain-69](#playbook-captain-69)] and presentation [[playbook-captain-19](#playbook-captain-19)] seams:
+When a Boss turn carries the exact text of a host-selected `close-delivered` [[playbook-captain-7](#playbook-captain-7)], the shell shall settle it without a model call or prerequisite recovery and answer the compiled Captain's closing-reply request [[captain-playbook-6](captain-playbook.md#captain-playbook-6)] through `PlaybookPorts.callCaptain` [[captain-playbook-8](captain-playbook.md#captain-playbook-8)] with one deterministic reply from authoritative settlement facts, using the ordinary assembly [[playbook-captain-69](#playbook-captain-69)] and presentation [[playbook-captain-19](#playbook-captain-19)] seams:
 
-- On a valid close [[playbook-captain-7](#playbook-captain-7)], freeze the root's complete delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and validated empty `unresolvedEffects` list [[playbook-captain-58](#playbook-captain-58)] while the full stack is present, then dispose leaf to root into idle `chat` without a player, script, leaf action, retry, reconciliation, or parent continuation [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+- On a valid close [[playbook-captain-7](#playbook-captain-7)], freeze the root's complete delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and validated empty `unresolvedEffects` list [[playbook-captain-58](#playbook-captain-58)] while the full stack is present, then dispose leaf to root into idle `chat` without a player, script, leaf action, retry, reconciliation, or parent continuation [[playbook-runtime-114](playbook-runtime.md#playbook-runtime-114)].
 - Preserve the stopped step's diagnostic without creating a completion step in interrupted progress [[recovery-18](recovery.md#recovery-18)] or synthesizing a runtime terminal state, terminal record or child result [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)].
-- On success, state the complete milestone's proved meaning and identities and that the later step remained stopped, requiring proof for any claim of local update, cleanup, or merge-commit identity [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+- On success, state the complete milestone's proved meaning and identities and that the later step remained stopped [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], requiring proof for any claim of local update, cleanup, or merge-commit identity.
 - Hand the successful close's journal ending [[playbook-captain-41](#playbook-captain-41)] and retention update [[playbook-captain-44](#playbook-captain-44)] to the ordinary host settlement gate, with the shell's telemetry [[playbook-captain-6](#playbook-captain-6)] followed by its lifecycle line [[playbook-captain-3](#playbook-captain-3)] and reply [[playbook-captain-19](#playbook-captain-19)] for release through that gate [[playbook-cli-114](playbook-cli.md#playbook-cli-114)].
 - On rejection, keep the engagement and its retention decision intact and state that the close did not settle, giving the refusal reason and any remaining choices.
 - On disposal failure, state that the close did not settle, giving the recorded failure and any remaining choices. Leave settlement unexportable so the prior durable stop follows ordinary interrupted-turn recovery [[recovery-27](recovery.md#recovery-27)].
@@ -555,7 +555,7 @@ the shell shall use one Captain agent configuration and shall
 serialize durable session-Captain calls and hidden sub-runtime judge
 calls through one abort-aware concurrency-one queue.
 The ControlView digest shall state whether recovery preparation is available and its published description, shall direct `recover` only at a prerequisite that must be repaired or checked before the task continues while a retry needing none keeps the advertised runtime action and an answer keeps delivery [[recovery-6](recovery.md#recovery-6)], and shall reserve the full context for preparation [[recovery-5](recovery.md#recovery-5)].
-For a stopped root, the digest shall give the Captain the delivery facts [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] and whether the host-only close would be available between turns at this position [[playbook-captain-62](#playbook-captain-62)], as grounds for an explanation, never as a model-selectable action [[captain-playbook-1](captain-playbook.md#captain-playbook-1)].
+For a stopped root, the digest shall give the Captain the delivery facts [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and whether the host-only close would be available between turns at this position [[playbook-captain-62](#playbook-captain-62)], as grounds for an explanation [[captain-playbook-1](captain-playbook.md#captain-playbook-1)], never as a model-selectable action [[playbook-captain-7](#playbook-captain-7)].
 Every session-Captain call and sub-runtime judge call shall pass
 `{ visibility: 'hidden' }` to `callCaptain`; no visible Captain call
 shall exist.
@@ -884,7 +884,7 @@ When the Boss turn settles as `respond`, the shell shall supply no
 result-phase outcome report and no result-phase call shall occur
 ([[captain-playbook-6](captain-playbook.md#captain-playbook-6)]).
 For a host-selected give-up or `close-delivered` turn, the result-phase reply shall come from the shell's give-up [[playbook-captain-63](#playbook-captain-63)] or close [[playbook-captain-99](#playbook-captain-99)] settlement, respectively.
-When the result phase reports a stop with a delivery projection, the shell shall put the displayed delivery facts first in the settlement facts [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] and instruct Captain to distinguish proved delivery from the later stop, distinguish accepted publication from confirmed merge, and make no contradictory delivery claim.
+When the result phase reports a stop with a delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], the shell shall put the displayed delivery facts [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] first in the settlement facts and instruct Captain to distinguish proved delivery from the later stop, distinguish accepted publication from confirmed merge, and make no contradictory delivery claim.
 The result-phase prompt shall instruct Captain not to include counts
 for state ids the `summaryPolicy` does not label and not to repeat
 the exact summary-visible progress round count outside the
@@ -1210,7 +1210,7 @@ The Captain and frame `runtime` members shall be complete `PlaybookRuntimeSnapsh
 The shell `effectLedger` shall be the complete detached current-host mirror of [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)]; the internal Captain runtime snapshot shall carry the canonical empty ledger, while every workflow-frame runtime snapshot shall carry a ledger exactly equal to the shell member.
 For each root whose stop a turn reports with proved delivery [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], the shell shall record exactly one `outcome` with the projection at `payload.delivery`, identified by that projection's `rootSessionId`, including when that root was disposed or replaced that turn.
 When a switch reports both the replaced root and its target, the shell shall record their projections in stop order in separate outcome payloads, using the controller outcome for the target where it already records that stop and adding the earlier stop's outcome without a new controller action [[playbook-captain-7](#playbook-captain-7)].
-When a selected close succeeds [[playbook-captain-99](#playbook-captain-99)], the shell shall settle it with controller `status: 'ok'`, export `lastAction: 'runtime'` and `lastSettlementStatus: 'ok'`, and record exactly one `outcome` with `payload.ending` equal to `{ kind: 'delivered', delivery }` using the closed root's frozen projection [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+When a selected close succeeds [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], the shell shall settle it with controller `status: 'ok'`, export `lastAction: 'runtime'` and `lastSettlementStatus: 'ok'`, and record exactly one `outcome` with `payload.ending` equal to `{ kind: 'delivered', delivery }` using the closed root's frozen projection [[playbook-captain-99](#playbook-captain-99)].
 That ending shall be the close turn's only ending, with no new stop projection or give-up, dismissal, or abandonment record.
 A rejected close or failed disposal shall record no delivered ending.
 When the shell adds either member to an existing outcome payload, it shall preserve that payload's other members or represent its bare facts array as `{ facts }`.
@@ -1633,11 +1633,11 @@ Where the test suite drives the Playbook Captain shell with an engaged leaf whos
 
 When integration tests drive the public shell with a linked fixture that records complete delivery before a root or nested leaf parks in failure, the suite shall verify host-selected close:
 
-- the advertised control has the exact ready record and registered root command, even when the leaf has a different command, and the failure report shows its control line after the diagnostic [[playbook-captain-62](#playbook-captain-62)] [[playbook-captain-67](#playbook-captain-67)];
+- the advertised control has the exact ready record and registered root command, even when the leaf has a different command [[playbook-captain-62](#playbook-captain-62)], and the failure report shows its control line after the diagnostic [[playbook-captain-67](#playbook-captain-67)];
 - no close is advertised during driving, for a pending question alone, for incomplete or unreadable proof, after the root ends or is replaced with an ineligible root, under the retained-effect fence, or with an unresolved envelope on any frame, including the parent of a failed leaf, or unreadable, invalid or contradictory effect evidence [[playbook-captain-62](#playbook-captain-62)];
 - a shell-id collision in the leaf cannot advertise or route the close as a leaf action [[playbook-captain-60](#playbook-captain-60)] [[playbook-captain-7](#playbook-captain-7)];
 - a stale preselection whose root, contributing scope, proof, or eligibility changed is rejected before disposal [[playbook-captain-7](#playbook-captain-7)] and yields one shell reply with its reason, preserves the engagement and retention, and makes no model call [[playbook-captain-99](#playbook-captain-99)];
-- a valid matching turn invokes no model, player, script, leaf action, retry, reconciliation, prerequisite recovery, or parent continuation and disposes leaf to root into chat [[playbook-captain-8](#playbook-captain-8)] [[playbook-captain-99](#playbook-captain-99)];
+- a valid matching turn invokes no model, player, script, leaf action, retry, reconciliation, prerequisite recovery, or parent continuation and disposes leaf to root into chat [[playbook-captain-99](#playbook-captain-99)];
 - success hands the host one `delivered` event with the frozen proof beside `ledger` [[playbook-captain-6](#playbook-captain-6)], then the plain `◇ /<command> delivered` status [[playbook-captain-3](#playbook-captain-3)], then one shell reply naming the proved delivery and later stop [[playbook-captain-99](#playbook-captain-99)];
 - the same ordinary settlement exports `lastAction: 'runtime'`, `lastSettlementStatus: 'ok'`, and one outcome with the exact `ending` and no new stop projection or give-up, dismissal, or abandonment record [[playbook-captain-41](#playbook-captain-41)], along with the frozen empty unresolved-effect list [[playbook-captain-99](#playbook-captain-99)] and exactly the closed root's clear, preserving other roots' retention [[playbook-captain-44](#playbook-captain-44)];
 - restoring that settlement yields no engaged root [[playbook-captain-41](#playbook-captain-41)] or close offer [[playbook-captain-62](#playbook-captain-62)], and a later fresh start of the same command constructs a replacement runtime [[playbook-captain-11](#playbook-captain-11)];
@@ -1647,8 +1647,8 @@ When integration tests drive the public shell with a linked fixture that records
 
 When integration tests park a linked delivery fixture in failure and drive ordinary, fallback, and switch turns through the public shell, the suite shall verify the stop report and its record:
 
-- both closing-reply paths start with the same deterministic proof summary before any prose, effect evidence, diagnostic or controls, with partial delivery reported as partial, and the result-phase prompt leads with the same established facts and instructs the call to distinguish delivery from the stop [[playbook-captain-69](#playbook-captain-69)] [[playbook-captain-20](#playbook-captain-20)];
-- for a commit already reported, a later stop repeats its delivery status without repeating the ledger event or changing `reportedEvidence` for that status [[playbook-captain-97](#playbook-captain-97)];
+- both closing-reply paths start with the same deterministic proof summary before any prose, effect evidence, diagnostic or controls, with partial delivery reported as partial [[playbook-captain-69](#playbook-captain-69)], and the result-phase prompt leads with the same established facts and instructs the call to distinguish delivery from the stop [[playbook-captain-20](#playbook-captain-20)];
+- for a commit already reported, a later stop repeats its delivery status [[playbook-captain-69](#playbook-captain-69)] without repeating the ledger event or changing `reportedEvidence` for that status [[playbook-captain-97](#playbook-captain-97)];
 - a stop reported while the shell stays in `engaged.parked`, with no coincident ordinary transition conveying it, produces exactly one `playbook.captain.fsm.state` record carrying the root's projection beside `ledger`, with `event: 'delivery-stop'` and both `from` and `to` equal to `'engaged.parked'` [[playbook-captain-6](#playbook-captain-6)]. Exactly one journal outcome for that root holds the same projection [[playbook-captain-41](#playbook-captain-41)];
 - when a coincident ordinary transition conveys a stop, its record carries the projection and retains its ordinary `from`, `to`, and `event` values, with no additional `delivery-stop` event for that stop [[playbook-captain-6](#playbook-captain-6)];
 - switching between two roots with proved stops preserves both projections in stop order, each attributed to its own root, with the latest proof in the last stop's telemetry [[playbook-captain-6](#playbook-captain-6)] and only one switch selection in history [[playbook-captain-41](#playbook-captain-41)];
