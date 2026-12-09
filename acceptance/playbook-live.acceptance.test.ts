@@ -1799,7 +1799,8 @@ function expectDevVerifiedChange(
       const message = execText('git', ['show', '-s', '--format=%B', revision], repo);
       expect(message).toMatch(irReference);
       expect(message).toContain(devCheckCommand);
-      const priorRun = priorRuns.find((run) =>
+      const parent = execText('git', ['rev-parse', `${revision}^`], repo);
+      const priorRun = priorRuns.find((run) => run.head === parent &&
         inputPaths.every((path) => run.inputs[path] === inputs[path]),
       );
       expect(priorRun, `missing passing verification for ${revision}`).toBeDefined();

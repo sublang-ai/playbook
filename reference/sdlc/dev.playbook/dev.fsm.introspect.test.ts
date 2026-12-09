@@ -102,6 +102,8 @@ describe('DEV FSM introspection', () => {
           '> Branch: issue-12-flaky-retry',
           '> Base revision: base789',
           '> CODE commit: code123',
+          '> CODE review: passed',
+          '> DECIDE review: passed for decide123 at rev456',
           '> Evaluated revision: code-rev',
         ].join('\n'),
       },

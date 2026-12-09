@@ -266,21 +266,29 @@ function containsPath(root, path) {
 // Use OS account directories: two launches can have unrelated HOME, TMPDIR
 // and XDG settings. Keep admission outside the prospective worktree.
 async function entryClaimDirectory(worktree) {
-  const home = await physicalDirectory(userInfo().homedir);
   let parent;
   if (process.platform === 'darwin') {
     const temp = await runCommand('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']);
     parent = await physicalDirectory(temp.toString().trimEnd());
   } else if (process.platform === 'win32') {
-    parent = join(home, 'AppData', 'Local', 'Temp');
+    parent = join(await physicalDirectory(userInfo().homedir), 'AppData', 'Local', 'Temp');
   } else {
     parent = `/run/user/${process.getuid()}`;
     try { await assertPrivateDirectory(parent, 'user runtime directory'); }
     catch (error) {
       if (errorCode(error) !== 'ENOENT') throw error;
-      const identity = await resolveMachineIdentity({ env: {}, homeDir: home });
-      parent = join(await realpath('/tmp'), `playbook-${sha256(identity)}`);
-      await ensureClaimRoot(parent);
+      const temp = await realpath('/tmp');
+      for (let slot = 0; ; slot++) {
+        parent = join(temp, `playbook-entry-${process.getuid()}-${slot}`);
+        try {
+          await ensureClaimRoot(parent);
+          break;
+        } catch (error) {
+          // A different account may already own this name in the sticky directory.
+          const occupied = await lstat(parent);
+          if (occupied.uid === process.getuid()) throw error;
+        }
+      }
     }
   }
   const root = join(parent, '.playbook-repository-entry');
@@ -1701,7 +1709,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
     return claim;
   };
 
-  const newOwner = async () => {
+  const newOwner = async (machineLocal = false) => {
     const ownerToken = createOwnerToken();
     if (typeof ownerToken !== 'string' || !UUID_PATTERN.test(ownerToken)) {
       throw new TypeError('repository coordinator owner-token generator returned an invalid token');
@@ -1710,7 +1718,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
       schema: CLAIM_SCHEMA,
       ownerToken,
       pid: currentPid,
-      hostname: await currentIdentity(),
+      hostname: machineLocal ? 'machine-local' : await currentIdentity(),
     });
   };
 
@@ -1726,6 +1734,10 @@ export function createRepositoryEffectCoordinator(options = {}) {
         `repository claim owner machine ${JSON.stringify(activeOwner.hostname)} cannot be verified`,
       );
     }
+    return processIsLive(activeOwner);
+  };
+
+  const processIsLive = async (activeOwner) => {
     const state = await probeProcess(activeOwner.pid);
     if (state === 'unknown') {
       throw new Error('repository claim owner process cannot be ruled dead');
@@ -1751,7 +1763,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
         if (activeOwner.ownerToken === owner.ownerToken) {
           throw new Error('repository claim owner token was reused');
         }
-        if (await ownerIsLive(activeOwner, owner)) {
+        if (identity ? await ownerIsLive(activeOwner, owner) : await processIsLive(activeOwner)) {
           await waitForRetry(pollIntervalMs, signal);
           continue;
         }
@@ -1861,7 +1873,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
   const acquireEntryScope = async (worktree, signal) => {
     // This namespace is machine-local. Each launcher may use a different
     // state-directory identity for ordinary repository and session claims.
-    const localOwner = async () => ({ ...(await newOwner()), hostname: legacyHostname });
+    const localOwner = () => newOwner(true);
     const owner = { ...(await localOwner()), worktree };
     const root = await entryClaimDirectory(worktree);
     await ensureClaimRoot(root);
@@ -1894,7 +1906,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
           }
           if (active.ownerToken !== token) throw new Error('repository entry claim token changed');
           if (!containsPath(active.worktree, worktree) && !containsPath(worktree, active.worktree)) continue;
-          if (await ownerIsLive(active, owner)) {
+          if (await processIsLive(active)) {
             blocker = { path: activePath, owner: active };
             break;
           }
@@ -1925,7 +1937,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
       }
       if (published) return { release: retire };
       // The token-specific path cannot be inherited by a successor.
-      while (await ownerIsLive(blocker.owner, owner)) {
+      while (await processIsLive(blocker.owner)) {
         await waitForRetry(pollIntervalMs, signal);
         try {
           await lstat(blocker.path);

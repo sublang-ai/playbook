@@ -327,6 +327,8 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     const prompt = host.calls[0]!.prompt;
     expect(prompt).toContain(`> Original request: ${request}`);
     expect(prompt).toContain('On direct entry use them as the candidate branch and revision.');
+    expect(prompt).toContain('Ask Boss for a supported remote if either differs');
+    expect(prompt).toContain('Accept canonical review results relayed by DEV');
     expect(prompt).toContain('Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID');
     expect(prompt).toContain('Resolve the merge policy before pushing or opening anything.');
     expect(prompt).toContain('Push the full candidate OID to the delivery branch ref on the confirmed remote');

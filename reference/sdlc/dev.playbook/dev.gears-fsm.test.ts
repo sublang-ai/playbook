@@ -309,6 +309,8 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       '> Branch: <branch>',
       '> Base revision: <base-revision>',
       '> CODE commit: <last-code-commit>',
+      '> CODE review: passed',
+      '> DECIDE review: <design-review>',
       '> Evaluated revision: <final-evaluated-revision>',
     ]);
 

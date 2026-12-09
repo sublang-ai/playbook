@@ -801,6 +801,8 @@ describe('DEV FSM transition coverage', () => {
         `> Branch: ${branchResult.branch}`,
         `> Base revision: ${branchResult.baseRevision}`,
         '> CODE commit: code123',
+        '> CODE review: passed',
+        ...(needsDecision ? ['> DECIDE review: passed for decide123 at rev456'] : []),
         '> Evaluated revision: code-rev',
       ].join('\n'),
     });
@@ -1116,6 +1118,7 @@ describe('DEV FSM transition coverage', () => {
         '> Branch: issue-12-flaky-retry',
         '> Base revision: base789',
         '> CODE commit: code123',
+        '> CODE review: passed',
         '> Evaluated revision: code-rev',
       ].join('\n'),
     );
