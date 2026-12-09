@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-10-11).
+Accepted (2026-10-11); revised (2026-12-09).
 Amends [DR-025](025-resilient-captain-control-adjudication.md), [DR-040](040-outcome-authority-effect-reconciliation.md).
 Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
@@ -19,13 +19,22 @@ In a ten-team simulation a step's work completed and committed, and the run then
 
 This record refines [DR-040](040-outcome-authority-effect-reconciliation.md) §3, a semantic field's schema becoming the value shape the compiled machine admits, and gives the generic factory's direct-Captain adjudication of [DR-025](025-resilient-captain-control-adjudication.md) one corrective adjudication and a parked failure.
 
+PR's opening outcome has six semantic fields, beyond the probe's four-field limit.
+The judge returned pull request 108 as a JSON number, which reached the machine under [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md) and failed its string guard.
+Converting any scalar to text would also let the boolean `false` through that guard as a pull request number.
+The probe can reach CODE's IR and task reference guards, so recording only a string would still cost a correction after those guards admit numeric references.
+
 ## Decision
 
 ### 1. The machine decides a semantic field's shape
 
 The compiled machine's own validator is the one type contract for a semantic-owned field.
-At construction the runtime presents each governed outcome to the machine's transition selection, evaluating guards only, with sample values of a closed set of shapes — string, array of strings, array of numbers, array of strings or numbers, number, boolean — and takes the first combination, fewest non-string fields first, whose selected arm carries that outcome's accepted-outcome marker.
-A field the machine admits as a string stays a string, so existing artifacts keep their contract; a field whose shape the probe does not reveal has no recorded shape and is left to the machine's own guard ([DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md)).
+At construction the runtime presents each governed outcome to the machine's guards with samples of strings, arrays of strings, arrays of numbers, numbers and booleans, and takes the first combination, fewest non-string fields first, that selects the marked outcome.
+It records a scalar string-or-number shape when changing just that field from the accepted string sample to the number sample, or from the accepted number sample to its decimal string, selects the same marked outcome.
+An accepted string array likewise widens to an array of strings or numbers when the number-array sample selects that outcome.
+A field whose shape the probe does not reveal is left to the machine's own guard under [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md).
+The reconciler delivers each semantic value in the JSON type supplied by the judge and retains the original candidate as evidence.
+The accepting workflow owns the field's valid values and the representation it carries onward.
 The judge prompt states each non-string shape, the reconciler enforces it before delivery, and its validation error names it, so the one correction restates the shape the machine admits.
 
 ### 2. A direct-Captain judge reply is shaped and correctable

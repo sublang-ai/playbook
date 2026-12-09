@@ -1383,12 +1383,14 @@ runtime-owned payload field; `guard` shall name exactly one outcome declared
 by both the live result map and `outcomeAuthority`; and every semantic-owned
 field shall satisfy the result map's required-field type before any actor
 output is delivered.
-That type is the value shape the compiled FSM's own validator admits for the
-field: the shared engine reads it once at construction by presenting each
-governed outcome's accepting arm with sample values of a closed set of shapes,
-a field whose shape the FSM admits as a string stays a string, a field whose
-shape it does not reveal takes any JSON value for the FSM's own guard to
-decide, and the judge prompt and validation error name every non-string shape
+At construction the shared engine probes the compiled FSM's guards with samples
+from a closed set of JSON shapes. A field recorded as `string` requires a JSON
+string. If replacing only that field's accepted string sample with the number
+sample, or its accepted number sample with its decimal string, selects the same
+marked outcome, the engine records `string-or-number`. The reconciler delivers
+the judge's value in its original JSON type. A field whose shape the probe does
+not reveal takes any JSON value for the FSM's own guard to decide. The judge
+prompt and validation error name every recorded non-string shape
 ([DR-089](../specs/decisions/089-judge-replies-take-the-machines-shapes.md),
 [DR-091](../specs/decisions/091-an-unrevealed-shape-is-the-machines-to-judge.md)).
 The judge prompt shall render each governed outcome's description with its

@@ -39,8 +39,8 @@ export type PlayerInput = {
     readonly bossReply?: string;
 };
 export type PrMergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
-type PrDeliveryPins = {
-    readonly pullRequest: string;
+type PrDeliveryPins<PullRequest extends string | number = string> = {
+    readonly pullRequest: PullRequest;
     readonly pullRequestUrl: string;
     readonly pullRequestRepository: string;
     readonly pullRequestBase: string;
@@ -51,7 +51,7 @@ type PrDeliveryPins = {
 export type PlayerOutput = ({
     readonly guard: 'opened';
     readonly coderOutput: string;
-} & PrDeliveryPins) | {
+} & PrDeliveryPins<string | number>) | {
     readonly guard: 'notPublished' | 'actionable' | 'blocked' | 'waitAgain';
     readonly coderOutput: string;
 } | {

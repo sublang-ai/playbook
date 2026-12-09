@@ -53,7 +53,7 @@ export interface IrTaskPhasePlayerInput extends PlayerInputBase {
     readonly irNumber?: string;
 }
 export type PlayerInput = FirstPhasePlayerInput | IrTaskPhasePlayerInput;
-export type PlayerOutput = {
+export type PlayerOutput<IrReference extends string | number = string | number> = {
     readonly guard: 'directCommit';
     readonly coderOutput: string;
     readonly latestCommit: string;
@@ -61,19 +61,19 @@ export type PlayerOutput = {
     readonly guard: 'irCommit';
     readonly coderOutput: string;
     readonly latestCommit: string;
-    readonly irNumber: string;
+    readonly irNumber: IrReference;
 } | {
     readonly guard: 'moreTasks';
     readonly coderOutput: string;
     readonly latestCommit: string;
-    readonly irNumber: string;
-    readonly irTask: string;
+    readonly irNumber: IrReference;
+    readonly irTask: IrReference;
 } | {
     readonly guard: 'finalTask';
     readonly coderOutput: string;
     readonly latestCommit: string;
-    readonly irNumber: string;
-    readonly irTask: string;
+    readonly irNumber: IrReference;
+    readonly irTask: IrReference;
 } | {
     readonly guard: 'needsBossReply';
     readonly question: string;
@@ -183,10 +183,10 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
     readonly answer: string;
     readonly questionId?: ResumableStateId;
 }, {
-    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
+    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput<string | number>, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
 }, {
     src: "player";
-    logic: import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>;
+    logic: import("xstate").PromiseActorLogic<PlayerOutput<string | number>, PlayerInput, import("xstate").EventObject>;
     id: string | undefined;
 } | {
     src: "playbook";

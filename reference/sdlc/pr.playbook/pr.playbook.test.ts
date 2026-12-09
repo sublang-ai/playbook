@@ -1071,10 +1071,11 @@ describe('linked PR runtime', () => {
     ).toBeDefined();
   });
 
-  it('publishes under an unchanged receipt, waits, merges, and fast-forwards the local default branch', async () => {
+  it('publishes under an unchanged receipt and delivers with a numeric Judge reply', async () => {
+    const opened = { ...OPENED, pullRequest: 12 };
     const host = await harness({
       players: [publishedCoder],
-      judges: [OPENED],
+      judges: [opened],
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
     const runtime = linkedRuntime(host);
@@ -1101,7 +1102,7 @@ describe('linked PR runtime', () => {
     expect(host.playerCalls[0]?.prompt).toContain('never force-push.');
     // The judge retains exact delivery identities and policy. The receipt owns the head.
     expect(host.judgePrompts).toHaveLength(1);
-    for (const field of Object.keys(OPENED).filter((key) => key !== 'guard')) {
+    for (const field of Object.keys(opened).filter((key) => key !== 'guard')) {
       expect(host.judgePrompts[0]).toContain(field);
     }
     expect(host.judgePrompts[0]).toContain('`publishedHead` (effect-owned)');
@@ -1112,9 +1113,10 @@ describe('linked PR runtime', () => {
     const ledger = host.effectLedger.snapshot();
     expect(ledger.boundaries).toHaveLength(1);
     expect(ledger.boundaries[0]).toMatchObject({
-      semanticCandidate: OPENED,
+      correctionBudget: { limit: 1, spent: false },
       physicalReceipt: { classification: 'unchanged', after: { head: branchHead } },
     });
+    expect(ledger.boundaries[0]?.semanticCandidate).toEqual(opened);
     expect(ledger.logicalOperations).toEqual([]);
     expect(host.statuses).toContain('→ opened');
     expect(acceptedOutcomes(host)).toEqual([

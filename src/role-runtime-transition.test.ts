@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ACCEPTED_OUTCOME_ACTION_TYPE,
   createAcceptedOutcomeConsumer,
+  type AcceptedOutcomeReceipt,
 } from './accepted-outcome.js';
 import type {
   PlaybookEffectLedger,
@@ -37,6 +38,11 @@ import {
   PLAYER_FINISH_INSTRUCTION,
   RUNTIME_ABI,
   SUPPORTED_ARTIFACT_SCHEMAS,
+  type PlaybookActorOutput,
+  type PlaybookPlayerInput,
+  type PlaybookSemanticValueShapes,
+  type XStateGovernedOutcomeSpec,
+  type XStateOutcomeFieldAuthority,
   type XStateOutcomeAuthoritySpec,
   type XStatePlaybookRuntimeSpec,
   type XStatePlaybookRuntimeSpecV3,
@@ -6337,50 +6343,124 @@ describe('DR-089 semantic fields take the shape the machine admits', () => {
 // string and the run failed after its commit stood (DR-091).
 type ShapeProbeContext = {
   task: string;
-  delivered?: unknown;
+  delivered?: Record<string, unknown>;
 };
 
-const SPRINT_PLAN_SUMMARY_COMMITTED =
-  'Analyst writes and commits the intent records. ' +
-  'Output shall include `latestCommit: <commit identity>` and ' +
-  '`summary: <one-line summary of the committed records>`.';
+const SHAPE_PROBE_DESCRIPTIONS = {
+  intentNumbers: SPRINT_PLAN_COMMITTED,
+  summary:
+    'Analyst writes and commits the intent records. ' +
+    'Output shall include `latestCommit: <commit identity>` and ' +
+    '`summary: <one-line summary of the committed records>`.',
+  reference:
+    'Analyst writes and commits the intent records. ' +
+    'Output shall include `latestCommit: <commit identity>` and ' +
+    '`reference: <reference to the committed records>`.',
+};
 
 const SHAPE_PROBE_LABELS = {
   finalRevision: 'Analyst writes and commits the revised intent records.',
   commitApproved: 'Analyst writes and commits the approved intent records.',
 } as const;
 
-function shapeProbeMachine(
-  field: 'intentNumbers' | 'summary',
-  admits: (value: unknown, context: ShapeProbeContext) => boolean,
+type ShapeProbeAdmission = (
+  value: unknown,
+  context: ShapeProbeContext,
+  referenceFormat: unknown,
+) => boolean;
+
+function shapeProbeFixture(
+  field: keyof typeof SHAPE_PROBE_DESCRIPTIONS,
+  admits: ShapeProbeAdmission,
+  mode?: 'alternate-outcome' | 'companion-field',
 ) {
-  const description =
-    field === 'intentNumbers' ? SPRINT_PLAN_COMMITTED : SPRINT_PLAN_SUMMARY_COMMITTED;
-  const playerState = (stateId: 'finalRevision' | 'commitApproved') => ({
+  const hasAlternate = mode === 'alternate-outcome';
+  const hasCompanion = mode === 'companion-field';
+  const description = SHAPE_PROBE_DESCRIPTIONS[field];
+  const result: Record<string, string> = { committed: description };
+  const fields: Record<string, XStateOutcomeFieldAuthority> = {
+    latestCommit: 'effect',
+    [field]: 'semantic',
+  };
+  if (hasCompanion) {
+    fields.referenceFormat = 'semantic';
+    result.committed = `${description.slice(0, -1)} and \`referenceFormat: <format of the reference>\`.`;
+  }
+  if (hasAlternate) result.committedNumerically = description;
+  const committed: XStateGovernedOutcomeSpec = {
+    fields,
+    repositoryDisposition: 'one-descendant-commit',
+  };
+  const outcomes = Object.fromEntries(Object.keys(result).map((name) => [name, committed]));
+  const authority: XStateOutcomeAuthoritySpec = {
+    governedPlayerStates: {
+      finalRevision: outcomes,
+      commitApproved: outcomes,
+    },
+  };
+
+  const machineSetup = setup({
+    types: {
+      context: {} as ShapeProbeContext,
+      events: {} as { type: 'START'; task: string },
+    },
+    actors: {
+      player: fromPromise<PlaybookActorOutput, PlaybookPlayerInput>(async () => {
+        throw new Error('player actor must be provided by the runner');
+      }),
+    },
+    actions: {
+      [ACCEPTED_OUTCOME_ACTION_TYPE]: (_args, _params: AcceptedOutcomeReceipt) => undefined,
+      startTask: assign({ task: ({ event }) => event.task }),
+    },
+  });
+  const playerState = (stateId: 'finalRevision' | 'commitApproved') => machineSetup.createStateConfig({
     meta: roleMeta(stateId, 'analyst', SHAPE_PROBE_LABELS[stateId]),
     tags: ['playbook.busy'],
     invoke: {
-      src: 'player' as const,
-      input: ({ context }: { context: ShapeProbeContext }) => ({
+      src: 'player',
+      input: ({ context }) => ({
         stateId,
         role: 'analyst',
         sourceItem: stateId === 'finalRevision' ? 'SPRINT-PLAN-5' : 'SPRINT-PLAN-6',
         prompt: `Write and commit the intent records for ${context.task}.`,
-        result: { committed: description },
+        result,
       }),
       onDone: [
+        ...(hasAlternate
+          ? [{
+              guard: ({ event: { output } }: {
+                event: { output: PlaybookActorOutput };
+              }) =>
+                // This arm also intercepts a `committed` reply carrying a number.
+                (output.guard === 'committed' || output.guard === 'committedNumerically') &&
+                typeof output.latestCommit === 'string' &&
+                output.latestCommit.trim().length > 0 &&
+                typeof output[field] === 'number',
+              target: 'done',
+              actions: {
+                type: ACCEPTED_OUTCOME_ACTION_TYPE,
+                params: {
+                  source: stateId,
+                  target: 'done',
+                  acceptedOutcome: 'committedNumerically',
+                },
+              } as const,
+            }]
+          : []),
         {
-          guard: 'committed' as const,
+          guard: ({ context, event: { output } }) =>
+            output.guard === 'committed' &&
+            typeof output.latestCommit === 'string' &&
+            output.latestCommit.trim().length > 0 &&
+            admits(output[field], context, output.referenceFormat),
           target: 'done',
           actions: [
             {
               type: ACCEPTED_OUTCOME_ACTION_TYPE,
               params: { source: stateId, target: 'done', acceptedOutcome: 'committed' },
             },
-            assign({
-              delivered: ({ event }: { event: unknown }) =>
-                (event as { output: Record<string, unknown> }).output[field],
-            }),
+            assign({ delivered: ({ event }) => event.output }),
           ],
         },
         { target: 'failed' },
@@ -6388,24 +6468,7 @@ function shapeProbeMachine(
       onError: 'failed',
     },
   });
-  const startTask = assign({
-    task: ({ event }: { event: unknown }) => (event as { task: string }).task,
-  });
-  return setup({
-    types: { context: {} as ShapeProbeContext },
-    actions: { [ACCEPTED_OUTCOME_ACTION_TYPE]: () => undefined },
-    guards: {
-      committed: ({ context, event }) => {
-        const output = (event as { output?: Record<string, unknown> }).output;
-        return (
-          output?.guard === 'committed' &&
-          typeof output.latestCommit === 'string' &&
-          output.latestCommit.trim().length > 0 &&
-          admits(output[field], context)
-        );
-      },
-    },
-  }).createMachine({
+  const machine = machineSetup.createMachine({
     id: 'sprint-plan-two-states',
     context: { task: '' },
     initial: 'ready',
@@ -6416,12 +6479,11 @@ function shapeProbeMachine(
         on: {
           START: [
             {
-              guard: ({ event }) =>
-                (event as { task: string }).task.startsWith('approved:'),
+              guard: ({ event }) => event.task.startsWith('approved:'),
               target: 'commitApproved',
-              actions: startTask,
+              actions: 'startTask',
             },
-            { target: 'finalRevision', actions: startTask },
+            { target: 'finalRevision', actions: 'startTask' },
           ],
         },
       },
@@ -6436,42 +6498,23 @@ function shapeProbeMachine(
         tags: ['playbook.parked'],
       },
     },
-  } as never);
-}
+  });
 
-function twoStateShapeAuthority(
-  field: 'intentNumbers' | 'summary',
-): XStateOutcomeAuthoritySpec {
-  const committed = {
-    fields: { latestCommit: 'effect', [field]: 'semantic' },
-    repositoryDisposition: 'one-descendant-commit',
-  } as const;
-  return {
-    governedPlayerStates: {
-      finalRevision: { committed },
-      commitApproved: { committed },
-    },
-  };
-}
-
-function twoStateShapeSpec(
-  field: 'intentNumbers' | 'summary',
-): XStatePlaybookRuntimeSpecV3<EmptyOptions> {
-  return repeatSchema3Spec({
+  const spec = repeatSchema3Spec({
     label: 'SPRINT-PLAN',
     roleStates: {
       finalRevision: { role: 'analyst', label: SHAPE_PROBE_LABELS.finalRevision },
       commitApproved: { role: 'analyst', label: SHAPE_PROBE_LABELS.commitApproved },
     },
-    outcomeAuthority: twoStateShapeAuthority(field),
+    outcomeAuthority: authority,
   });
+  return { machine, spec, authority };
 }
 
 const INTENT_LIST = ['IR-007', 'IR-008', 'IR-009', 'IR-010'];
 
 async function runCommitApproved(
-  field: 'intentNumbers' | 'summary',
-  admits: (value: unknown, context: ShapeProbeContext) => boolean,
+  { machine, spec }: ReturnType<typeof shapeProbeFixture>,
   judgeReplies: readonly string[],
 ) {
   const hostCapabilities = emptyLedgerHostCapabilities({
@@ -6484,8 +6527,8 @@ async function runCommitApproved(
   const callJudge = vi.fn<PlaybookPorts['callJudge']>();
   for (const reply of judgeReplies) callJudge.mockResolvedValueOnce(reply);
   const runtime = createXStatePlaybookRuntime<EmptyOptions, object>(
-    shapeProbeMachine(field, admits),
-    twoStateShapeSpec(field),
+    machine,
+    spec,
   )({ configuredOptions: {}, hostCapabilities });
   await runtime.init(session({ ...recordingPorts(callPlayer), callJudge }));
   const result = await runtime.handleBossInput(bossTurn('approved: the quiz epic'));
@@ -6505,10 +6548,8 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
     typeof value === 'string' && value.trim().length > 0;
 
   it('reads the same list shape at both player states that carry the outcome', async () => {
-    const shapes = inferSemanticValueShapes(
-      shapeProbeMachine('intentNumbers', listOnly),
-      twoStateShapeAuthority('intentNumbers'),
-    );
+    const fixture = shapeProbeFixture('intentNumbers', listOnly);
+    const shapes = inferSemanticValueShapes(fixture.machine, fixture.authority);
     for (const stateId of ['finalRevision', 'commitApproved']) {
       expect(shapes.get(stateId)).toEqual({
         committed: { intentNumbers: 'string-or-number-array' },
@@ -6516,7 +6557,7 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
     }
 
     const { runtime, result, callJudge, hostCapabilities } =
-      await runCommitApproved('intentNumbers', listOnly, [
+      await runCommitApproved(fixture, [
         JSON.stringify({ guard: 'committed', intentNumbers: INTENT_LIST }),
       ]);
     expect(result).toMatchObject({ state: { stateId: 'done' } });
@@ -6529,23 +6570,21 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
       correctionBudget: { limit: 1, spent: false },
     });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
-      context: { delivered: INTENT_LIST },
+      context: { delivered: { intentNumbers: INTENT_LIST } },
     });
     await runtime.dispose();
   });
 
   it('delivers the judge\'s list where the probe revealed no shape, and the machine accepts it', async () => {
-    const shapes = inferSemanticValueShapes(
-      shapeProbeMachine('intentNumbers', listOnceStarted),
-      twoStateShapeAuthority('intentNumbers'),
-    );
+    const fixture = shapeProbeFixture('intentNumbers', listOnceStarted);
+    const shapes = inferSemanticValueShapes(fixture.machine, fixture.authority);
     expect(shapes.get('finalRevision')).toBeUndefined();
     expect(shapes.get('commitApproved')).toBeUndefined();
 
     // The W-60 trace's two judge replies: the list, then the string the
     // string-only fallback asked for.
     const { runtime, result, callJudge, hostCapabilities } =
-      await runCommitApproved('intentNumbers', listOnceStarted, [
+      await runCommitApproved(fixture, [
         JSON.stringify({ guard: 'committed', intentNumbers: INTENT_LIST }),
         JSON.stringify({ guard: 'committed', intentNumbers: INTENT_LIST.join(', ') }),
       ]);
@@ -6562,22 +6601,20 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
       correctionBudget: { limit: 1, spent: false },
     });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
-      context: { delivered: INTENT_LIST },
+      context: { delivered: { intentNumbers: INTENT_LIST } },
     });
     await runtime.dispose();
   });
 
   it('still refuses a list where the machine admits a string', async () => {
-    const shapes = inferSemanticValueShapes(
-      shapeProbeMachine('summary', stringOnly),
-      twoStateShapeAuthority('summary'),
-    );
+    const fixture = shapeProbeFixture('summary', stringOnly);
+    const shapes = inferSemanticValueShapes(fixture.machine, fixture.authority);
     for (const stateId of ['finalRevision', 'commitApproved']) {
       expect(shapes.get(stateId)).toEqual({ committed: { summary: 'string' } });
     }
 
     const { runtime, result, callJudge, hostCapabilities } =
-      await runCommitApproved('summary', stringOnly, [
+      await runCommitApproved(fixture, [
         JSON.stringify({ guard: 'committed', summary: INTENT_LIST }),
         JSON.stringify({ guard: 'committed', summary: 'Four intent records.' }),
       ]);
@@ -6593,8 +6630,135 @@ describe('DR-091 a field the probe reveals no shape for is left to the machine',
       correctionBudget: { limit: 1, spent: true },
     });
     expect(runtime.exportSnapshot?.()?.machine).toMatchObject({
-      context: { delivered: 'Four intent records.' },
+      context: { delivered: { summary: 'Four intent records.' } },
     });
     await runtime.dispose();
+  });
+});
+
+const strictNumber = (value: unknown) => typeof value === 'number';
+const scalarShapeCases: readonly {
+  name: string;
+  admits: ShapeProbeAdmission;
+  mode?: Parameters<typeof shapeProbeFixture>[2];
+  shapes: PlaybookSemanticValueShapes;
+  firstReplies: readonly [string | number, ...(string | number)[]];
+  rejected: string | number | boolean;
+  shapeDescription: string;
+}[] = [
+  {
+    name: 'a strict number',
+    admits: strictNumber,
+    shapes: { committed: { reference: 'number' } },
+    firstReplies: [108],
+    rejected: '108',
+    shapeDescription: 'a JSON number',
+  },
+  {
+    name: 'an ordinary string or number on the same outcome',
+    admits: (value) => typeof value === 'string' || strictNumber(value),
+    shapes: { committed: { reference: 'string-or-number' } },
+    firstReplies: ['108', 108],
+    rejected: true,
+    shapeDescription: 'a JSON string or number',
+  },
+  {
+    name: 'a number or its decimal string on the same outcome',
+    admits: (value) =>
+      strictNumber(value) || (typeof value === 'string' && /^\d+$/.test(value)),
+    shapes: { committed: { reference: 'string-or-number' } },
+    firstReplies: [108, '108'],
+    rejected: true,
+    shapeDescription: 'a JSON string or number',
+  },
+  {
+    name: 'a number on a different marked outcome',
+    mode: 'alternate-outcome',
+    admits: (value) => typeof value === 'string',
+    shapes: {
+      committed: { reference: 'string' },
+      committedNumerically: { reference: 'number' },
+    },
+    firstReplies: ['108'],
+    rejected: 108,
+    shapeDescription: 'a string',
+  },
+  {
+    name: 'a number only when a companion field also changes',
+    mode: 'companion-field',
+    admits: (value, _context, referenceFormat) =>
+      (typeof value === 'string' && typeof referenceFormat === 'string') ||
+      (strictNumber(value) && referenceFormat === true),
+    shapes: { committed: { reference: 'string', referenceFormat: 'string' } },
+    firstReplies: ['108'],
+    rejected: 108,
+    shapeDescription: 'a string',
+  },
+];
+
+describe.each(scalarShapeCases)('playbook-runtime-103 scalar shapes: $name', ({
+  admits, mode, shapes, firstReplies, rejected, shapeDescription,
+}) => {
+  async function checkReply(accepted: string | number, invalid?: string | number | boolean) {
+    const fixture = shapeProbeFixture('reference', admits, mode);
+    const shapesByState = inferSemanticValueShapes(fixture.machine, fixture.authority);
+    expect(shapesByState.get('finalRevision')).toEqual(shapes);
+    expect(shapesByState.get('commitApproved')).toEqual(shapes);
+
+    const candidate = (reference: string | number | boolean) => ({
+      guard: 'committed',
+      reference,
+      ...(mode === 'companion-field' ? { referenceFormat: 'decimal' } : {}),
+    });
+    const acceptedCandidate = candidate(accepted);
+    const initialCandidate = invalid === undefined ? undefined : candidate(invalid);
+    const replies = initialCandidate === undefined
+      ? [acceptedCandidate]
+      : [initialCandidate, acceptedCandidate];
+    const { runtime, result, callJudge, hostCapabilities } = await runCommitApproved(
+      fixture,
+      replies.map((reply) => JSON.stringify(reply)),
+    );
+    try {
+      expect(result).toMatchObject({ state: { stateId: 'done' } });
+      expect(callJudge).toHaveBeenCalledTimes(replies.length);
+      if (shapes.committed!.reference !== 'string') {
+        for (const [prompt] of callJudge.mock.calls) {
+          expect(prompt).toContain(`  JSON value shape: \`reference\` is ${shapeDescription}`);
+        }
+      }
+      if (initialCandidate !== undefined) {
+        expect(callJudge.mock.calls[1]![0]).toContain(
+          `Validation error: semantic candidate field "reference" must be ${shapeDescription}`,
+        );
+      }
+
+      const { boundaries } = hostCapabilities.effectLedger.snapshot();
+      expect(boundaries).toHaveLength(1);
+      const boundary = boundaries[0]!;
+      expect(boundary.sourceStateId).toBe('commitApproved');
+      expect(boundary.finalText).toBe(ANALYST_REPORT);
+      expect(boundary.semanticCandidate).toEqual(acceptedCandidate);
+      expect(boundary.initialSemanticCandidate).toEqual(initialCandidate);
+      expect(boundary.correctionBudget).toEqual({
+        limit: 1,
+        spent: initialCandidate !== undefined,
+      });
+      const commitOid = boundary.physicalReceipt?.commitOid;
+      expect(commitOid).toBe('2'.repeat(40));
+      const machine = runtime.exportSnapshot?.()?.machine as
+        { context?: ShapeProbeContext } | undefined;
+      expect(machine?.context?.delivered).toEqual({ ...acceptedCandidate, latestCommit: commitOid });
+    } finally {
+      await runtime.dispose();
+    }
+  }
+
+  it.each(firstReplies)('delivers first reply %j with the correction unspent', async (value) => {
+    await checkReply(value);
+  });
+
+  it('names the required shape in one correction and retains the invalid reply', async () => {
+    await checkReply(firstReplies[0], rejected);
   });
 });

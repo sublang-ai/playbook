@@ -4215,21 +4215,20 @@ function snapshotOutcomeAuthority(
 // own validator decides which JSON value it admits for each field, so the
 // runtime asks it once at construction: each governed outcome is presented to
 // the machine's transition selection — guards only, no action runs — with
-// sample values, and the first combination of shapes whose arm carries that
-// outcome's accepted-outcome marker is the contract the judge is shown and the
-// reconciler enforces. A field the machine admits as a string is recorded as
-// one; a field whose shape it does not reveal is recorded with none, so the
-// reconciler leaves its value to the machine's own validator (DR-091).
+// sample values. After finding a combination that selects the marked outcome,
+// the probe varies one field at a time to find the alternatives it admits.
+// The judge and reconciler use the shapes it reveals (DR-091).
 // ---------------------------------------------------------------------------
 
+const SHAPE_PROBE_NUMBER = 1;
 const SEMANTIC_SHAPE_SAMPLES: readonly (readonly [
   PlaybookSemanticValueShape,
   JsonValue,
 ])[] = [
   ['string', 'sample'],
   ['string-array', ['sample']],
-  ['number-array', [1]],
-  ['number', 1],
+  ['number-array', [SHAPE_PROBE_NUMBER]],
+  ['number', SHAPE_PROBE_NUMBER],
   ['boolean', true],
 ];
 const SHAPE_PROBE_TEXT = 'sample';
@@ -4271,8 +4270,7 @@ function shapeCombinations(fieldCount: number): readonly number[][] {
     }
     combinations.splice(0, combinations.length, ...next);
   }
-  // Fewest non-string fields first, then the sample order, so a machine that
-  // admits strings keeps them.
+  // Start with the fewest non-string fields, breaking ties by sample order.
   return combinations.sort(
     (left, right) =>
       left.filter((index) => index !== 0).length -
@@ -4376,7 +4374,14 @@ export function inferSemanticValueShapes(
         const shapes: Record<string, PlaybookSemanticValueShape> = {};
         semanticFields.forEach((field, index) => {
           let shape = SEMANTIC_SHAPE_SAMPLES[combination[index]!]![0];
-          if (shape === 'string-array' && admits({ ...values, [field]: [1] })) {
+          if (shape === 'string' || shape === 'number') {
+            const alternative =
+              shape === 'string' ? SHAPE_PROBE_NUMBER : String(values[field]);
+            if (admits({ ...values, [field]: alternative })) shape = 'string-or-number';
+          } else if (
+            shape === 'string-array' &&
+            admits({ ...values, [field]: [SHAPE_PROBE_NUMBER] })
+          ) {
             shape = 'string-or-number-array';
           }
           shapes[field] = shape;

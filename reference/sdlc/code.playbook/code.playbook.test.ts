@@ -611,6 +611,136 @@ describe('linked CODE runtime', () => {
     }
   });
 
+  describe.each([
+    { label: 'numeric IR and ordinal', irNumber: 48, irTask: 2, earlierIr: '48', retainedIr: '048', retainedTask: '2' },
+    { label: 'zero IR and numeric ordinal', irNumber: 0, irTask: 2, earlierIr: '0', retainedIr: '000', retainedTask: '2' },
+    { label: 'padded IR and full task name', irNumber: '048', irTask: 'Preserve the legacy CLI alias', earlierIr: '48', retainedIr: '048', retainedTask: 'Preserve the legacy CLI alias' },
+    { label: 'verbatim IR and task spelling', irNumber: '00048', irTask: '  Preserve the legacy CLI alias  ', earlierIr: '48', retainedIr: '00048', retainedTask: '  Preserve the legacy CLI alias  ' },
+  ])('CODE references from $label', ({ irNumber, irTask, earlierIr, retainedIr, retainedTask }) => {
+    it.each([
+      { source: 'firstPhase', guard: 'irCommit', target: 'irTaskPhase' },
+      { source: 'firstPhase', guard: 'moreTasks', target: 'irTaskPhase' },
+      { source: 'firstPhase', guard: 'finalTask', target: 'reviewIntent' },
+      { source: 'irTaskPhase', guard: 'moreTasks', target: 'irTaskPhase' },
+      { source: 'irTaskPhase', guard: 'finalTask', target: 'reviewIntent' },
+    ])('accepts $guard in $source on the first Judge reply', async ({ source, guard, target }) => {
+      const isFinal = guard === 'finalTask';
+      const earlier = source === 'firstPhase' ? [] : [
+        { guard: 'moreTasks', irNumber: earlierIr, irTask: 'Add the new CLI command' },
+      ];
+      const candidate = { guard, irNumber, ...(guard === 'irCommit' ? {} : { irTask }) };
+      const remaining = isFinal ? [] : [
+        { guard: 'finalTask', irNumber: retainedIr, irTask: 'Document the CLI usage' },
+      ];
+      const judges = [...earlier, candidate, ...remaining];
+      const outputs = [
+        ...earlier.map(() => 'Added the CLI command and committed it. The compatibility task is next.'),
+        guard === 'irCommit' ? `Created and committed IR-${retainedIr}.` :
+          `Preserved the legacy CLI alias and committed the task. ${isFinal ? 'No Coder tasks remain.' : 'The documentation task is next.'}`,
+        ...remaining.map(() => 'Documented the CLI usage and committed it. No Coder tasks remain.'),
+      ];
+      const host = await harness({
+        players: outputs.map((finalText) => ({ status: 'ok' as const, finalText })),
+        judges,
+        children: [{ state: 'suspended', childSessionId: 'review-references' }],
+      });
+      const checkpoints: Array<JsonValue | undefined> = [];
+      const runtime = linkedRuntime(host);
+      await runtime.init(rootSession({
+        ...host.ports,
+        async recordStep(step, position) {
+          if (step.result === undefined) checkpoints.push(position?.recoveryCheckpoint?.machine);
+        },
+      }));
+      try {
+        const signal = new AbortController().signal;
+        const text = guard === 'irCommit' ? 'Plan and implement the CLI change.' :
+          `Continue IR ${earlierIr} with its next unfinished task.`;
+        const result = await runtime.handleBossInput({ text, signal });
+        expect(result).toMatchObject({ outcome: 'suspended', state: { stateId: 'reviewIntent' } });
+        if (result.outcome !== 'suspended') throw new Error('Expected suspended REVIEW');
+
+        const index = earlier.length;
+        expect(host.playerCalls).toHaveLength(judges.length);
+        expect(host.judgePrompts).toHaveLength(judges.length);
+        expect(acceptedOutcomes(host)).toHaveLength(judges.length);
+        expect(acceptedOutcomes(host)[index]).toEqual({ source, target, acceptedOutcome: guard });
+        const boundaries = host.effectLedger.snapshot().boundaries;
+        expect(boundaries.map(({ semanticCandidate }) => semanticCandidate)).toEqual(judges);
+        expect(boundaries).toMatchObject(judges.map((_, phase) => ({
+          correctionBudget: { limit: 1, spent: false },
+          physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[phase] },
+        })));
+        // A Coder checkpoint captures the accepted context before the next task overwrites it.
+        const machine = isFinal ? runtime.exportSnapshot?.()?.machine : checkpoints[index + 1];
+        expect(machine).toMatchObject({
+          context: {
+            phaseOutcome: guard,
+            irNumber: retainedIr,
+            ...(guard === 'irCommit' ? {} : { irTask: retainedTask }),
+            codeCommit: host.commitOids[index],
+          },
+        });
+        if (!isFinal) {
+          expect(host.playerCalls[index + 1]?.prompt.split('\n')).toContain(`> IR number: ${retainedIr}`);
+        }
+        expect(host.childRequests).toHaveLength(1);
+        expect(host.childRequests[0]?.playbookId).toBe('review');
+        expect(host.childRequests[0]?.text.split('\n')).toContain(`> IR number: ${retainedIr}`);
+        expect(host.childRequests[0]?.text).toContain(
+          `> Review scope: every commit of this coding intent, namely ${host.commitOids.join(', ')}, and its resulting repository state.`,
+        );
+
+        const evaluatedRevision = host.commitOids.at(-1)!;
+        const completed = await runtime.resumePlaybookCall({
+          callId: result.pendingCall.callId,
+          signal,
+          result: {
+            status: 'ok', playbookId: 'review', childSessionId: 'review-references',
+            output: { ...APPROVED, evaluatedRevision },
+          },
+        });
+        expect(completed).toMatchObject({
+          outcome: 'terminal',
+          output: { status: 'complete', lastCodeCommit: evaluatedRevision, finalEvaluatedRevision: evaluatedRevision, allReviewsPassed: true },
+        });
+      } finally {
+        await runtime.dispose();
+      }
+    });
+  });
+
+  it.each([
+    { label: 'negative IR', candidate: { guard: 'irCommit', irNumber: -1 } },
+    { label: 'unsafe IR', candidate: { guard: 'irCommit', irNumber: Number.MAX_SAFE_INTEGER + 1 } },
+    { label: 'fractional IR', candidate: { guard: 'moreTasks', irNumber: 48.5, irTask: 2 } },
+    { label: 'zero ordinal', candidate: { guard: 'moreTasks', irNumber: 48, irTask: 0 } },
+    { label: 'fractional ordinal', candidate: { guard: 'finalTask', irNumber: 48, irTask: 1.5 } },
+    { label: 'unsafe ordinal', candidate: { guard: 'finalTask', irNumber: 48, irTask: Number.MAX_SAFE_INTEGER + 1 } },
+  ])('rejects invalid CODE references for $label', async ({ candidate }) => {
+    const host = await harness({
+      players: [{ status: 'ok', finalText: 'Completed the coding phase and committed it.' }],
+      judges: [candidate],
+    });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    try {
+      const result = await runtime.handleBossInput({ text: 'Implement the CLI change.', signal: new AbortController().signal });
+      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(host.playerCalls).toHaveLength(1);
+      expect(host.judgePrompts).toHaveLength(1);
+      expect(host.childRequests).toEqual([]);
+      expect(acceptedOutcomes(host)).toEqual([]);
+      expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({
+        semanticCandidate: candidate,
+        correctionBudget: { limit: 1, spent: false },
+        physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[0] },
+      });
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it.each([
     ['contradictory completion no outcome can fit', { reading: 'none-can-fit', account: 'A commit is reported, but current-phase completion remains contradictory.' }, 'no declared outcome can fit'],
   ])('parks %s open despite current-call guidance', async (_label, candidate, reason) => {
