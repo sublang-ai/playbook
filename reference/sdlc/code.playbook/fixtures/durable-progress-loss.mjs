@@ -13,6 +13,7 @@ import { openSessionHost } from '../session-host.js';
 import { validateCaptainSessionRecord } from '../bin/session-store.js';
 import { executionConfigFromPlan, restoreInterruptedProgress } from '../bin/run.js';
 import { runPlaybookCli } from '../bin/playbook.js';
+import { retainedBeforeStart } from './retained-before-start.mjs';
 import { loadLaunchPlan } from '../bin/launch-config.js';
 
 // CAPTAIN-65: the carried-change fact's statement, which is also its line.
@@ -330,16 +331,7 @@ if (scenario === 'validation-matrix') {
   await assert.rejects(host.lease.recordProgress({ snapshot: wrong }), /current effect ledger/);
   check((v) => { v.uncertain.progress.snapshot.effectLedger = { ...v.effectLedger, revision: v.effectLedger.revision + 1 }; for (const f of v.uncertain.progress.snapshot.frames) { f.runtime.effectLedger = v.uncertain.progress.snapshot.effectLedger; if (f.runtime.failedEffectAttempt) f.runtime.failedEffectAttempt.attemptId = v.effectLedger.boundaries.find((b) => b.sequence > f.runtime.failedEffectAttempt.boundaryPrefix)?.attemptId ?? null; } }, /retain the settled controller and current work/);
   const lost = structuredClone(record); lost.uncertain.progress.snapshot = null; lost.uncertain.progress.positionStepId = null;
-  // The progress snapshot was saved with its exchange's start, so its ledger
-  // holds that exchange's started boundary without a receipt. A generation is
-  // retained only between boundaries: it holds the ledger before that start.
-  const saved = record.uncertain.progress.snapshot.frames[0];
-  const startedIds = new Set(saved.runtime.effectLedger.boundaries.filter((b) => b.physicalReceipt === undefined).map((b) => b.boundaryId));
-  const boundaries = saved.runtime.effectLedger.boundaries.filter((b) => !startedIds.has(b.boundaryId));
-  const logicalOperations = saved.runtime.effectLedger.logicalOperations.map((o) => ({ ...o, boundaryIds: o.boundaryIds.filter((id) => !startedIds.has(id)) })).filter((o) => o.boundaryIds.length > 0);
-  const retainedLedger = { ...saved.runtime.effectLedger, revision: boundaries.length + logicalOperations.length === 0 ? 0 : Math.max(1, saved.runtime.effectLedger.revision - startedIds.size), boundaries, logicalOperations };
-  const { failedEffectAttempt: savedAttempt, ...savedRuntime } = saved.runtime;
-  const current = { ...saved, runtime: { ...savedRuntime, effectLedger: retainedLedger, ...(savedAttempt === undefined ? {} : { failedEffectAttempt: boundaries.some(({ sequence }) => sequence > savedAttempt.boundaryPrefix) ? savedAttempt : { ...savedAttempt, attemptId: null } }) } };
+  const [current] = retainedBeforeStart(record.uncertain.progress.snapshot).frames;
   for (const projection of [lost.structuralProjection, lost.lastAppliedExecutionProjection, lost.uncertain.attemptedExecutionProjection]) projection.catalog.other = { ...projection.catalog.flow, id: 'other', command: 'other' };
   const generation = (playbookId, id, source) => ({ effectLedger: current.runtime.effectLedger, frames: [{ ...current, playbookId, sessionId: id, rootSessionId: id, runtime: { ...current.runtime, playbookId, ...(source ? { retainedEffectSourceSessionId: source } : {}) } }] });
   lost.retainedGenerations = {
@@ -358,20 +350,21 @@ assert.equal(recovered.state, 'settled');
 if (!script && !preparation && !['waiting-question', 'reserved-question', 'player-before-change'].includes(scenario)) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(git('rev-parse', 'HEAD')));
 if (scenario.startsWith('carried')) assert(recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload.includes(CARRIED));
 if (scenario === 'carried') {
-  // recovery-27: the retried report carries the commit that carried Boss's
-  // file and that file once each, in the lines the shell adds (the commit
-  // fact, then the carried-change fact), and nowhere in its own text.
+  // The restored delivery status leads with the commit. The owed commit
+  // and carried-change facts follow the fallback body, which repeats neither.
   const reply = recovered.snapshot.journal.filter((entry) => entry.kind === 'reply').at(-1).payload;
   const head = git('rev-parse', 'HEAD');
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
   const lines = reply.split('\n');
-  const commitLine = lines.findIndex((line) => line === `✓ ${head} ⎇ ${git('rev-parse', '--abbrev-ref', 'HEAD')}`);
+  assert.equal(lines[0], `Commits /flow: made ${head} ⎇ ${branch}`, reply);
+  const commitLine = lines.findIndex((line) => line === `✓ ${head} ⎇ ${branch}`);
   assert.equal(lines.filter((line) => line.startsWith(`✓ ${head}`)).length, 1, reply);
   assert.notEqual(commitLine, -1, reply);
   assert.equal(lines[commitLine + 1], `The commit ${head} ${CARRIED}, which were uncommitted in the worktree before it: absorbed as found boss.txt.`, reply);
   assert.equal(reply.split(CARRIED).length, 2, reply);
   assert.equal(reply.split('boss.txt').length, 2, reply);
-  const ownText = lines.slice(0, commitLine).join('\n');
-  assert(ownText.length > 0 && !ownText.includes(head) && !ownText.includes('boss.txt') && !ownText.includes(CARRIED), reply);
+  const fallbackBody = lines.slice(1, commitLine).join('\n').trim();
+  assert(fallbackBody.length > 0 && !fallbackBody.includes(head) && !fallbackBody.includes('boss.txt') && !fallbackBody.includes(CARRIED), reply);
 }
 if (recovered.unresolvedEffects.length || recovered.effectLedger.boundaries.some((b) => b.physicalReceipt?.classification !== 'unchanged')) assert(recovered.snapshot.journal.filter((e) => e.kind === 'reply').at(-1).payload.includes('This evidence does not establish workflow completion or attribute any repository change or commit to this workflow.'));
 assert.equal(await readFile(join(dir, 'calls'), 'utf8'), beforeCalls, 'reporting must start no work');

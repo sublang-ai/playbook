@@ -22,8 +22,17 @@ const pullRequestId = 'PR_widgets_12';
 const checkName = 'retry-status-contract';
 const fixtureFile = fileURLToPath(import.meta.url);
 
-/** Attach a local bare origin to an initialized worktree on main. */
-export function setupDeliveryRemote({ cwd, root, env = {} }) {
+/**
+ * @typedef {{ operation: string, head: string, ref?: string, prior?: string,
+ *   conclusion?: string, state?: string, method?: string, baseHead?: string,
+ *   mergeCommit?: string | null }} DeliveryEvent
+ */
+
+/**
+ * Attach a local bare origin to an initialized worktree on main.
+ * @param {{ cwd: string, root: string, env?: NodeJS.ProcessEnv, refuseMerge?: boolean }} options
+ */
+export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false }) {
   const fixtureRoot = join(root, 'delivery-remote');
   const origin = join(fixtureRoot, 'origin.git');
   const bin = join(fixtureRoot, 'bin');
@@ -50,11 +59,13 @@ export function setupDeliveryRemote({ cwd, root, env = {} }) {
     DEV_DELIVERY_ORIGIN: origin,
     DEV_DELIVERY_STATE: stateFile,
     DEV_DELIVERY_EVENTS: eventsFile,
+    DEV_DELIVERY_REFUSE_MERGE: refuseMerge ? '1' : '0',
   };
+  /** @param {string} directory @param {...string} args */
   const git = (directory, ...args) =>
     execFileSync(realGit, args, { cwd: directory, env: fixtureEnv, encoding: 'utf8' }).trimEnd();
-  const local = (...args) => git(cwd, ...args);
-  const remote = (...args) => git(origin, ...args);
+  const local = git.bind(null, cwd);
+  const remote = git.bind(null, origin);
   const script = (path, lines) =>
     writeFileSync(path, ['#!/bin/sh', ...lines, ''].join('\n'), { mode: 0o755 });
 
@@ -91,9 +102,14 @@ export function setupDeliveryRemote({ cwd, root, env = {} }) {
     origin,
     local,
     remote,
-    events: () => readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)),
-    runGh: (...args) =>
-      execFileSync(join(bin, 'gh'), args, { cwd, env: fixtureEnv, encoding: 'utf8' }).trimEnd(),
+    /** @returns {DeliveryEvent[]} */
+    events() {
+      return readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+    },
+    /** @param {...string} args */
+    runGh(...args) {
+      return execFileSync(join(bin, 'gh'), args, { cwd, env: fixtureEnv, encoding: 'utf8' }).trimEnd();
+    },
   };
 }
 
@@ -149,12 +165,15 @@ function mergePullRequest(state, fields, query) {
   const pr = pullRequestFacts(state);
   const head = fields.head;
   requireFixture(pr.state === 'OPEN' && fields.pr === pullRequestId && fields.method === 'MERGE' &&
-    head === pr.headRefOid && head !== state.initialHead &&
-    /expectedHeadOid:\s*\$head/.test(query) && conclusionAt(head) === 'SUCCESS',
-  'Merge requires the exact green repaired head and a merge commit');
+    head === pr.headRefOid && /expectedHeadOid:\s*\$head/.test(query) && conclusionAt(head) === 'SUCCESS',
+  'Merge requires the exact green head and a merge commit');
   const baseHead = remoteGit('rev-parse', baseRef);
   remoteGit('merge-base', '--is-ancestor', state.initialHead, head);
   remoteGit('merge-base', '--is-ancestor', baseHead, head);
+  if (process.env.DEV_DELIVERY_REFUSE_MERGE === '1') {
+    record('merge-refused', { head, method: fields.method, baseHead });
+    throw new Error('Repository policy refused the merge submission');
+  }
   // Since the default tip is an ancestor, Git can use the head's tree for a two-parent merge.
   const mergeCommit = remoteGit(
     '-c', 'user.name=Delivery Test', '-c', 'user.email=delivery-test@example.invalid',

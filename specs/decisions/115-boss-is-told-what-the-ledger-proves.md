@@ -7,6 +7,7 @@
 
 Accepted (2026-12-06); revised (2026-12-07).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
+Amended by [DR-117](117-close-a-delivered-run.md).
 
 ## Context
 
@@ -74,6 +75,7 @@ Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pr
 ### 5. State is stated again, and a fact is reported once
 
 - Unresolved effects, the failure line, and the available controls are state: each reply that carries them states them as they then stand, so a hold that still stands is shown again.
+- A stopped run's delivery summary is also state: it can name a previously reported commit and does not change which events are owed ([DR-117](117-close-a-delivered-run.md)).
 - An unresolved-effect entry names no maker of a commit or change, as its evidence proves no ownership.
 - A fact is an event: it is reported once, whatever state names the same commit, and no report leaves a commit out because another names it.
 

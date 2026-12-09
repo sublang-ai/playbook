@@ -208,6 +208,8 @@ export interface LedgerReportOptions {
   /** The session to open, as `mode` opens it; a new session where absent. */
   readonly sessionId?: string;
   readonly mode?: 'new' | 'continue' | 'retry' | 'recover';
+  /** Omit the shell's optional replay reader while keeping durable writes. */
+  readonly includeRunRecord?: boolean;
   /** Run in the worktree after its baseline commit, before the session opens. */
   readonly prepare?: (h: LedgerReportHarness) => Promise<void> | void;
 }
@@ -236,6 +238,8 @@ export interface LedgerReportHarness {
   readonly abandonmentCalls: string[];
   /** Every reply presented to Boss, in order. */
   readonly replies: string[];
+  /** Every Captain shell FSM telemetry payload, in order. */
+  readonly shellStates: Record<string, unknown>[];
   /** Called after each progress write the session store accepts. */
   afterProgress?: (change: any) => void;
   /** Rewrites each batch of ledger commands before it is written. */
@@ -279,6 +283,7 @@ export async function withLedgerReports(
     closingPrompts: [] as string[],
     abandonmentCalls: [] as string[],
     replies: [] as string[],
+    shellStates: [] as Record<string, unknown>[],
     crashed: false,
     cancelNextReply: false,
     since(from: number) {
@@ -349,6 +354,7 @@ export async function withLedgerReports(
         const mine = generation;
         return {
           ...lease,
+          ...(options.includeRunRecord === false ? { readStream: undefined } : {}),
           async recordProgress(change: any) {
             if (lost(mine)) throw new Error('process lost');
             await lease.recordProgress(h.stored?.(change) ?? change);
@@ -400,6 +406,9 @@ export async function withLedgerReports(
       observers: [
         {
           onRecord(record: any) {
+            if (record.type === 'captain_telemetry' && record.topic === 'playbook.captain.fsm.state') {
+              h.shellStates.push(record.payload);
+            }
             if (record.type !== 'captain_reply') return;
             h.replies.push(record.text);
             // recovery-20: the turn is cancelled once its reply was emitted.
