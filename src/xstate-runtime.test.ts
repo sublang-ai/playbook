@@ -741,6 +741,165 @@ describe('runtime snapshot schema validation', () => {
   });
 });
 
+describe('runtime snapshot delivery validation', () => {
+  const scopeId = '20000000-0000-4000-8000-000000000001';
+  const secondBoundaryId = '10000000-0000-4000-8000-000000000005';
+  const effectLedger = {
+    schemaVersion: 1,
+    revision: 2,
+    boundaries: [
+      {
+        ...EFFECT_BOUNDARY,
+        after: EFFECT_BASELINE,
+        physicalReceipt: {
+          classification: 'unchanged',
+          baseline: EFFECT_BASELINE,
+          after: EFFECT_BASELINE,
+        },
+      },
+      { ...EFFECT_BOUNDARY, sequence: 2, boundaryId: secondBoundaryId },
+    ],
+    logicalOperations: [],
+  };
+  const makeDelivery = () => ({
+    scopeId,
+    milestones: [
+      {
+        key: 'parent/published',
+        meaning: 'Published.',
+        complete: false,
+        identifiers: [
+          { name: 'pr', value: '42' },
+          { name: 'head', value: 'abc' },
+        ],
+      },
+      {
+        key: 'team%2Fpr%20%E9%9B%AA/merged',
+        meaning: 'Merged.',
+        complete: true,
+        identifiers: [{ name: 'head', value: 'abc' }],
+      },
+    ],
+    boundaryIds: [secondBoundaryId, EFFECT_BOUNDARY.boundaryId],
+  });
+  const validate = (delivery: unknown) =>
+    assertPlaybookRuntimeSnapshot({ ...runtimeSnapshot(), effectLedger, delivery }, 'parent');
+
+  it('preserves missing, explicitly empty, milestone-only and receipt-only evidence', () => {
+    const legacy = assertPlaybookRuntimeSnapshot(
+      { ...runtimeSnapshot(), effectLedger },
+      'parent',
+    );
+    expect(legacy).not.toHaveProperty('delivery');
+    for (const delivery of [
+      { scopeId, milestones: [], boundaryIds: [] },
+      { ...makeDelivery(), boundaryIds: [] },
+      { scopeId, milestones: [], boundaryIds: [EFFECT_BOUNDARY.boundaryId] },
+    ]) {
+      expect(validate(delivery).delivery).toStrictEqual(delivery);
+    }
+  });
+
+  it('detaches and recursively freezes combined evidence in its captured order', () => {
+    const delivery = makeDelivery();
+    const restored = validate(delivery).delivery!;
+    delivery.milestones[0]!.identifiers[0]!.value = '99';
+    delivery.milestones[1]!.complete = false;
+    delivery.milestones.reverse();
+    delivery.boundaryIds.reverse();
+    expect(restored).toStrictEqual(makeDelivery());
+    expect(restored).not.toBe(delivery);
+    for (const value of [restored, restored.milestones, restored.boundaryIds]) {
+      expect(Object.isFrozen(value)).toBe(true);
+    }
+    for (const milestone of restored.milestones) {
+      expect(Object.isFrozen(milestone)).toBe(true);
+      expect(Object.isFrozen(milestone.identifiers)).toBe(true);
+      expect(milestone.identifiers.every(Object.isFrozen)).toBe(true);
+    }
+  });
+
+  it('rejects invalid record fields and boundary references', () => {
+    const delivery = makeDelivery();
+    const cases = [
+      [null, 'delivery must be an object'],
+      [{ scopeId, milestones: [] }, 'boundaryIds is required'],
+      [{ ...delivery, relay: {} }, 'relay is not a declared property'],
+      [{ ...delivery, scopeId: 'scope' }, 'scopeId must be a canonical UUID'],
+      [{ ...delivery, milestones: {} }, 'milestones must be an array'],
+      [{ ...delivery, boundaryIds: {} }, 'boundaryIds must be an array'],
+      [{ ...delivery, boundaryIds: ['boundary'] }, 'boundaryIds[0] must be a canonical UUID'],
+      [{ ...delivery, boundaryIds: [scopeId] }, 'must identify a boundary in the snapshot ledger'],
+      [{ ...delivery, boundaryIds: [secondBoundaryId, secondBoundaryId] }, 'must not contain duplicates'],
+      [{ ...delivery, milestones: [delivery.milestones[0], delivery.milestones[0]] }, 'must have unique keys'],
+    ] as const;
+    for (const [input, message] of cases) {
+      expect(() => validate(input)).toThrow(message);
+    }
+    expect(() => validate(undefined)).toThrow('runtime snapshot.delivery must be a JSON value');
+  });
+
+  it.each([
+    'published', '/published', '%20/published', 'parent/Published',
+    'parent/published\n', 'parent/published/again', 'team/pr/merged',
+    'team%2fpr/merged', '%70arent/published', 'team%/merged', '雪/merged',
+  ])('rejects noncanonical published key %j', (key) => {
+    const delivery = makeDelivery();
+    delivery.milestones[0]!.key = key;
+    expect(() => validate(delivery)).toThrow('key must be a canonical published milestone key');
+  });
+
+  it('rejects malformed milestones and identifiers', () => {
+    const delivery = makeDelivery();
+    const milestone = delivery.milestones[0]!;
+    const cases = [
+      [{ ...milestone, meaning: ' \t' }, 'meaning must be a non-empty string'],
+      [{ ...milestone, complete: 'true' }, 'complete must be boolean'],
+      [{ ...milestone, scriptExit: 0 }, 'scriptExit is not a declared property'],
+      [{ ...milestone, identifiers: [] }, 'identifiers must be a nonempty array'],
+      [{ ...milestone, identifiers: [{ name: 'pr' }] }, 'value is required'],
+      [{ ...milestone, identifiers: [{ name: ' ', value: '42' }] }, 'name must be a non-empty string'],
+      [{ ...milestone, identifiers: [{ name: 'pr', value: '\n' }] }, 'value must be a non-empty string'],
+      [{ ...milestone, identifiers: [{ name: 'pr', value: 42 }] }, 'value must be a non-empty string'],
+      [{ ...milestone, identifiers: [{ name: 'pr', value: '42', from: 'result' }] }, 'from is not a declared property'],
+      [{ ...milestone, identifiers: [{ name: 'pr', value: '42' }, { name: 'pr', value: '43' }] }, 'identifiers must have unique names'],
+    ] as const;
+    for (const [entry, message] of cases) {
+      expect(() => validate({ ...delivery, milestones: [entry] })).toThrow(message);
+    }
+  });
+
+  it('rejects non-enumerable properties, accessors, and array extras before reading evidence', () => {
+    const hiddenDelivery = Object.defineProperty(runtimeSnapshot(), 'delivery', {
+      value: makeDelivery(),
+    });
+    expect(() => assertPlaybookRuntimeSnapshot(hiddenDelivery, 'parent')).toThrow(
+      'runtime snapshot.delivery must be an enumerable JSON property',
+    );
+
+    const hiddenField = makeDelivery();
+    Object.defineProperty(hiddenField.milestones[0]!, 'relay', { value: {} });
+    expect(() => validate(hiddenField)).toThrow('relay must be an enumerable JSON property');
+
+    const accessor = makeDelivery();
+    const getter = vi.fn(() => 'forged');
+    Object.defineProperty(accessor.milestones[0]!.identifiers[0]!, 'value', {
+      enumerable: true,
+      get: getter,
+    });
+    expect(() => validate(accessor)).toThrow('value must be a JSON data property');
+    expect(getter).not.toHaveBeenCalled();
+
+    const arrayExtra = makeDelivery();
+    Object.assign(arrayExtra.boundaryIds, { extra: secondBoundaryId });
+    expect(() => validate(arrayExtra)).toThrow('boundaryIds.extra is not a JSON array index');
+
+    const sparse = makeDelivery();
+    delete sparse.milestones[0]!.identifiers[0];
+    expect(() => validate(sparse)).toThrow('identifiers must not be a sparse JSON array');
+  });
+});
+
 describe('effect-ledger schema validation', () => {
   it('detaches and freezes an exact ledger with ordered cross-references', () => {
     const operationId = '10000000-0000-4000-8000-000000000004';

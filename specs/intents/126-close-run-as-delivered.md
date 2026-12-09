@@ -7,6 +7,7 @@
 
 In progress on `close-run-as-delivered`.
 Task 1 corrected citation finding 16 against the design Boss accepted through `70f64ee2`.
+Task 2 records delivery evidence in one runtime and preserves it across restore and adoption.
 
 ## Intent
 
@@ -29,7 +30,7 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 Each task is one commit with its integration tests and any corresponding spec or shipping-artifact updates.
 
 1. [x] **Correct finding 16.** Audit the design's changed citations and incoming references to items whose rules moved in `70f64ee2`. Bind each affected phrase to the item that now states it, including close eligibility in `troubleshooting-8` and `troubleshooting-13`. Compare source and target text under [[meta-14](../meta.md#meta-14)] and retain the accepted behavior.
-2. [ ] **Record proof in one runtime.** Implement declared arm validation and capture, boundary ownership, scope changes, the control view and snapshot export, restore and adoption. Cover missing pins, rejected arms, path resets, same-scope retries, and legacy, empty and receipt-only snapshots. [[playbook-runtime-112](../packages/playbook-runtime.md#playbook-runtime-112)] [[playbook-runtime-113](../packages/playbook-runtime.md#playbook-runtime-113)]
+2. [x] **Record proof in one runtime.** Implement declared arm validation and capture, boundary ownership, scope changes, the control view and snapshot export, restore and adoption. Cover missing pins, rejected arms, path resets, same-scope retries, and legacy, empty and receipt-only snapshots. [[playbook-runtime-112](../packages/playbook-runtime.md#playbook-runtime-112)] [[playbook-runtime-113](../packages/playbook-runtime.md#playbook-runtime-113)]
 3. [ ] **Carry proof across a call.** Implement live projection and handoff through the nested runtime bridge. Test immediate return, later routing failure, undeclared relay, child restart and stale handoff on the same edge. [[playbook-runtime-114](../packages/playbook-runtime.md#playbook-runtime-114)] [[playbook-runtime-115](../packages/playbook-runtime.md#playbook-runtime-115)]
 4. [ ] **Bind the shipped delivery points.** Annotate the existing DEV and PR artifact arms and add conformance tests for the declared meanings, pins, completeness and relay. Exercise local CODE completion, PR opening, repair, exact-head merge and unconfirmed merge. Preserve the protected PR and DEV sources. [[delivered-runs-6](../packages/delivered-runs.md#delivered-runs-6)]
 5. [ ] **Report delivery at a stop.** Project attributable commits and milestones before losing frames. Wire the bounded prefix into model and fallback replies, result-phase facts, telemetry and the journal. Test partial proof, previously reported commits, multiple roots in a switch, same-mode stops and replay. [[delivered-runs-2](../packages/delivered-runs.md#delivered-runs-2)] [[delivered-runs-3](../packages/delivered-runs.md#delivered-runs-3)] [[playbook-captain-101](../packages/playbook-captain.md#playbook-captain-101)]

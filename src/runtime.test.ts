@@ -460,6 +460,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     expect(interfaceProperties(runtimeDts, 'PlaybookControlView')).toEqual([
       'actions:readonlyPlaybookControlAction[]',
       'context?:JsonValue',
+      'delivery?:PlaybookDeliveryView',
       'lastError?:NormalizedError',
       'pendingQuestions:readonlyPlaybookPendingBossQuestion[]',
       'recovery?:PlaybookRecoveryOffer',
@@ -528,6 +529,31 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     ).toEqual(
       methodSignature(linkSpec, 'PlaybookRuntime', 'resumePlaybookCall'),
     );
+  });
+
+  it('keeps the optional delivery surface and readonly evidence in parity', () => {
+    const deliveryTypes = [
+      'PlaybookDeliveryIdentifier',
+      'PlaybookDeliveryMilestone',
+      'PlaybookDeliveryRecord',
+      'PlaybookDeliveryView',
+    ];
+    for (const name of deliveryTypes) {
+      const expected = normalizeType(interfaceBody(linkSpec, name));
+      expect(normalizeType(interfaceBody(runtimeSource, name)), name).toBe(expected);
+      expect(normalizeType(interfaceBody(runtimeDts, name)), name).toBe(expected);
+    }
+    for (const source of [runtimeSource, runtimeDts, linkSpec]) {
+      expect(interfaceBody(source, 'PlaybookRuntime')).toMatch(
+        /describeDelivery\?\s*\(\s*\)\s*:\s*PlaybookDeliveryView;/,
+      );
+      expect(interfaceBody(source, 'PlaybookRuntimeSnapshot')).toMatch(
+        /readonly delivery\?:\s*PlaybookDeliveryRecord;/,
+      );
+      expect(interfaceBody(source, 'PlaybookControlView')).toMatch(
+        /readonly delivery\?:\s*PlaybookDeliveryView;/,
+      );
+    }
   });
 
   it('keeps unresolved-effect state-only and stateDescription terminal-only', () => {
@@ -699,6 +725,10 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'PlaybookCallRequest',
       'PlaybookControlAction',
       'PlaybookControlView',
+      'PlaybookDeliveryIdentifier',
+      'PlaybookDeliveryMilestone',
+      'PlaybookDeliveryRecord',
+      'PlaybookDeliveryView',
       'PlaybookPorts',
       'PlaybookSession',
       'PlaybookAdoptionContext',
