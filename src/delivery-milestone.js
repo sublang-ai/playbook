@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+import { isDeepStrictEqual } from 'node:util';
 import { ACCEPTED_OUTCOME_ACTION_TYPE } from './accepted-outcome.js';
 import { snapshotJsonValue } from './xstate-runtime.js';
 const MILESTONE_ACTION = 'playbook.deliveryMilestone';
@@ -102,6 +103,28 @@ function governedOutcome(action, source, authority, path) {
     }
     return { acceptedOutcome, fields: outcomes[acceptedOutcome].fields };
 }
+function deliveryStateId(node, path) {
+    const stateId = ownData(ownData(node.meta, 'playbook'), 'stateId');
+    return nonblank(stateId ?? node.config.id ?? node.key, `${path} source`);
+}
+function declaresRelay(node) {
+    const { meta } = node.config;
+    const playbook = isObject(meta) ? dataProperty(meta, 'playbook', `${node.id}.meta`) : undefined;
+    if (!isObject(playbook) || !('delivery' in playbook))
+        return false;
+    const path = `${node.id}.meta.playbook.delivery`;
+    const declaration = Object.getOwnPropertyDescriptor(playbook, 'delivery');
+    if (!declaration?.enumerable || !Object.hasOwn(declaration, 'value')) {
+        throw new TypeError(`${path} must be an own enumerable data property`);
+    }
+    const delivery = exactObject(snapshotJsonValue(declaration.value, path), ['relay'], path);
+    if (delivery.relay !== true)
+        throw new TypeError(`${path}.relay must be true`);
+    if (!node.invoke.some(({ src }) => src === 'playbook')) {
+        throw new TypeError(`${path} requires a nested playbook invocation`);
+    }
+    return true;
+}
 function compileMilestone(action, path, node, invocation, guard, acceptedMarkers, authority) {
     const { src: actor, id: invokeId } = invocation;
     if (actor !== 'script' && actor !== 'player' && actor !== 'playbook') {
@@ -110,8 +133,7 @@ function compileMilestone(action, path, node, invocation, guard, acceptedMarkers
     if (!isGuarded(node.machine, guard)) {
         throw new TypeError(`${path} requires a guarded invoke.onDone arm`);
     }
-    const stateId = ownData(ownData(node.meta, 'playbook'), 'stateId');
-    const source = nonblank(stateId ?? node.config.id ?? node.key, `${path} source`);
+    const source = deliveryStateId(node, path);
     const marker = actionRecord(action, MILESTONE_ACTION, ['type', 'params'], path);
     const paramsPath = `${path}.params`;
     const params = exactObject(marker.params, actor === 'script' ? [...MILESTONE_KEYS, 'scriptExit'] : MILESTONE_KEYS, paramsPath);
@@ -158,14 +180,17 @@ function configList(value, path) {
         return [value];
     return Array.from({ length: value.length }, (_, index) => dataProperty(value, String(index), path));
 }
-/** Validate raw declarations and index the action objects XState retains in
- * selected transitions, including on a machine cloned by `provide`. */
+/** Validate raw declarations and index relay state IDs and the action objects
+ * XState retains in selected transitions, including on a machine cloned by `provide`. */
 export function compileDeliveryMilestones(machine, authority) {
     const milestones = new WeakMap();
     const resets = new WeakSet();
+    const relays = new Set();
     let hasMilestones = false;
     const visit = (node) => {
         const { config } = node;
+        if (declaresRelay(node))
+            relays.add(deliveryStateId(node, `${node.id}.meta.playbook.delivery`));
         const inspectActions = (actions, path, transition, invocation, guard) => {
             const list = configList(actions, `${path}.actions`);
             const types = list.map((action, index) => actionType(action, `${path}.actions[${index}]`));
@@ -236,5 +261,29 @@ export function compileDeliveryMilestones(machine, authority) {
         hasMilestones,
         get: (action) => isObject(action) ? milestones.get(action) : undefined,
         isReset: (action) => isObject(action) && resets.has(action),
+        relays: (stateId) => relays.has(stateId),
+    });
+}
+/** Apply local and relayed, validated milestones in their admission order. */
+export function mergeDeliveryMilestones(existing, incoming) {
+    const milestones = new Map(existing.map((milestone) => [milestone.key, milestone]));
+    for (const milestone of incoming) {
+        const previous = milestones.get(milestone.key);
+        if (previous?.complete &&
+            (!milestone.complete || !isDeepStrictEqual(previous.identifiers, milestone.identifiers))) {
+            continue;
+        }
+        milestones.delete(milestone.key);
+        milestones.set(milestone.key, milestone);
+    }
+    // Each entry was detached and recursively frozen at capture or validation.
+    return Object.freeze([...milestones.values()]);
+}
+/** Fold validated child evidence into the parent's scope. */
+export function mergeDeliveryRecords(parent, child, relay) {
+    return Object.freeze({
+        scopeId: parent.scopeId,
+        milestones: relay ? mergeDeliveryMilestones(parent.milestones, child.milestones) : parent.milestones,
+        boundaryIds: Object.freeze([...new Set([...parent.boundaryIds, ...child.boundaryIds])]),
     });
 }

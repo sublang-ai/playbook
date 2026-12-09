@@ -481,6 +481,10 @@ export interface PlaybookPendingCall {
   childSessionId: string;
 }
 
+export interface PlaybookChildDelivery extends PlaybookPendingCall {
+  readonly delivery: PlaybookDeliveryRecord;
+}
+
 // DR-031 §5: complete durable identity for one nested call whose start
 // boundary has already been published and whose child remains suspended.
 // `turnId` is absent when the call was opened outside a Boss-turn boundary.
@@ -583,6 +587,8 @@ export interface PlaybookPorts {
     request: PlaybookCallRequest,
     signal: AbortSignal,
   ): Promise<PlaybookCallStart>;
+  /** Read the actual owned child frame's current identity and record synchronously at handoff. */
+  readChildDelivery?(callId: string): PlaybookChildDelivery | undefined;
   /** Mark question presentation with data.kind = "boss-question"; Captain relays it from pendingQuestions. */
   emitStatus(message: string, data?: unknown): Promise<void>;
   emitTelemetry(event: { topic: string; payload: unknown }): Promise<void>;
@@ -877,6 +883,7 @@ export interface PlaybookDeliveryRecord {
 
 export interface PlaybookDeliveryView {
   readonly record: PlaybookDeliveryRecord;
+  readonly relay?: PlaybookPendingCall;
 }
 
 // DR-031 §5, §7 / DR-032: JSON-safe capture of a parked or nested-call
@@ -1061,8 +1068,10 @@ export interface PlaybookRuntime {
   // runtime lacking the pair advertises no actions; plain text delivery is
   // the only verb against it.
   describe?(): PlaybookControlView;
-  /** Host-only view of the current run's committed delivery evidence. */
+  /** Host-only view of the current run's committed local evidence and suspended relay edge. */
   describeDelivery?(): PlaybookDeliveryView;
+  /** Host-only admission of the departing child's current delivery record before return routing. */
+  acceptChildDelivery?(input: PlaybookChildDelivery): void;
   /**
    * Host-only identities of the durable envelopes that still require
    * unresolved-effect settlement. The host owns their bounded projection

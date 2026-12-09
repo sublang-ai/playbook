@@ -350,6 +350,9 @@ export function snapshotPlaybookSession(session) {
         callCaptain: capturedPort(portDescriptors, 'callCaptain'),
         callJudge: capturedPort(portDescriptors, 'callJudge'),
         callPlaybook: capturedPort(portDescriptors, 'callPlaybook'),
+        ...(portDescriptors.readChildDelivery === undefined ? {} : {
+            readChildDelivery: capturedPort(portDescriptors, 'readChildDelivery'),
+        }),
         emitStatus: capturedPort(portDescriptors, 'emitStatus'),
         emitTelemetry: capturedPort(portDescriptors, 'emitTelemetry'),
         ...(portDescriptors.recordStep === undefined ? {} : { recordStep: capturedPort(portDescriptors, 'recordStep') }),
@@ -2004,8 +2007,11 @@ function validateDeliveryMilestone(value, path) {
         identifiers: Object.freeze(capturedIdentifiers),
     });
 }
-function validateSnapshotDelivery(value, effectLedger) {
-    const path = 'runtime snapshot.delivery';
+/** Validate and detach evidence from a live runtime against its host ledger. */
+export function assertPlaybookDeliveryRecord(value, effectLedger) {
+    return validateSnapshotDelivery(snapshotJsonValue(value, 'delivery'), effectLedger, 'delivery');
+}
+function validateSnapshotDelivery(value, effectLedger, path = 'runtime snapshot.delivery') {
     const { scopeId, milestones, boundaryIds } = requireDeliveryFields(value, ['scopeId', 'milestones', 'boundaryIds'], path);
     if (!Array.isArray(milestones)) {
         throw new TypeError(`${path}.milestones must be an array`);
@@ -2868,6 +2874,14 @@ export function createNestedPlaybookBridge(options) {
         publishSuspendedCall(active);
         return await active.deferred.promise;
     };
+    // Bind the declared edge while the invoking state is active. Cleanup can
+    // run after that state exits, including while an abort drains its child.
+    const bindDeliveryScope = (active) => {
+        const hooks = options.delivery;
+        if (hooks) {
+            active.deliveryScope = { id: hooks.callerScopeId(), relay: hooks.relays(active.input.stateId) };
+        }
+    };
     const actorLogic = fromPromise(async ({ input, signal: invocationSignal }) => {
         if (disposed) {
             rejectControlPlane(new Error('nested playbook bridge is disposed'));
@@ -3071,6 +3085,7 @@ export function createNestedPlaybookBridge(options) {
             try {
                 if (active.signal.aborted)
                     throw active.signal.reason;
+                bindDeliveryScope(active);
                 const starting = options.callPlaybook(request, active.signal).then((value) => {
                     observedStart = value;
                     startSettled = true;
@@ -3188,6 +3203,43 @@ export function createNestedPlaybookBridge(options) {
         actorLogic,
         getPendingCall: () => pendingIdentity(current),
         getSuspendedCall: () => suspendedIdentity(current),
+        getDeliveryRelay: () => current?.deliveryScope?.relay &&
+            current.deliveryScope.id === options.delivery?.callerScopeId()
+            ? pendingIdentity(current) : undefined,
+        acceptChildDelivery(input) {
+            const active = current;
+            const hooks = options.delivery;
+            // An abort can be draining the owned child's cleanup during settlement.
+            const scope = active?.deliveryScope;
+            if (!active || !hooks || !scope || scope.id !== hooks.callerScopeId()) {
+                throw new Error('child delivery has no matching call in the current caller scope');
+            }
+            const fields = requireDeliveryFields(snapshotJsonValue(input, 'child delivery'), ['callId', 'playbookId', 'childSessionId', 'delivery'], 'child delivery');
+            const { callId, playbookId, childSessionId } = fields;
+            if (callId !== active.callId || playbookId !== active.input.playbookId ||
+                typeof childSessionId !== 'string' || !childSessionId.trim() ||
+                (active.childSessionId !== undefined && active.childSessionId !== childSessionId)) {
+                throw new Error('child delivery does not match the active call');
+            }
+            const handoff = Object.freeze({
+                callId: active.callId, playbookId: active.input.playbookId, childSessionId,
+                delivery: validateSnapshotDelivery(fields.delivery, hooks.ledger(), 'child delivery.delivery'),
+            });
+            // Call and child IDs survive a restart. The frame's current evidence
+            // distinguishes its new scope from any previously captured record.
+            const actual = hooks.readChild(active.callId);
+            if (!actual || !isDeepStrictEqual(handoff, snapshotJsonValue(actual, 'owned child delivery')) ||
+                current !== active || scope.id !== hooks.callerScopeId()) {
+                throw new Error('child delivery does not match the current owned child');
+            }
+            if (active.handedOff) {
+                if (!isDeepStrictEqual(handoff, active.handedOff))
+                    throw new Error('conflicting child delivery handoff');
+                return;
+            }
+            hooks.accept(handoff.delivery, scope.relay);
+            active.handedOff = handoff;
+        },
         checkpointCall: (child) => current && current.callId === child.callId && current.input.playbookId === child.playbookId
             ? { ...child, stateId: current.input.stateId, text: current.input.text, ...(current.turnId === undefined ? {} : { turnId: current.turnId }) }
             : undefined,
@@ -3242,6 +3294,7 @@ export function createNestedPlaybookBridge(options) {
             }
             try {
                 detachAbortListener(active);
+                bindDeliveryScope(active);
                 active.phase = 'suspended';
                 restoreMode = undefined;
                 publishSuspendedCall(active);
