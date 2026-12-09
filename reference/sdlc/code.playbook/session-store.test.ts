@@ -7172,6 +7172,10 @@ describe('durable review evidence (recovery-18, recovery-25, playbook-cli-53)', 
     players: [...baseExecution.players, reviewer],
     catalog: {
       ...baseExecution.catalog,
+      pr: {
+        ...baseExecution.catalog.code,
+        id: 'pr', from: '@sublang/playbook/pr/registry', manifestCommand: 'pr', command: 'pr',
+      },
       review: {
         ...baseExecution.catalog.review,
         requiredRoleIds: ['reviewer'],
@@ -7620,7 +7624,36 @@ describe('durable review evidence (recovery-18, recovery-25, playbook-cli-53)', 
         publishedHead: source.evaluatedRevision,
       },
     ] as const;
-    await lease.recordProgress({ reviewEvents: dispositions });
+    const scriptStart = { ...start, playbookId: 'pr', kind: 'script', stateId: 'recordFollowUp' } as const;
+    const zero = { ...scriptStart, result: { guard: 'recorded', exitStatus: 0 } };
+    await lease.recordProgress({ snapshot: null, step: scriptStart });
+    await lease.recordProgress({ reviewEvents: [dispositions[0]] });
+    const publication = dispositions[1];
+    const baseline = await lease.read();
+    await expect(lease.settle({
+      attemptId: attempt2,
+      snapshot: { ...reviewSnapshot(2), effectLedger: ledger, reviewEvents: [...origins, ...dispositions] },
+      unresolvedEffects: [],
+    })).rejects.toThrow(/publication event must be acknowledged/);
+    expect(await lease.read()).toEqual(baseline);
+    for (const invalid of [
+      { step: zero },
+      { reviewEvents: [publication] },
+      { step: zero, reviewEvents: [{ ...publication, producerId: blockedBoundaryId }] },
+      { step: { ...scriptStart, result: { guard: 'failed', exitStatus: 1 } }, reviewEvents: [publication] },
+      { step: zero, reviewEvents: [{ ...publication, sourceReviewId: origins[0].sourceReviewId }] },
+      { step: zero, reviewEvents: [{ ...publication, publishedHead: 'd'.repeat(40) }] },
+    ]) {
+      await expect(lease.recordProgress(invalid)).rejects.toThrow();
+      expect(await lease.read()).toEqual(baseline);
+    }
+    const pair = { step: zero, reviewEvents: [publication] };
+    await lease.recordProgress(pair);
+    const saved = await lease.read();
+    expect(saved.uncertain.progress.steps.at(-1)).toEqual(zero);
+    expect(saved.uncertain.progress.reviewEvents).toEqual(dispositions);
+    await lease.recordProgress(pair);
+    expect(await lease.read()).toEqual(saved);
     const reviewEvents = [...origins, ...dispositions];
     const reportedReviewEvents = reviewEvents.map(({ sourceReviewId, kind, producerId }) =>
       ({ sourceReviewId, kind, producerId }));

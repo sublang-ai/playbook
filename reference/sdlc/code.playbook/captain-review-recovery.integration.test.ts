@@ -3,17 +3,22 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vitest';
-import { createActor } from 'xstate';
+import { assign, createActor, fromPromise, setup } from 'xstate';
+import type { PlaybookScriptConfirmation } from '../../../src/runtime.js';
+import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
 import { reviewMachine } from '../review.playbook/review.fsm.js';
 import review from '../review.playbook/review.registry.js';
 import { observeGitRepository } from './bin/repository-effects.js';
 import { restoreInterruptedProgress } from './bin/run.js';
-import { assertPlaybookCaptainShellSnapshot } from './playbook-captain.js';
+import {
+  assertPlaybookCaptainShellSnapshot,
+  type PlaybookCaptainRegistryEntry,
+} from './playbook-captain.js';
 import type { ReviewEvent } from './review-events.js';
 import { createSessionStore, type SessionExecutionProjection } from './session-store.js';
 import {
@@ -38,7 +43,7 @@ afterEach(async () => {
   }
 });
 
-async function fixture() {
+async function fixture(pr?: PlaybookCaptainRegistryEntry) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'captain-review-recovery-')));
   directories.push(dir);
   const cwd = join(dir, 'repository');
@@ -54,6 +59,7 @@ players:
   dev.reviewer: { adapter: claude, model: test-reviewer }
 playbooks:
   review: { from: "@sublang/playbook/review/registry", roles: { coder: dev.coder, reviewer: dev.reviewer } }
+${pr === undefined ? '' : '  pr: { from: "test-pr-registry", roles: {} }\n'}
 `);
   const calls: string[] = [];
   class Adapter {
@@ -63,7 +69,9 @@ playbooks:
       throw new Error('Unexpected model call during fixture recovery or transfer');
     }
   }
-  const loadModule = async () => ({ default: review });
+  const loadModule = async (specifier: string) => ({
+    default: specifier === 'test-pr-registry' ? pr : review,
+  });
   const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
   const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
   const hostOptions = { config, cwd, loadModule, adapterImports: { claude: async () => Adapter } };
@@ -74,6 +82,98 @@ playbooks:
   };
   const observation = await observeGitRepository(cwd);
   return { config, calls, observation, open, store, hostOptions };
+}
+
+function recordingPrRegistry(readConfirmation: () => PlaybookScriptConfirmation): PlaybookCaptainRegistryEntry {
+  type ScriptResult = { guard: string; exitStatus: number };
+  const initialContext: { result: ScriptResult | null } = { result: null };
+  const meta = (stateId: string) => ({ playbook: { stateId, description: stateId } });
+  const unavailableRepository = async (): Promise<never> => {
+    throw new Error('The recording fixture declares no governed repository work');
+  };
+  const factory = createXStatePlaybookRuntime<{ cwd: string }, object>(
+    setup({
+      types: { context: initialContext },
+      actors: {
+        script: fromPromise<ScriptResult>(async () => {
+          throw new Error('The linked runtime must provide the script actor');
+        }),
+      },
+    }).createMachine({
+      initial: 'ready',
+      context: initialContext,
+      states: {
+        ready: {
+          meta: meta('ready'),
+          tags: ['playbook.parked'],
+          on: { START: 'recordFollowUp' },
+        },
+        recordFollowUp: {
+          meta: meta('recordFollowUp'),
+          tags: ['playbook.busy'],
+          invoke: {
+            src: 'script',
+            input: () => ({
+              stateId: 'recordFollowUp',
+              sourceItem: 'PR-TEST-1',
+              command: "printf '%s\\n' recorded >> ../pr-script-calls && printf '%s%s\\n' fake-publication- 2026",
+              result: { recorded: 'Follow-up recorded.', unrecorded: 'Recording failed.' },
+              confirmOnZero: readConfirmation(),
+            }),
+            onDone: [
+              {
+                guard: ({ event }) => event.output.guard === 'recorded',
+                target: 'done',
+                actions: assign({ result: ({ event }) => event.output }),
+              },
+              { target: 'failed' },
+            ],
+            onError: 'failed',
+          },
+        },
+        failed: {
+          meta: meta('failed'),
+          tags: ['playbook.parked'],
+        },
+        done: {
+          meta: { playbook: { stateId: 'done', description: 'Recorded the PR follow-up.', terminal: 'success' } },
+          type: 'final',
+        },
+      },
+      output: ({ context }) => context.result,
+    }),
+    {
+      label: 'pr',
+      roleStates: {},
+      outcomeAuthority: { governedPlayerStates: {} },
+      compat: { artifactSchema: 3, runtimeAbi: 1 },
+      entryEvent: { type: 'START', textField: 'text' },
+      scriptCwd: ({ cwd }) => cwd,
+      snapshotOptions(value) {
+        if (value === null || typeof value !== 'object' || !('cwd' in value) || typeof value.cwd !== 'string') {
+          throw new TypeError('Expected the host working directory');
+        }
+        return { cwd: value.cwd };
+      },
+    },
+  );
+  return {
+    id: 'pr',
+    command: 'pr',
+    intent: 'Record an implementation follow-up on the pull request.',
+    artifactSchema: 3,
+    runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
+    requiredRoleIds: [],
+    concurrentRoleSets: [],
+    validateOptions: () => ({}),
+    createRuntime: (_options, hostCapabilities) => factory({
+      configuredOptions: { cwd: hostCapabilities.authority.cwd },
+      hostCapabilities: {
+        effectLedger: hostCapabilities.effectLedger,
+        repository: { runExclusive: unavailableRepository, runDeferred: unavailableRepository },
+      },
+    }),
+  };
 }
 
 async function saveReviewerResult(
@@ -331,3 +431,228 @@ it('installs guarded predecessor review history in a new SDK shell and preserves
   }
   expect(harness.calls).toEqual([]);
 });
+
+it('recovers an acknowledged PR script result and its publication event without rerunning the command', async () => {
+  let confirmation: PlaybookScriptConfirmation;
+  const harness = await fixture(recordingPrRegistry(() => confirmation));
+  const original = await harness.open({ mode: 'new' });
+  const { sessionId } = original;
+  const source = await seedReportedReview(harness, original);
+  confirmation = {
+    kind: 'pr-recorded',
+    sourceReviewId: source.event.sourceReviewId,
+    evaluatedRevision: source.event.evaluatedRevision,
+    pullRequestUrl: 'https://example.test/project/pull/17',
+    publishedHead: source.event.evaluatedRevision,
+  };
+  await original.dispose();
+
+  const lost = new Error('Process lost after the atomic publication save');
+  let interrupted = false;
+  const recordingRecords: any[] = [];
+  const failingStore = {
+    ...harness.store,
+    async acquire(id: string) {
+      const lease = await harness.store.acquire(id);
+      return {
+        ...lease,
+        async recordProgress(change: Parameters<typeof lease.recordProgress>[0]) {
+          if (interrupted) throw lost;
+          const saved = await lease.recordProgress(change);
+          if (change.step?.kind === 'script' && change.step.result !== undefined) {
+            interrupted = true;
+            throw lost;
+          }
+          return saved;
+        },
+        async settle(input: Parameters<typeof lease.settle>[0]) {
+          if (interrupted) throw lost;
+          return lease.settle(input);
+        },
+      };
+    },
+  };
+  const recording = await harness.open({
+    mode: 'continue',
+    sessionId,
+    store: failingStore,
+    observers: [{ onRecord: (record) => { recordingRecords.push(record); } }],
+  });
+  await expect(recording.handleBossTurn('/pr Record the open implementation follow-up.')).rejects.toThrow();
+  expect(interrupted).toBe(true);
+  expect(harness.calls).toEqual([]);
+  const saved = await harness.store.read(sessionId);
+  expect(saved.state).toBe('uncertain');
+  const progress = saved.uncertain!.progress!;
+  const [step] = progress.steps.filter(({ kind }) => kind === 'script');
+  expect(step).toStrictEqual({
+    id: progress.positionStepId,
+    kind: 'script',
+    stateId: 'recordFollowUp',
+    runtimeSessionId: progress.snapshot!.frames!.at(-1)!.sessionId,
+    playbookId: 'pr',
+    result: { guard: 'recorded', exitStatus: 0 },
+  });
+  const event = { ...confirmation, producerId: step.id };
+  expect(progress.reviewEvents).toStrictEqual([event]);
+  const { reviewEvents: _events, ...withoutEvent } = progress;
+  const start = progress.snapshot!.frames!.at(-1)!.runtime.recoveryCheckpoint;
+  expect(start?.id).toBe(step.id);
+  expect(start?.result).toBeUndefined();
+  expect(start?.confirmation).toBeUndefined();
+  for (const unmatched of [
+    withoutEvent,
+    { ...withoutEvent, reviewEvents: [{ ...event, producerId: randomUUID() }] },
+  ]) {
+    const { snapshot } = restoreInterruptedProgress({
+      ...saved,
+      uncertain: { ...saved.uncertain!, progress: unmatched },
+    }, saved.effectLedger);
+    expect(snapshot.frames!.at(-1)!.runtime.recoveryCheckpoint).toStrictEqual(start);
+  }
+  expect(restoreInterruptedProgress(saved, saved.effectLedger).report.reviewEvents).toStrictEqual([event]);
+  expect(recordingRecords).toContainEqual(expect.objectContaining({
+    type: 'captain_status',
+    message: 'Executed script for recordFollowUp (exit 0).',
+  }));
+  expect(recordingRecords.filter(({ type, topic }) =>
+    type === 'captain_telemetry' && topic === 'playbook.script')).toEqual([
+    expect.objectContaining({
+      payload: expect.objectContaining({ stateId: 'recordFollowUp', exitStatus: 0, output: 'fake-publication-2026\n' }),
+    }),
+  ]);
+  const callsFile = join(harness.hostOptions.cwd, '..', 'pr-script-calls');
+  expect(await readFile(callsFile, 'utf8')).toBe('recorded\n');
+  await recording.dispose();
+
+  const recoveredRecords: any[] = [];
+  const recovered = await harness.open({
+    mode: 'recover',
+    sessionId,
+    observers: [{ onRecord: (record) => { recoveredRecords.push(record); } }],
+  });
+  const restored = await recovered.recover();
+  expect(restored).toMatchObject({
+    state: 'settled',
+    snapshot: { reviewEvents: [source.event, event] },
+  });
+  expect(restored.snapshot.frames!.at(-1)!.runtime.recoveryCheckpoint).toMatchObject({
+    id: step.id,
+    result: step.result,
+    confirmation,
+  });
+  expect(harness.calls).toEqual([]);
+  expect(recoveredRecords.filter(({ type }) => type === 'captain_reply')).toEqual([
+    expect.objectContaining({ text: expect.stringContaining('Its saved position is restored') }),
+  ]);
+  const action = recovered.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
+  expect(action?.label).toContain('saved result');
+  const terminal = await recovered.submitRuntimeAction(action!.id);
+  expect(terminal).toMatchObject({
+    state: 'settled',
+    snapshot: { mode: 'chat', reviewEvents: [source.event, event] },
+  });
+  expect(recoveredRecords.filter(({ topic }) => topic === 'playbook.script')).toEqual([]);
+  expect(recoveredRecords.find(({ topic, payload }) =>
+    topic === 'playbook.trace' && payload.playbookId === 'pr' &&
+      payload.type === 'apply.finished')).toMatchObject({
+    payload: { payload: { run: { output: step.result } } },
+  });
+  expect(JSON.stringify(terminal.snapshot)).not.toContain('fake-publication-2026');
+  expect(await readFile(callsFile, 'utf8')).toBe('recorded\n');
+});
+
+it.each(['before publication', 'after publication'] as const)(
+  'drains a PR confirmation save error %s and retries only on explicit selection',
+  async (loss) => {
+    const published = loss === 'after publication';
+    let confirmation: PlaybookScriptConfirmation;
+    const harness = await fixture(recordingPrRegistry(() => confirmation));
+    const original = await harness.open({ mode: 'new' });
+    const { sessionId } = original;
+    const source = await seedReportedReview(harness, original);
+    confirmation = {
+      kind: 'pr-recorded',
+      sourceReviewId: source.event.sourceReviewId,
+      evaluatedRevision: source.event.evaluatedRevision,
+      pullRequestUrl: 'https://example.test/project/pull/17',
+      publishedHead: source.event.evaluatedRevision,
+    };
+    await original.dispose();
+
+    type ProgressChange = Parameters<typeof original.lease.recordProgress>[0];
+    const resultWrites: ProgressChange[] = [];
+    let atLoss: Awaited<ReturnType<typeof original.read>>;
+    const failingStore = {
+      ...harness.store,
+      async acquire(id: string) {
+        const lease = await harness.store.acquire(id);
+        return {
+          ...lease,
+          async recordProgress(change: ProgressChange) {
+            if (change.step?.kind === 'script' && change.step.result !== undefined) {
+              resultWrites.push(change);
+              if (resultWrites.length === 1) {
+                if (published) await lease.recordProgress(change);
+                atLoss = await lease.read();
+                throw new Error(`Interrupted ${loss}`);
+              }
+            }
+            await lease.recordProgress(change);
+          },
+        };
+      },
+    };
+    const recording = await harness.open({ mode: 'continue', sessionId, store: failingStore });
+    await expect(recording.handleBossTurn('/pr Record the open implementation follow-up.')).rejects.toThrow();
+
+    expect(resultWrites).toHaveLength(published ? 2 : 1);
+    const step = resultWrites[0].step!;
+    const event = { ...confirmation, producerId: step.id };
+    const zero = { guard: 'recorded', exitStatus: 0 };
+    expect(resultWrites[0]).toStrictEqual({
+      step: { ...step, result: zero },
+      reviewEvents: [event],
+    });
+    expect(step).not.toHaveProperty('confirmation');
+    const progress = atLoss?.uncertain?.progress;
+    expect(progress?.positionStepId).toBe(step.id);
+    const { result: _result, ...start } = step;
+    expect(progress?.steps.filter(({ kind }) => kind === 'script')).toStrictEqual([
+      published ? { ...start, result: zero } : start,
+    ]);
+    expect(progress?.reviewEvents ?? []).toStrictEqual(published ? [event] : []);
+    if (published) expect(resultWrites[1]).toStrictEqual(resultWrites[0]);
+
+    const parked = await recording.read();
+    const expectedEvents = published ? [source.event, event] : [source.event];
+    expect(parked).toMatchObject({
+      state: 'settled',
+      snapshot: { mode: 'engaged.parked', reviewEvents: expectedEvents },
+    });
+    const leaf = parked!.snapshot.frames!.at(-1)!.runtime;
+    expect(leaf.state.stateId).toBe('failed');
+    expect(leaf.recoveryCheckpoint?.id).toBe(step.id);
+    expect(leaf.recoveryCheckpoint?.result).toStrictEqual(published ? zero : undefined);
+    expect(leaf.recoveryCheckpoint?.confirmation).toStrictEqual(published ? confirmation : undefined);
+    const callsFile = join(harness.hostOptions.cwd, '..', 'pr-script-calls');
+    expect(await readFile(callsFile, 'utf8')).toBe('recorded\n');
+    await recording.dispose();
+
+    const reopened = await harness.open({ mode: 'continue', sessionId, store: failingStore });
+    expect(reopened.sessionId).toBe(sessionId);
+    expect(reopened.shell.exportSnapshot()?.frames!.at(-1)!.runtime.recoveryCheckpoint).toStrictEqual(leaf.recoveryCheckpoint);
+    expect(await readFile(callsFile, 'utf8')).toBe('recorded\n');
+    expect(harness.calls).toEqual([]);
+    const retry = reopened.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
+    expect(retry?.label.startsWith('Continue from saved result')).toBe(published);
+    const terminal = await reopened.submitRuntimeAction(retry!.id);
+    const retryWrite = resultWrites[1];
+    expect(resultWrites).toHaveLength(2);
+    const confirmed = published ? event : { ...confirmation, producerId: retryWrite.step!.id };
+    expect(retryWrite).toStrictEqual({ step: { ...retryWrite.step, result: zero }, reviewEvents: [confirmed] });
+    if (!published) expect(retryWrite.step!.id).not.toBe(step.id);
+    expect(terminal).toMatchObject({ state: 'settled', snapshot: { mode: 'chat', reviewEvents: [source.event, confirmed] } });
+    expect(await readFile(callsFile, 'utf8')).toBe(published ? 'recorded\n' : 'recorded\nrecorded\n');
+  },
+);

@@ -2,6 +2,25 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 import { isDeepStrictEqual } from 'node:util';
 import { snapshotJsonValue } from '../../../src/xstate-runtime.js';
+export function isRecordingStep(step) {
+    return step.kind === 'script' && step.playbookId === 'pr' && step.stateId === 'recordFollowUp';
+}
+/** A recording step confirms one publication, across recovery and adoption. */
+export function savedPublication(events, stepId) {
+    const event = events.find((entry) => entry.kind === 'pr-recorded' && entry.producerId === stepId);
+    if (event?.kind !== 'pr-recorded')
+        return undefined;
+    const { producerId: _producer, ...confirmation } = event;
+    return confirmation;
+}
+export function assertPublicationCheckpoint(playbookId, checkpoint, events) {
+    if (checkpoint?.confirmation === undefined)
+        return;
+    if (!isRecordingStep({ playbookId, stateId: checkpoint.stateId, kind: 'script' }) ||
+        checkpoint.id === undefined || !isDeepStrictEqual(savedPublication(events, checkpoint.id), checkpoint.confirmation)) {
+        throw new TypeError('A confirmed script checkpoint requires its acknowledged publication event');
+    }
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const FINAL_ROUND_STATE = /^(?:reviewAfterFix|reviewAfterRejection)$/;
@@ -108,6 +127,7 @@ function createReviewHistory(ledger) {
     let boundaries;
     return {
         events: new Map(),
+        publicationSteps: new Set(),
         sources: new Map(),
         findBoundary(id) {
             boundaries ??= new Map(ledger.boundaries.map((boundary) => [boundary.boundaryId, boundary]));
@@ -135,6 +155,11 @@ function requirePriorEvidence(event, history, label) {
         case 'local-recorded': {
             if (source?.kind !== 'implementation-open' || source.evaluatedRevision !== event.evaluatedRevision) {
                 throw new TypeError(`${label} requires a prior implementation report at the evaluated revision`);
+            }
+            if (event.kind === 'pr-recorded') {
+                if (history.publicationSteps.has(event.producerId))
+                    throw new TypeError(`${label} conflicts with a prior publication for the same script step`);
+                history.publicationSteps.add(event.producerId);
             }
             if (event.kind === 'local-recorded') {
                 const due = history.events.get(localDueKey(event));

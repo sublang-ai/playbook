@@ -13,6 +13,23 @@ import ts from 'typescript';
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const engineRoot = process.env.PLAYBOOK_MATERIALIZATION_ENGINE ?? packageRoot;
 const cli = join(packageRoot, 'slc/materialize-link.mjs');
+const phase = (name: string) => readFileSync(join(packageRoot, 'slc', `${name}.md`), 'utf8')
+  .split('### Zero-exit publication confirmation\n')[1];
+const recordingExamples = [...phase('text2gears').matchAll(/~~~markdown\n([\s\S]*?)\n~~~/g)]
+  .map(([, example]) => example);
+const optimizedRecording = phase('optimize').match(/~~~markdown\n([\s\S]*?)\n~~~/)![1];
+const recordingInput = phase('gears2fsm').match(/~~~typescript\n([\s\S]*?)\n~~~/)![1];
+const recordingAnnotation = recordingExamples[1].match(/`confirmOnZero:[^`]+`/)![0];
+const publicationPins = {
+  pendingReport: {
+    sourceReviewId: 'c522b042-2589-4d40-aa46-1f1016cc7d49',
+    evaluatedRevision: 'a'.repeat(40),
+    reviewerOutput: "The report's exact text.",
+  },
+  pullRequestUrl: "https://example.invalid/pull/1?title=reviewer's",
+  publishedHead: 'a'.repeat(40),
+};
+const removeConfirmProperty = (source: string) => source.replace(/\n    confirmOnZero: \{[\s\S]*?\n    \},/, '');
 const worktreeHostSetup = `
   import { execFileSync } from 'node:child_process';
   import { randomUUID } from 'node:crypto';
@@ -42,6 +59,37 @@ export const fixtureMachine = setup({ actors: { script: fromPromise(async () => 
     done: { id: 'done', type: 'final', meta: meta('done', { terminal: 'success' }) }
   }
 });\n`;
+}
+
+function recordingFixture(input = recordingInput, actor = 'script'): string {
+  const base = fixture(false, 'player')
+    .replaceAll("'setup'", "'recordFollowUp'")
+    .replace('    setup: ', '    recordFollowUp: ')
+    .replace("...input, bossIntent: ''", `...input, ...${JSON.stringify(publicationPins)}, bossIntent: ''`)
+    .replace("event.output.guard === 'ok'", "event.output.guard === 'recorded'");
+  const wrapped = base.replace(/src: 'script', input:.*\n/, `src: '${actor}', ${input}\n`);
+  return ts.transpileModule(wrapped, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+}
+
+function recordingGears(): string {
+  return `# recording: Record a follow-up
+
+## Intent
+
+Record a pending follow-up.
+
+## External Behavior
+
+## Internal Behavior
+
+${optimizedRecording}
+
+${recordingExamples[1]}
+
+## Verification
+`;
 }
 
 function runtimeSourceFixture(done: string): string {
@@ -173,8 +221,14 @@ describe('optional link materialization integration', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  function emit(value = descriptor()) {
-    return spawnSync(process.execPath, [cli, '--fsm', fsm, '--out', out], { cwd: root, input: JSON.stringify(value), encoding: 'utf8' });
+  function emit(value = descriptor(), gears?: string) {
+    const args = [cli, '--fsm', fsm, '--out', out];
+    if (gears) args.push('--gears', gears);
+    return spawnSync(process.execPath, args, { cwd: root, input: JSON.stringify(value), encoding: 'utf8' });
+  }
+  function verifyRecording(gears: string, helper = cli) {
+    return spawnSync(process.execPath, [helper, '--verify-script-confirmations', '--fsm', fsm, '--gears', gears],
+      { cwd: root, encoding: 'utf8' });
   }
   function execute(code: string) {
     // Execute the normal compiled-JavaScript host profile too, including on
@@ -484,6 +538,153 @@ void missing;
       await runtime.dispose();
     `);
     expect(readFileSync(join(root, 'materialized.txt'), 'utf8')).toBe('materialized');
+  });
+
+  it('preserves the published recording examples through a real link and keeps raw confirmation pins (compiler-optimization-5)', () => {
+    const [source, requirement] = recordingExamples;
+    expect(source).toMatch(/zero exit shall confirm `pr-recorded` for the pending report/);
+    expect(requirement).toContain('[[recording-1](#recording-1)]');
+    expect(source.match(/<[\w-]+>/g)).toEqual(requirement.match(/<[\w-]+>/g));
+    const results = optimizedRecording.split('Results:\n')[1].trim().split('\n');
+    expect(results).toEqual([
+      `- \`recorded\`: The command exits zero. ${recordingAnnotation}`,
+      '- `recordFailed`: The command exits nonzero.',
+    ]);
+    const gears = join(root, 'recording.gears.md');
+    writeFileSync(gears, recordingGears());
+    writeFileSync(fsm, recordingFixture());
+    writeFileSync(join(root, 'record-follow-up'), '#!/bin/sh\nprintf "%s\\n" "$@" > recorded.txt\n', { mode: 0o755 });
+    const verified = verifyRecording(gears);
+    expect(verified.status, verified.stderr).toBe(0);
+    const copiedHelper = join(root, 'materialize-link.mjs');
+    writeFileSync(copiedHelper, readFileSync(cli, 'utf8'));
+    const copied = verifyRecording(gears, copiedHelper);
+    expect(copied.status, copied.stderr).toBe(0);
+    const linked = emit(descriptor(false), gears);
+    expect(linked.status, linked.stderr).toBe(0);
+    const actual = JSON.parse(execute(`
+      import assert from 'node:assert/strict';
+      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
+      import { fixtureMachine } from ${JSON.stringify(pathToFileURL(fsm).href)};
+      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
+      process.env.PATH = ${JSON.stringify(root)} + ':' + process.env.PATH;
+      const context = ${JSON.stringify(publicationPins)};
+      const invocation = fixtureMachine.config.states.recordFollowUp.invoke.input({ context });
+      const forbid = () => { throw new Error('unexpected host boundary'); };
+      const runtime = createRuntime({
+        configuredOptions: { enabled: true, cwd: ${JSON.stringify(root)} },
+        hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } },
+      });
+      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
+        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid,
+          emitStatus: () => {}, emitTelemetry: () => {}, recordStep: () => {} } });
+      const result = await runtime.handleBossInput({ text: 'record the report', signal: new AbortController().signal });
+      assert.equal(result.outcome, 'terminal');
+      assert.equal(result.terminal.kind, 'success');
+      await runtime.dispose();
+      console.log(JSON.stringify(invocation));
+    `));
+    expect(actual.confirmOnZero).toEqual({
+      kind: 'pr-recorded',
+      sourceReviewId: publicationPins.pendingReport.sourceReviewId,
+      evaluatedRevision: publicationPins.pendingReport.evaluatedRevision,
+      pullRequestUrl: publicationPins.pullRequestUrl,
+      publishedHead: publicationPins.publishedHead,
+    });
+    expect(actual.command).toContain("reviewer'\\''s");
+    expect(actual.result.recorded).toContain(recordingAnnotation);
+    expect(readFileSync(join(root, 'recorded.txt'), 'utf8').trimEnd().split('\n')).toEqual([
+      '--url', publicationPins.pullRequestUrl, '--head', publicationPins.publishedHead,
+      '--body', publicationPins.pendingReport.reviewerOutput,
+    ]);
+  });
+
+  it('links an unannotated dynamic script with or without optimized GEARS (compiler-optimization-5)', () => {
+    writeFileSync(fsm, '// The ordinary script has no confirmOnZero property.\n' + fixture(false).replace(
+      "input: () => ({ stateId: 'setup'", "input: ({ context }) => ({ cwd: context.cwd, stateId: 'setup'",
+    ).replace('Exit status zero.', 'The confirmOnZero field is unused. The command exits zero.'));
+    const gears = join(root, 'ordinary.gears.md');
+    const ordinary = recordingGears().replace(recordingExamples[1], '').replace(recordingAnnotation, '');
+    writeFileSync(gears, ordinary);
+    expect(verifyRecording(gears).status).toBe(0);
+    for (const source of [gears, undefined]) {
+      const linked = emit(descriptor(false), source);
+      expect(linked.status, linked.stderr).toBe(0);
+    }
+    execute(`
+      import assert from 'node:assert/strict';
+      import ${JSON.stringify(pathToFileURL(out).href)};
+      import { fixtureMachine } from ${JSON.stringify(pathToFileURL(fsm).href)};
+      assert(!Object.hasOwn(fixtureMachine.config.states.setup.invoke.input({ context: {} }), 'confirmOnZero'));
+    `);
+  });
+
+  it.each([
+    ['missing declaration', removeConfirmProperty(recordingInput)],
+    ['missing declaration and FSM annotation', removeConfirmProperty(recordingInput).replace(recordingAnnotation, '')],
+    ['extra field', recordingInput.replace("kind: 'pr-recorded',\n", "kind: 'pr-recorded',\n      extra: 'x',\n")],
+    ['malformed kind', recordingInput.replace("kind: 'pr-recorded',\n", "kind: 'unknown',\n")],
+    ['unrecognized source item', recordingInput.replace("sourceItem: 'recording-1'", "sourceItem: 'recording-3'")],
+    ['wrong state identity', recordingInput, 'script', 'otherState'],
+    ['misplaced on nonzero', recordingInput.replace(recordingAnnotation, '').replace(
+      "recordFailed: 'The command exits nonzero.'", `recordFailed: "The command exits nonzero. ${recordingAnnotation}"`,
+    )],
+    ['differently bound confirmation', recordingInput.replace("pullRequestUrl: raw['pr-url']", "pullRequestUrl: raw['published-head']")],
+    ['differently bound command', recordingInput.replace("quote(raw['pr-url'])", "quote(raw['published-head'])")],
+    ['differently bound report', recordingInput.replace('context.pendingReport.evaluatedRevision', 'context.otherReport.evaluatedRevision')],
+    ['report identity in place of its text', recordingInput.replace('context.pendingReport.reviewerOutput', 'context.pendingReport.sourceReviewId')],
+    ['another report’s text', recordingInput.replace('context.pendingReport.reviewerOutput', 'context.otherReport.reviewerOutput')],
+    ['wrong actor kind', recordingInput, 'player'],
+  ])('rejects %s via either link path and preserves the existing target (compiler-optimization-5)', (_label, input, actor, stateKey) => {
+    const gears = join(root, 'recording.gears.md');
+    writeFileSync(gears, recordingGears());
+    const compiled = recordingFixture(input, actor);
+    writeFileSync(fsm, stateKey ? compiled.replace('recordFollowUp: {', `${stateKey}: {`) : compiled);
+    writeFileSync(out, 'existing target');
+    for (const result of [verifyRecording(gears), emit(descriptor(false), gears)]) {
+      expect(result.status, result.stderr).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        status: 'error', message: expect.stringContaining('confirmOnZero'),
+      });
+    }
+    expect(readFileSync(out, 'utf8')).toBe('existing target');
+  });
+
+  it.each([
+    ['no requirement or annotation', recordingGears().replaceAll(recordingAnnotation, '')],
+    ['lost annotation', recordingGears().replace(recordingAnnotation, '')],
+    ['duplicate annotation', recordingGears().replace(recordingAnnotation, `${recordingAnnotation} ${recordingAnnotation}`)],
+    ['malformed annotation', recordingGears().replaceAll('confirmOnZero: {', 'confirmOnZero = {')],
+    ['nonzero annotation', recordingGears().replace(recordingAnnotation, '').replace(
+      '- `recordFailed`: The command exits nonzero.', `- \`recordFailed\`: The command exits nonzero. ${recordingAnnotation}`,
+    )],
+  ])('rejects optimized GEARS with %s (compiler-optimization-5)', (_label, invalidGears) => {
+    const gears = join(root, 'recording.gears.md');
+    writeFileSync(fsm, recordingFixture());
+    writeFileSync(gears, invalidGears);
+    const result = verifyRecording(gears);
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr).message).toContain('confirmOnZero');
+  });
+
+  it('requires optimized GEARS when materializing an annotated invocation', () => {
+    writeFileSync(fsm, recordingFixture());
+    const result = emit(descriptor(false));
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr).message).toContain('supply the optimized GEARS');
+  });
+
+  it('rejects a declaration on an object outside the compiled machine', () => {
+    const gears = join(root, 'recording.gears.md');
+    writeFileSync(gears, recordingGears());
+    const detached = ts.transpileModule(
+      `const detached = { invoke: { src: 'script', ${recordingInput} } };`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    writeFileSync(fsm, recordingFixture(removeConfirmProperty(recordingInput).replace(recordingAnnotation, '')) + detached);
+    const result = verifyRecording(gears);
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr).message).toContain('missing declaration for recording-1');
   });
 
   it.each([false, true])('respects entry guard ordering with a genuine required option (fixed=%s)', (fixed) => {

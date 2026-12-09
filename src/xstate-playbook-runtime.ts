@@ -47,6 +47,7 @@ import {
 import {
   assertPlaybookRuntimeSnapshot,
   assertPlaybookEffectLedger,
+  assertPlaybookScriptConfirmation,
   attachPlaybookFailureCause,
   combineAbortSignals,
   createNestedPlaybookBridge,
@@ -96,6 +97,7 @@ import type {
   PlaybookRuntime,
   PlaybookRuntimeFactory,
   PlaybookRuntimeSnapshot,
+  PlaybookScriptConfirmation,
   PlaybookSession,
   PlaybookState,
   PlaybookSuspendedCall,
@@ -146,6 +148,16 @@ export interface PlaybookScriptInput {
   sourceItem: string;
   command: string;
   result: Readonly<Record<string, string>>;
+  confirmOnZero?: PlaybookScriptConfirmation;
+}
+
+function declaredScriptConfirmation(input: object): PlaybookScriptConfirmation | undefined {
+  if (!('confirmOnZero' in input)) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(input, 'confirmOnZero');
+  if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) {
+    throw new TypeError('script confirmOnZero must be an own enumerable data property');
+  }
+  return assertPlaybookScriptConfirmation(descriptor.value);
 }
 
 /** Adjudicated actor output: the selected guard plus payload fields. */
@@ -9011,6 +9023,16 @@ export function createXStatePlaybookRuntime<
         acceptedStepResult = undefined;
         recoveryCheckpoint = saved;
         output = snapshotJsonValue(saved.result) as PlaybookActorOutput;
+        if (kind === 'script' && output.exitStatus === 0) {
+          const declared = declaredScriptConfirmation(input);
+          if (!isDeepStrictEqual(saved.confirmation, declared)) {
+            throw new TypeError(`${label} saved script confirmation does not match its invocation`);
+          }
+          if (declared !== undefined) {
+            signal.throwIfAborted();
+            activeSignal?.throwIfAborted();
+          }
+        }
         if (kind === 'player' && provisionalOutcomes.has(input.stateId)) {
           const ledger = currentEffectLedger();
           const source = ledger.boundaries.slice(saved.boundaryPrefix).filter(runtimeBoundaryIsOwned).at(-1);
@@ -9029,6 +9051,10 @@ export function createXStatePlaybookRuntime<
         try {
           await drainEmissions();
           signal.throwIfAborted();
+          const declared = kind === 'script' ? declaredScriptConfirmation(input) : undefined;
+          if (declared !== undefined && record === undefined) {
+            throw new TypeError(`${label} script confirmOnZero requires a step recorder`);
+          }
           try {
             captureRecoveryCheckpoint(input.stateId, 'command' in input ? input.command : 'role' in input ? composeBoundPlayerPrompt(input) : composeCaptainPrompt(input));
           } catch (error) {
@@ -9055,11 +9081,25 @@ export function createXStatePlaybookRuntime<
             const step = { id, kind, stateId: input.stateId };
             await record(step, exportRuntimeSnapshot({ interrupted: true }));
             signal.throwIfAborted();
-            const result = snapshotJsonValue(await execute());
-            // Keep the known output if its save loses acknowledgement. A drained
-            // failure can then preserve it without treating the call as unexecuted.
-            if (recoveryCheckpoint?.id === id) recoveryCheckpoint = { ...recoveryCheckpoint, result };
-            await record({ ...step, result });
+            const executed = await execute();
+            const confirmation = declared !== undefined && executed.exitStatus === 0 ? declared : undefined;
+            const result = snapshotJsonValue(executed);
+            if (confirmation === undefined) {
+              // Keep the known ordinary output even if its save loses acknowledgement.
+              if (recoveryCheckpoint?.id === id) recoveryCheckpoint = { ...recoveryCheckpoint, result };
+              await record({ ...step, result });
+            } else {
+              signal.throwIfAborted();
+              activeSignal?.throwIfAborted();
+              // The host acknowledges the result and its event together. Only then
+              // may a drained failure retain the pair for replay.
+              await record({ ...step, result, confirmation });
+              if (recoveryCheckpoint?.id === id) {
+                recoveryCheckpoint = Object.freeze({ ...recoveryCheckpoint, result, confirmation });
+              }
+              signal.throwIfAborted();
+              activeSignal?.throwIfAborted();
+            }
             output = result as PlaybookActorOutput;
           } else {
             output = await execute();
@@ -9079,7 +9119,7 @@ export function createXStatePlaybookRuntime<
         }
       }
       if (recoveryCheckpoint?.stateId === input.stateId) {
-        const { result: _result, ...start } = recoveryCheckpoint;
+        const { result: _result, confirmation: _confirmation, ...start } = recoveryCheckpoint;
         recoveryCheckpoint = { ...start, delivered: true };
       }
       return output;
@@ -9142,9 +9182,9 @@ export function createXStatePlaybookRuntime<
       });
     }
 
-    function validateRecoveryCheckpoint(
+    function checkedRecoveryCheckpoint(
       checkpoint: PlaybookRuntimeSnapshot['recoveryCheckpoint'],
-    ): void {
+    ): PlaybookRuntimeSnapshot['recoveryCheckpoint'] {
       if (!checkpoint) return;
       const node = machine.root.states[checkpoint.stateId];
       if (checkpoint.call !== undefined && node?.invoke[0]?.src !== 'player') {
@@ -9179,12 +9219,20 @@ export function createXStatePlaybookRuntime<
           `${label} recovery checkpoint invocation is incompatible`,
         );
       }
+      const script = node.invoke[0]!.src === 'script';
+      const input = child.snapshot.input;
+      const declared = script ? declaredScriptConfirmation(input) : undefined;
+      if (declared !== undefined && input.command !== checkpoint.prompt) {
+        throw new TypeError(`${label} recovery checkpoint script command does not match its invocation`);
+      }
+      if (checkpoint.confirmation !== undefined && !isDeepStrictEqual(checkpoint.confirmation, declared)) {
+        throw new TypeError(`${label} saved script confirmation does not match its invocation`);
+      }
       if (checkpoint.result !== undefined) {
         const output = checkpoint.result;
-        const input = child.snapshot.input;
         if (!isPlainObject(output) || typeof output.guard !== 'string' ||
             !isPlainObject(input.result) || !Object.hasOwn(input.result, output.guard) ||
-            (node.invoke[0]!.src === 'script' &&
+            (script &&
               (!Number.isInteger(output.exitStatus) || Object.keys(output).sort().join(',') !== 'exitStatus,guard' ||
                 output.guard !== Object.keys(input.result)[output.exitStatus === 0 ? 0 : Math.min(1, Object.keys(input.result).length - 1)]))) {
           throw new TypeError(`${label} saved step result is incompatible with its invocation`);
@@ -9192,7 +9240,12 @@ export function createXStatePlaybookRuntime<
         for (const field of extractFields(String(input.result[output.guard]))) {
           if (output[field] === undefined || output[field] === null) throw new TypeError(`${label} saved step result is missing ${field}`);
         }
+        if (declared !== undefined && output.exitStatus === 0 && checkpoint.confirmation === undefined) {
+          const { result: _result, ...start } = checkpoint;
+          return Object.freeze(start);
+        }
       }
+      return checkpoint;
     }
 
     function captureEffectLedgerPrefixSequence(): number | undefined {
@@ -13013,7 +13066,7 @@ export function createXStatePlaybookRuntime<
         boundSession.playbookId,
         { allowSuspendedCall: true },
       );
-      validateRecoveryCheckpoint(boundSnapshot.recoveryCheckpoint);
+      const checkedCheckpoint = checkedRecoveryCheckpoint(boundSnapshot.recoveryCheckpoint);
       if (
         kind === 'adopt' &&
         effectLedgerCapability !== undefined &&
@@ -13122,7 +13175,7 @@ export function createXStatePlaybookRuntime<
       const initTask = (async () => {
         session = boundSession;
         recoveryCheckpoint = legacyCheckpointCall(
-          boundSnapshot.recoveryCheckpoint,
+          checkedCheckpoint,
           effectLedgerMirror,
         );
         syncDeferredReconciliationOverlay();

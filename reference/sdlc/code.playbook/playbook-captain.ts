@@ -68,6 +68,7 @@ import {
   playbookObservedReceiptLabel,
   playbookRequiredDispositionLabel,
   registerPlaybookAbortCleanup,
+  assertPlaybookScriptConfirmation,
   snapshotJsonValue,
   validatePlayerResult,
   type PlaybookSemanticReconciliationReason,
@@ -84,7 +85,9 @@ import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import type { SessionAssetRef } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
 import {
+  assertPublicationCheckpoint,
   compactReviewState,
+  isRecordingStep,
   mergeReviewEvents,
   validateReviewState,
   type ReviewEvent,
@@ -189,7 +192,7 @@ type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
 export interface ProgressChange {
   snapshot?: PlaybookCaptainShellSnapshot | null;
   reviewEvents?: readonly ReviewEvent[];
-  step?: Omit<PlaybookStepRecord, 'kind'> & { kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer'; runtimeSessionId: string; playbookId: string; workerEvidence?: { boundaryId: string; playerId: string } };
+  step?: Omit<PlaybookStepRecord, 'kind' | 'confirmation'> & { kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer'; runtimeSessionId: string; playbookId: string; workerEvidence?: { boundaryId: string; playerId: string } };
 }
 export interface InterruptedReport {
   text: string;
@@ -6453,9 +6456,27 @@ export function createPlaybookCaptainShell(
     ...(recordProgress === undefined ? {} : { recordStep: async (recorded: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot) => {
       // call-continuation-16: each exchange of a player's call is its own
       // step, carrying `exchange` through to the journal (recovery-18).
-      const step = recorded;
+      const { confirmation, ...step } = recorded;
       journalledFrames.add(frame);
       const turn = activeTurn;
+      if (confirmation !== undefined) {
+        const producingStep = { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id };
+        try {
+          if (!turn || turn.interruptedReport || !isRecordingStep(producingStep) ||
+              payloadRecord(step.result)?.exitStatus !== 0) {
+            throw new Error('A publication confirmation requires the active PR recording step and its zero exit');
+          }
+          const event = { ...assertPlaybookScriptConfirmation(confirmation), producerId: step.id };
+          // The store validates the pending source and saves both halves
+          // atomically. Only acknowledged events enter the shell's history.
+          await recordProgress({ step: producingStep, reviewEvents: [event] });
+          reviewState = { ...reviewState, reviewEvents: mergeReviewEvents(reviewState.reviewEvents, [event], currentEffectLedger()) };
+        } catch (error) {
+          abortPreparation?.('The publication confirmation could not be saved');
+          throw error;
+        }
+        return;
+      }
       if (step.kind === 'player' && step.result === undefined) {
         turn?.workerStepStarts.set(step.id, new Set(turn.workerCalls.keys()));
         if (turn && step.exchange?.allowance === true) {
@@ -12251,6 +12272,11 @@ export function createPlaybookCaptainShell(
     lifecycle = 'restoring';
     try {
       const snapshot = assertPlaybookCaptainShellSnapshot(untrusted);
+      if (snapshot.mode === 'engaged.parked') {
+        for (const frame of snapshot.frames) {
+          assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
+        }
+      }
       const built = await buildCurrentEnablements();
       const builtHostCapabilities = new Map(built.hostCapabilitiesById);
       const readEffectLedger = () =>
@@ -12437,6 +12463,11 @@ export function createPlaybookCaptainShell(
       const supplied = snapshotRecord(snapshotJsonValue(review, path), path);
       rejectSnapshotKeys(supplied, ['reviewEvents', 'reportedReviewEvents'], path);
       installedReview = validateReviewState(supplied.reviewEvents, supplied.reportedReviewEvents, currentEffectLedger());
+    }
+    for (const generation of normalized.values()) {
+      for (const frame of generation.frames) {
+        assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, (installedReview ?? reviewState).reviewEvents);
+      }
     }
     if (reported !== undefined) {
       if (restoredShell) {

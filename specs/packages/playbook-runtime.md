@@ -77,7 +77,7 @@ runtime contract types `PlaybookFailureCode`, `PlaybookFailureCause`,
 `PlaybookEffectBoundary`, `PlaybookEffectBoundaryStart`, `PlaybookEffectLogicalOperation`, `PlaybookEffectLedger`, `PlaybookEffectLedgerCommand`, `PlaybookEffectLedgerCommandBatch`, `PlaybookEffectLedgerCapability`, `PlaybookControlAction`, `PlaybookControlView`,
 `PlaybookControlReceipt`, `PlaybookRetainedGenerationMetadata`, `PlaybookAdoptionContext`, `PlaybookPorts`, `PlaybookSession`,
 `PlaybookTraceType`, `PlaybookTraceEvent`,
-`PlaybookRuntime`, `PlaybookStepRecord`, and `PlaybookRuntimeFactory<Options = unknown>`, as
+`PlaybookRuntime`, `PlaybookScriptConfirmation`, `PlaybookStepRecord`, and `PlaybookRuntimeFactory<Options = unknown>`, as
 the TypeScript projection of
 [slc/link.md](../../slc/link.md#playbookruntime-contract).
 The executable `@sublang/playbook/xstate-runtime` module shall export `assertPlaybookEffectLedger`, `emptyPlaybookEffectLedger`, and `isPlaybookEffectLedgerMonotonicExtension` over those shared contract types, plus `PlaybookSemanticFieldAuthority`, `PlaybookSemanticOutcomeSpec`, `PlaybookSemanticEvidenceInput`, `PlaybookReconciledSemanticOutput`, `PlaybookRetainedSemanticEvidence`, `PlaybookSemanticReconciliationReason`, `PlaybookSemanticReconciliation`, `PlaybookSemanticCandidateStructureError`, and `reconcilePlaybookSemanticEvidence` as the centralized semantic-reconciliation surface of [[playbook-runtime-77](#playbook-runtime-77)].
@@ -621,7 +621,7 @@ When a script actor's shell exits with no abort observed, the runtime shall emit
 
 When a linked script invocation declares `confirmOnZero`, the runtime shall deliver that typed confirmation with its accepted zero exit on the step-record port [[recovery-1](recovery.md#recovery-1)] ([DR-118](../decisions/118-review-at-the-round-bound.md)):
 
-- The only supported declaration is the closed object `{kind:'pr-recorded',sourceReviewId,evaluatedRevision,pullRequestUrl,publishedHead}`. Bind its fields in the invocation input from the pending report and the same raw URL and head values that supply the command, before shell quoting. Require a UUID, full equal Git OIDs and a nonblank PR URL.
+- The shared `assertPlaybookScriptConfirmation` validator detaches and validates the declaration. The only supported declaration is the closed object `{kind:'pr-recorded',sourceReviewId,evaluatedRevision,pullRequestUrl,publishedHead}`. Bind its fields in the invocation input from the pending report and the same raw URL and head values that supply the command, before shell quoting. Require a UUID, full equal Git OIDs and a nonblank PR URL.
 - Check the declaration and the presence of a step recorder before external execution. After an accepted zero exit, attach the detached value as `confirmation` on the result-bearing `PlaybookStepRecord` with the original script step ID. Await its acknowledgement before delivering the ordinary actor result. A start, nonzero exit, abort before acceptance, or undeclared invocation supplies no confirmation.
 - This is evidence on the host port only. The actor result remains exactly its guard and exit status. Script output remains telemetry [[playbook-runtime-108](#playbook-runtime-108)].
 

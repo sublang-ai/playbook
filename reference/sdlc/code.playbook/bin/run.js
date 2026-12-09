@@ -8,7 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
-import { mergeReviewEvents, owedReviewEvents } from "../review-events.js";
+import { isRecordingStep, mergeReviewEvents, owedReviewEvents, savedPublication } from "../review-events.js";
 import { createSessionMediaProjector } from "./session-media.js";
 import { attachSessionHints, validateSessionContext } from "./portable-codec.js";
 import { homedir } from "node:os";
@@ -1092,9 +1092,19 @@ export function restoreInterruptedProgress(record, ledger) {
         ? new Set(current.boundaries.filter(({ sequence }) => sequence > priorAttempt.boundaryPrefix).map(({ attemptId }) => attemptId)) : undefined;
       const failedEffectAttempt = attempts === undefined ? priorAttempt : attempts.size > 1 ? undefined
         : { boundaryPrefix: priorAttempt.boundaryPrefix, attemptId: attempts.values().next().value ?? null };
+      let recovered = checkpoint;
+      if (interrupted && isActorResult(step.result)) {
+        if (isRecordingStep(step) && step.result.exitStatus === 0) {
+          const confirmation = savedPublication(progress.reviewEvents ?? [], step.id);
+          const { result: _result, confirmation: _proof, ...start } = checkpoint;
+          recovered = confirmation ? { ...start, result: step.result, confirmation } : start;
+        } else {
+          recovered = { ...checkpoint, result: step.result };
+        }
+      }
       return { ...frame, runtime: { ...runtime, effectLedger: current,
         ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }),
-        ...(!isActorResult(step?.result) || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
+        ...(recovered === checkpoint ? {} : { recoveryCheckpoint: recovered }),
       } };
     });
     return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...restoredReviews, ...(frames ? { frames } : {}) }), report };
@@ -1213,7 +1223,21 @@ export async function createCaptainSessionHost({
     hostCapabilities,
     ...(typeof sessionLease.resolveAttachments === 'function' ? { resolveAttachments: (references, signal) => sessionLease.resolveAttachments(references, { signal }) } : {}),
     ...(typeof sessionLease.recordProgress === 'function' ? {
-      recordProgress: (change) => sessionLease.recordProgress(change),
+      recordProgress: async (change) => {
+        try {
+          await sessionLease.recordProgress(change);
+        } catch (error) {
+          const publication = change.reviewEvents?.find((event) => event.kind === 'pr-recorded');
+          if (!publication || !change.step) throw error;
+          // A failed directory sync may leave the complete write visible.
+          // Stop the turn and re-acknowledge only that exact durable pair.
+          host?.abortActiveTurn('The publication confirmation save was interrupted');
+          const progress = (await sessionLease.read?.())?.uncertain?.progress;
+          if (!progress?.steps.some((step) => isDeepStrictEqual(step, change.step)) ||
+              !progress.reviewEvents?.some((event) => isDeepStrictEqual(event, publication))) throw error;
+          await sessionLease.recordProgress(change);
+        }
+      },
     } : {}),
     // troubleshooting-1: the replay record, read-only, where the lease has it.
     ...(typeof sessionLease.readStream === 'function' ? {

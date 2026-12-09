@@ -11,11 +11,11 @@ import { parseRegisteredCommand } from './registered-command.js';
 import { captureRegistryRepositoryEntry, } from './registry-repository-entry.js';
 export { isUltracodeSupported } from './ultracode.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
-import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
+import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, assertPlaybookScriptConfirmation, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
-import { compactReviewState, mergeReviewEvents, validateReviewState, } from './review-events.js';
+import { assertPublicationCheckpoint, compactReviewState, isRecordingStep, mergeReviewEvents, validateReviewState, } from './review-events.js';
 import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, } from './ledger-facts.js';
 import { adoptionLineage, boundedRecordText, createRunRecordIndex, endedRunWithinReach, lastRecordedFailure, recordRoots, renderRunOutline, renderRunRecord, runReceipts, scopeRun, unplacedReceiptsStatement, } from './run-record.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
@@ -3985,9 +3985,28 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         ...(recordProgress === undefined ? {} : { recordStep: async (recorded, position) => {
                 // call-continuation-16: each exchange of a player's call is its own
                 // step, carrying `exchange` through to the journal (recovery-18).
-                const step = recorded;
+                const { confirmation, ...step } = recorded;
                 journalledFrames.add(frame);
                 const turn = activeTurn;
+                if (confirmation !== undefined) {
+                    const producingStep = { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id };
+                    try {
+                        if (!turn || turn.interruptedReport || !isRecordingStep(producingStep) ||
+                            payloadRecord(step.result)?.exitStatus !== 0) {
+                            throw new Error('A publication confirmation requires the active PR recording step and its zero exit');
+                        }
+                        const event = { ...assertPlaybookScriptConfirmation(confirmation), producerId: step.id };
+                        // The store validates the pending source and saves both halves
+                        // atomically. Only acknowledged events enter the shell's history.
+                        await recordProgress({ step: producingStep, reviewEvents: [event] });
+                        reviewState = { ...reviewState, reviewEvents: mergeReviewEvents(reviewState.reviewEvents, [event], currentEffectLedger()) };
+                    }
+                    catch (error) {
+                        abortPreparation?.('The publication confirmation could not be saved');
+                        throw error;
+                    }
+                    return;
+                }
                 if (step.kind === 'player' && step.result === undefined) {
                     turn?.workerStepStarts.set(step.id, new Set(turn.workerCalls.keys()));
                     if (turn && step.exchange?.allowance === true) {
@@ -8953,6 +8972,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         lifecycle = 'restoring';
         try {
             const snapshot = assertPlaybookCaptainShellSnapshot(untrusted);
+            if (snapshot.mode === 'engaged.parked') {
+                for (const frame of snapshot.frames) {
+                    assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
+                }
+            }
             const built = await buildCurrentEnablements();
             const builtHostCapabilities = new Map(built.hostCapabilitiesById);
             const readEffectLedger = () => effectLedgerMirrorFromCapabilities(builtHostCapabilities);
@@ -9095,6 +9119,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             const supplied = snapshotRecord(snapshotJsonValue(review, path), path);
             rejectSnapshotKeys(supplied, ['reviewEvents', 'reportedReviewEvents'], path);
             installedReview = validateReviewState(supplied.reviewEvents, supplied.reportedReviewEvents, currentEffectLedger());
+        }
+        for (const generation of normalized.values()) {
+            for (const frame of generation.frames) {
+                assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, (installedReview ?? reviewState).reviewEvents);
+            }
         }
         if (reported !== undefined) {
             if (restoredShell) {

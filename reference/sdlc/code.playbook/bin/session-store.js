@@ -44,7 +44,7 @@ import {
   assertPlaybookCaptainShellSnapshot,
   assertPlaybookCaptainUnresolvedEffects,
 } from '../playbook-captain.js';
-import { mergeReviewEvents, validateReviewState } from '../review-events.js';
+import { assertPublicationCheckpoint, isRecordingStep, mergeReviewEvents, savedPublication, validateReviewState } from '../review-events.js';
 import {
   classifyOwnerMachine,
   describeOwnerMachine,
@@ -3153,8 +3153,18 @@ async function createLease({
         prior.effectLedger,
       );
       if (merged.length > settledEvents.length + savedEvents.length) {
+        for (const event of merged.slice(settledEvents.length + savedEvents.length)) {
+          if (event.kind === 'pr-recorded' && (change.step?.id !== event.producerId ||
+              priorProgress.steps.find(({ id }) => id === event.producerId)?.result !== undefined)) {
+            throw new Error('A new publication event must be saved with its producing result');
+          }
+        }
         progress.reviewEvents = merged.slice(settledEvents.length);
       }
+    }
+    if (change.step && isRecordingStep(change.step) && change.step.result?.exitStatus === 0 &&
+        !savedPublication(progress.reviewEvents ?? [], change.step.id)) {
+      throw new Error('A recording step zero requires its publication event in the same save');
     }
     const record = validateCaptainSessionRecord(projectRecovery({
       ...prior, uncertain: { ...prior.uncertain, progress },
@@ -3612,6 +3622,14 @@ function validateCanonicalCaptainSessionRecord(
       effectLedger,
       artifactSchemas,
     );
+    for (const generation of Object.values(record.retainedGenerations)) {
+      for (const frame of generation.frames) {
+        assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
+      }
+    }
+  }
+  for (const frame of snapshot.frames ?? []) {
+    assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
   }
   if (
     snapshot.captain.sessionId === record.sessionId ||
@@ -3809,6 +3827,13 @@ function validateCanonicalCaptainSessionRecord(
         }
       }
       for (const event of progress.reviewEvents ?? []) {
+        if (event.kind === 'pr-recorded') {
+          const step = progress.steps.find((entry) => entry.id === event.producerId);
+          if (!step || !isRecordingStep(step) || step.result?.exitStatus !== 0 ||
+              typeof step.result.guard !== 'string' || !step.result.guard.trim() || Object.keys(step.result).length !== 2) {
+            throw new Error('A publication event requires its matching successful PR script step');
+          }
+        }
         if (!Object.hasOwn(event, 'reviewerOutput')) continue;
         const worker = workerStepsByBoundary.get(event.sourceReviewId);
         if (!worker) throw new Error('A review source requires its accepted Reviewer step');
@@ -3975,6 +4000,9 @@ function assertSettlementPreservesReviewEvidence(record, snapshot) {
   const reported = record.snapshot.reportedReviewEvents ?? [];
   if (!isDeepStrictEqual(accepted, (snapshot.reviewEvents ?? []).slice(0, accepted.length))) {
     throw new Error('Captain session settlement must preserve the ordered accepted review events');
+  }
+  if (snapshot.reviewEvents?.slice(accepted.length).some((event) => event.kind === 'pr-recorded')) {
+    throw new Error('A publication event must be acknowledged with its script result before settlement');
   }
   if (!isDeepStrictEqual(reported, (snapshot.reportedReviewEvents ?? []).slice(0, reported.length))) {
     throw new Error('Captain session settlement must preserve the ordered reported review identities');

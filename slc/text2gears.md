@@ -521,6 +521,32 @@ zero, the second reports a nonzero exit status.
 No other result, and no `needsBossReply`, applies to a script item — a script
 has no agent to surface questions.
 
+#### Zero-exit publication confirmation
+
+When Source requires a recording step's zero exit to confirm `pr-recorded`,
+it shall name the pending report, its source review ID and evaluated revision,
+and the retained pull request URL and published head.
+Preserve one GEARS requirement item citing the recording action and naming
+the same report, the zero exit and the four bindings. Write the declaration
+as in the example, with a distinct placeholder token for each named value.
+Keep it outside the action's prompt and result descriptions. The
+[optimizer](optimize.md#zero-exit-publication-confirmation) places the
+annotation on the script result.
+
+Example Source requirement:
+
+~~~markdown
+The recording step's zero exit shall confirm `pr-recorded` for the pending report's source review ID `<review-id>` and evaluated revision `<review-revision>`, with the pull request URL `<pr-url>` and published head `<published-head>`.
+~~~
+
+Corresponding GEARS requirement:
+
+~~~markdown
+### recording-2
+
+When recording the pending report [[recording-1](#recording-1)] exits zero, `recording` shall confirm that report against the retained publication pins using `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <review-id>, evaluatedRevision: <review-revision>, pullRequestUrl: <pr-url>, publishedHead: <published-head>}`.
+~~~
+
 Example:
 
 ```markdown

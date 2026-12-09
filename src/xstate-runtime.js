@@ -678,6 +678,33 @@ function effectUuid(value, path) {
     }
     return id;
 }
+/** Validate and detach the evidence emitted by a declared recording script. */
+export function assertPlaybookScriptConfirmation(value, path = 'script confirmOnZero') {
+    const confirmation = snapshotJsonValue(value, path);
+    if (!isRecord(confirmation)) {
+        throw new TypeError(`${path} must be an object`);
+    }
+    rejectUnknownKeys(confirmation, ['kind', 'sourceReviewId', 'evaluatedRevision', 'pullRequestUrl', 'publishedHead'], path);
+    if (confirmation.kind !== 'pr-recorded') {
+        throw new TypeError(`${path}.kind must be pr-recorded`);
+    }
+    const sourceReviewId = effectUuid(confirmation.sourceReviewId, `${path}.sourceReviewId`);
+    const revision = requireNonEmptyString(confirmation.evaluatedRevision, `${path}.evaluatedRevision`);
+    if (!EFFECT_OID_PATTERN.test(revision)) {
+        throw new TypeError(`${path}.evaluatedRevision must be a full lowercase Git OID`);
+    }
+    if (confirmation.publishedHead !== revision) {
+        throw new TypeError(`${path}.publishedHead must equal evaluatedRevision`);
+    }
+    const pullRequestUrl = requireNonEmptyString(confirmation.pullRequestUrl, `${path}.pullRequestUrl`);
+    return Object.freeze({
+        kind: 'pr-recorded',
+        sourceReviewId,
+        evaluatedRevision: revision,
+        pullRequestUrl,
+        publishedHead: revision,
+    });
+}
 function effectInteger(value, path, minimum = 0) {
     if (!Number.isSafeInteger(value) || value < minimum) {
         throw new TypeError(`${path} must be an integer greater than or equal to ${minimum}`);
@@ -2197,7 +2224,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
             throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
         }
-        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
+        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'confirmation', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
         const stateId = requireNonEmptyString(checkpoint.stateId, 'recoveryCheckpoint.stateId');
         const prompt = requireNonEmptyString(checkpoint.prompt, 'recoveryCheckpoint.prompt');
         const boundaryPrefix = checkpoint.boundaryPrefix;
@@ -2209,6 +2236,14 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         }
         if (own(checkpoint, 'delivered') && checkpoint.delivered !== true) {
             throw new TypeError('recoveryCheckpoint.delivered must be true');
+        }
+        const id = own(checkpoint, 'id') ? effectUuid(checkpoint.id, 'recoveryCheckpoint.id') : undefined;
+        const confirmation = own(checkpoint, 'confirmation')
+            ? assertPlaybookScriptConfirmation(checkpoint.confirmation, 'recoveryCheckpoint.confirmation')
+            : undefined;
+        if (confirmation !== undefined && (id === undefined || checkpoint.delivered === true ||
+            !isRecord(checkpoint.result) || checkpoint.result.exitStatus !== 0)) {
+            throw new TypeError('recoveryCheckpoint.confirmation requires an undelivered zero result under a step ID');
         }
         // recovery-2: a player invocation's call — its stable UUID and the
         // count of its exchanges started, zero until its host admits the first.
@@ -2233,7 +2268,14 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
                 : undefined;
             call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges, ...(held === undefined ? {} : { held: Object.freeze(held) }) });
         }
-        recoveryCheckpoint = Object.freeze({ stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true } : {}), ...(call === undefined ? {} : { call }) });
+        recoveryCheckpoint = Object.freeze({
+            stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine),
+            ...(id === undefined ? {} : { id }),
+            ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}),
+            ...(confirmation === undefined ? {} : { confirmation }),
+            ...(checkpoint.delivered === true ? { delivered: true } : {}),
+            ...(call === undefined ? {} : { call }),
+        });
     }
     // DR-090 §1: the run's Boss exchanges, present only when there is one.
     let bossExchanges;

@@ -380,6 +380,62 @@ Per text2gears [composition](text2gears.md#composition), each action item alread
 The FSM compiler shall not concatenate prompts across items, re-compose them, or silently dedupe.
 An action item that still contains duplicate prompt lines is malformed; the compiler shall reject or flag it rather than silently propagate the duplication into `invoke.input.prompt`.
 
+### Zero-exit publication confirmation
+
+When the [optimized script](optimize.md#zero-exit-publication-confirmation)
+declares `confirmOnZero`, preserve the exact annotation in `invoke.input.result`
+on its first guard. Reject a GEARS package whose recording requirement has no
+cited, annotated recording action. The script input type shall admit the optional closed
+declaration `{kind: 'pr-recorded', sourceReviewId: string, evaluatedRevision: string, pullRequestUrl: string, publishedHead: string}`.
+On that invocation, bind it from the retained report and the same raw
+publication pins used for the command, before shell quoting. Ordinary script
+invocations shall omit the property.
+
+Use an inline script input callback as below so
+[link conformance](link.md#zero-exit-publication-confirmation) can check the
+actual bindings without evaluating the callback. Declare the script state
+within the machine's inline `createMachine` configuration, with the script
+input's `stateId` equal to its containing state's playbook identity. Gather named raw values in
+the first `const raw` object, using the exact GEARS placeholder tokens as keys
+and direct retained context property paths as values. Read the source review
+ID, evaluated revision and command's verbatim `reviewerOutput` from the same
+report. Use the literal quoting
+helper shown here and interpolate every used command placeholder as
+`quote(raw["token"])` without its original surrounding shell quotes. Keep
+the rest of the template exactly as the optimized GEARS command. Read the
+confirmation fields directly from `raw`. Return both result descriptions in
+one inline literal result map. The invoking state's authored entry guards
+still govern when the retained report and publication data are available.
+
+~~~typescript
+input: ({ context }): ScriptInput => {
+  const raw = {
+    'review-id': context.pendingReport.sourceReviewId,
+    'review-revision': context.pendingReport.evaluatedRevision,
+    'pr-url': context.pullRequestUrl,
+    'published-head': context.publishedHead,
+    'report-text': context.pendingReport.reviewerOutput,
+  };
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  return {
+    stateId: 'recordFollowUp',
+    sourceItem: 'recording-1',
+    command: `record-follow-up --url ${quote(raw['pr-url'])} --head ${quote(raw['published-head'])} --body ${quote(raw['report-text'])}`,
+    result: {
+      recorded: "The command exits zero. `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <review-id>, evaluatedRevision: <review-revision>, pullRequestUrl: <pr-url>, publishedHead: <published-head>}`",
+      recordFailed: 'The command exits nonzero.',
+    },
+    confirmOnZero: {
+      kind: 'pr-recorded',
+      sourceReviewId: raw['review-id'],
+      evaluatedRevision: raw['review-revision'],
+      pullRequestUrl: raw['pr-url'],
+      publishedHead: raw['published-head'],
+    },
+  };
+},
+~~~
+
 ## Parallel groups
 
 Items carrying the same `Parallel group: <id>` metadata shall compile into one

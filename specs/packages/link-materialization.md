@@ -11,7 +11,12 @@ This package defines the optional phase-owned helper of [DR-058](../decisions/05
 
 ### link-materialization-1
 
-When invoked with `--fsm <path>` and `--out <path>`, the `slc/materialize-link.mjs` helper shall consume one JSON descriptor from standard input and emit one erasable TypeScript module at the declared target using the shared factory and contract imports [[playbook-runtime-5](playbook-runtime.md#playbook-runtime-5)], without adding a runtime dependency on the helper.
+The `slc/materialize-link.mjs` helper shall support the following invocations.
+
+| Invocation | Operation |
+| --- | --- |
+| `--fsm <path> --out <path>` | Consume one JSON descriptor from standard input and emit one erasable TypeScript module at the declared target using the shared factory and contract imports [[playbook-runtime-5](playbook-runtime.md#playbook-runtime-5)], without adding a runtime dependency on the helper. For a declared script confirmation, check the optimized GEARS supplied by `--gears <path>` before emission [[compiler-optimization-4](compiler-optimization.md#compiler-optimization-4)]. |
+| `--verify-script-confirmations --fsm <path> --gears <path>` | Apply the same confirmation check for ordinary linking, without emitting a module. |
 
 ### link-materialization-2
 

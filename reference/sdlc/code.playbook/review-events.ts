@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { isDeepStrictEqual } from 'node:util';
-import type { PlaybookEffectBoundary, PlaybookEffectLedger } from '../../../src/runtime.js';
+import type { PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRecoveryCheckpoint, PlaybookScriptConfirmation } from '../../../src/runtime.js';
 import { snapshotJsonValue } from '../../../src/xstate-runtime.js';
 
 interface ReviewRevision {
@@ -40,6 +40,30 @@ export interface ReviewEventIdentity {
 export type ReviewEvent = {
   [Kind in ReviewEventKind]: ReviewEventIdentity & { readonly kind: Kind } & ReviewEventFields[Kind];
 }[ReviewEventKind];
+
+export function isRecordingStep(step: { kind: string; playbookId: string; stateId: string }): boolean {
+  return step.kind === 'script' && step.playbookId === 'pr' && step.stateId === 'recordFollowUp';
+}
+
+/** A recording step confirms one publication, across recovery and adoption. */
+export function savedPublication(events: readonly ReviewEvent[], stepId: string): PlaybookScriptConfirmation | undefined {
+  const event = events.find((entry) => entry.kind === 'pr-recorded' && entry.producerId === stepId);
+  if (event?.kind !== 'pr-recorded') return undefined;
+  const { producerId: _producer, ...confirmation } = event;
+  return confirmation;
+}
+
+export function assertPublicationCheckpoint(
+  playbookId: string,
+  checkpoint: PlaybookRecoveryCheckpoint | undefined,
+  events: readonly ReviewEvent[],
+): void {
+  if (checkpoint?.confirmation === undefined) return;
+  if (!isRecordingStep({ playbookId, stateId: checkpoint.stateId, kind: 'script' }) ||
+      checkpoint.id === undefined || !isDeepStrictEqual(savedPublication(events, checkpoint.id), checkpoint.confirmation)) {
+    throw new TypeError('A confirmed script checkpoint requires its acknowledged publication event');
+  }
+}
 
 interface ReviewState {
   readonly reviewEvents: readonly ReviewEvent[];
@@ -164,6 +188,7 @@ function requireSourceBoundary(
 
 interface ReviewHistory {
   readonly events: Map<string, ReviewEvent>;
+  readonly publicationSteps: Set<string>;
   readonly sources: Map<string, ReviewSourceEvent>;
   readonly findBoundary: (id: string) => PlaybookEffectBoundary | undefined;
 }
@@ -172,6 +197,7 @@ function createReviewHistory(ledger: PlaybookEffectLedger): ReviewHistory {
   let boundaries: ReadonlyMap<string, PlaybookEffectBoundary> | undefined;
   return {
     events: new Map(),
+    publicationSteps: new Set(),
     sources: new Map(),
     findBoundary(id) {
       boundaries ??= new Map(ledger.boundaries.map((boundary) => [boundary.boundaryId, boundary]));
@@ -198,6 +224,10 @@ function requirePriorEvidence(event: ReviewEvent, history: ReviewHistory, label:
     case 'local-recorded': {
       if (source?.kind !== 'implementation-open' || source.evaluatedRevision !== event.evaluatedRevision) {
         throw new TypeError(`${label} requires a prior implementation report at the evaluated revision`);
+      }
+      if (event.kind === 'pr-recorded') {
+        if (history.publicationSteps.has(event.producerId)) throw new TypeError(`${label} conflicts with a prior publication for the same script step`);
+        history.publicationSteps.add(event.producerId);
       }
       if (event.kind === 'local-recorded') {
         const due = history.events.get(localDueKey(event));
