@@ -8934,6 +8934,8 @@ describe('IR-126 Captain delivery stop reports', () => {
   const diagnostic = 'Follow-up service refused the request';
   const firstRevision = '1'.padStart(40, '0');
   const secondRevision = '2'.padStart(40, '0');
+  const interruptedInput = 'Continue the original request.';
+  const restoredReport = 'The last message was interrupted. The workflow position was restored.';
 
   function stopHarness(entries: readonly RegisteredEntry[], closing = modelReply) {
     let revision = 0;
@@ -8997,6 +8999,30 @@ describe('IR-126 Captain delivery stop reports', () => {
     const facts = prompt.split('\nOutcome report facts (verbatim):\n')[1];
     expect(facts?.split('\n').slice(0, summary.length)).toEqual(summary.map((line) => `- ${line}`));
     expect(facts).toContain(diagnostic);
+  }
+
+  async function reportRestoredPosition(
+    reopened: ReturnType<typeof stopHarness>,
+    snapshot: PlaybookCaptainShellSnapshot,
+  ) {
+    const saved = JSON.parse(JSON.stringify(snapshot)) as PlaybookCaptainShellSnapshot;
+    reopened.replaceEffectLedger(structuredClone(saved.effectLedger));
+    await reopened.shell.restore(reopened.session as never, saved);
+    const beforeReport = reopened.shell.exportSnapshot()!;
+    const telemetryStart = reopened.telemetry.length;
+
+    reopened.shell.selectInterruptedReport!(interruptedInput, { text: restoredReport, effects: [] });
+    await reopened.turn(interruptedInput, 2);
+
+    expect(reopened.captainCalls).toEqual([]);
+    expect(reopened.playerCalls).toEqual([]);
+    expect(reopened.surfaced).toHaveLength(1);
+    const reported = reopened.shell.exportSnapshot()!;
+    expect(reported.mode).toBe(beforeReport.mode);
+    expect(reported.frames).toEqual(beforeReport.frames);
+    expect(reported.pendingBossQuestions).toEqual(beforeReport.pendingBossQuestions);
+    expect(reported.effectLedger).toEqual(saved.effectLedger);
+    return { reported, states: shellStates(reopened, telemetryStart), reply: reopened.surfaced[0]! };
   }
 
   it.each([
@@ -9087,6 +9113,114 @@ describe('IR-126 Captain delivery stop reports', () => {
       } }]);
     } finally {
       await harness.shell.dispose?.();
+    }
+  });
+
+  it.each([
+    { proof: 'complete', complete: true, label: 'Delivered' },
+    { proof: 'partial', complete: false, label: 'Progress' },
+  ])('reports $proof proof relayed from a restored failed leaf', async ({ complete, label }) => {
+    const root = deliveryShellEntry('delivery-root', { command: 'shipment', child: 'delivery-leaf', relay: true });
+    const leaf = deliveryShellEntry('delivery-leaf', { complete, stopAfterProof: true });
+    const source = stopHarness([root, leaf]);
+    const reopened = stopHarness([root, leaf]);
+    try {
+      await source.init();
+      await source.turn('/shipment verify revision');
+      const saved = source.shell.exportSnapshot()!;
+      expect(saved).toMatchObject({ mode: 'engaged.parked', lastError: { message: diagnostic } });
+      expect(saved.frames?.map(({ runtime }) => runtime.state.stateId)).toEqual(['call', 'failed']);
+      const rootProof = projection(root, false, firstRevision);
+      const expected = {
+        ...rootProof,
+        complete,
+        milestones: [...rootProof.milestones, ...projection(leaf, complete, secondRevision).milestones],
+      };
+
+      const { reported, states, reply } = await reportRestoredPosition(reopened, saved);
+
+      expect(reply.split('\n').slice(0, 4)).toEqual([
+        `${label} /shipment: The requested revision was verified. · revision=${secondRevision}`,
+        `Progress /shipment: The requested revision was verified. · revision=${firstRevision}`,
+        '',
+        restoredReport,
+      ]);
+      const stops = states.filter(({ delivery }) => delivery !== undefined);
+      expect(stops).toMatchObject([{ from: 'engaged.parked', to: 'engaged.parked' }]);
+      expect(stops[0]!.delivery).toEqual(expected);
+      expect(stopOutcomes(reported, 2)).toMatchObject([{ payload: { delivery: expected } }]);
+      expect(reopened.shell.exportSettlement()?.unresolvedEffects).toEqual([]);
+
+      const retry = reopened.shell.describeRuntimeActions!().find(({ id }) => id.startsWith('retry:'));
+      expect(retry).toMatchObject({ label: 'Retry: Fixture confirm.', standing: 'ready' });
+      const shellActions = reopened.shell.describeShellActions!();
+      const giveUp = shellActions.find(({ id }) => id === 'give-up');
+      expect(giveUp).toEqual({ id: 'give-up', label: 'Stop /shipment', standing: 'ready' });
+      if (!complete) {
+        expect(shellActions.map(({ id }) => id)).not.toContain('close-delivered');
+        expect(reply).not.toContain('Close /shipment as delivered');
+      }
+      const reportLines = reply.split('\n');
+      const failure = reportLines.findIndex((line) => line.startsWith('✕ player-failed · worker'));
+      expect(failure).toBeGreaterThan(3);
+      expect(reportLines.slice(failure + 1)).toEqual(expect.arrayContaining([
+        `▸ ${retry!.label}`,
+        `▸ ${giveUp!.label}`,
+      ]));
+
+      await reopened.turn(reopened.shell.submitRuntimeAction!(retry!.id), 3);
+      expect(reopened.playerPrompts).toEqual([
+        expect.stringContaining('Check the follow-up condition.'),
+      ]);
+      expect(reopened.shell.exportSnapshot()?.frames?.map(({ runtime }) => runtime.state.stateId))
+        .toEqual(['call', 'failed']);
+
+      const modelCalls = reopened.captainCalls.length;
+      await reopened.turn(reopened.shell.submitShellAction!(giveUp!.id), 4);
+      expect(reopened.shell.exportSnapshot()?.mode).toBe('chat');
+      expect(reopened.playerCalls).toHaveLength(1);
+      expect(reopened.captainCalls).toHaveLength(modelCalls);
+    } finally {
+      await reopened.shell.dispose?.();
+      await source.shell.dispose?.();
+    }
+  });
+
+  it('reports a restored pending question without treating complete proof as a stop', async () => {
+    const root = deliveryShellEntry('delivery-root', { child: 'code', relay: true, complete: true });
+    const entries = [root, realEntry(codeRegistryEntry)];
+    const source = realArtifactHarness(entries, {
+      players: (_playerId, _prompt, index) => ({
+        status: 'ok', finalText: index === 0 ? 'Verified the requested revision.' : CODE_PENDING_QUESTION,
+      }),
+      adjudicate: (prompt) => judgedOutput(prompt).includes(CODE_PENDING_QUESTION)
+        ? { guard: 'needsBossReply' }
+        : { guard: 'verified', revision: firstRevision },
+      decide: () => ({ action: 'deliver' }),
+    });
+    const reopened = stopHarness(entries);
+    try {
+      await source.init();
+      await source.turn('/delivery-root verify revision');
+      const saved = source.shell.exportSnapshot()!;
+      expect(saved.frames?.map(({ runtime }) => runtime.state.stateId), saved.lastError?.message)
+        .toEqual(['call', 'awaitBossReply']);
+      const { reported, states, reply } = await reportRestoredPosition(reopened, saved);
+
+      expect(reply).toBe([
+        restoredReport,
+        'The player is still waiting for your answer. Original question:',
+        `> ${CODE_PENDING_QUESTION}`,
+      ].join('\n\n'));
+      expect(reopened.shell.describeRootDelivery?.()?.milestones)
+        .toEqual(projection(root, true, firstRevision).milestones);
+      expect(reopened.shell.describeRuntimeActions!().some(({ id }) => id.startsWith('retry:'))).toBe(false);
+      expect(reopened.shell.describeShellActions!().map(({ id }) => id)).not.toContain('close-delivered');
+      expect(states.filter(({ delivery }) => delivery !== undefined)).toEqual([]);
+      expect(stopOutcomes(reported, 2)).toEqual([]);
+    } finally {
+      await reopened.shell.dispose?.();
+      await source.shell.dispose?.();
     }
   });
 

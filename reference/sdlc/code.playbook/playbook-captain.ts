@@ -186,12 +186,20 @@ type SnapshotAgentEnvelope = DeepReadonly<Omit<SessionAgent, TuningKey | 'browse
 
 type PlayerLedgerSnapshotEntry = DeepReadonly<PlayerLedgerEntry>;
 
+interface SavedDeliveryScope {
+  readonly scopeId: string;
+  /** This frame's bound call relays the next frame in the saved path. */
+  readonly relay?: true;
+}
+
 export interface ProgressChange {
+  priorDelivery?: { readonly ownerSessionId: string; readonly path: readonly SavedDeliveryScope[] };
   snapshot?: PlaybookCaptainShellSnapshot | null;
   step?: Omit<PlaybookStepRecord, 'kind'> & { kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer'; runtimeSessionId: string; playbookId: string; workerEvidence?: { boundaryId: string; playerId: string } };
 }
 export interface InterruptedReport {
   text: string;
+  delivery?: DeliveryProjection;
   /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
   investigation?: { readonly rootSessionId: string; readonly diagnosis?: string; readonly failure?: string };
   effects: readonly PlaybookCaptainUnresolvedEffect[];
@@ -883,6 +891,9 @@ interface ActiveTurn {
   countedSummary?: ActiveTurnSummary;
   readonly interruptedReport?: InterruptedReport;
   readonly progressBase?: PlaybookCaptainShellSnapshot;
+  readonly preTurnScopes?: readonly SavedDeliveryScope[];
+  /** Pre-turn scopes handed back to this still-live caller during the attempt. */
+  returnedScopes?: Map<string, readonly SavedDeliveryScope[]>;
   readonly id: number;
   readonly stoppedFrames: Set<string>;
   readonly deliveryStops: DeliveryProjection[];
@@ -5401,6 +5412,24 @@ export function createPlaybookCaptainShell(
   const frameLabel = (frame: EngagementFrame): string =>
     `/${frame.enablement.command}`;
 
+  function frameDelivery(index: number, readLedger: () => PlaybookEffectLedger) {
+    const frame = frames[index]!;
+    try {
+      const live = frame.runtime.describeDelivery?.();
+      if (!live) return undefined;
+      const data = payloadRecord(snapshotJsonValue(live, 'frame delivery view'));
+      if (!data || !Object.keys(data).every(key => key === 'record' || key === 'relay')) return undefined;
+      const record = assertPlaybookDeliveryRecord(data.record, readLedger());
+      const child = frames[index + 1];
+      const relay = child?.parent?.frame === frame && isDeepStrictEqual(data.relay, {
+        callId: child.parent.callId, playbookId: child.entry.id, childSessionId: child.sessionId,
+      });
+      return { record, relay };
+    } catch {
+      return undefined;
+    }
+  }
+
   // Read each frame at its current position. A suspended edge can keep all
   // three identities while the child starts a new request in a fresh scope.
   function foldFrameDelivery(first: number): PlaybookDeliveryRecord | undefined {
@@ -5408,31 +5437,49 @@ export function createPlaybookCaptainShell(
     let folded: PlaybookDeliveryRecord | undefined;
     let ledger: PlaybookEffectLedger | undefined;
     for (let index = frames.length - 1; index >= first; index--) {
-      const frame = frames[index]!;
-      let record: PlaybookDeliveryRecord | undefined;
-      let relay: unknown;
-      try {
-        const live = frame.runtime.describeDelivery?.();
-        if (live) {
-          const data = payloadRecord(snapshotJsonValue(live, 'frame delivery view'));
-          if (data && Object.keys(data).every((key) => key === 'record' || key === 'relay')) {
-            ledger ??= currentEffectLedger();
-            record = assertPlaybookDeliveryRecord(data.record, ledger);
-            relay = data.relay;
-          }
-        }
-      } catch {
-        // A runtime without a valid record contributes no proof.
-      }
-      const child = frames[index + 1];
-      if (record && folded && child?.parent?.frame === frame) {
-        const link = { callId: child.parent.callId, playbookId: child.entry.id, childSessionId: child.sessionId };
-        folded = mergeDeliveryRecords(record, folded, isDeepStrictEqual(relay, link));
-      } else {
-        folded = record;
-      }
+      const live = frameDelivery(index, () => ledger ??= currentEffectLedger());
+      folded = live && folded && frames[index + 1]?.parent?.frame === frames[index]
+        ? mergeDeliveryRecords(live.record, folded, live.relay) : live?.record;
     }
     return folded;
+  }
+
+  // Save only the identities needed to read the immutable pre-turn snapshot.
+  // Empty local records have no persisted scope, but can relay a child's proof.
+  function preTurnDeliveryScopes(base?: PlaybookCaptainShellSnapshot): SavedDeliveryScope[] | undefined {
+    if (!base?.frames?.some(frame => frame.runtime.delivery)) return undefined;
+    const path: SavedDeliveryScope[] = [];
+    for (const [index, saved] of base.frames.entries()) {
+      if (frames[index]?.sessionId !== saved.sessionId) break;
+      const live = frameDelivery(index, () => base.effectLedger);
+      if (!live || saved.runtime.delivery && saved.runtime.delivery.scopeId !== live.record.scopeId) break;
+      path.push({ scopeId: live.record.scopeId, ...(live.relay && { relay: true }) });
+    }
+    return path;
+  }
+
+  function matchingPreTurnScopes(turn: ActiveTurn): SavedDeliveryScope[] | undefined {
+    const base = turn.progressBase?.frames;
+    if (!base || !turn.preTurnScopes?.length) return undefined;
+    const path: SavedDeliveryScope[] = [];
+    let ledger: PlaybookEffectLedger | undefined;
+    for (const [index, scope] of turn.preTurnScopes.entries()) {
+      const saved = base[index]!;
+      const frame = frames[index];
+      if (frame?.sessionId !== saved.sessionId || frame.parent?.callId !== saved.parentCallId) break;
+      const live = frameDelivery(index, () => ledger ??= currentEffectLedger());
+      if (live?.record.scopeId !== scope.scopeId) break;
+      const returned = turn.returnedScopes?.get(frame.sessionId);
+      if (returned) {
+        path.push(...returned);
+        break;
+      }
+      path.push({ scopeId: scope.scopeId, ...(scope.relay && live.relay && { relay: true }) });
+    }
+    if (!path.some((_, index) => base[index]!.runtime.delivery)) return undefined;
+    // A truncated edge has no child whose evidence it could relay.
+    path[path.length - 1] = { scopeId: path.at(-1)!.scopeId };
+    return path;
   }
 
   function readChildDelivery(parent: EngagementFrame, callId: string): PlaybookChildDelivery | undefined {
@@ -5448,7 +5495,17 @@ export function createPlaybookCaptainShell(
     if (disposing || frame.removal || !link?.frame.runtime.acceptChildDelivery) return;
     try {
       const child = readChildDelivery(link.frame, link.callId);
-      if (child) link.frame.runtime.acceptChildDelivery(child);
+      if (!child) return;
+      const turn = activeTurn;
+      const index = frames.indexOf(frame);
+      const scopes = turn?.progressBase?.frames?.[index]?.sessionId === frame.sessionId
+        ? matchingPreTurnScopes(turn) : undefined;
+      link.frame.runtime.acceptChildDelivery(child);
+      if (turn && scopes && scopes.length > index) {
+        // The parent now owns that pre-turn branch. Keep the verified scopes
+        // while it continues, subject to its own scope still matching at loss.
+        (turn.returnedScopes ??= new Map()).set(link.frame.sessionId, scopes.slice(index - 1));
+      }
     } catch (error) {
       // The caller rejected the evidence. Preserve the child's own result
       // and route it normally, with the rejection as a separate diagnostic.
@@ -6645,6 +6702,8 @@ export function createPlaybookCaptainShell(
     // its host admits it.
     ...(recordProgress === undefined ? {} : { recordPosition: async (position: PlaybookRuntimeSnapshot) => {
       await saveProgress({ frame, position });
+    }, recordUnavailablePosition: async () => {
+      if (activeTurn?.preTurnScopes?.length) await saveProgress({ frame });
     } }),
     callPlayer: async (roleId, prompt, signal, options) => {
       admitHostBoundary();
@@ -10186,7 +10245,13 @@ export function createPlaybookCaptainShell(
     // Save start/position together. A result never moves the saved position.
     // The closing digest sees pending changes; durable retention waits for settlement.
     const updates = decidedRetentionUpdates();
-    await recordProgress({ snapshot, ...(step ? { step } : {}) });
+    const owner = starting?.frame ?? frames.find(frame => frame.sessionId === step?.runtimeSessionId);
+    const path = snapshot === null && step?.kind !== 'investigation' && owner && frames.includes(owner)
+      ? matchingPreTurnScopes(turn) : undefined;
+    await recordProgress({
+      snapshot, ...(step && { step }),
+      ...(owner && path && { priorDelivery: { ownerSessionId: owner.sessionId, path } }),
+    });
     for (const update of updates) applyRetentionUpdateToCatalog(update);
     } catch (error) {
       if (required) abortPreparation?.('Progress could not be saved; no further work will start');
@@ -12755,6 +12820,14 @@ export function createPlaybookCaptainShell(
     selectInterruptedReport(input, report) {
       if (activeTurn) throw new Error('A Captain turn is already active');
       if ((!input.trim() && nextTurnAttachments.length === 0) || !report.text.trim()) throw new Error('Interruption report requires its recorded input and explanation');
+      if (report.delivery !== undefined) {
+        const captured = snapshotJsonValue(report.delivery, 'Interrupted report delivery');
+        const root = snapshotStopDeliveryRoot(captured, 'Interrupted report delivery');
+        if (mode !== 'chat' || root === captainSessionId || !issuedSessionIds.has(root)) {
+          throw new TypeError('Interrupted report delivery requires a lost historical root in chat');
+        }
+        report = { ...report, delivery: captured as unknown as DeliveryProjection };
+      }
       pendingHostSelection = { kind: 'report', text: input, report };
     },
 
@@ -12844,7 +12917,9 @@ export function createPlaybookCaptainShell(
         stoppedFrames: new Set<string>(),
         deliveryStops: [],
         journaledStops: 0,
-        ...(progressBase === undefined ? {} : { progressBase }),
+        ...(progressBase === undefined ? {} : { progressBase,
+          preTurnScopes: recordProgress ? preTurnDeliveryScopes(progressBase) : undefined,
+        }),
         ...(decided?.kind === 'report' ? { interruptedReport: decided.report } : {}),
         id: ++turnSequence,
         captainSyncedJournalSeq: journalSeq,
@@ -12885,6 +12960,11 @@ export function createPlaybookCaptainShell(
         await prepareRetainedGenerationOffers();
         if (activeTurn.interruptedReport) {
           markConversationCatchUp();
+          const { delivery } = activeTurn.interruptedReport;
+          if (delivery) {
+            activeTurn.deliveryStops.push(delivery);
+            await publishTransition({ from: mode, to: mode, event: 'delivery-stop', ledger: ledgerSnapshot() }, delivery);
+          }
           await settleSelection({ action: 'respond', text: activeTurn.interruptedReport.text }, context.signal);
           returned = true;
           return;

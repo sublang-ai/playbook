@@ -5883,6 +5883,16 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }),
             };
         }
+        function savePreBoundaryPosition(canExport = true) {
+            const savePosition = savedPorts?.recordPosition;
+            const saveUnavailablePosition = savedPorts?.recordUnavailablePosition;
+            if (savePosition === undefined && saveUnavailablePosition === undefined)
+                return;
+            const position = canExport ? exportRuntimeSnapshot({ interrupted: true }) : undefined;
+            return position === undefined
+                ? saveUnavailablePosition?.()
+                : savePosition?.(position);
+        }
         async function runJournalledStep(kind, input, signal, execute) {
             // A closed deferred settlement starts no further step.
             if (deferredSettlementClosure !== undefined)
@@ -7192,12 +7202,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // between that write and the exchange's own record has the step to
                 // return to. The exchange is not counted in it: its player is called
                 // only after its start record.
-                const savePosition = savedPorts?.recordPosition;
-                const position = savePosition === undefined
-                    ? undefined
-                    : exportRuntimeSnapshot({ interrupted: true });
-                if (position !== undefined)
-                    await savePosition(position);
+                await savePreBoundaryPosition();
             },
             async settleExchange(_input, call, settlement, account) {
                 const placed = placedExchanges.get(call);
@@ -9502,12 +9507,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // boundary and consumes the bound question. A host that stops
                 // between that write and the exchange's own position has the step to
                 // return to, as before any other exchange.
-                const savePosition = savedPorts?.recordPosition;
-                const position = savePosition === undefined || recoveryCheckpoint === undefined
-                    ? undefined
-                    : exportRuntimeSnapshot({ interrupted: true });
-                if (position !== undefined)
-                    await savePosition(position);
+                await savePreBoundaryPosition(recoveryCheckpoint !== undefined);
                 pendingDeliveryBoundaries.add(effectBoundary.boundaryId);
                 const result = await repositoryCapability.runDeferred({
                     mode: 'continue',
