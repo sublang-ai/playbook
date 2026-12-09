@@ -6,7 +6,7 @@
 ## Status
 
 Accepted.
-Amended by [DR-102](102-code-reviews-the-intent-once.md), [DR-118](118-review-at-the-round-bound.md).
+Amended by [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 

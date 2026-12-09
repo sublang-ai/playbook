@@ -65,6 +65,7 @@ The store shall represent its logical manifest as a closed schema-version-7 JSON
 | `state: 'history-only'` | Nonempty string `reason`; no executable recovery fields |
 
 - uncertain `progress` stores the runtime-owned position and immutable step starts/results, validated against the preceding settled controller and current ledger [[recovery-18](recovery.md#recovery-18)];
+- review evidence and reported identities travel in the closed shell snapshot [[playbook-captain-41](playbook-captain.md#playbook-captain-41)], with the uncertain attempt's additional events in `progress.reviewEvents` [[recovery-18](recovery.md#recovery-18)]. The manifest shall preserve the exact originating report as review evidence under these rules, independently of its rendered replay records;
 - configured skill locators remain mutable execution fields under [[playbook-cli-4](playbook-cli.md#playbook-cli-4)], with an omitted list interpreted as empty; persisted locators do not add skill content to the bundle;
 - executable fields preserve the structural/execution projections, uncertainty, settlement, snapshot and ledger relationships of the durable Captain contract [[playbook-cli-23](playbook-cli.md#playbook-cli-23)], in their token-free storage form [[session-storage-7](#session-storage-7)]; stored state never implies lease ownership.
 - these optional recovery extensions retain the current version numbers only under the coordinated host upgrade gate [[release-35](release.md#release-35)]; an older same-version host is unsupported and is not promised history or deletion support for them;
@@ -277,6 +278,7 @@ When the integration suite checkpoints a session with current and retained playe
 
 - hints tied to exact checkpoints and removed before provider calls, stale-manifest rejection and fresh conversations after crashes [[session-storage-6](#session-storage-6)];
 - token-free current/nested/retained storage with unchanged operation and external-action IDs [[session-storage-7](#session-storage-7)];
+- settled and uncertain manifest round trips retaining ordered review events, their source references and verbatim text, and only settled reported identities, both in the owning store and a reopened portable bundle [[session-storage-2](#session-storage-2)];
 - one fresh attempt only for definite pre-execution rejection, using full clarification context after a compact resumed prompt, with no repeated actions after ambiguous failure [[session-storage-8](#session-storage-8)].
 
 ### session-storage-17

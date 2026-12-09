@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-12-09).
-Amends [DR-035](035-truthful-terminal-meaning.md), [DR-037](037-terminal-result-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-063](063-failures-explain-themselves.md), [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
+Amends [DR-035](035-truthful-terminal-meaning.md), [DR-037](037-terminal-result-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-063](063-failures-explain-themselves.md), [DR-073](073-durable-step-progress.md), [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -23,7 +23,8 @@ Both runs stopped until Boss started DEV again and assigned the correction as CO
 REVIEW keeps the three Reviewer rounds and two Coder dispositions of [DR-102](102-code-reviews-the-intent-once.md).
 In each round Reviewer judges each finding against the actual next step, using the same instructions and standard throughout.
 Before the bound, every finding goes to Coder for the usual fix or rebuttal.
-A rebuttal settles a blocker when its evidence resolves the issue.
+A rebuttal settles a finding only when the evidence resolves it.
+A count of rebuttals proves nothing about correctness, so a blocker still in dispute at round three stops any REVIEW caller at `unsettled`.
 
 | Final verdict | Result at the third round |
 | --- | --- |
@@ -33,35 +34,39 @@ A rebuttal settles a blocker when its evidence resolves the issue.
 
 A missing or contradictory design decision blocks implementation.
 A self-contained correction whose intent is already decided may go to CODE.
-At implementation review, required changes to the deliverable, unverified design obligations, and missing, failed or stale required checks block delivery.
-Only a finding whose remedy is disclosure to the authorized audience may pass to delivery.
+At implementation review, a known self-contained correction can proceed as an open follow-up when deferral preserves intended behavior, interfaces, explicit acceptance requirements and passing required verification.
+A stale citation to an otherwise correct rule can qualify in both design and implementation.
+Unverified inherited design obligations and missing, failed or stale required checks block delivery.
 “Minor,” a declining count, silence and an incomplete review establish no readiness.
 Boss decides how to proceed from a blocked stop.
 REVIEW adds no approval wait or extra round.
 
 ### Who settles the finding
 
-- **Design to implementation.** DECIDE returns the complete report and DEV passes it to CODE with the reviewed revision. CODE puts the obligations into a new IR when one is needed. The first implementation commit in this call fixes each item or records evidence that its stated condition already holds. This is the first task after creating an IR, the next unfinished task of an existing IR, or the direct implementation phase. CODE's one independent REVIEW checks each disposition in that commit and at the final evaluated revision. An outstanding inherited obligation blocks approval.
-- **Implementation to delivery.** The complete handoff report must be suitable for its intended readers. On a PR route, the description preserves the disclosure against its reviewed revision. Opening or reusing the PR and publishing a CI repair require checking the actual description on GitHub. Merge requires the disclosures for that delivery to be present on the pinned PR and head. On local delivery, a finding addressed to Boss can be settled by the durable reply that actually gives Boss the disclosure.
-- **Standalone or manual handoff.** A standalone design review may identify a future CODE task and return it open. If Boss has reserved publication for later, the local run gives Boss the exact text for that PR and reports publication as pending. Each handoff names its receiver. Settlement requires evidence from the authorized destination.
+- **Design to implementation.** DEV hands CODE the complete design report. The first actual implementation task accounts for every item in its commit. CODE's one independent REVIEW must affirm that the corrections hold both in that commit and at the final evaluated revision. A successful CODE result identifies the verified source report and both commit locations. A new IR records the obligations before implementation begins.
+- **Implementation to delivery.** The complete report names each open correction and how to check it. Local delivery records that report in Boss's settled reply. PR delivery records only the implementation report in the description of the pinned new or existing PR. A single mechanical step checks the recording when that head is published, including after a CI repair that produced its own report. It preserves other PR text, verifies the exact report and head, and records the URL. Recording fulfills the delivery obligation. The correction itself remains open.
+- **Standalone use.** REVIEW and DECIDE can return the report for a later authorized step. A local run that Boss will publish by hand completes with the local report. Only a confirmed PR recording establishes remote publication.
 
-Conditional REVIEW, DECIDE and CODE successes have their own terminal meanings and public result variants.
-They preserve the complete report and the evaluated revision separately from the commit each caller owns.
-Existing clean-only callers reject these variants because the clean assertions are absent.
+A handoff is one report identified by its producing Reviewer boundary and evaluated revision.
+Nested calls keep their text interface: a validated, versioned header carries the report separately from the ordinary request.
+The receiving machine checks the declared result and those identities. Reviewer and Judge decide readiness.
+Conditional REVIEW, DECIDE and CODE successes have distinct terminal meanings and omit the clean assertions required by older callers.
 The typed child bridge continues to route authored failures under [DR-048](048-typed-terminal-outcomes.md).
 
 ### What Boss sees
 
-The host records the originating review, revision and complete findings when a standalone or nested REVIEW hands them on or stops.
-For each finding, it reports the first implementation commit and independently verified correction, the confirmed PR description at its URL and head, or the disclosure in the local delivery reply, once the corresponding evidence exists.
-These records distinguish a finding still due from one whose settlement the receiving step verified.
-The shell reports each new disposition once in a durably settled reply, including after interruption or a later child's failure.
-Quoted findings are attributed data.
-Their text cannot authorize work or prove a repository effect.
-The ordinary root terminal description and [DR-115](115-boss-is-told-what-the-ledger-proves.md)'s receipt-backed commit facts keep their own authority.
+The host ties the complete findings to the accepted Reviewer exchange, its unchanged receipt and the reached final state.
+It quotes the attributed report in a separate block, outside the failure renderer's word checks under [DR-063](063-failures-explain-themselves.md) and the commit, failure and control marks under [DR-090](090-every-role-hears-the-boss.md).
+The authored state description remains the source of the terminal completion fact under [DR-037](037-terminal-result-meaning.md).
+The host reports verified design work from the matching CODE success, and follow-up recording from a checked PR step or the settled local delivery reply.
+One report-level disposition covers all listed items because the verifier checks the whole report.
+The full original text and typed events survive caller failure, interruption and resumption.
+A reply acknowledges its review events only at durable settlement, separately from the repository-effect identities of [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Hosts sharing session storage must upgrade together before writing these optional recovery fields under [DR-073](073-durable-step-progress.md).
 
 ## Consequences
 
 Both reported designs can reach implementation in the original DEV run while Boss can audit the corrections.
 A fourth round triggered by a falling count would admit only the first sequence and make the result depend on how Reviewer groups findings.
-Delivery with findings now requires evidence at the place assigned to settle them.
+Checking the PR description at publication bounds the claim to the head and time actually observed.
+Subsequent edits to that description do not trigger another review or merge gate.
