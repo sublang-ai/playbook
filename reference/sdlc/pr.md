@@ -34,7 +34,7 @@ Resolve the intended GitHub remote repository and its default base branch. Requi
 Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.
 Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.
 Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
-Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
+Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Accept canonical review results relayed by DEV as evidence of the corresponding reviews. Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
 Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.
 Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.
 Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.
@@ -125,8 +125,8 @@ When the pull request opens or a diagnosis permits another wait, Captain shall w
 >   function appId(check) {
 >     if (check.checkSuite) return check.checkSuite.app?.databaseId;
 >     const login = check.creator?.login;
->     if (check.creator?.__typename !== "Bot" || !/^[a-z0-9-]+\[bot\]$/i.test(login)) return undefined;
->     const slug = login.slice(0, -5);
+>     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return undefined;
+>     const slug = login.replace(/\[bot\]$/i, "");
 >     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
 >     return app.slug === slug ? app.id : undefined;
 >   }
@@ -139,23 +139,29 @@ When the pull request opens or a diagnosis permits another wait, Captain shall w
 >   return false;
 > }
 > let empty = 0;
+> let unsatisfied = 0;
 > for (;;) {
 >   const { pr, rollup } = observe();
 >   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
+>     unsatisfied = 0;
 >     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
 >   } else {
 >     empty = 0;
 >     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
 >     if (rollup.state === "SUCCESS") {
 >       if (pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup)) process.exit(0);
->     } else if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>       if (++unsatisfied === 6) process.exit(1);
+>     } else {
+>       unsatisfied = 0;
+>       if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>     }
 >   }
 >   execFileSync("sleep", ["10"]);
 > }
 > ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
 
 The wait has exactly two outcomes decided by the command's exit status alone: checks passed on status zero and checks failed otherwise.
-Each poll confirms the pinned open pull request, base and head repositories, branches, and exact commit before evaluating its checks. An empty rollup counts as passed only after six observations ten seconds apart and confirmation that no required check is outstanding.
+Each poll confirms the pinned open pull request, base and head repositories, branches, and exact commit before evaluating its checks. Six consecutive successful but unconfirmed rollups ten seconds apart end the wait for diagnosis. An empty rollup counts as passed only after six observations ten seconds apart and confirmation that no required check is outstanding.
 
 When either check wait exits nonzero, Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
 
@@ -398,8 +404,8 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >   function appId(check) {
 >     if (check.checkSuite) return check.checkSuite.app?.databaseId;
 >     const login = check.creator?.login;
->     if (check.creator?.__typename !== "Bot" || !/^[a-z0-9-]+\[bot\]$/i.test(login)) return undefined;
->     const slug = login.slice(0, -5);
+>     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return undefined;
+>     const slug = login.replace(/\[bot\]$/i, "");
 >     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
 >     return app.slug === slug ? app.id : undefined;
 >   }
@@ -412,16 +418,22 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >   return false;
 > }
 > let empty = 0;
+> let unsatisfied = 0;
 > for (;;) {
 >   const { pr, rollup } = observe();
 >   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
+>     unsatisfied = 0;
 >     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
 >   } else {
 >     empty = 0;
 >     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
 >     if (rollup.state === "SUCCESS") {
 >       if (pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup)) process.exit(0);
->     } else if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>       if (++unsatisfied === 6) process.exit(1);
+>     } else {
+>       unsatisfied = 0;
+>       if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>     }
 >   }
 >   execFileSync("sleep", ["10"]);
 > }

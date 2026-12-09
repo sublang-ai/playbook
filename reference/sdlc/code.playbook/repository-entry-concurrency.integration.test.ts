@@ -14,7 +14,12 @@ import type { RepositoryEntryResult } from './host-capabilities.js';
 const exec = promisify(execFile);
 const facadeUrl = new URL('./host-capabilities.js', import.meta.url).href;
 const entrySource = `
-  import { prepareRepositoryEntry } from ${JSON.stringify(facadeUrl)};
+  import os from 'node:os';
+  import { syncBuiltinESMExports } from 'node:module';
+  if (process.platform === 'linux') os.userInfo = () => { throw new Error('no passwd entry'); };
+  os.hostname = () => process.env.PLAYBOOK_ENTRY_GATE ? 'previous-name' : 'current-name';
+  syncBuiltinESMExports();
+  const { prepareRepositoryEntry } = await import(${JSON.stringify(facadeUrl)});
   const controller = new AbortController();
   const abort = () => controller.abort(new Error('fixture cancellation'));
   process.on('message', () => {

@@ -157,7 +157,7 @@ can still implement a one-commit change directly.
 On the pull request path, PR resolves the merge method before pushing and asks
 you if your instructions conflict with the repository's rules. It publishes the
 exact reviewed revision and opens or reuses the intended pull request. When
-opening a PR for a named issue, it includes `Closes #N` in the description.
+opening a PR for a named issue, it includes `Closes #N` for the target repository or `Closes OWNER/REPO#N` for another repository on the same host.
 PR waits for checks on that head and confirms whether any required check remains
 outstanding when none appear. It diagnoses a failed wait and calls CODE for a
 new actionable remedy. Each repair carries the original verification requirements
@@ -420,8 +420,7 @@ so it can retry after the prerequisite is restored. [DR-116](https://github.com/
 
 For each governed player call, Playbook records a Git baseline before the call
 and a durable receipt afterward. CODE and DECIDE commit arms, and REVIEW's
-Coder commit arm, require the receipt to identify the named descendant commit at HEAD
-and confirm that remaining local work matches the baseline. REVIEW's
+Coder commit arm, take the last new commit in the receipt. CODE and DECIDE also accept the existing HEAD when the final text names it. These arms confirm that remaining local work matches the baseline. REVIEW's
 Reviewer calls, DECIDE's proposal calls, every DEV Analyst planning call,
 BRANCH's Coder call, and PR's opening and diagnosis calls require the current
 commit, index, and worktree contents to stay the same. BRANCH takes its base

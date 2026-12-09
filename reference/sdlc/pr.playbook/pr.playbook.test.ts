@@ -1304,12 +1304,12 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it.each(['branch protection', 'ruleset'] as const)('refuses empty observations with an outstanding check required by %s', async (requiredCheck) => {
+  it.each([['branch protection', null], ['ruleset', null], ['branch protection', 'SUCCESS']] as const)('diagnoses an outstanding check required by %s with rollup %s', async (requiredCheck, rollup) => {
     const host = await harness({
       ...diagnose(blocked),
     });
     const branchHead = await git(host.repo, 'rev-parse', 'HEAD');
-    await host.setChecks({ rollup: null, requiredCheck });
+    await host.setChecks({ rollup, requiredCheck, ...(rollup ? { checks: [{ name: 'early', isRequired: false }] } : {}) });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1332,7 +1332,7 @@ describe('linked PR runtime', () => {
     const host = await harness({ players: [publishedCoder], judges: [OPENED] });
     await host.setChecks(
       { requiredCheck: 'branch protection', checks: [{ name: 'early', isRequired: false }] },
-      { requiredCheck: 'ruleset', integrationId: 17, checks: [{ context: 'ci', creator: { __typename: 'Bot', login: 'ci[bot]' }, isRequired: true }] },
+      { requiredCheck: 'ruleset', integrationId: 17, checks: [{ context: 'ci', creator: { __typename: 'Bot', login: 'ci' }, isRequired: true }] },
     );
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));

@@ -1002,6 +1002,7 @@ describe('linked DEV runtime', () => {
           `> Branch: ${branch.branch}`,
           `> Base revision: ${branch.baseRevision}`,
           '> CODE commit: code123',
+          '> CODE review: passed',
           '> Evaluated revision: code-rev',
         ].join('\n'),
       },
@@ -1088,6 +1089,8 @@ describe('linked DEV runtime', () => {
         '> Branch: issue-12-flaky-retry',
         `> Base revision: ${baseRevision}`,
         '> CODE commit: code123',
+        '> CODE review: passed',
+        '> DECIDE review: passed for decide123 at rev456',
         '> Evaluated revision: code-rev',
       ].join('\n'),
     );

@@ -182,12 +182,14 @@ function fixture(method: 'merge' | 'squash' = 'merge', changedPath = 'after-merg
 }
 
 describe('PR-7 safely updates the local default branch through Git', () => {
-  it('preserves an in-progress am operation when entered from a subdirectory', async () => {
+  it('preserves a bisect operation when entered from a subdirectory', async () => {
     const f = fixture();
     const child = join(f.worktree, 'child');
     mkdirSync(child);
-    mkdirSync(join(f.worktree, '.git', 'rebase-apply'));
-    expect((await f.run({}, child)).status).toBe(1);
+    f.local('bisect', 'start');
+    const result = await f.run({}, child);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('a Git operation is already in progress');
     expect(f.checkout()).toBe(branch);
     expect(f.localDelivery()).toBe(f.head);
   });
