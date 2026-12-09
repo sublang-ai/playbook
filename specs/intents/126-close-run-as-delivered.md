@@ -14,20 +14,22 @@ Task 5 reports attributable delivery before the stop diagnostic and records the 
 Task 6 restores delivery proof from the saved position or, after position loss, from the attributable scopes of the pre-turn snapshot.
 Task 7 lets a host close a failure-parked root with complete proof and no unresolved effects, and hands its delivered ending and root retention clear to the host for settlement.
 Task 8 publishes the delivered event, status and reply after the store acknowledges the ending and retention clear. Reopening recovers the saved outcome even if acknowledgement or display was lost.
+Boss deferred task 9 until the SLC coverage checker is fixed in its own repository.
+Task 10 is the remaining implementation task for this delivery.
 
 ## Intent
 
 Implement [DR-117](../decisions/117-close-a-delivered-run.md) so Boss sees what shipped before what failed and can close a proved delivery as a success without repeating work.
 After the final task, CODE calls REVIEW once over the cumulative implementation.
 After REVIEW settles, the standalone PR run delivers this same branch to `sublang-ai/playbook` against `main` and merges on green.
-Its PR description tells Spex IDE how to show delivery first, offer the advertised control, recognize success live and on reopen, and coordinate the shared-store upgrade.
+Its PR description identifies the deferred Captain guidance and tells Spex IDE how to show delivery first, offer the advertised control, recognize success live and on reopen, and coordinate the shared-store upgrade.
 Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` out of every commit and keep release, tag and version changes outside this intent.
 
 ## Deliverables
 
 - [x] Finding 16 corrected throughout the approved design's package citations.
 - [x] Request-scoped runtime proof and shipped DEV and PR declarations, with compatibility and conformance coverage.
-- [ ] Delivery-first stop reports, recovery, investigation and host-visible stop evidence.
+- [x] Delivery-first stop reports, recovery and host-visible stop evidence.
 - [x] A host-selected, durable `delivered` success with the proved terminal meaning and the later step's diagnostic.
 - [ ] Passing integration and acceptance evidence for the final implementation inputs.
 
@@ -43,7 +45,7 @@ Each task is one commit with its integration tests and any corresponding spec or
 6. [x] **Restore the right evidence.** Report proof from a restored position or from the attributable pre-turn snapshot when the position is lost. Test a relayed PR, a later unconfirmed claim, unrelated and superseded scopes, and the controls available after recovery. [[recovery-27](../packages/recovery.md#recovery-27)] [[recovery-32](../packages/recovery.md#recovery-32)]
 7. [x] **Settle the shell control.** Implement advertisement, host selection and revalidation, stack disposal, deterministic replies, the journal ending and root-specific retention clear. Exercise successful, stale, fenced, repeated and failed selections with providers unavailable. Check that retry and give-up keep their standing for undelivered runs. [[playbook-captain-62](../packages/playbook-captain.md#playbook-captain-62)] [[playbook-captain-99](../packages/playbook-captain.md#playbook-captain-99)] [[playbook-captain-100](../packages/playbook-captain.md#playbook-captain-100)]
 8. [x] **Publish success after persistence.** Wire the shared session host, CLI and SDK observers to release the close event, lifecycle line and reply after the atomic settlement. Test write failure, lost acknowledgement, lost display and reopen against a real store. Document the host surface and shared-store compatibility in the embedding guide. [[playbook-cli-114](../packages/playbook-cli.md#playbook-cli-114)] [[playbook-cli-115](../packages/playbook-cli.md#playbook-cli-115)]
-9. [ ] **Teach Captain to explain closure.** Update Captain's source and compiled prompt through its existing compilation and conformance process. Give investigations the run's proof and control availability. Test ordinary prose and the typed label with and without an offer, provider-free host selection, and access to diagnostics after closure. [[captain-playbook-6](../packages/captain-playbook.md#captain-playbook-6)] [[captain-playbook-28](../packages/captain-playbook.md#captain-playbook-28)] [[captain-playbook-29](../packages/captain-playbook.md#captain-playbook-29)] [[troubleshooting-22](../packages/troubleshooting.md#troubleshooting-22)]
+9. **Deferred to a later delivery — teach Captain to explain closure.** Compile and test Captain's guidance for prose requests and typed labels with and without an offer. Skip the compiled Captain's decision-port request on host selection. Give investigations the run's proof and close availability, and let Boss ask about the diagnostic after closure. Tasks 7 and 8 already supply provider-free host selection and durable settlement for task 10. [[captain-playbook-6](../packages/captain-playbook.md#captain-playbook-6)] [[captain-playbook-28](../packages/captain-playbook.md#captain-playbook-28)] [[captain-playbook-29](../packages/captain-playbook.md#captain-playbook-29)] [[troubleshooting-22](../packages/troubleshooting.md#troubleshooting-22)]
 10. [ ] **Prove the reported regression end to end.** Compose the shipped machines with real Git and a controlled GitHub remote. Inject a local-update invocation fault after confirmed merge, and a no-matching-outcome step in a fixture caller after PR returns. Pair these with open or queued PRs and an ordinary nonzero local-update result. Complete both verification matrices, run the checks below and record results for REVIEW. [[delivered-runs-7](../packages/delivered-runs.md#delivered-runs-7)] [[delivered-runs-8](../packages/delivered-runs.md#delivered-runs-8)]
 
 ## Verification
