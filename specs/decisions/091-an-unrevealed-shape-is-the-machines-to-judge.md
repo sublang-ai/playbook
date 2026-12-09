@@ -5,12 +5,12 @@
 
 ## Status
 
-Accepted (2026-10-12).
+Accepted (2026-10-12); revised (2026-12-09).
 Amends [DR-089](089-judge-replies-take-the-machines-shapes.md).
 
 ## Context
 
-- Under DR-089 §1 the runtime probes the compiled machine for each semantic field's shape, and a field whose shape no probed combination reveals stays a string, enforced before delivery.
+- Before this decision, the runtime enforced a string before delivery when its probe of the compiled machine revealed no shape for a semantic field.
 - The probe's record could not tell a field the machine admits as a string from a field no sample revealed: both were left out, and both were enforced as strings.
 - A guard that reads context the probe's sample does not satisfy, throws, or sits beyond the probe's field limit reveals nothing, so the runtime refused the judge's list, corrected it into a string, and delivered a string the machine itself refuses: the step failed as a runtime defect after its commit stood.
 - A run of the ten-team simulation failed with exactly these symptoms at a list-typed `committed` outcome; its installed artifact bundled an engine from before DR-089 that enforced a string everywhere, and DR-089's fallback reproduces them wherever the probe reveals nothing.
@@ -25,5 +25,4 @@ Amends [DR-089](089-judge-replies-take-the-machines-shapes.md).
 
 - A reply the machine admits is delivered on the first judge reply even where the probe could not read the machine.
 - Where the probe reveals nothing, a reply the machine refuses reaches the machine's own malformed-output arm without a correction, as the forced string did before.
-- Every built-in's semantic fields reveal string shapes, so the built-ins keep their contract.
 - An artifact whose registry module bundles an earlier engine keeps that engine's rule until it is rebuilt.
