@@ -10386,6 +10386,122 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     }
   });
 
+  describe('stop delivery replay', () => {
+    const replacedRootId = '30000000-0000-4000-8000-00000000000A';
+    const partial = {
+      key: 'dev/branch', meaning: 'Local branch prepared', complete: false,
+      identifiers: [{ name: 'branch', value: 'delivery' }],
+    };
+    const complete = {
+      key: 'pr/pr', meaning: 'Pull request merged', complete: true,
+      identifiers: [{ name: 'pullRequest', value: '12' }, { name: 'publishedHead', value: 'a'.repeat(40) }],
+    };
+    const made = { oid: 'b'.repeat(40), standing: 'made', branch: 'delivery' };
+    const alreadyAt = { oid: made.oid, standing: 'already-at', branch: 'delivery' };
+    const gained = { oid: 'a'.repeat(64), standing: 'gained' };
+    const delivery = {
+      rootSessionId: replacedRootId,
+      command: '/Ship_2',
+      complete: true,
+      milestones: [partial, complete],
+      commits: [made, alreadyAt, gained],
+    };
+    const target = {
+      rootSessionId: ROOT_ID, command: '/code', complete: false,
+      milestones: [partial], commits: [],
+    };
+
+    async function snapshotWithOutcomes(
+      ...records: Omit<PlaybookCaptainShellSnapshot['journal'][number], 'seq'>[]
+    ): Promise<PlaybookCaptainShellSnapshot> {
+      const base = await nestedSnapshotFixture();
+      const journal = [...base.journal, ...records.map((record, index) => ({
+        ...record, seq: base.journal.length + index + 1,
+      }))];
+      return {
+        ...base,
+        issuedSessionIds: [...base.issuedSessionIds, replacedRootId],
+        sequences: { turn: journal.at(-1)!.turnId, journal: journal.length },
+        journal,
+      };
+    }
+
+    it('reopens a switch with distinct stops in order and accepts a later stop for the same root', async () => {
+      const snapshot = await snapshotWithOutcomes(
+        { turnId: 2, kind: 'boss', payload: '/code continue' },
+        { turnId: 2, kind: 'action', payload: { action: 'switch', playbookId: 'code' } },
+        { turnId: 2, kind: 'outcome', payload: { delivery } },
+        { turnId: 2, kind: 'outcome', payload: { delivery: target, facts: ['The target stopped.'] } },
+        { turnId: 3, kind: 'boss', payload: 'retry' },
+        { turnId: 3, kind: 'outcome', payload: { delivery: { ...target, milestones: [], commits: [made] } } },
+      );
+      const replay = assertPlaybookCaptainShellSnapshot(snapshot);
+      expect(replay.journal).toEqual(snapshot.journal);
+      const stop = replay.journal.at(-4)!.payload as { delivery: typeof delivery };
+      expect(stop.delivery).not.toBe(delivery);
+      expect(Object.isFrozen(stop.delivery.milestones[1]!.identifiers[0])).toBe(true);
+      expect(Object.isFrozen(stop.delivery.commits[0])).toBe(true);
+
+      const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')]);
+      await shell.restore(stubSession(roster).session, snapshot);
+      expect(shell.exportSnapshot()?.journal).toEqual(snapshot.journal);
+      await shell.dispose?.();
+    });
+
+    it('rejects malformed stop projections while keeping legacy outcomes replayable', async () => {
+      const snapshot = await snapshotWithOutcomes(
+        { turnId: 2, kind: 'boss', payload: 'what happened?' },
+        { turnId: 2, kind: 'outcome', payload: ['The run stopped.'] },
+        { turnId: 2, kind: 'outcome', payload: { facts: ['Try again.'] } },
+      );
+      expect(assertPlaybookCaptainShellSnapshot(snapshot).journal).toEqual(snapshot.journal);
+      const malformed: readonly [JsonValue, RegExp][] = [
+        [null, /delivery must be an object/],
+        [{ ...delivery, diagnostic: 'later failure' }, /unknown field "diagnostic"/],
+        [{ ...delivery, rootSessionId: 'bad-id' }, /rootSessionId.*UUID/],
+        [{ ...delivery, rootSessionId: '30000000-0000-4000-8000-000000000099' }, /issued workflow session/],
+        [{ ...delivery, rootSessionId: SESSION_CAPTAIN_ID }, /issued workflow session/],
+        [{ ...delivery, rootSessionId: CHILD_ID }, /identifies a child frame/],
+        ...['code', '/code task', ' /code', '/captain'].map((command): [JsonValue, RegExp] => [
+          { ...delivery, command }, /command.*registered slash command/,
+        ]),
+        [{ ...delivery, complete: false }, /complete.*milestone completeness/],
+        [{ ...delivery, milestones: [partial] }, /complete.*milestone completeness/],
+        [{ ...target, milestones: [] }, /at least one milestone or commit/],
+        [{ ...delivery, milestones: null }, /milestones must be an array/],
+        [{ ...delivery, milestones: [partial, partial] }, /milestones.*unique keys/],
+        [{ ...delivery, milestones: [{ ...partial, key: 'unqualified' }] }, /canonical published milestone key/],
+        [{ ...delivery, milestones: [{ ...partial, identifiers: [] }] }, /identifiers.*nonempty/],
+        [{ ...delivery, commits: null }, /commits must be an array/],
+        [{ ...delivery, commits: [made, { branch: made.branch, standing: made.standing, oid: made.oid }] }, /duplicates an earlier commit/],
+        [{ ...delivery, commits: [{ ...made, oid: made.oid.slice(0, 7) }] }, /oid.*Git OID/],
+        [{ ...delivery, commits: [{ ...made, standing: 'moved' }] }, /standing.*not supported/],
+        [{ ...delivery, commits: [{ ...made, branch: ' ' }] }, /branch.*non-empty string/],
+        [{ ...delivery, commits: [{ ...made, source: 'unknown' }] }, /unknown field "source"/],
+      ];
+      for (const [projection, error] of malformed) {
+        const seq = snapshot.journal.length;
+        const journal = [...snapshot.journal.slice(0, -1), {
+          seq, turnId: 2, kind: 'outcome', payload: { delivery: projection },
+        }];
+        expect(() => assertPlaybookCaptainShellSnapshot({ ...snapshot, journal })).toThrow(error);
+      }
+    });
+
+    it('rejects a second stop outcome for one root in the same turn before loading a runtime', async () => {
+      const snapshot = await snapshotWithOutcomes(
+        { turnId: 2, kind: 'boss', payload: '/code continue' },
+        { turnId: 2, kind: 'outcome', payload: { delivery } },
+        { turnId: 2, kind: 'outcome', payload: { delivery: target } },
+        { turnId: 2, kind: 'outcome', payload: { delivery: { ...delivery, commits: [] } } },
+      );
+      const loadModule = vi.fn();
+      const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')], { loadModule });
+      await expect(shell.restore(stubSession(roster).session, snapshot)).rejects.toThrow(/duplicates a delivery outcome/);
+      expect(loadModule).not.toHaveBeenCalled();
+    });
+  });
+
   it('round-trips chat history and resumes the pinned Captain conversation without restore work', async () => {
     const source = makeShell(fakeCodeEntry());
     const sourceSession = stubSession(roster);
