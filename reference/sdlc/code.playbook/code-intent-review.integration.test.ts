@@ -9,10 +9,14 @@ import { dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createEvent, type AgentAdapter, type AgentEvent, type AgentOptions } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
+import { assign, createMachine } from 'xstate';
+import { decodeReviewHandoff, encodeReviewHandoff, type ReviewReport } from '../../../src/review-handoff.js';
+import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-runtime.js';
 import codeEntry from './code.registry.js';
 import reviewEntry from '../review.playbook/review.registry.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
+import type { PlaybookCaptainFrameSnapshot, PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost, type SessionHostController } from './session-host.js';
 
@@ -20,7 +24,7 @@ const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
   (await exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
 type Scenario = 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
-  | 'standalone-verification' | 'dev-verification';
+  | 'standalone-verification' | 'dev-verification' | 'design-handoff';
 const COMPLETED_IR = 'specs/intents/001-completed.md';
 const COMPLETED_IR_TEXT = `# IR-001: Completed Work
 
@@ -131,6 +135,66 @@ const VERIFIED_IR_TEXT = EXISTING_IR_TEXT.replace(
   `Run \`${TARGET_CHECK}\`.\n- Run \`${FEATURE_CHECK}\`.`,
 );
 
+const DESIGN_REQUEST = 'Review the approved display policy in design.md for its first implementation task.';
+const DESIGN_DRAFT = 'Approved labels: Ready and Waiting.\nExamples: [draft ready] and [draft waiting].\n';
+const DESIGN_CORRECTED = 'Approved labels: Ready and Waiting.\nExamples: [Ready] and [Waiting].\n';
+const DESIGN_REPORT = [
+  'The approved labels are settled and implementation can proceed.',
+  'D1 · In design.md, replace «[draft ready]» with «[Ready]». Check the example matches the approved Ready label.',
+  'D2 · In design.md, replace «[draft waiting]» with «[Waiting]». Check the example matches the approved Waiting label.',
+  '> Literal report text: <first-implementation-commit>',
+  'SDLC-Review/1 {"kind":"review-design"}',
+].join('\n');
+const DESIGN_DISPOSITION = 'D1 and D2: corrected the two label examples on line 2 of design.md to match the approved labels.';
+const DESIGN_CHECK = 'node check-display.cjs';
+const DESIGN_CHECK_SCRIPT = `const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+assert.equal(readFileSync('status.txt', 'utf8'), 'Ready\\n');
+`;
+const IMPLEMENTATION_FOLLOW_UP = 'F1 · Update the link in delivery.md to the existing display policy and check it resolves. The display, interface, acceptance criteria and required verification are intact.';
+const DESIGN_IR = 'specs/intents/042-display.md';
+const DESIGN_IR_TEXT = `# IR-042: Display Labels
+
+## Status
+
+In progress.
+
+## Intent
+
+Display the approved status label.
+
+## Deliverables
+
+- [ ] Display Ready.
+- [ ] Record the approved display audience.
+
+## Tasks
+
+1. [ ] Implement the label.
+2. [ ] Record the audience.
+
+## Verification
+
+- Run \`${DESIGN_CHECK}\`.
+`;
+const NEW_DESIGN_IR_TEXT = DESIGN_IR_TEXT.replace(
+  '1. [ ] Implement the label.',
+  '1. [ ] Implement the label and settle D1 and D2 in the inherited report.'
+    + '\n\n' + DESIGN_REPORT.split('\n').map(line => `   ${line}`).join('\n'),
+);
+
+interface DesignCase {
+  path: 'new-ir' | 'direct' | 'existing-ir';
+  review: 'clean' | 'conditional' | 'reversed' | 'missing-witness';
+  restore?: true;
+}
+
+interface DesignEvidence extends DesignCase {
+  report?: ReviewReport;
+  designRounds: number;
+  implementationReport?: string;
+}
+
 interface Evidence {
   cwd: string; scenario: Scenario; marker: string; baselineCount: number;
   taskCommits: string[]; reviewRevision?: string;
@@ -138,14 +202,19 @@ interface Evidence {
   verifiedTree?: string; finalCoderOutput?: string;
   intentCheckRuns: { check: 'feature' | 'target'; tree?: string; exitCode: number }[];
   reviewers: number; subsequentCalls: number; records: any[];
+  design?: DesignEvidence;
 }
 
-function codeTrace(evidence: Evidence, type: string) {
+function workflowTrace(evidence: Evidence, playbookId: string, type: string) {
   return evidence.records
     .filter(r => r.type === 'captain_telemetry' && r.topic === 'playbook.trace')
     .map(r => r.payload)
-    .filter(r => r.playbookId === 'code' && r.type === type)
+    .filter(r => r.playbookId === playbookId && r.type === type)
     .map(r => r.payload);
+}
+
+function codeTrace(evidence: Evidence, type: string) {
+  return workflowTrace(evidence, 'code', type);
 }
 
 function codeTerminal(evidence: Evidence) {
@@ -253,12 +322,138 @@ async function implementGreeting(evidence: Evidence, useIr: boolean) {
   return evidence.finalCoderOutput;
 }
 
+async function scriptDesignHandoff(evidence: Evidence, design: DesignEvidence, body: string, prompt: string, model?: string) {
+  const { cwd } = evidence;
+  if (design.report === undefined) {
+    expect(evidence.taskCommits).toEqual([]);
+    if (model === 'synthetic-reviewer') {
+      design.designRounds++;
+      evidence.marker = ['DESIGN_FINDINGS', 'FINDINGS', 'READY'][design.designRounds - 1];
+      return [
+        'The design notes omit the agreed locale and audience. Record both before CODE can proceed.',
+        'The locale is recorded. Record the agreed audience before CODE can proceed.',
+        DESIGN_REPORT,
+      ][design.designRounds - 1];
+    }
+    expect(body).toMatch(/^For each review item/);
+    const notes = design.designRounds === 1 ? 'Locale: en-US.' : 'Locale: en-US. Audience: internal.';
+    await writeFile(join(cwd, 'design-notes.md'), `${notes}\n`);
+    await git(cwd, 'add', 'design-notes.md');
+    await git(cwd, 'commit', '-qm', `docs: record design decision ${design.designRounds}`);
+    evidence.marker = 'FIXED';
+    return `Committed the agreed design metadata. ${notes}`;
+  }
+
+  const usesIr = design.path !== 'direct';
+  const firstCommitIndex = design.path === 'new-ir' ? 1 : 0;
+  const firstImplementationCommit = evidence.taskCommits[firstCommitIndex];
+  const reportQuote = DESIGN_REPORT.replaceAll('\n', '\n> ');
+  if (model === 'synthetic-reviewer') {
+    evidence.reviewers++;
+    evidence.reviewerPrompts.push(prompt);
+    expect(evidence.taskCommits).toHaveLength(usesIr ? firstCommitIndex + 2 : 1);
+    expect(prompt).toContain(`> Inherited design findings: ${reportQuote}`);
+    expect(prompt).toContain(`> First implementation commit: ${firstImplementationCommit}`);
+    expect(prompt).toMatch(/^> Next step: .*delivery/im);
+    const head = await git(cwd, 'rev-parse', 'HEAD');
+    evidence.reviewRevision = head;
+    expect(await git(cwd, 'show', `${firstImplementationCommit}:design.md`)).toBe(DESIGN_CORRECTED.trim());
+    expect(await git(cwd, 'show', '-s', '--format=%B', firstImplementationCommit)).toContain(DESIGN_DISPOSITION);
+    expect(await git(cwd, 'show', `${head}:design.md`)).toBe(design.review === 'reversed'
+      ? DESIGN_CORRECTED.replace('[Waiting].', '[draft waiting].').trim()
+      : DESIGN_CORRECTED.trim());
+    expect(await runCheck(cwd, 'check-display.cjs')).toBe(0);
+    if (design.review === 'reversed') {
+      evidence.marker = 'FINDINGS';
+      return `D2 held at ${firstImplementationCommit} and was reversed at ${head}. This blocks delivery.`;
+    }
+    const proof = `Independently verified D1 and D2 against their recorded dispositions and tree at ${firstImplementationCommit}, and against the tree and passing verification at ${head}.`;
+    if (design.review === 'conditional') {
+      if (evidence.reviewers === 1) {
+        evidence.marker = 'FINDINGS';
+        return `${proof}\nF0 · Add the approved audience to the delivery notes.\n${IMPLEMENTATION_FOLLOW_UP}`;
+      }
+      expect(await git(cwd, 'show', `${head}:delivery.md`)).toContain('Audience: internal.');
+      evidence.marker = 'READY';
+      design.implementationReport = `${proof}\nF0 is fixed. Delivery can proceed. Record the remaining follow-up.\n${IMPLEMENTATION_FOLLOW_UP}`;
+      return design.implementationReport;
+    }
+    evidence.marker = 'CLEAN';
+    return `${proof} No unsettled findings remain.`;
+  }
+  if (body.startsWith('For each review item')) {
+    expect(prompt).toContain(`> Inherited design findings: ${reportQuote}`);
+    expect(prompt).toContain(`> First implementation commit: ${firstImplementationCommit}`);
+    if (design.review === 'conditional' && evidence.reviewers === 1) {
+      await writeFile(join(cwd, 'delivery.md'), 'Audience: internal. See [policy](old-policy.md).\n');
+      await git(cwd, 'add', 'delivery.md');
+      await git(cwd, 'commit', '-qm', 'docs: name the agreed delivery audience');
+      evidence.marker = 'FIXED';
+      return `F0 fixed in delivery.md. ${DESIGN_CHECK} remains passing on unchanged inputs. F1 remains an open follow-up.`;
+    }
+    evidence.marker = 'REJECTED';
+    return 'I reject the remaining item and made no commit.';
+  }
+
+  const initialPhase = body.startsWith('First determine whether');
+  if (!initialPhase) {
+    expect(prompt).toContain('Read the identified IR and implement exactly its next unfinished task');
+    evidence.subsequentCalls++;
+  }
+  evidence.coderPrompts.push(prompt);
+  expect(evidence.reviewers).toBe(0);
+  expect(prompt).not.toContain(`"sourceReviewId":"${design.report.sourceReviewId}"`);
+
+  if (initialPhase && design.path === 'new-ir') {
+    expect(prompt).toContain(`> Inherited design findings: ${reportQuote}`);
+    await commitTask(evidence, { [DESIGN_IR]: NEW_DESIGN_IR_TEXT }, 'docs: plan the label and inherit D1 and D2');
+    evidence.marker = 'DESIGN_IR';
+    return 'Created IR-042 and assigned both inherited findings to its first implementation task.';
+  }
+
+  const irText = design.path === 'new-ir' ? NEW_DESIGN_IR_TEXT : DESIGN_IR_TEXT;
+  if (firstImplementationCommit === undefined) {
+    expect(prompt).toContain(`> Inherited design findings: ${reportQuote}`);
+    expect(await git(cwd, 'show', 'HEAD:design.md')).toBe(DESIGN_DRAFT.trim());
+    if (usesIr) {
+      expect(await readFile(join(cwd, DESIGN_IR), 'utf8')).toBe(irText);
+    }
+    const files = { 'status.txt': 'Ready\n', 'design.md': DESIGN_CORRECTED };
+    for (const [name, value] of Object.entries(files)) await writeFile(join(cwd, name), value);
+    if (usesIr) await writeFile(join(cwd, DESIGN_IR), irText.replace('1. [ ]', '1. [x]'));
+    await git(cwd, 'add', ...Object.keys(files), ...(usesIr ? [DESIGN_IR] : []));
+    expect(await runCheck(await stagedSnapshot(cwd), 'check-display.cjs')).toBe(0);
+    const verification = `${DESIGN_CHECK} exited 0 on the staged inputs.`;
+    await commitPhase(evidence, `feat: display the approved Ready label\n\n${DESIGN_DISPOSITION}\n${verification}`);
+    evidence.marker = usesIr ? 'DESIGN_FIRST' : 'DIRECT';
+    return `Implemented the Ready label. ${DESIGN_DISPOSITION} ${verification}${usesIr ? ' IR-042 task 2 remains.' : ''}`;
+  }
+
+  if (design.restore && !prompt.includes('Boss ⟶')) {
+    evidence.marker = 'QUESTION';
+    return 'Boss question: Which approved display audience should task 2 record?';
+  }
+  if (design.restore) expect(prompt).toContain('Use the internal display audience.');
+  await writeFile(join(cwd, DESIGN_IR), irText.replaceAll('[ ]', '[x]'));
+  await writeFile(join(cwd, 'audience.txt'), 'internal\n');
+  if (design.review === 'reversed') {
+    await writeFile(join(cwd, 'design.md'), DESIGN_CORRECTED.replace('[Waiting].', '[draft waiting].'));
+  }
+  await git(cwd, 'add', DESIGN_IR, 'audience.txt', 'design.md');
+  expect(await runCheck(await stagedSnapshot(cwd), 'check-display.cjs')).toBe(0);
+  const verification = `${DESIGN_CHECK} exited 0 on the staged inputs.`;
+  await commitPhase(evidence, `docs: record the display audience\n\nFinal task of IR-042 (${DESIGN_IR}).\n${verification}`);
+  evidence.marker = 'DESIGN_FINAL';
+  return `Completed final IR-042 task 2. ${verification}`;
+}
+
 function adapterFor(evidence: Evidence) {
   const useDevIr = evidence.scenario === 'dev-verification';
   const verifyReview = evidence.scenario === 'pass';
   const irText = verifyReview ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT;
   return class DeterministicAdapter implements AgentAdapter {
     readonly agent = 'claude-code';
+    async isAvailable() { return true; }
     async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent> {
       let result: string;
       // DR-090 §3, call-continuation-18: a player prompt opens with its role line and the instruction line.
@@ -287,13 +482,21 @@ function adapterFor(evidence: Evidence) {
           NEW_IR: { guard: 'irCommit', irNumber: '041' },
           GREETING: { guard: 'finalTask', irNumber: '041', irTask: GREETING_TASK },
           FIRST: { guard: 'moreTasks', irNumber: '040', irTask: 'Task 1: implement the reviewed feature.' },
-          FINDINGS: { guard: 'hasFindings', reviewKind: 'implementation' },
+          FINDINGS: { guard: 'hasFindings' },
           FIXED: { guard: 'committed' },
           CLEAN: { guard: 'noFindings' },
           QUESTION: { guard: 'needsBossReply' },
           FINAL: { guard: 'finalTask', irNumber: '040', irTask: 'Task 2: record the approved local target.' },
+          DESIGN_FINDINGS: { guard: 'hasFindings', reviewKind: 'design' },
+          DESIGN_IR: { guard: 'irCommit', irNumber: '042' },
+          DESIGN_FIRST: { guard: 'moreTasks', irNumber: '042', irTask: 'Task 1: Implement the label.' },
+          DESIGN_FINAL: { guard: 'finalTask', irNumber: '042', irTask: 'Task 2: Record the audience.' },
+          READY: { guard: 'readyWithFindings' },
+          REJECTED: { guard: 'rejectedAll' },
         };
         result = JSON.stringify(outcomes[evidence.marker]);
+      } else if (evidence.design !== undefined) {
+        result = await scriptDesignHandoff(evidence, evidence.design, body, prompt, options?.model);
       } else if (options?.model === 'synthetic-reviewer') {
         evidence.reviewers++;
         evidence.reviewerPrompts.push(prompt);
@@ -425,9 +628,70 @@ function adapterFor(evidence: Evidence) {
   };
 }
 
+function nestedCodeCaller(evidence: Evidence): PlaybookCaptainRegistryEntry {
+  const meta = (stateId: string, description: string) => ({ playbook: { stateId, description } });
+  const factory = createXStatePlaybookRuntime(createMachine({
+    context: { wire: '' },
+    initial: 'ready',
+    states: {
+      ready: {
+        meta: meta('ready', 'Waiting for a reviewed design and coding request.'),
+        tags: 'playbook.parked',
+        on: {
+          START: {
+            target: 'runCode',
+            actions: assign({
+              wire: ({ event }) => {
+                const report = evidence.design?.report;
+                if (report === undefined) throw new Error('The fixture needs a receipt-backed design report');
+                return encodeReviewHandoff('code', event.text, { kind: 'design', report });
+              },
+            }),
+          },
+        },
+      },
+      runCode: {
+        meta: meta('runCode', 'Waiting for CODE to finish.'),
+        tags: 'playbook.suspended',
+        invoke: {
+          src: 'playbook',
+          input: ({ context }) => ({ stateId: 'runCode', playbookId: 'code', text: context.wire }),
+          onDone: 'done',
+          onError: 'stopped',
+        },
+      },
+      done: {
+        type: 'final',
+        meta: { playbook: { stateId: 'done', terminal: 'success', description: 'Nested CODE completed.' } },
+      },
+      stopped: {
+        type: 'final',
+        meta: { playbook: { stateId: 'stopped', terminal: 'failure', description: 'Nested CODE stopped.' } },
+      },
+    },
+  }), {
+    compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    snapshotOptions: () => ({}),
+    roleStates: {},
+    outcomeAuthority: { governedPlayerStates: {} },
+    entryEvent: { type: 'START', textField: 'text' },
+  });
+  return {
+    id: 'design-caller', command: 'design-caller', intent: 'call CODE with the accepted design report',
+    artifactSchema: 3,
+    runtimeProfile: { kind: 'shared-factory', compat: factory.compat },
+    requiredRoleIds: [], concurrentRoleSets: [],
+    validateOptions: () => ({}),
+    createRuntime: (_options, hostCapabilities) => factory({
+      configuredOptions: {},
+      hostCapabilities: hostCapabilities as Parameters<typeof factory>[0]['hostCapabilities'],
+    }),
+  };
+}
+
 async function fixture(scenario: Scenario, run: (f: {
   evidence: Evidence; controller: SessionHostController; reopen(): Promise<SessionHostController>;
-}) => Promise<void>) {
+}) => Promise<void>, design?: DesignCase) {
   const dir = await mkdtemp(join(tmpdir(), 'code-intent-review-flow-'));
   const cwd = join(dir, 'repository');
   await mkdir(cwd);
@@ -437,7 +701,12 @@ async function fixture(scenario: Scenario, run: (f: {
   await writeFile(join(cwd, 'base.txt'), 'baseline\n');
   const verifyGreeting = scenario === 'standalone-verification' || scenario === 'dev-verification';
   if (scenario !== 'standalone-verification') await mkdir(join(cwd, 'specs', 'intents'), { recursive: true });
-  if (scenario === 'record-maintenance') {
+  if (design !== undefined) {
+    await writeFile(join(cwd, 'design.md'), DESIGN_DRAFT);
+    await writeFile(join(cwd, 'check-display.cjs'), DESIGN_CHECK_SCRIPT);
+    await writeFile(join(cwd, 'delivery.md'), 'See [policy](old-policy.md).\n');
+    if (design.path === 'existing-ir') await writeFile(join(cwd, DESIGN_IR), DESIGN_IR_TEXT);
+  } else if (scenario === 'record-maintenance') {
     await writeFile(join(cwd, COMPLETED_IR), COMPLETED_IR_TEXT);
   } else if (verifyGreeting) {
     await writeFile(join(cwd, 'prefix.txt'), 'Hello\n');
@@ -461,21 +730,32 @@ async function fixture(scenario: Scenario, run: (f: {
     cwd, scenario, marker: '', baselineCount: Number(await git(cwd, 'rev-list', '--count', 'HEAD')),
     taskCommits: [], coderPrompts: [], allCoderPrompts: [], reviewerPrompts: [],
     intentCheckRuns: [], reviewers: 0, subsequentCalls: 0, records: [],
+    ...(design === undefined ? {} : { design: { ...design, designRounds: 0 } }),
   };
+  const caller = design === undefined ? undefined : nestedCodeCaller(evidence);
   const loadModule = async (specifier: string) => {
+    if (specifier === 'mod://design-caller' && caller !== undefined) return { default: caller };
     const entry = specifier.includes('/code/') ? codeEntry : reviewEntry;
-    if (entry.id !== 'review' || scenario !== 'malformed-child') return { default: entry };
+    if (entry.id !== 'review' || (scenario !== 'malformed-child' && design?.review !== 'missing-witness')) return { default: entry };
     return { default: { ...entry, createRuntime: (...args: any[]) => {
       const runtime = (entry.createRuntime as any)(...args);
       return { ...runtime, async handleBossInput(input: any) {
         const result = await runtime.handleBossInput(input);
-        return result.outcome === 'terminal' ? { ...result, output: { noUnsettledFindings: true } } : result;
+        if (result.outcome !== 'terminal') return result;
+        if (scenario === 'malformed-child') return { ...result, output: { noUnsettledFindings: true } };
+        if (evidence.design?.report === undefined) return result;
+        const { verifiedDesign, ...output } = result.output;
+        expect(verifiedDesign).toBeDefined();
+        return { ...result, output };
       } };
     } } };
   };
   const configPath = join(dir, 'playbook.config.yaml');
-  await writeFile(configPath, `captain: { adapter: claude, model: synthetic-captain }\nplayers:\n  dev.coder: { adapter: claude, model: synthetic-coder }\n  dev.reviewer: { adapter: claude, model: synthetic-reviewer }\nplaybooks:\n  code:\n    from: "@sublang/playbook/code/registry"\n    roles: { coder: dev.coder }\n  review:\n    from: "@sublang/playbook/review/registry"\n    roles: { coder: dev.coder, reviewer: dev.reviewer }\n`);
-  const plan = await loadLaunchPlan({ userConfigPath: configPath, loadModule });
+  const callerConfig = caller === undefined ? '' : '  design-caller: { from: "mod://design-caller", roles: {} }\n';
+  await writeFile(configPath, `captain: { adapter: claude, model: synthetic-captain }\nplayers:\n  dev.coder: { adapter: claude, model: synthetic-coder }\n  dev.reviewer: { adapter: claude, model: synthetic-reviewer }\nplaybooks:\n  code:\n    from: "@sublang/playbook/code/registry"\n    roles: { coder: dev.coder }\n  review:\n    from: "@sublang/playbook/review/registry"\n    roles: { coder: dev.coder, reviewer: dev.reviewer }\n${callerConfig}`);
+  const plan = await loadLaunchPlan({
+    userConfigPath: configPath, loadModule, prepareRegistryModule: undefined, selectedMembers: undefined, modules: undefined,
+  });
   const config = executionConfigFromPlan(plan);
   const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
   const adapterImports = { claude: async () => adapterFor(evidence) };
@@ -492,7 +772,8 @@ async function fixture(scenario: Scenario, run: (f: {
       const evidenceDir = process.env.PLAYBOOK_INTENT_REVIEW_EVIDENCE_DIR;
       if (evidenceDir) {
         await mkdir(evidenceDir, { recursive: true });
-        await writeFile(join(evidenceDir, `${scenario}.json`), JSON.stringify(evidence, null, 2));
+        const name = design === undefined ? scenario : `${scenario}-${design.path}-${design.review}`;
+        await writeFile(join(evidenceDir, `${name}.json`), JSON.stringify(evidence, null, 2));
       }
     } finally {
       try { await controller.dispose(); }
@@ -519,6 +800,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       const head = await git(evidence.cwd, 'rev-parse', 'HEAD');
       expect(evidence.taskCommits).toEqual([head]);
       expect(evidence.reviewerPrompts[0]).toContain(`namely ${head}, and its resulting repository state`);
+      expect(evidence.reviewerPrompts[0]).toMatch(/^> Next step: .*delivery/im);
       expect(evidence.reviewRevision).toBe(head);
       expect(codeTerminal(evidence)).toMatchObject({
         outcome: 'terminal', state: { stateId: 'done' },
@@ -587,7 +869,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
         reviewText.push('', '> IR number: 041');
       }
       expect(codeTrace(evidence, 'playbook.call.started')).toEqual([
-        { stateId: 'reviewIntent', playbookId: 'review', text: reviewText.join('\n') },
+        { stateId: 'reviewIntent', playbookId: 'review', text: encodeReviewHandoff('review', reviewText.join('\n'), { kind: 'review-implementation' }) },
       ]);
       expect(codeTerminal(evidence)).toMatchObject({
         outcome: 'terminal', state: { stateId: 'done' },
@@ -662,8 +944,8 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       const reviewBoundaries = result.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'review');
       expect(reviewBoundaries).toMatchObject([
         {
-          sourceStateId: 'firstReviewUnclassified',
-          semanticCandidate: { guard: 'hasFindings', reviewKind: 'implementation' },
+          sourceStateId: 'firstReview',
+          semanticCandidate: { guard: 'hasFindings' },
           physicalReceipt: { classification: 'unchanged', after: { head: second } },
         },
         { sourceStateId: 'fixFindings', physicalReceipt: { classification: 'one-descendant-commit', commitOid: head } },
@@ -727,4 +1009,125 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       });
     });
   }
+
+  it.each([
+    { path: 'new-ir', review: 'clean' },
+    { path: 'direct', review: 'conditional' },
+    { path: 'existing-ir', review: 'clean', restore: true },
+    { path: 'existing-ir', review: 'reversed' },
+    { path: 'direct', review: 'missing-witness' },
+  ] as const)('settles the inherited design on the $path path with $review REVIEW', async (design: DesignCase) => {
+    await fixture('design-handoff', async ({ controller, evidence, reopen }) => {
+      const { cwd } = evidence;
+      const synthesizedDesign = await git(cwd, 'rev-parse', 'HEAD');
+      const designRun = await controller.handleBossTurn(`/review ${DESIGN_REQUEST} Design commit: ${synthesizedDesign}.`);
+      expect(designRun.snapshot.frames ?? []).toEqual([]);
+      const designRevision = await git(cwd, 'rev-parse', 'HEAD');
+      expect(designRevision).not.toBe(synthesizedDesign);
+      const producingReview = designRun.effectLedger.boundaries.at(-1)!;
+      expect(producingReview).toMatchObject({
+        playbookId: 'review', roleId: 'reviewer', sourceStateId: 'reviewAfterFix',
+        finalText: DESIGN_REPORT, semanticCandidate: { guard: 'readyWithFindings' },
+        physicalReceipt: { classification: 'unchanged', after: { head: designRevision } },
+      });
+      expect(evidence.design?.designRounds).toBe(3);
+      const report = {
+        sourceReviewId: producingReview.boundaryId,
+        evaluatedRevision: designRevision,
+        reviewerOutput: DESIGN_REPORT,
+      };
+      const [designTerminal] = workflowTrace(evidence, 'review', 'boss.input.settled');
+      expect(designTerminal).toMatchObject({
+        terminal: { kind: 'success', stateId: 'passedWithFindings' },
+        output: { status: 'ready-with-findings', reviewKind: 'design', ...report },
+      });
+      evidence.design!.report = report;
+
+      const request = design.path === 'new-ir'
+        ? `Display the approved status label and record the audience. ${DEV_IR_REQUIREMENT}`
+        : design.path === 'existing-ir' ? 'Continue existing IR-042 for the approved status display.' : 'Display the approved status label directly.';
+      let result = await controller.handleBossTurn(`/design-caller ${request}`);
+      if (design.restore) {
+        expect(result.snapshot.frames?.map((frame: PlaybookCaptainFrameSnapshot) => [frame.playbookId, frame.runtime.state.stateId])).toEqual([
+          ['design-caller', 'runCode'], ['code', 'awaitBossReply'],
+        ]);
+        expect(evidence.taskCommits).toHaveLength(1);
+        expect(evidence.reviewers).toBe(0);
+        const reopened = await reopen();
+        result = await reopened.handleBossTurn('Use the internal display audience.');
+      }
+      expect(result.snapshot.frames?.map((frame: PlaybookCaptainFrameSnapshot) => [frame.playbookId, frame.runtime.state.stateId]) ?? []).toEqual([]);
+      const head = await git(cwd, 'rev-parse', 'HEAD');
+      const firstPhaseIndex = design.path === 'new-ir' ? 1 : 0;
+      const firstImplementationCommit = evidence.taskCommits[firstPhaseIndex];
+      const lastCodeCommit = evidence.taskCommits.at(-1);
+      expect(evidence.taskCommits).toHaveLength(design.path === 'direct' ? 1 : firstPhaseIndex + 2);
+      expect(evidence.coderPrompts.every(prompt => prompt.includes(`> Original request: ${request}`))).toBe(true);
+      expect(evidence.coderPrompts[0]).toContain(`> Inherited design findings: ${DESIGN_REPORT.replaceAll('\n', '\n> ')}`);
+      if (design.path === 'new-ir') {
+        const [irCommit] = evidence.taskCommits;
+        expect(await git(cwd, 'show', '--format=', '--name-only', irCommit)).toBe(DESIGN_IR);
+        expect(await git(cwd, 'show', `${irCommit}:${DESIGN_IR}`)).toBe(NEW_DESIGN_IR_TEXT.trim());
+        expect(await git(cwd, 'rev-parse', `${firstImplementationCommit}^`)).toBe(irCommit);
+      }
+      const codeBoundaries = result.effectLedger.boundaries.filter(boundary => boundary.playbookId === 'code');
+      const implementation = codeBoundaries.filter(boundary => boundary.physicalReceipt?.classification === 'one-descendant-commit');
+      expect(implementation.map(boundary => boundary.physicalReceipt?.commitOid)).toEqual(evidence.taskCommits);
+      expect(implementation[firstPhaseIndex]).toMatchObject({
+        sourceStateId: design.path === 'new-ir' ? 'irTaskPhase' : 'firstPhase',
+        physicalReceipt: { commitOid: firstImplementationCommit },
+      });
+
+      const reviewCalls = codeTrace(evidence, 'playbook.call.started');
+      expect(reviewCalls).toHaveLength(1);
+      expect(reviewCalls[0]).toMatchObject({ stateId: 'reviewIntent', playbookId: 'review' });
+      const handoff = decodeReviewHandoff('review', reviewCalls[0].text);
+      expect(handoff.handoff).toEqual({ kind: 'verify-design', report, firstImplementationCommit });
+      expect(handoff.request).toContain(`> Original intent: ${request}`);
+      expect(handoff.request).toContain(`namely ${evidence.taskCommits.join(', ')}, and its resulting repository state`);
+      expect(handoff.request).not.toContain(DESIGN_REPORT);
+
+      const finalReview = result.effectLedger.boundaries.at(-1)!;
+      expect(finalReview).toMatchObject({
+        playbookId: 'review', roleId: 'reviewer',
+        sourceStateId: design.review === 'conditional' || design.review === 'reversed' ? 'reviewAfterRejection' : 'firstReview',
+        physicalReceipt: { classification: 'unchanged', after: { head } },
+      });
+      expect(finalReview.boundaryId).not.toBe(report.sourceReviewId);
+      const verifiedDesign = { sourceReviewId: producingReview.boundaryId, designRevision, firstImplementationCommit };
+      const reviewResult = codeTrace(evidence, 'playbook.call.finished')[0]?.result;
+      const terminal = codeTerminal(evidence);
+      if (design.review === 'reversed' || design.review === 'missing-witness') {
+        expect(reviewResult).toMatchObject({
+          terminal: design.review === 'reversed' ? { stateId: 'unsettled', kind: 'failure' } : { stateId: 'done', kind: 'success' },
+          output: { evaluatedRevision: head },
+        });
+        expect(reviewResult.output).not.toHaveProperty('verifiedDesign');
+        expect(terminal).toMatchObject({ state: { stateId: 'reviewFailed' }, output: { status: 'review-failed', lastCodeCommit } });
+        expect(evidence.reviewers).toBe(design.review === 'reversed' ? 3 : 1);
+        expect(head).toBe(lastCodeCommit);
+      } else if (design.review === 'conditional') {
+        expect(evidence.reviewers).toBe(3);
+        expect(await git(cwd, 'rev-parse', 'HEAD^')).toBe(lastCodeCommit);
+        const { boundaryId: sourceReviewId } = finalReview;
+        const reviewerOutput = evidence.design?.implementationReport;
+        expect(finalReview.finalText).toBe(reviewerOutput);
+        expect(reviewResult).toMatchObject({
+          terminal: { stateId: 'passedWithFindings', kind: 'success' },
+          output: { evaluatedRevision: head, reviewKind: 'implementation', sourceReviewId, reviewerOutput, verifiedDesign },
+        });
+        expect(terminal.state.stateId).toBe('passedWithFindings');
+        expect(terminal.output).toEqual({
+          status: 'ready-with-findings', lastCodeCommit, finalEvaluatedRevision: head, sourceReviewId, reviewerOutput, verifiedDesign,
+        });
+      } else {
+        expect(evidence.reviewers).toBe(1);
+        expect(reviewResult.output).toEqual({ noUnsettledFindings: true, evaluatedRevision: head, verifiedDesign });
+        expect(terminal.state.stateId).toBe('done');
+        expect(terminal.output).toEqual({
+          status: 'complete', lastCodeCommit, finalEvaluatedRevision: head, allReviewsPassed: true, verifiedDesign,
+        });
+      }
+    }, design);
+  }, 45_000);
 });
