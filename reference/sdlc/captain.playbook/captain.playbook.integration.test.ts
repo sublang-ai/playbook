@@ -8405,6 +8405,9 @@ function deliveryShellEntry(
     command?: string;
     complete?: boolean;
     stopAfterProof?: boolean;
+    failureTerminal?: boolean;
+    identifierNames?: readonly string[];
+    commitOnVerify?: boolean;
     retain?: boolean;
     departure?: DeliveryDeparture;
     onDispose?: (runtime: PlaybookRuntime) => void;
@@ -8455,7 +8458,9 @@ function deliveryShellEntry(
                     key: 'verified',
                     meaning: 'The requested revision was verified.',
                     complete: options.complete ?? (options.child === undefined),
-                    identifiers: [{ name: 'revision', from: 'result', path: ['revision'] }],
+                    identifiers: (options.identifierNames ?? ['revision']).map((name) => ({
+                      name, from: 'result', path: ['revision'],
+                    })),
                   },
                 },
               ],
@@ -8530,10 +8535,14 @@ function deliveryShellEntry(
           },
         },
       },
-      failed: {
-        meta: meta('failed'),
-        tags: ['playbook.parked'],
-      },
+      failed: options.failureTerminal
+        ? {
+          type: 'final',
+          meta: { playbook: {
+            stateId: 'failed', description: 'Fixture verification could not finish.', terminal: 'failure',
+          } },
+        }
+        : { meta: meta('failed'), tags: ['playbook.parked'] },
       empty: {
         meta: meta('empty'),
         tags: ['playbook.parked'],
@@ -8571,7 +8580,10 @@ function deliveryShellEntry(
     outcomeAuthority: {
       governedPlayerStates: {
         verify: {
-          verified: { fields: { revision: 'semantic' }, repositoryDisposition: 'unchanged' },
+          verified: {
+            fields: { revision: 'semantic' },
+            repositoryDisposition: options.commitOnVerify ? 'one-descendant-commit' : 'unchanged',
+          },
         },
         confirm: {
           confirmed: { fields: {}, repositoryDisposition: 'unchanged' },
@@ -8942,13 +8954,18 @@ describe('IR-126 Captain delivery stop reports', () => {
   const deliveredStatus = '◇ /shipment delivered';
   const closeRefusal = /could not close|close[^\n]*did not settle/i;
 
-  function stopHarness(entries: readonly RegisteredEntry[], closing = modelReply) {
+  function stopHarness(
+    entries: readonly RegisteredEntry[],
+    closing = modelReply,
+    repositoryClassifications?: readonly TestRepositoryClassification[],
+  ) {
     let revision = 0;
     return realArtifactHarness(entries, {
       players: (_playerId, prompt) => prompt.includes('Check the follow-up condition.')
         ? { status: 'error', error: diagnostic }
         : { status: 'ok', finalText: 'Verified the requested revision.' },
       adjudicate: () => ({ guard: 'verified', revision: String(++revision).padStart(40, '0') }),
+      ...(repositoryClassifications === undefined ? {} : { repositoryClassifications }),
       decide: (_prompt, advertised, boss) => {
         if (boss === 'Retry the follow-up.') {
           const actionId = advertised.find((id) => id.startsWith('retry:'));
@@ -9061,6 +9078,160 @@ describe('IR-126 Captain delivery stop reports', () => {
     expect(reported.effectLedger).toEqual(saved.effectLedger);
     return { reported, states: shellStates(reopened, telemetryStart), reply: reopened.surfaced[0]! };
   }
+
+  it('publishes a proved root failure terminal before disposal and keeps it in the journal', async () => {
+    const onDispose = vi.fn();
+    const root = deliveryShellEntry('delivery-root', {
+      command: 'shipment', stopAfterProof: true, failureTerminal: true, onDispose,
+    });
+    const harness = stopHarness([root]);
+    const reopened = stopHarness([root]);
+    onDispose.mockImplementation(() => shellStates(harness).filter(({ delivery }) => delivery !== undefined));
+    try {
+      await harness.init();
+      await harness.turn('/shipment verify revision');
+
+      const expected = projection(root, true, firstRevision);
+      const summary = `Delivered /shipment: The requested revision was verified. · revision=${firstRevision}`;
+      const terminal = 'Fixture verification could not finish.';
+      expect(onDispose).toHaveBeenCalledTimes(1);
+      expect(onDispose).toHaveReturnedWith([expect.objectContaining({
+        from: 'engaged.driving', to: 'chat', event: 'final', delivery: expected,
+      })]);
+      expect(harness.shell.describeRootDelivery?.()).toBeUndefined();
+      expect(harness.surfaced[0]!.split('\n')[0]).toBe(summary);
+      const resultFacts = harness.closingPrompts()[0]!.split('\nOutcome report facts (verbatim):\n')[1]!;
+      expect(resultFacts.split('\n')[0]).toBe(`- ${summary}`);
+      expect(resultFacts).toContain(terminal);
+      expectCloseUnavailable(harness);
+
+      const saved = harness.shell.exportSnapshot()!;
+      expect(saved.mode).toBe('chat');
+      expect(stopOutcomes(saved, 1)).toEqual([expect.objectContaining({ payload: expect.objectContaining({
+        delivery: expected, facts: expect.arrayContaining([expect.stringContaining(terminal)]),
+      }) })]);
+      reopened.replaceEffectLedger(structuredClone(saved.effectLedger));
+      await reopened.shell.restore(reopened.session as never, structuredClone(saved));
+      expect(stopOutcomes(reopened.shell.exportSnapshot()!, 1)).toEqual(stopOutcomes(saved, 1));
+      expect(reopened.playerCalls).toEqual([]);
+    } finally {
+      await reopened.shell.dispose?.();
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('bounds milestone, identifier, and commit lines at a live stop while retaining full proof', async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `delivery-${index + 1}`);
+    const identifierNames = Array.from({ length: 10 }, (_, index) => `pin${index + 1}`);
+    const entries = ids.map((id, index) => deliveryShellEntry(id, {
+      child: ids[index + 1],
+      relay: true,
+      complete: index === 1,
+      identifierNames: index === 1 ? identifierNames : undefined,
+      commitOnVerify: true,
+      stopAfterProof: index === ids.length - 1,
+    }));
+    const harness = stopHarness(entries, modelReply, ids.map(() => 'one-descendant-commit'));
+    try {
+      await harness.init();
+      await harness.turn('/delivery-1 verify revision');
+
+      const expected = {
+        ...projection(entries[0]!, true, firstRevision),
+        milestones: entries.map((entry, index) => {
+          const revision = String(index + 1).padStart(40, '0');
+          const milestone = projection(entry, index === 1, revision).milestones[0]!;
+          return index === 1
+            ? { ...milestone, identifiers: identifierNames.map((name) => ({ name, value: revision })) }
+            : milestone;
+        }),
+        commits: ids.map((_, index) => ({
+          oid: (index + 2).toString(16).padStart(40, '0'), standing: 'gained',
+        })),
+      };
+      const summary = [
+        `Delivered /delivery-1: The requested revision was verified. · ${identifierNames.slice(0, 8)
+          .map((name) => `${name}=${secondRevision}`).join(' · ')} · +2 more`,
+        ...[10, 9, 8].map((index) =>
+          `Progress /delivery-1: The requested revision was verified. · revision=${String(index).padStart(40, '0')}`),
+        '· +6 more',
+        `Commits /delivery-1: ${expected.commits.slice(-8)
+          .map(({ oid }) => `gained ${oid} (maker unknown)`).join(' · ')} · +2 more`,
+      ];
+      const reply = harness.surfaced[0]!.split('\n');
+      expect(reply.slice(0, summary.length + 2)).toEqual([...summary, '', modelReply]);
+      const failure = reply.findIndex((line) => line.startsWith('✕ '));
+      expect(failure).toBeGreaterThan(summary.length);
+      expect(reply.slice(failure + 1)).toContain('▸ Close /delivery-1 as delivered');
+      expectFirstResultFacts(harness.closingPrompts()[0]!, summary);
+      expect(shellStates(harness).filter(({ delivery }) => delivery !== undefined))
+        .toEqual([expect.objectContaining({ to: 'engaged.parked', delivery: expected })]);
+      expect(stopOutcomes(harness.shell.exportSnapshot()!, 1))
+        .toEqual([expect.objectContaining({ payload: expect.objectContaining({ delivery: expected }) })]);
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('reports a relayed proof and close control when the shell adopts a retained failed stack', async () => {
+    const root = deliveryShellEntry('delivery-root', {
+      command: 'shipment', child: 'delivery-leaf', relay: true, retain: true,
+    });
+    const leaf = deliveryShellEntry('delivery-leaf', { stopAfterProof: true, retain: true });
+    const source = stopHarness([root, leaf]);
+    const adopted = realArtifactHarness([root, leaf], {
+      decide: () => ({ action: 'resume', playbookId: root.entry.id }),
+      closing: () => modelReply,
+    }, { sessionNamespace: '5a26' });
+    try {
+      await source.init();
+      await source.turn('/shipment verify revision');
+      const retained = source.shell.exportSettlement()!.retentionUpdates.find(({ kind }) => kind === 'retain');
+      if (retained?.kind !== 'retain') throw new Error('Expected a retained failed stack');
+      const { generation } = retained;
+      await source.shell.dispose?.();
+
+      adopted.replaceEffectLedger(structuredClone(generation.effectLedger));
+      await adopted.init();
+      await adopted.shell.installRetainedGenerations({ [root.entry.id]: generation });
+      await adopted.turn('Resume the retained shipment.');
+
+      const saved = adopted.shell.exportSnapshot()!;
+      expect(saved).toMatchObject({ mode: 'engaged.parked', lastAction: 'resume' });
+      const [adoptedRoot, adoptedLeaf] = saved.frames!;
+      expect(adoptedRoot!.sessionId).not.toBe(generation.frames[0]!.sessionId);
+      expect(adoptedLeaf!.sessionId).not.toBe(generation.frames[1]!.sessionId);
+      expect(adoptedRoot!.runtime.suspendedCall).toMatchObject({ childSessionId: adoptedLeaf!.sessionId });
+      expect(adopted.shell.describeRootDelivery?.()?.scopeId).toBe(generation.frames[0]!.runtime.delivery?.scopeId);
+      expect(adopted.playerCalls).toEqual([]);
+      expect(adopted.captainCalls.some(({ prompt }) => prompt.includes(CLASSIFIER_MARKER))).toBe(false);
+      const rootProof = projection(root, false, firstRevision);
+      const expected = {
+        ...rootProof,
+        rootSessionId: adoptedRoot!.sessionId,
+        complete: true,
+        milestones: [...rootProof.milestones, ...projection(leaf, true, secondRevision).milestones],
+      };
+      const summary = [
+        `Delivered /shipment: The requested revision was verified. · revision=${secondRevision}`,
+        `Progress /shipment: The requested revision was verified. · revision=${firstRevision}`,
+      ];
+      const reply = adopted.surfaced[0]!.split('\n');
+      expect(reply.slice(0, summary.length)).toEqual(summary);
+      const failure = reply.findIndex((line) => line.startsWith('✕ player-failed · worker'));
+      expect(failure).toBeGreaterThan(summary.length);
+      expect(reply.slice(failure + 1)).toContain(`▸ ${closeAction.label}`);
+      expect(adopted.shell.describeShellActions!()).toContainEqual(closeAction);
+      expect(shellStates(adopted).filter(({ delivery }) => delivery !== undefined))
+        .toEqual([expect.objectContaining({ delivery: expected })]);
+      expect(stopOutcomes(saved, 1))
+        .toEqual([expect.objectContaining({ payload: expect.objectContaining({ delivery: expected }) })]);
+      expect(saved.journal.at(-1)).toMatchObject({ kind: 'reply', payload: adopted.surfaced[0] });
+    } finally {
+      await adopted.shell.dispose?.();
+      await source.shell.dispose?.();
+    }
+  });
 
   it.each([
     { complete: false, reply: 'model', label: 'Progress' },
@@ -9456,6 +9627,7 @@ describe('IR-126 Captain delivery stop reports', () => {
       const player = vi.spyOn(harness.context, 'callPlayer').mockImplementation((...args) => {
         if (args[1].includes('Check the follow-up condition.')) {
           whileDriving(harness.shell.describeShellActions!());
+          expect(() => harness.shell.submitShellAction!(closeAction.id)).toThrow(/during a Boss turn/);
         }
         return callPlayer(...args);
       });

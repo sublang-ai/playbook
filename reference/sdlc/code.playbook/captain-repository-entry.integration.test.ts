@@ -31,7 +31,9 @@ import { runPlaybookCli } from './bin/playbook.js';
 import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
 import code from './code.registry.js';
 import { setupDeliveryRemote } from './fixtures/dev-delivery-github.mjs';
-import { openSessionHost } from './session-host.js';
+import { AFTER_PR_MARKER, wrapPrDeliveryRegistry } from './test-support/pr-delivery-faults.js';
+import { preparePrDeliveryScenario } from './test-support/pr-delivery-scenario.js';
+import { discardSessionUncertain, openSessionHost } from './session-host.js';
 import { createSessionStore } from './session-store.js';
 import type { PlaybookHostConstructionCapabilities } from './playbook-captain.js';
 
@@ -45,6 +47,7 @@ const dirs: string[] = [];
 const caller = 'Exercise the test workflow on local material.';
 
 const markers = {
+  afterPr: AFTER_PR_MARKER,
   analyst: 'Plan which playbooks run for this request',
   inspect: 'Inspect the requested material',
   branch: 'Prepare a new branch for this work',
@@ -158,9 +161,13 @@ async function repositoryEntryFixture(
     replyForPlayer: undefined as ((step: Step, prompt: string) => PlayerReply | undefined | Promise<PlayerReply | undefined>) | undefined,
   };
   let writeNumber = 0;
+  let providerCalls = 0;
+  let providerAvailable = true;
   class EntryAdapter {
     readonly agent = 'claude-code';
     async *run(prompt: string, options?: AgentOptions) {
+      providerCalls++;
+      if (!providerAvailable) throw new Error('Provider unavailable during close or reopen.');
       let result: string;
       if (prompt.includes('An action just settled for the current Boss turn')) {
         result = 'The fixture workflow settled.';
@@ -234,6 +241,7 @@ async function repositoryEntryFixture(
       }
       case 'task':
       case 'diagnosis':
+      case 'afterPr':
         throw new Error(`Missing fixture response for ${step}`);
       case 'code':
       case 'synthesis': {
@@ -253,6 +261,15 @@ async function repositoryEntryFixture(
   }
 
   const adapterImports = { claude: async () => EntryAdapter };
+  async function openEmbedded(sessionId?: string, records: any[] = [], sessionStore = store) {
+    return openSessionHost({
+      store: sessionStore, cwd, loadModule, adapterImports,
+      ...(sessionId
+        ? { mode: 'continue', sessionId }
+        : { mode: 'new', plan: await loadLaunchPlan({ userConfigPath, modules, loadModule }) }),
+      observers: [{ onRecord(record: unknown) { records.push(record); } }],
+    });
+  }
   async function turn(input: string, selected?: string, runtimeAction?: string) {
     const importsBefore = loaded.length;
     let sessionId: string;
@@ -273,13 +290,7 @@ async function repositoryEntryFixture(
       expect(result.code, stderr).toBe(0);
       sessionId = result.sessionId;
     } else if (frontEnd === 'embedded') {
-      const host = await openSessionHost({
-        store, cwd, loadModule, adapterImports,
-        ...(selected
-          ? { mode: 'continue', sessionId: selected }
-          : { mode: 'new', plan: await loadLaunchPlan({ userConfigPath, modules, loadModule }) }),
-        observers: [{ onRecord(record: unknown) { records.push(record); } }],
-      });
+      const host = await openEmbedded(selected, records);
       sessionId = host.sessionId;
       try {
         if (runtimeAction === undefined) {
@@ -358,6 +369,7 @@ async function repositoryEntryFixture(
   }
   return {
     cwd, gitConfig, store, calls, turn, git, head, expectUnprepared, capture, proposalJudgments,
+    openEmbedded, providerCalls: () => providerCalls, refuseProvider() { providerAvailable = false; },
     discuss() { analystRoute = 'discussion'; },
     deliver() { chatAction = { action: 'deliver' }; },
   };
@@ -946,3 +958,186 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe(`?? ${idePath}`);
   expect(await readFile(join(f.cwd, idePath), 'utf8')).toBe(ideContents);
 }, 90_000);
+
+describe('delivery after a later DEV or PR step stops (delivered-runs-7, delivered-runs-8)', () => {
+  const ids = ['dev', 'branch', 'code', 'review', 'pr'] as const;
+  const close = { id: 'close-delivered', label: 'Close /dev as delivered', standing: 'ready' };
+
+  function interruptedStore(store: ReturnType<typeof createSessionStore>, timing: 'before write' | 'after write') {
+    return {
+      ...store,
+      async acquire(id: string) {
+        const lease = await store.acquire(id);
+        return {
+          ...lease,
+          async settle(point: Parameters<typeof lease.settle>[0]) {
+            if (timing === 'after write') await lease.settle(point);
+            throw new Error(`Close interrupted ${timing}`);
+          },
+        };
+      },
+    };
+  }
+
+  it.each(['nested-stop', 'caller-stop', 'open-stop', 'caller-open', 'unrelayed-stop'] as const)(
+    'reports the attributable delivery through %s and reopen', async (scenario) => {
+      const f = await repositoryEntryFixture('embedded', 'committed', ids, {
+        wrapRegistry: wrapPrDeliveryRegistry(scenario),
+      });
+      const delivery = await preparePrDeliveryScenario(f, { refuseMerge: scenario === 'caller-open' });
+      const { github } = delivery;
+      const { saved, records, replay, sessionId } = await f.turn(`/dev ${delivery.request}`);
+      const head = delivery.publishedHead!;
+      const callerStopped = ['caller-stop', 'caller-open', 'unrelayed-stop'].includes(scenario);
+      const merged = scenario !== 'open-stop' && scenario !== 'caller-open';
+      const relayed = scenario !== 'unrelayed-stop';
+      const eligible = merged && relayed;
+      const events = github.events();
+      expect(events).toContainEqual(expect.objectContaining({ operation: 'create', head }));
+      const observedMerge = events.filter(event => event.operation === 'observe-merge' && event.state === 'MERGED');
+      if (merged) {
+        const mergeCommit = github.remote('rev-parse', github.baseBranch);
+        expect(observedMerge).toContainEqual(expect.objectContaining({ head, mergeCommit }));
+        expect(github.remote('rev-list', '--parents', '-1', mergeCommit)).toBe(`${mergeCommit} ${delivery.base} ${head}`);
+      } else {
+        expect(observedMerge).toEqual([]);
+        expect(github.remote('rev-parse', github.baseBranch)).toBe(delivery.base);
+        expect(events).toContainEqual(expect.objectContaining({ operation: 'view', state: 'OPEN', head }));
+        if (scenario === 'caller-open') expect(events).toContainEqual(expect.objectContaining({ operation: 'merge-refused', head }));
+      }
+      expect(saved.snapshot.mode).toBe('engaged.parked');
+      expect(saved.snapshot.frames.map(frame => frame.playbookId)).toEqual(callerStopped ? ['dev'] : ['dev', 'pr']);
+      expect(saved.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      const diagnostic = callerStopped ? 'The step offers no outcome for an unresolved policy choice.' :
+        `IR-126 injected invocation failure at ${merged ? 'updateLocalDefault' : 'waitForChecks'}.`;
+      const cause = callerStopped ? 'no-outcome' : 'runtime-defect';
+      expect(saved.snapshot.lastError).toMatchObject({ message: expect.stringContaining(diagnostic), cause: { code: cause } });
+
+      const prMeaning = merged ? 'Pull request merged' : 'PR opening reported and accepted';
+      const prIds = [
+        { name: 'pullRequest', value: github.pullRequest }, { name: 'pullRequestUrl', value: github.pullRequestUrl },
+        { name: 'pullRequestRepository', value: github.repository }, { name: 'pullRequestBase', value: github.baseBranch },
+        { name: 'deliveryBranch', value: github.branch }, { name: 'publishedHead', value: head },
+      ];
+      const projection = {
+        rootSessionId: saved.snapshot.frames[0].sessionId, command: '/dev', complete: eligible,
+        milestones: [
+          { key: 'dev/branch', meaning: 'Local branch prepared', complete: false,
+            identifiers: [{ name: 'branch', value: github.branch }, { name: 'baseRevision', value: delivery.base }] },
+          { key: 'dev/code', meaning: 'Reviewed local work', complete: false,
+            identifiers: [{ name: 'finalEvaluatedRevision', value: head }] },
+          ...(relayed ? [{ key: 'pr/pr', meaning: prMeaning, complete: merged, identifiers: prIds }] : []),
+        ],
+        commits: [delivery.irCommit, head].map(oid => ({ oid, standing: 'made', branch: github.branch })),
+      };
+      const stop = saved.snapshot.journal.findLast(entry => entry.kind === 'outcome').payload;
+      expect(stop.delivery).toEqual(projection);
+      const lines: string[] = saved.snapshot.journal.findLast(entry => entry.kind === 'reply').payload.split('\n');
+      const summary = [
+        ...(relayed ? [`${merged ? 'Delivered' : 'Progress'} /dev: ${prMeaning}` +
+          prIds.map(({ name, value }) => ` · ${name}=${value}`).join('')] : []),
+        `Progress /dev: Reviewed local work · finalEvaluatedRevision=${head}`,
+        `Progress /dev: Local branch prepared · branch=${github.branch} · baseRevision=${delivery.base}`,
+        `Commits /dev: made ${delivery.irCommit} ⎇ ${github.branch} · made ${head} ⎇ ${github.branch}`,
+      ];
+      expect(lines.slice(0, summary.length)).toEqual(summary);
+      const diagnosticLine = lines.indexOf(`✕ ${cause}`);
+      expect(diagnosticLine).toBeGreaterThanOrEqual(summary.length);
+      expect(lines.findIndex(line => line.startsWith('▸ '))).toBeGreaterThan(diagnosticLine);
+      expect(lines.includes(`▸ ${close.label}`)).toBe(eligible);
+      for (const stream of [records, replay]) {
+        expect(stream).toContainEqual(expect.objectContaining({
+          type: 'captain_telemetry', topic: 'playbook.captain.fsm.state', payload: expect.objectContaining({
+            to: 'engaged.parked', delivery: projection,
+            ledger: expect.objectContaining({ lastError: saved.snapshot.lastError }),
+          }),
+        }));
+      }
+
+      // Close and reopen must spend no further provider calls or repository work.
+      const calls = f.providerCalls();
+      const checkout = f.head();
+      const { lastReadableSeq } = await f.store.readStream(sessionId);
+      f.refuseProvider();
+      const verifyQuiet = () => {
+        expect(f.providerCalls()).toBe(calls);
+        expect(github.events()).toEqual(events);
+        expect(f.head()).toBe(checkout);
+      };
+      if (scenario === 'nested-stop') {
+        // Interrupt the first close before the real store replaces the checkpoint.
+        const interrupted = await f.openEmbedded(sessionId, [], interruptedStore(f.store, 'before write'));
+        try {
+          await expect(interrupted.submitShellAction(close.id)).rejects.toThrow('Close interrupted before write');
+        } finally {
+          await interrupted.dispose();
+        }
+        expect((await f.store.read(sessionId))!.snapshot).toEqual(saved.snapshot);
+        expect(await discardSessionUncertain(f.store, sessionId)).toEqual(saved);
+        verifyQuiet();
+      }
+      // Both the stop and the committed ending are read by fresh host instances.
+      const host = await f.openEmbedded(sessionId, [],
+        scenario === 'caller-stop' ? interruptedStore(f.store, 'after write') : f.store);
+      try {
+        expect((await host.read())!.snapshot.journal).toEqual(saved.snapshot.journal);
+        expect(host.listShellActions().filter(action => action.id === close.id)).toEqual(eligible ? [close] : []);
+        if (scenario === 'caller-stop') {
+          await expect(host.submitShellAction(close.id)).rejects.toThrow('Close interrupted after write');
+        } else if (eligible) {
+          await host.submitShellAction(close.id);
+        } else {
+          await expect(host.submitShellAction(close.id)).rejects.toThrow();
+        }
+      } finally {
+        await host.dispose();
+      }
+
+      const reopened = await f.openEmbedded(sessionId);
+      try {
+        const { snapshot } = (await reopened.read())!;
+        const endings = snapshot.journal.filter(entry => entry.kind === 'outcome' && entry.payload?.ending)
+          .map(entry => entry.payload.ending);
+        expect(endings).toEqual(eligible ? [{ kind: 'delivered', delivery: projection }] : []);
+        expect(snapshot.mode).toBe(eligible ? 'chat' : 'engaged.parked');
+        if (eligible) {
+          expect(snapshot.lastSettlementStatus).toBe('ok');
+          const closeReply = snapshot.journal.at(-1).payload;
+          expect(closeReply).toContain(prMeaning);
+          expect(closeReply).toContain(diagnostic);
+        }
+        expect(reopened.listShellActions().map(action => action.id)).not.toContain(close.id);
+        const afterStop = await f.store.readStream(sessionId, { afterSeq: lastReadableSeq });
+        expect(afterStop.entries.map(({ record }) => record).filter(record =>
+          record.topic === 'playbook.script' || (record.topic === 'playbook.trace' &&
+            ['player.call.started', 'playbook.call.started'].includes(record.payload.type)),
+        )).toEqual([]);
+        verifyQuiet();
+      } finally {
+        await reopened.dispose();
+      }
+    }, 90_000,
+  );
+
+  it('settles normally when the merge succeeds and the local update returns nonzero', async () => {
+    const f = await repositoryEntryFixture('embedded', 'committed', ids);
+    const delivery = await preparePrDeliveryScenario(f, { blockLocalUpdate: true });
+    const { records, saved } = await f.turn(`/dev ${delivery.request}`);
+    const scripts = records.filter(record => record.topic === 'playbook.script');
+    expect(scripts).toContainEqual(expect.objectContaining({
+      payload: expect.objectContaining({ stateId: 'updateLocalDefault', exitStatus: 1 }),
+    }));
+    expect(records).toContainEqual(expect.objectContaining({
+      topic: 'playbook.trace', payload: expect.objectContaining({
+        playbookId: 'dev', type: 'boss.input.settled', payload: expect.objectContaining({
+          terminal: expect.objectContaining({ kind: 'success' }),
+          output: expect.objectContaining({ status: 'complete', childOutput: expect.objectContaining({
+            status: 'merged', localDefaultUpdated: false, pullRequestUrl: delivery.github.pullRequestUrl,
+          }) }),
+        }),
+      }),
+    }));
+    expect(saved.snapshot).toMatchObject({ mode: 'chat', lastSettlementStatus: 'ok' });
+    expect(records.some(record => record.topic === 'playbook.captain.fsm.state' && record.payload.delivery)).toBe(false);
+  }, 90_000);
+});
