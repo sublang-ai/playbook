@@ -1766,7 +1766,12 @@ function expectDevVerifiedChange(
   const irNumberPattern = `0*${Number(irNumber)}\\b`;
   const irReference = new RegExp(`\\b(?:IR[- #]*|specs/intents/)${irNumberPattern}`, 'i');
   for (const phase of phases) {
-    expect(phase.semanticCandidate.irNumber).toMatch(new RegExp(`\\b${irNumberPattern}`));
+    const candidate = phase.semanticCandidate.irNumber;
+    if (typeof candidate === 'number') {
+      expect(candidate).toBe(Number(irNumber));
+    } else {
+      expect(candidate).toMatch(new RegExp(`\\b${irNumberPattern}`));
+    }
   }
   expect(changedIn(implementationCommit)).toContain(devFile);
   expect(changedPaths(scenario)).toEqual([devFile, irPath]);
