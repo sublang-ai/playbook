@@ -287,7 +287,7 @@ function adapterFor(evidence: Evidence) {
           NEW_IR: { guard: 'irCommit', irNumber: '041' },
           GREETING: { guard: 'finalTask', irNumber: '041', irTask: GREETING_TASK },
           FIRST: { guard: 'moreTasks', irNumber: '040', irTask: 'Task 1: implement the reviewed feature.' },
-          FINDINGS: { guard: 'hasFindings' },
+          FINDINGS: { guard: 'hasFindings', reviewKind: 'implementation' },
           FIXED: { guard: 'committed' },
           CLEAN: { guard: 'noFindings' },
           QUESTION: { guard: 'needsBossReply' },
@@ -661,7 +661,11 @@ describe('model-free intent review through real CODE and REVIEW', () => {
 
       const reviewBoundaries = result.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'review');
       expect(reviewBoundaries).toMatchObject([
-        { sourceStateId: 'firstReview', physicalReceipt: { classification: 'unchanged', after: { head: second } } },
+        {
+          sourceStateId: 'firstReviewUnclassified',
+          semanticCandidate: { guard: 'hasFindings', reviewKind: 'implementation' },
+          physicalReceipt: { classification: 'unchanged', after: { head: second } },
+        },
         { sourceStateId: 'fixFindings', physicalReceipt: { classification: 'one-descendant-commit', commitOid: head } },
         { sourceStateId: 'reviewAfterFix', physicalReceipt: { classification: 'unchanged', after: { head } } },
       ]);

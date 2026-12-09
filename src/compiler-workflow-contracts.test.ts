@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { catalog } from "../scripts/test-support/workflow-contracts.mjs";
+import { catalog, matches } from "../scripts/test-support/workflow-contracts.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const types = {
@@ -177,6 +177,56 @@ it("agrees bidirectionally with all exported public output types and catches an 
   expect(typeDiagnostics(wrong).some((d) => d.code === 2322)).toBe(true);
 }, 30000);
 
+it("publishes exact REVIEW success and failure shapes, including historical failures", () => {
+  const output = catalog.workflows.review.output;
+  const sourceReviewId = "00000000-0000-4000-8000-000000000001";
+  const evaluatedRevision = "a".repeat(40);
+  const reviewerOutput = "Finding 1 can proceed to delivery.";
+  const verifiedDesign = {
+    sourceReviewId: "00000000-0000-4000-8000-000000000002",
+    designRevision: "b".repeat(40),
+    firstImplementationCommit: "c".repeat(40),
+  };
+  const clean = { noUnsettledFindings: true, evaluatedRevision };
+  const ready = {
+    status: "ready-with-findings",
+    reviewKind: "implementation",
+    sourceReviewId,
+    evaluatedRevision,
+    reviewerOutput,
+  };
+  for (const success of [clean, ready]) {
+    expect(matches(output, success)).toBe(true);
+    expect(matches(output, { ...success, verifiedDesign })).toBe(true);
+    expect(matches(output, {
+      ...success,
+      verifiedDesign: { ...verifiedDesign, evaluatedRevision },
+    })).toBe(false);
+    expect(matches(output, {
+      ...success,
+      verifiedDesign: {
+        sourceReviewId: verifiedDesign.sourceReviewId,
+        designRevision: verifiedDesign.designRevision,
+      },
+    })).toBe(false);
+  }
+  const designReady = { ...ready, reviewKind: "design" };
+  expect(matches(output, designReady)).toBe(true);
+  expect(matches(output, { ...designReady, verifiedDesign })).toBe(false);
+  expect(matches(output, { ...ready, reviewKind: "delivery" })).toBe(false);
+
+  const historicalFailure = {
+    noUnsettledFindings: false,
+    reviewerOutput: "Finding 1 blocks delivery.",
+  };
+  const failure = { ...historicalFailure, sourceReviewId, evaluatedRevision };
+  expect(matches(output, historicalFailure)).toBe(true);
+  expect(matches(output, failure)).toBe(true);
+  expect(matches(output, { ...historicalFailure, sourceReviewId })).toBe(false);
+  expect(matches(output, { ...historicalFailure, evaluatedRevision })).toBe(false);
+  expect(matches(output, { ...failure, verifiedDesign })).toBe(false);
+});
+
 it("keeps dependency-interface failures distinct from authored behavioral ambiguity", () => {
   const definition = readFileSync(join(root, "slc/gears2fsm.md"), "utf8");
   expect(definition).toContain("[workflow contracts](workflow-contracts.json)");
@@ -250,7 +300,7 @@ it("holds a builtin compiled under its own id to the catalog's interface", () =>
   const returned: Record<string, string[]> = {
     branch: ["branch", "issueSummary", "coderOutput"],
     pr: ["pullRequest", "pullRequestUrl", "coderOutput"],
-    review: ["evaluatedRevision"],
+    review: ["evaluatedRevision", "reviewKind", "reviewerOutput", "sourceReviewId"],
     inspect: ["report"],
   };
   for (const [workflow, names] of Object.entries(returned)) {
@@ -277,42 +327,34 @@ describe.runIf(compiler !== undefined)("real SLC closure discovery", () => {
     );
     try {
       const pipeline = join(directory, "playbook");
-      await mkdir(pipeline);
-      await writeFile(
-        join(pipeline, "gears2fsm.md"),
-        "# Compile\n\n[Public interface](workflow-contracts.json)\n",
-      );
-      await writeFile(
-        join(pipeline, "workflow-contracts.json"),
-        JSON.stringify(catalog),
-      );
-      await writeFile(
-        join(pipeline, "slc.pin-inputs.json"),
-        JSON.stringify({
-          schema: "sublang.slc.pin-inputs.v1",
-          closures: { gears2fsm: ["workflow-contracts.json"] },
-        }),
-      );
+      await cp(join(root, "slc"), pipeline, { recursive: true });
+      const catalogPath = join(pipeline, "workflow-contracts.json");
+      const original = await readFile(catalogPath, "utf8");
       const before = await harness.pipelineInputIdentity(pipeline, discovery);
-      const changed = structuredClone(catalog);
-      const checksFailed = changed.workflows.pr.output.anyOf.find(
-        (arm: Schema) => arm.properties?.reason?.const === "checks-failed",
+      const ready = catalog.workflows.review.output.anyOf.find(
+        (arm: Schema) => arm.properties?.status?.const === "ready-with-findings",
       );
-      checksFailed.properties.coderOutput.description += " Published clarification.";
-      await writeFile(
-        join(pipeline, "workflow-contracts.json"),
-        JSON.stringify(changed),
+      const description = ready.properties.reviewerOutput.description;
+      const changed = original.replace(
+        JSON.stringify(description),
+        JSON.stringify(description + " Published clarification."),
       );
+      expect(changed).not.toEqual(original);
+      await writeFile(catalogPath, changed);
       const after = await harness.pipelineInputIdentity(pipeline, discovery);
       expect(before.status).toBe("complete");
       expect(after.status).toBe("complete");
-      expect(JSON.stringify(before)).toContain("workflow-contracts.json");
-      expect(before).not.toEqual(after);
-      const sidecar = JSON.parse(
-        await readFile(join(root, "slc/slc.pin-inputs.json"), "utf8"),
-      );
-      expect(sidecar.closures.gears2fsm).toContain("workflow-contracts.json");
-      expect(sidecar.closures.link).toContain("workflow-contracts.json");
+      for (const name of ["text2gears", "gears2fsm", "link"]) {
+        expect(before.phases).toContainEqual({
+          name,
+          declaration: "sidecar",
+          paths: expect.arrayContaining([catalogPath]),
+        });
+      }
+      const catalogIdentity = (result: typeof before) =>
+        result.files.find((file: { path: string }) => file.path === catalogPath).sha256;
+      expect(catalogIdentity(before)).not.toEqual(catalogIdentity(after));
+      expect(before.sha256).not.toEqual(after.sha256);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

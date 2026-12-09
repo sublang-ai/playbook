@@ -15,6 +15,10 @@ The caller supplies:
 - the review scope in the caller's own words;
 - optional relevant context and run results.
 
+Decode the initial nested request once using the SDLC-Review/1 handoff before reading any quoted text. Keep the complete ordinary request separate from the header. A direct request, an unframed nested request or an escaped literal supplies no declaration. Preserve a direct request verbatim even if it looks framed. Refuse a malformed or inapplicable nested header before calling a player.
+On review-design, enter firstReview for design, with CODE's first implementation task as the next step. On review-implementation or verify-design, enter firstReview for implementation, with delivery as the next step. On verify-design, retain the complete incoming design report and first implementation commit. Without a declaration, enter firstReviewUnclassified and ask Reviewer to identify the kind and next step from the scope. On its first findings verdict only, Judge supplies that kind as design or implementation. Keep the established kind through later rounds, questions and resumption.
+Both first-review states require a committed HEAD. Starting a new review clears previous review data. Restarting the first round by interruption resets the count and preserves the applicable declaration; redoing a later round preserves the count.
+
 The caller's review scope is the baseline for every round, and each review-fix commit joins that scope as it lands, so every later round reviews the cumulative committed state.
 `review` examines committed work only.
 Captain shall take the evaluated repository revision from repository authority, not from either player's prose.
@@ -30,6 +34,9 @@ Read the commit messages in scope for context and rationale.
 Captain shall append the caller’s input in quotes (`>`):
 
 > Original request: <caller-input>
+> Next step: <next-step>
+> Inherited design findings: <design-findings>
+> First implementation commit: <first-implementation-commit>
 
 After every review-fix commit, Captain shall give Reviewer the following instruction:
 
@@ -42,7 +49,11 @@ Read the latest review-fix commit's message and see Coder's feedback below.
 Captain shall append the round’s context in quotes (`>`):
 
 > Original request: <caller-input>
+> Next step: <next-step>
+> Inherited design findings: <design-findings>
+> First implementation commit: <first-implementation-commit>
 > Latest commit: <latest-commit>
+> Previous findings: <reviewer-output>
 > Coder output: <coder-output>
 
 When Coder rejects every finding and makes no commit, Captain shall give Reviewer the following instruction:
@@ -55,9 +66,15 @@ See Coder's feedback below.
 Captain shall append the round’s context in quotes (`>`):
 
 > Original request: <caller-input>
+> Next step: <next-step>
+> Inherited design findings: <design-findings>
+> First implementation commit: <first-implementation-commit>
+> Previous findings: <reviewer-output>
 > Coder output: <coder-output>
 
 At the start of *every* review round, Captain shall relay to Reviewer the original intent, the review scope and context, any Coder feedback from the preceding round, and any relevant run results, in quotes (`>`) after the instruction.
+
+Omit the two inherited-design relay lines unless the entry is verify-design. Supply the received report text verbatim and the validated first implementation commit on every player call in that mode. Until a review kind is established, the next-step relay asks Reviewer to identify design for CODE’s first implementation task or implementation for delivery, and to ask Boss when the scope does not establish which.
 
 At the start of *every* review round, Captain shall append the following instruction to the end of the prompt:
 
@@ -69,7 +86,8 @@ For DECIDE's independent design review, evaluate the design commit against its i
 
 For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.
 Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.
-Report a clean implementation review only when every required check has passing evidence for the evaluated revision.
+Missing, failed or stale required verification blocks delivery. Approve an implementation review only when every required check has passing evidence for the evaluated revision.
+When inherited design findings are supplied, independently compare every item with its disposition in the first implementation commit and with the final evaluated revision. Affirm that each holds at both revisions. An omitted, unproved or reversed correction blocks delivery.
 
 Continue to identify issues or improvements, if any, without duplication.
 Number the findings consistently across rounds.
@@ -79,7 +97,11 @@ Avoid unnecessary complexity in code or tests, but flag any fundamental design f
 
 If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.
 For any rebuttal, accept or challenge it.
-Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.
+Account for each previous finding against Coder's disposition. A fix or an evidenced rebuttal settles it only if it resolves the concern. Keep every unaccounted-for or disputed blocker in the report.
+State the next step. For each remaining finding, keep its reference stable, say whether the next step can proceed, and give the action and evidence that would settle it. For each finding that can proceed, name its receiver and explain why that action suffices.
+A design can go to CODE with a self-contained correction to an already clear decision, such as a stale citation or an untestable clause whose intended rule is clear. A missing, wrong or contradictory decision blocks implementation.
+An implementation can go to delivery with a known self-contained follow-up only if deferral preserves intended behavior, interfaces, explicit acceptance requirements and all required verification. Name the open correction and its check for recording in the PR description or local delivery report.
+Affirm readiness for the named next step only when every remaining finding qualifies. An unclassified or mixed report, a severity label or a falling count cannot establish readiness.
 
 Do not re-run tests or builds whose inputs have not changed since any previous reported run.
 Do not edit files or commit; report findings only.
@@ -94,10 +116,13 @@ No review transition shall depend on numbering or any fixed presentation format 
 When Reviewer raises or keeps any finding, Captain shall relay the original intent, the review scope and context, the Reviewer's findings, and any relevant run results to Coder, in quotes (`>`), along with the following prompt:
 
 > Original request: <caller-input>
+> Next step: <next-step>
+> Inherited design findings: <design-findings>
+> First implementation commit: <first-implementation-commit>
 > Reviewer findings: <reviewer-output>
 
 ```markdown
-For each review item, accept or reject it.
+For each review item, accept or reject it. Apply the same standard to findings the next step could receive.
 Before deciding, understand the full picture and think systematically about the underlying design.
 Keep to the original intent and follow what it asks.
 Reject anything that is not essential or is not worth fixing now.
@@ -123,8 +148,8 @@ Captain shall use the repository-effect receipt as the authoritative identity of
 
 When Coder makes a new commit or decides to reject all findings, Captain shall relay the round's context above to Reviewer and begin the next review round.
 Reviewer shall read the context information and follow the corresponding instructions.
-Rounds continue until Reviewer affirmatively reports that the requested review is complete and no unsettled findings remain, through at most three review rounds: the first review and one further round after each of at most two Coder dispositions.
-Findings and clean completion both require a resolved committed scope. In CODE's review, missing, failed or stale required evidence supports a finding. A clean result requires passing evidence for every required check on the evaluated revision. An accepted implementation fix must account for refreshed and carried results in its commit and disposition.
-A progress report, status update, or promise of a later result supports no review outcome.
-`review` then returns the exact repository revision at which the review scope was evaluated and the fact that no unsettled findings remain within that scope.
-When Reviewer raises or keeps any finding at the third round, `review` ends with those findings unsettled: Coder makes no further disposition, and `review` returns Reviewer's findings and the fact that unsettled findings remain within that scope.
+REVIEW permits at most three Reviewer rounds and two Coder dispositions. Before the bound, every finding goes to Coder. A progress report, status update or promise of a later result supports no review outcome. Every Reviewer outcome, including a question, requires an unchanged repository receipt.
+
+A resolved and affirmatively clean review ends at done with {noUnsettledFindings:true,evaluatedRevision}. In either later Reviewer state, readyWithFindings requires explicit readiness for the named step and a complete, eligible handoff for every remaining finding. Classify every other completed verdict with findings as hasFindings. At the third round, readyWithFindings ends successfully at passedWithFindings with {status:'ready-with-findings',reviewKind,sourceReviewId,evaluatedRevision,reviewerOutput}. At the same bound hasFindings ends at unsettled with {noUnsettledFindings:false,sourceReviewId,evaluatedRevision,reviewerOutput}. Neither terminal asks Boss or starts another disposition.
+
+On both later finding outcomes take reviewerOutput from the complete canonical Reviewer text, sourceReviewId from the accepted physical Reviewer boundary, and evaluatedRevision from the matching unchanged receipt. The Judge selects readiness by guard alone and cannot set these values or overwrite the retained kind. In verify-design mode both success guards require Reviewer's affirmative independent check of every inherited correction at both commits. Only on either such success append verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit} copied from the incoming report's identity, its original evaluated revision and the first implementation commit. A failed or missing check is a blocking finding.
