@@ -426,6 +426,24 @@ export interface PlaybookBossExchange {
     readonly question?: string;
     readonly reply: string;
 }
+export interface PlaybookDeliveryIdentifier {
+    readonly name: string;
+    readonly value: string;
+}
+export interface PlaybookDeliveryMilestone {
+    readonly key: string;
+    readonly meaning: string;
+    readonly complete: boolean;
+    readonly identifiers: readonly PlaybookDeliveryIdentifier[];
+}
+export interface PlaybookDeliveryRecord {
+    readonly scopeId: string;
+    readonly milestones: readonly PlaybookDeliveryMilestone[];
+    readonly boundaryIds: readonly string[];
+}
+export interface PlaybookDeliveryView {
+    readonly record: PlaybookDeliveryRecord;
+}
 export interface PlaybookRuntimeSnapshot {
     schemaVersion: 4;
     playbookId: string;
@@ -444,6 +462,7 @@ export interface PlaybookRuntimeSnapshot {
     state: PlaybookState;
     pendingBossQuestions: readonly PlaybookPendingBossQuestion[];
     effectLedger: PlaybookEffectLedger;
+    readonly delivery?: PlaybookDeliveryRecord;
     /** Original runtime identity retained across schema-3 adoption lineage. */
     retainedEffectSourceSessionId?: string;
     /**
@@ -534,6 +553,7 @@ export interface PlaybookControlView {
     pendingQuestions: readonly PlaybookPendingBossQuestion[];
     lastError?: NormalizedError;
     actions: readonly PlaybookControlAction[];
+    readonly delivery?: PlaybookDeliveryView;
     /** Context only for an explicitly authorized Captain preparation call. */
     recovery?: PlaybookRecoveryOffer;
 }
@@ -560,6 +580,8 @@ export interface PlaybookRuntime {
     adopt?(session: PlaybookSession, snapshot: PlaybookRuntimeSnapshot, context: PlaybookAdoptionContext): Promise<void>;
     readonly retainedGenerationMetadata?: PlaybookRetainedGenerationMetadata;
     describe?(): PlaybookControlView;
+    /** Host-only view of the current run's committed delivery evidence. */
+    describeDelivery?(): PlaybookDeliveryView;
     /**
      * Host-only identities of the durable envelopes that still require
      * unresolved-effect settlement. The host owns their bounded projection
