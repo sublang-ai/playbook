@@ -5,7 +5,7 @@
 
 ## Status
 
-Tasks 1 through 9 are complete, and Tasks 10 and 11 remain open.
+Tasks 1 through 10 are complete. Task 11 remains open.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
 One independent REVIEW will cover the implementation commits together.
 Boss retains acceptance and manual publication.
@@ -22,7 +22,7 @@ Keep the IDE’s `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/`
 
 - [x] One first implementation commit settling findings 10, 11 and the remaining parts of 6 and 9 from the review of `58ce3809`, `bde3d6e0` and `5473fa5f`.
 - [ ] Matching specs, compiler definitions, public workflow contracts, maintained sources, GEARS, compiled machines, linked runtimes, registries and shipping files.
-- [ ] Receipt-backed reporting to Boss for blocked reviews, verified design corrections and implementation follow-ups recorded locally or on a PR, including after interruption.
+- [x] Receipt-backed reporting to Boss for blocked reviews, verified design corrections and implementation follow-ups recorded locally or on a PR, including after interruption.
 - [ ] Passing compiled-machine regressions for both incidents, their blocking controls, and live acceptance with the configured Reviewer and Judge.
 
 ## Tasks
@@ -43,7 +43,7 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
 7. [x] **Pass reviewed designs through DECIDE.** Declare the design review’s next step and return the complete eligible report with its source and design revision. Test clean success, conditional success and failure propagation. [[playbook-22](../packages/playbook.md#playbook-22)]
 8. [x] **Settle design findings in CODE.** Account for every inherited item in the first actual implementation commit on new IR, existing IR and direct paths. Have CODE’s single review verify that commit and the delivered revision. Check the witness on both success variants and stop on missing corrections or verification. [[playbook-67](../packages/playbook.md#playbook-67)]
 9. [x] **Record implementation follow-ups in PR.** Implement and test pinned body recording and readback for new and reused PRs and CI repairs. Cover failed recording, interrupted saves and a clean repair after a conditional opening. [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-46](../packages/playbook.md#playbook-46)]
-10. [ ] **Report sources and dispositions to Boss.** Bind accepted REVIEW, CODE, PR and local delivery evidence to the durable events. Render each owed report and its disposition once in the settled reply, including fallback and restored replies. Check that Captain prompts retain their evidence bounds. [[playbook-captain-99](../packages/playbook-captain.md#playbook-captain-99)] [[playbook-captain-101](../packages/playbook-captain.md#playbook-captain-101)]
+10. [x] **Report sources and dispositions to Boss.** Bind accepted REVIEW, CODE, PR and local delivery evidence to the durable events. Render each owed report and its disposition once in the settled reply, including fallback and restored replies. Check that Captain prompts retain their evidence bounds. [[playbook-captain-99](../packages/playbook-captain.md#playbook-captain-99)] [[playbook-captain-101](../packages/playbook-captain.md#playbook-captain-101)]
 11. [ ] **Connect DEV and prove both incidents.** Wire the design and implementation handoffs through DEV’s local and PR paths. Add the composed regressions and live cases below, run Verification on the final implementation inputs, and record commands and results for the single independent REVIEW of the entire intent, including Task 1.
 
 ## Verification

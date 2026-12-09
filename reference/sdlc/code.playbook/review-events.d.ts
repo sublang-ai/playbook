@@ -1,4 +1,6 @@
-import type { PlaybookEffectLedger, PlaybookRecoveryCheckpoint, PlaybookScriptConfirmation } from '../../../src/runtime.js';
+import type { AcceptedOutcomeReceipt } from '../../../src/accepted-outcome.js';
+import type { ReviewHandoff } from '../../../src/review-handoff.js';
+import type { PlaybookEffectLedger, PlaybookRecoveryCheckpoint, PlaybookRunResult, PlaybookScriptConfirmation, PlaybookStepRecord } from '../../../src/runtime.js';
 interface ReviewRevision {
     readonly evaluatedRevision: string;
 }
@@ -43,6 +45,53 @@ interface ReviewState {
     readonly reviewEvents: readonly ReviewEvent[];
     readonly reportedReviewEvents: readonly ReviewEventIdentity[];
 }
+type TerminalResult = Extract<PlaybookRunResult, {
+    outcome: 'terminal';
+}>;
+type ReviewKind = 'design' | 'implementation';
+type ReviewerStep = PlaybookStepRecord & {
+    readonly runtimeSessionId: string;
+    readonly playbookId: string;
+    readonly workerEvidence?: {
+        readonly boundaryId: string;
+        readonly playerId: string;
+    };
+    readonly operationId?: string;
+};
+export interface ReviewTerminalEvidence {
+    readonly playbookId: string;
+    readonly runtimeSessionId: string;
+    readonly effectOwnerSessionId?: string;
+    readonly root: boolean;
+    readonly result: TerminalResult;
+    readonly reviewKind?: ReviewKind;
+    readonly reviewerPlayerId?: string;
+    readonly acceptedTransition?: AcceptedOutcomeReceipt & {
+        readonly runtimeSessionId: string;
+    };
+    readonly workerStep?: ReviewerStep;
+    /** The handoff CODE sent to its independent REVIEW, including the first commit pin. */
+    readonly verifyDesign?: Extract<ReviewHandoff, {
+        kind: 'verify-design';
+    }>;
+    readonly events: readonly ReviewEvent[];
+    readonly ledger: PlaybookEffectLedger;
+}
+interface RestoredReviewerFrame {
+    readonly reviewWorkerEvidence?: ReviewerStep['workerEvidence'];
+    readonly sessionId: string;
+    readonly playbookId: string;
+    readonly roleBindings: Readonly<Record<string, string>>;
+    readonly runtime: {
+        readonly recoveryCheckpoint?: Pick<PlaybookRecoveryCheckpoint, 'id' | 'stateId' | 'result' | 'call'>;
+        readonly effectLedger: PlaybookEffectLedger;
+        readonly retainedEffectSourceSessionId?: string;
+    };
+}
+/** Recover the original acknowledged step, without claiming its result reached a terminal. */
+export declare function restoredReviewWorkerStep(frame: RestoredReviewerFrame): ReviewerStep | undefined;
+/** Qualify a maintained workflow's terminal before the host returns or disposes it. */
+export declare function qualifyReviewTerminal(evidence: ReviewTerminalEvidence): readonly ReviewEvent[];
 /** Validate saved review history and the identities a settled reply delivered. */
 export declare function validateReviewState(events: unknown, reported: unknown, ledger: PlaybookEffectLedger): ReviewState;
 /** Omit empty review fields when writing a snapshot or transfer. */

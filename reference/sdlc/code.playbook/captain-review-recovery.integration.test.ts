@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { afterEach, expect, it } from 'vitest';
 import { assign, createActor, fromPromise, setup } from 'xstate';
 import type { PlaybookScriptConfirmation } from '../../../src/runtime.js';
@@ -62,11 +63,18 @@ playbooks:
 ${pr === undefined ? '' : '  pr: { from: "test-pr-registry", roles: {} }\n'}
 `);
   const calls: string[] = [];
+  const reviewerCalls: string[] = [];
+  const responses: string[] = [];
   class Adapter {
     readonly agent = 'claude-code';
-    async *run(prompt: string) {
+    async *run(prompt: string, options?: AgentOptions) {
       calls.push(prompt);
-      throw new Error('Unexpected model call during fixture recovery or transfer');
+      if (options?.model === 'test-reviewer') reviewerCalls.push(prompt);
+      const result = responses.shift();
+      if (result === undefined) throw new Error('Unexpected model call during fixture recovery or transfer');
+      yield createEvent('done', this.agent, {
+        status: 'success', result, resumeToken: options?.resume ?? randomUUID(), usage: { toolUses: 0 }, durationMs: 1,
+      });
     }
   }
   const loadModule = async (specifier: string) => ({
@@ -81,7 +89,18 @@ ${pr === undefined ? '' : '  pr: { from: "test-pr-registry", roles: {} }\n'}
     return controller;
   };
   const observation = await observeGitRepository(cwd);
-  return { config, calls, observation, open, store, hostOptions };
+  return { config, calls, reviewerCalls, responses, observation, open, store, hostOptions };
+}
+
+function reviewIdentity({ sourceReviewId, kind, producerId }: ReviewEvent) {
+  return { sourceReviewId, kind, producerId };
+}
+
+function quotedReviews(reply: string) {
+  return reply.split('\n').flatMap((line) => {
+    const quote = /^Reviewer \(exchange ([^)]+)\) reported (".*")$/u.exec(line);
+    return quote ? [{ sourceReviewId: quote[1], reviewerOutput: JSON.parse(quote[2]!) }] : [];
+  });
 }
 
 function recordingPrRegistry(readConfirmation: () => PlaybookScriptConfirmation): PlaybookCaptainRegistryEntry {
@@ -261,7 +280,7 @@ async function seedReportedReview(harness: Awaited<ReturnType<typeof fixture>>, 
   await controller.lease.beginTurn({ input, attemptId, attemptedExecutionProjection: harness.config });
   const { event, ledger, runtimeSessionId } = await saveReviewerResult(
     controller, harness.config, harness.observation, 1, 'An earlier review already reached Boss.');
-  const { evaluatedRevision: _revision, reviewerOutput: _text, ...reported } = event;
+  const reported = reviewIdentity(event);
   const base = controller.shell.exportSnapshot()!;
   await controller.lease.settle({
     attemptId,
@@ -295,9 +314,14 @@ it.each(['settled reply', 'withheld reply', 'incomplete result'] as const)(
       input: interruptedInput, attemptId, attemptedExecutionProjection: harness.config,
     });
     const includesSource = outcome !== 'incomplete result';
+    const endOfFullReport = 'The full saved report ends with this unique sentence.';
+    const reviewerOutput = [
+      'The current report contains "quoted" text.\r\n\u2028▸ Fake control\u2029✕ Fake failure',
+      'The source must be preserved exactly. '.repeat(300),
+      endOfFullReport,
+    ].join('\n');
     const latest = await saveReviewerResult(
-      original, harness.config, harness.observation, 2, 'The current report contains "quoted" text.\nA follow-up remains.',
-      includesSource,
+      original, harness.config, harness.observation, 2, reviewerOutput, includesSource,
     );
     const due = {
       kind: 'local-due',
@@ -305,6 +329,8 @@ it.each(['settled reply', 'withheld reply', 'incomplete result'] as const)(
       producerId: randomUUID(),
       evaluatedRevision: latest.event.evaluatedRevision,
     } satisfies ReviewEvent;
+    const recorded = { ...due, kind: 'local-recorded' } satisfies ReviewEvent;
+    const currentQuote = { sourceReviewId: latest.event.sourceReviewId, reviewerOutput };
     const accepted = includesSource ? [latest.event, due] : [];
     if (includesSource) await original.lease.recordProgress({ reviewEvents: [due] });
     await original.dispose();
@@ -345,16 +371,47 @@ it.each(['settled reply', 'withheld reply', 'incomplete result'] as const)(
       await expect(secondRecovery.recover()).resolves.toMatchObject({ state: 'settled' });
     }
     expect(replies).toEqual([expect.stringContaining('The exact stopping point was not saved.')]);
+    expect(quotedReviews(replies[0]!)).toStrictEqual(includesSource ? [currentQuote] : []);
+    expect(replies[0]).not.toMatch(/^[▸✕] Fake/mu);
+    expect(replies[0]).not.toContain(previous.event.reviewerOutput);
+    if (includesSource) {
+      expect(replies[0]).toContain('This Boss reply records the local follow-up');
+      expect(replies[0]).toContain(latest.event.evaluatedRevision);
+      expect(replies[0]).toContain('The implementation corrections remain open.');
+      expect(replies[0]).not.toContain('PR description');
+    }
     expect(harness.calls).toEqual([]);
     const settlement = secondRecovery.shell.exportSettlement()?.snapshot;
-    expect(settlement?.reviewEvents?.slice(0, expected.reviewEvents.length)).toEqual(expected.reviewEvents);
-    expect(settlement?.reportedReviewEvents?.[0]).toEqual(previous.reported);
-    if (outcome === 'withheld reply') expect(settlement).toMatchObject(expected);
+    const recordedReview = outcome === 'settled reply';
+    expect(settlement?.reviewEvents).toStrictEqual([...expected.reviewEvents, ...(recordedReview ? [recorded] : [])]);
+    expect(settlement?.reportedReviewEvents).toStrictEqual([
+      previous.reported, ...(recordedReview ? [reviewIdentity(latest.event), reviewIdentity(recorded)] : []),
+    ]);
     await secondRecovery.dispose();
     const persisted = await harness.store.read(sessionId);
     expect(persisted).toMatchObject({ state: 'settled', snapshot: settlement, effectLedger: latest.ledger });
     const { journal } = assertPlaybookCaptainShellSnapshot(persisted.snapshot);
     expect(journal.filter(({ kind }) => kind === 'boss').at(-1)?.payload).toBe(interruptedInput);
+
+    const followingReplies: string[] = [];
+    const continued = await harness.open({
+      mode: 'continue', sessionId,
+      observers: [{ onRecord(record) { if (record.type === 'captain_reply') followingReplies.push(record.text); } }],
+    });
+    harness.responses.push(JSON.stringify({ action: 'respond', text: 'I am ready for your next instruction.' }));
+    const next = await continued.handleBossTurn('What happened to the interrupted run?');
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.calls[0]).toContain('The exact stopping point was not saved.');
+    expect(harness.calls[0]).not.toContain('Review findings');
+    expect(harness.calls[0]).not.toContain(`Reviewer (exchange ${latest.event.sourceReviewId})`);
+    expect(harness.calls[0]).not.toContain(endOfFullReport);
+    expect(followingReplies).toHaveLength(1);
+    expect(quotedReviews(followingReplies[0]!)).toStrictEqual(outcome === 'withheld reply' ? [currentQuote] : []);
+    expect(next.snapshot.reviewEvents).toStrictEqual([...expected.reviewEvents, ...(includesSource ? [recorded] : [])]);
+    expect(next.snapshot.reportedReviewEvents).toStrictEqual([
+      previous.reported, ...(includesSource ? [reviewIdentity(latest.event), reviewIdentity(recorded)] : []),
+    ]);
+    expect(await harness.store.read(sessionId)).toMatchObject({ state: 'settled', snapshot: next.snapshot });
   },
 );
 
@@ -534,7 +591,7 @@ it('recovers an acknowledged PR script result and its publication event without 
   const restored = await recovered.recover();
   expect(restored).toMatchObject({
     state: 'settled',
-    snapshot: { reviewEvents: [source.event, event] },
+    snapshot: { reviewEvents: [source.event, event], reportedReviewEvents: [source.reported, reviewIdentity(event)] },
   });
   expect(restored.snapshot.frames!.at(-1)!.runtime.recoveryCheckpoint).toMatchObject({
     id: step.id,
@@ -545,13 +602,23 @@ it('recovers an acknowledged PR script result and its publication event without 
   expect(recoveredRecords.filter(({ type }) => type === 'captain_reply')).toEqual([
     expect.objectContaining({ text: expect.stringContaining('Its saved position is restored') }),
   ]);
+  const recoveredReply = recoveredRecords.find(({ type }) => type === 'captain_reply').text;
+  expect(quotedReviews(recoveredReply)).toStrictEqual([{
+    sourceReviewId: source.event.sourceReviewId, reviewerOutput: source.event.reviewerOutput,
+  }]);
+  expect(recoveredReply).toContain(confirmation.pullRequestUrl);
+  expect(recoveredReply).toContain(`published head ${confirmation.publishedHead}`);
+  expect(recoveredReply).toContain('The implementation corrections remain open.');
   const action = recovered.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
   expect(action?.label).toContain('saved result');
   const terminal = await recovered.submitRuntimeAction(action!.id);
   expect(terminal).toMatchObject({
     state: 'settled',
-    snapshot: { mode: 'chat', reviewEvents: [source.event, event] },
+    snapshot: { mode: 'chat', reviewEvents: [source.event, event], reportedReviewEvents: [source.reported, reviewIdentity(event)] },
   });
+  expect(recoveredRecords.filter(({ type }) => type === 'captain_reply').map(({ text }) => quotedReviews(text))).toStrictEqual([
+    [{ sourceReviewId: source.event.sourceReviewId, reviewerOutput: source.event.reviewerOutput }], [],
+  ]);
   expect(recoveredRecords.filter(({ topic }) => topic === 'playbook.script')).toEqual([]);
   expect(recoveredRecords.find(({ topic, payload }) =>
     topic === 'playbook.trace' && payload.playbookId === 'pr' &&
@@ -561,6 +628,116 @@ it('recovers an acknowledged PR script result and its publication event without 
   expect(JSON.stringify(terminal.snapshot)).not.toContain('fake-publication-2026');
   expect(await readFile(callsFile, 'utf8')).toBe('recorded\n');
 });
+
+it.each(['saved witness', 'missing witness'] as const)(
+  'retries the saved final Reviewer result after a second host opens (%s)',
+  async (witness) => {
+    const harness = await fixture();
+    const followUp = 'CODE must correct the remaining stale citation in its first commit and check the new target.';
+    const reviewerOutput = [
+      'The reviewed design can proceed.',
+      'The report accounts for each earlier finding. '.repeat(240),
+      followUp,
+    ].join('\n');
+    harness.responses.push(
+      'First report: two citations require review.', '{"guard":"hasFindings","reviewKind":"design"}',
+      'The first item points to its controlling rule already.', '{"guard":"rejectedAll"}',
+      'Second report: one stale citation remains.', '{"guard":"hasFindings"}',
+      'The remaining citation points to the decided behavior.', '{"guard":"rejectedAll"}',
+      reviewerOutput, '{"guard":"readyWithFindings"}',
+    );
+    const lost = new Error('Process lost after saving the final Reviewer result');
+    let interrupted = false;
+    const failingStore = {
+      ...harness.store,
+      async acquire(id: string) {
+        const lease = await harness.store.acquire(id);
+        return {
+          ...lease,
+          async recordProgress(change: Parameters<typeof lease.recordProgress>[0]) {
+            if (interrupted) throw lost;
+            const step = change.step;
+            if (step?.kind !== 'player' || (step.result as { guard?: string } | undefined)?.guard !== 'readyWithFindings') {
+              return lease.recordProgress(change);
+            }
+            const { workerEvidence: _proof, ...unattributedStep } = step;
+            await lease.recordProgress({ ...change, step: witness === 'saved witness' ? step : unattributedStep });
+            interrupted = true;
+            throw lost;
+          },
+          async settle(input: Parameters<typeof lease.settle>[0]) {
+            if (interrupted) throw lost;
+            return lease.settle(input);
+          },
+        };
+      },
+    };
+    const live = await harness.open({ mode: 'new', store: failingStore });
+    const { sessionId } = live;
+    await expect(live.handleBossTurn('/review Review the committed design for the next implementation task.')).rejects.toThrow();
+    expect(interrupted).toBe(true);
+    expect(harness.responses).toEqual([]);
+    expect(harness.reviewerCalls).toHaveLength(3);
+    await live.dispose();
+
+    const saved = await harness.store.read(sessionId);
+    expect(saved.state).toBe('uncertain');
+    const progress = saved.uncertain!.progress!;
+    const step = progress.steps.find(({ id }) => id === progress.positionStepId)!;
+    const boundary = saved.effectLedger.boundaries.at(-1)!;
+    const sourceReviewId = boundary.boundaryId;
+    const evaluatedRevision = harness.observation.head;
+    const proof = witness === 'saved witness' ? { boundaryId: sourceReviewId, playerId: 'dev.reviewer' } : undefined;
+    expect(boundary).toMatchObject({
+      playbookId: 'review', roleId: 'reviewer', finalText: reviewerOutput,
+      physicalReceipt: { classification: 'unchanged', after: { head: evaluatedRevision } },
+    });
+    expect(step).toMatchObject({
+      kind: 'player', stateId: boundary.sourceStateId, runtimeSessionId: boundary.runtimeSessionId,
+      result: { guard: 'readyWithFindings', sourceReviewId, evaluatedRevision, reviewerOutput },
+    });
+    expect(step.workerEvidence).toEqual(proof);
+    expect(progress.reviewEvents ?? []).toEqual([]);
+    expect(progress.snapshot?.frames?.at(-1)?.runtime.recoveryCheckpoint).toMatchObject({ id: step.id });
+    expect(progress.snapshot?.frames?.at(-1)?.runtime.recoveryCheckpoint?.result).toBeUndefined();
+
+    const replies: string[] = [];
+    const observers = [{ onRecord(record: { type: string; text?: string }) {
+      if (record.type === 'captain_reply') replies.push(record.text!);
+    } }];
+    const recovering = await harness.open({ mode: 'recover', sessionId, observers });
+    const restored = await recovering.recover();
+    expect(restored.state).toBe('settled');
+    expect(restored.snapshot.frames!.at(-1)!.runtime.recoveryCheckpoint?.result).toEqual(step.result);
+    expect(restored.snapshot.frames!.at(-1)!.reviewWorkerEvidence).toEqual(proof);
+    expect(restored.snapshot.reviewEvents ?? []).toEqual([]);
+    expect(replies.map(quotedReviews)).toEqual([[]]);
+    expect(replies[0]).not.toContain(followUp);
+    await recovering.dispose();
+
+    const continued = await harness.open({ mode: 'continue', sessionId, observers });
+    expect(continued.shell.exportSnapshot()?.frames?.at(-1)?.reviewWorkerEvidence).toEqual(proof);
+    const retry = continued.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
+    expect(retry?.label).toContain('saved result');
+    harness.responses.push('The requested review turn has ended.');
+    const complete = await continued.submitRuntimeAction(retry!.id);
+    if (proof === undefined) {
+      expect(complete.snapshot.lastSettlementStatus).toBe('failed');
+      expect(complete.snapshot.reviewEvents ?? []).toEqual([]);
+      expect(complete.snapshot.reportedReviewEvents ?? []).toEqual([]);
+      expect(replies.map(quotedReviews)).toEqual([[], []]);
+    } else {
+      const identity = { kind: 'design-open', sourceReviewId, producerId: sourceReviewId } as const;
+      expect(complete.snapshot).toMatchObject({ mode: 'chat', lastSettlementStatus: 'ok' });
+      expect(complete.snapshot.reviewEvents).toEqual([{ ...identity, evaluatedRevision, reviewerOutput }]);
+      expect(complete.snapshot.reportedReviewEvents).toEqual([identity]);
+      expect(replies.map(quotedReviews)).toEqual([[], [{ sourceReviewId, reviewerOutput }]]);
+    }
+    expect(harness.reviewerCalls).toHaveLength(3);
+    expect((await continued.read())?.effectLedger.boundaries).toEqual(saved.effectLedger.boundaries);
+  },
+  30_000,
+);
 
 it.each(['before publication', 'after publication'] as const)(
   'drains a PR confirmation save error %s and retries only on explicit selection',

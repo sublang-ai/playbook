@@ -1051,7 +1051,12 @@ export function restoreInterruptedProgress(record, ledger) {
     }
     return `${name} ${step.kind} call: ${step.result === undefined ? 'started; no result was saved' : step.result?.status === undefined ? 'result saved' : `returned ${step.result.status}`}.`;
   });
+  // Qualified findings have their own full quotation and reporting history.
+  // Including that exchange again as a worker excerpt would repeat it in
+  // the recovery reply and put it back in the Captain's conversation recap.
+  const reviewSources = new Set(acceptedReviews.filter((event) => 'reviewerOutput' in event).map((event) => event.sourceReviewId));
   const workerReports = changedBoundaries.flatMap((boundary) => {
+    if (reviewSources.has(boundary.boundaryId)) return [];
     const completedStep = steps.find((step) => step.kind === 'player' &&
       step.workerEvidence?.boundaryId === boundary.boundaryId);
     if (!completedStep) return [];
@@ -1102,7 +1107,12 @@ export function restoreInterruptedProgress(record, ledger) {
           recovered = { ...checkpoint, result: step.result };
         }
       }
-      return { ...frame, runtime: { ...runtime, effectLedger: current,
+      // The accepted step can precede the findings terminal. Keep its exact
+      // worker reference with the saved result until REVIEW takes that edge.
+      const reviewWorkerEvidence = interrupted && frame.playbookId === 'review' &&
+        step?.workerEvidence && isActorResult(recovered?.result) && recovered.result.sourceReviewId !== undefined
+        ? step.workerEvidence : frame.reviewWorkerEvidence;
+      return { ...frame, ...(reviewWorkerEvidence === undefined ? {} : { reviewWorkerEvidence }), runtime: { ...runtime, effectLedger: current,
         ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }),
         ...(recovered === checkpoint ? {} : { recoveryCheckpoint: recovered }),
       } };

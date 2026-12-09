@@ -183,6 +183,8 @@
     "reference/sdlc/code.playbook/ledger-facts.d.ts",
     "reference/sdlc/code.playbook/review-events.js",
     "reference/sdlc/code.playbook/review-events.d.ts",
+    "reference/sdlc/code.playbook/review-report.js",
+    "reference/sdlc/code.playbook/review-report.d.ts",
     "reference/sdlc/code.playbook/run-record.js",
     "reference/sdlc/code.playbook/run-record.d.ts",
     "reference/sdlc/inspect.md",
