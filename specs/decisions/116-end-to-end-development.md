@@ -7,6 +7,7 @@
 
 Accepted (2026-12-08).
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-036](036-coherent-abort-settlement.md), [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amended by [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 
@@ -75,7 +76,7 @@ One transient observation may restart the wait per published revision, including
 Each further repair needs evidence for an actionable remedy that prior attempts have not exhausted.
 Different failures can surface in succession, so there is no fixed count of repairs.
 When the wait allowance is spent and no actionable remedy remains, PR reports the blocker and pull-request URL.
-Merge requires the verified head, the intended default base and passing checks.
+Merge requires the verified head, the intended default base, passing checks and confirmation of any disclosure assigned to the PR description under [DR-118](118-review-at-the-round-bound.md).
 PR honors a merge method required by Boss or the repository, including this project's merge-commit policy in [DR-095](095-merge-on-green.md).
 PR uses the queue where the base requires one.
 Outside a queue, when the method is open, PR chooses the first permitted method in the order merge commit, squash, rebase so repositories that restrict merge commits can still accept delivery.

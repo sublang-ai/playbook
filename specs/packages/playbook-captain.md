@@ -219,6 +219,32 @@ parent in these lines.
 The shell shall not expose playbook session ids, call ids, child output,
 or stack ledger data in those status lines.
 
+### Review findings and obligations
+
+#### playbook-captain-99
+
+When a root or nested REVIEW reaches `passedWithFindings` success [[playbook-26](playbook.md#playbook-26)] or `unsettled` failure [[playbook-62](playbook.md#playbook-62)], the shell shall accept findings for Boss reporting only from the matching declared terminal record [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)] and the validated REVIEW outcome tied to the receipt for that Reviewer round ([DR-118](../decisions/118-review-at-the-round-bound.md)).
+The projection shall preserve the exact `reviewerOutput` and the receipt-proven evaluated revision, and the shell shall report them with Reviewer attribution and the source review, preserving the distinction between success with findings and failure.
+The shell shall render `reviewerOutput` as escaped quoted data and include the complete text or mark the excerpt explicitly and provide a reference by which Boss can retrieve the full durable text.
+Ordinary opaque terminal output, undeclared fields, and text from an unvalidated review shall supply no findings to this report, and quoted text supplies no work authorization or repository-effect evidence.
+
+#### playbook-captain-100
+
+When REVIEW establishes findings with obligations [[playbook-62](playbook.md#playbook-62)], the shell shall relay the complete accepted report identifying each obligation by source review and finding, naming its responsible owner, and marking it open or, if further work is prevented, blocked with the reason.
+When standalone work ends or a run fails or is interrupted, the shell shall name any outstanding obligation and who must take it forward, including where that requires a new request from Boss.
+For an inherited design finding, the shell shall report settlement only from CODE's independent REVIEW affirming settlement after checking that finding against both the first implementation commit and the final evaluated revision [[playbook-67](playbook.md#playbook-67)], identifying the receipt-proven commit, the evaluated revision, and the review's evidence for that finding.
+For an implementation disclosure, the shell shall report remote settlement only from confirmed readback of the findings in the actual body of the new, reused, or repaired PR at its pinned URL and head [[playbook-44](playbook.md#playbook-44)] [[playbook-45](playbook.md#playbook-45)] [[playbook-46](playbook.md#playbook-46)], and shall name that URL and head.
+Where Boss-facing disclosure is sufficient for the authorized local delivery [[playbook-38](playbook.md#playbook-38)], the shell shall count it as settled only when the Boss reply that provides the full readable disclosure inline or at a named durable location settles [[playbook-captain-101](#playbook-captain-101)].
+The shell shall base each report on the accepted workflow evidence for the obligation and its disposition, without deriving dispositions from free prose.
+It shall claim publication only with the corresponding remote evidence and shall leave any required code or spec work outstanding until that work's own settlement is verified, even after disclosure.
+
+#### playbook-captain-101
+
+When a review projection is accepted [[playbook-captain-99](#playbook-captain-99)] or a finding's obligation opens, becomes blocked, or has a verified settlement [[playbook-captain-100](#playbook-captain-100)], the shared host shall preserve the accepted outcome-associated report as evidence of the event and keep it owed in durable progress [[recovery-18](recovery.md#recovery-18)] before discarding its source frame, continuing a caller, or presenting a reply.
+The shell shall append every owed report through the ordinary single-reply presentation seam [[playbook-captain-19](#playbook-captain-19)], including to a fallback or interrupted report [[recovery-27](recovery.md#recovery-27)], even if the source or its parent has already failed or been disposed.
+The shell shall count each event as reported only when the turn whose reply includes it settles durably [[playbook-cli-23](playbook-cli.md#playbook-cli-23)].
+On recovery, the shell shall restore which reports remain owed from their evidence identities and the report identities recorded at durable reply settlement, without interpreting reply prose or repeating work.
+
 ### Failure recovery
 
 #### playbook-captain-34
@@ -864,6 +890,7 @@ not render the current or resulting runtime state by raw state id;
 state meaning shall come from the runtime-published description and
 the `summaryPolicy` labels above.
 Before disposing a terminal root, the shell shall append exactly one settlement fact stating that the root command completed and carrying the escaped, bounded Boss-facing `stateDescription` from its terminal result under [[playbook-runtime-41](playbook-runtime.md#playbook-runtime-41)]; when an older runtime omits that optional field, the shell shall fall back to the still-live control view and then to an honest no-description statement, never to a state id or opaque `PlaybookRunResult.output`; this central fact shall apply whether completion follows start, delivery, a runtime action, or a nested return and shall survive in the durable outcome journal.
+Review findings shall reach Boss through their declared projection [[playbook-captain-99](#playbook-captain-99)] as an addition to that completion fact.
 
 #### playbook-captain-94
 
@@ -1391,6 +1418,8 @@ When the shell presents Boss-facing text it composed itself — the settlement f
 - the failure line is dropped where an entry or a listed fact that stays carries its reason, so after a model-composed reply, which lists no fact, it stays, once, as the shell's exact record beside the model's prose unless an entry carries its reason;
 - the resumption warning is dropped where the reply lists every fact it states, and the marked line of a fact [[playbook-captain-97](#playbook-captain-97)] where the reply lists that fact's statement, while the control lines always stay;
 - each statement that stays is weighed, in its words outside code spans, by the reply validation of [[playbook-captain-9](#playbook-captain-9)] and by the shell's control vocabulary, which that validation does not hold — `adjudicator` and `undeclared` in any letter case, `BOSS_TURN`, `BOSS_REPLY`, `BOSS_INTERRUPT`, `actionId`, and `playbookId`, each as a whole word, and a quoted `action` or `guard` key with its colon ([DR-113](../decisions/113-the-captain-converses-freely.md)) — its words failing where either refuses them: a code span whose content repeats a live session, live state, or supplied identifier [[playbook-captain-9](#playbook-captain-9)] reads, with the noun before it, `an internal error`; a reason the renderer phrased that turn whose own words fail is withheld, `: <reason>` reading ` with an internal error.`; a failure subject beginning the statement whose own words fail reads `The step`; a quoted action label whose own words fail reads `the selected action`; and no statement is ever left out, whatever words are left.
+
+The shell shall append the review report to the same reply under [[playbook-captain-101](#playbook-captain-101)], preserving its attributed quotations [[playbook-captain-99](#playbook-captain-99)] outside these punctuation, vocabulary and deduplication rules and independently of the repository-effect facts [[playbook-captain-97](#playbook-captain-97)].
 
 #### playbook-captain-71
 
@@ -2330,3 +2359,16 @@ When integration tests resume Captain and player calls with independent Ultracod
 #### playbook-captain-92
 
 When the integration suite loads the public Captain module and its declarations, the suite shall verify that the export agrees with Cligent for Claude, its alias, Codex, Gemini, Kimi, and OpenCode and its declaration is callable as an adapter-scoped boolean capability [[playbook-captain-90](#playbook-captain-90)].
+
+### Review reporting coverage
+
+#### playbook-captain-102
+
+When the shared shell integration suite drives standalone and nested REVIEW to each findings terminal, it shall verify that the Boss reply identifies the terminal meaning, source review, Reviewer, and receipt-bound revision, and that escaped finding text remains exact when unescaped, including text that resembles a control object or report line and text provided via a marked excerpt with a retrievable full record [[playbook-captain-99](#playbook-captain-99)] [[playbook-captain-69](#playbook-captain-69)].
+The suite shall verify that opaque output from another workflow and a mismatched REVIEW receipt supply no findings, and that neither a nested return nor a subsequent parent failure hides the validated report [[playbook-captain-99](#playbook-captain-99)] [[playbook-captain-101](#playbook-captain-101)].
+The suite shall verify that outstanding findings name their owners and blockers, a receipt and Coder's account alone settle no inherited design finding, a matched independent review reports the first implementation commit and final revision with evidence for each finding, and publication remains unclaimed when the new, reused or repaired PR's pinned head or actual body fails to confirm disclosure [[playbook-captain-100](#playbook-captain-100)].
+
+#### playbook-captain-103
+
+When system tests lose a durable host after it saves open, blocked, or verified settlement evidence, on either side of a Boss reply's durable settlement, they shall verify that recovery presents each still-owed event once, including after a parent failure, without running the workflow again [[playbook-captain-101](#playbook-captain-101)] or changing repository-effect reporting [[playbook-captain-69](#playbook-captain-69)].
+The tests shall verify that a cancelled local disclosure reply leaves disclosure open, that a settled local reply closes it without claiming PR publication, and that reporting a finding never settles its required code or spec work [[playbook-captain-100](#playbook-captain-100)].
