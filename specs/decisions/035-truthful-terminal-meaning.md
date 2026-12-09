@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-029](029-session-scoped-conversational-captain.md).
-Amended by [DR-037](037-terminal-result-meaning.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amended by [DR-037](037-terminal-result-meaning.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 
@@ -42,6 +42,6 @@ A description true of both approval and failure carries no outcome at all, so th
 ## Consequences
 
 - CODE gains a terminal review-failure state, so a REVIEW failure — including a Boss dismissal of the nested review — is announced as a failure instead of as a clean success.
-- Conformance gains a terminal-meaning check, which is what keeps this defect class from returning at the next compile; DECIDE already satisfies it, and REVIEW's bounded rounds end at their own `unsettled` failure terminal ([DR-102](102-code-reviews-the-intent-once.md)).
+- Conformance checks the meaning of each final state, including the distinct outcomes of bounded REVIEW under [DR-118](118-review-at-the-round-bound.md).
 - Hosts that quote the published description need no change: the correction lands inside the artifact whose published meaning was wrong.
 - A workflow's terminal state id becomes outcome-bearing, so a trace consumer grouping by state id sees a distinct id for an outcome that previously shared one.
