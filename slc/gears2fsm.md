@@ -209,6 +209,11 @@ authored question shall name `question`. A vague description such as
 fields. Deterministic verification synthesizes valid actor output from this
 local result contract and shall not infer hidden guard payloads from guard
 source text.
+For a delegated-player result declaring `` `origin: <accepted physical boundary ID>` ``, preserve that complete declaration verbatim in the corresponding `invoke.input.result` description and declare the authored property as a required `string` in that guard's `PlayerOutput` arm.
+Apply the rule to any authored field name with the exact marker, only on the arm that declares it.
+Consume the value from `event.output` wherever the workflow needs it; [link](link.md#captain-adjudication) binds its runtime source.
+If an annotated delegated player's `invoke.input` is a function, define the complete result map once as a plain JSON constant and use that same constant in `invoke.input.result` and `meta.playbook.result`.
+Static `invoke.input` exposes the result map directly and needs no metadata copy.
 
 For the default generic Captain decide-call-observe pattern, the local guard
 discriminants are a stable compiler contract, not names the compiler may
@@ -277,12 +282,14 @@ Each state shall declare:
 - a stable `id` (for `#id` targeting and Boss interrupts);
 - an intuitive state key (the property name under `states: { ... }`);
 - a one-line `description` (for inspector tools and documentation);
-- JSON-safe `meta: { playbook: { stateId, description, role? } }` naming the
+- JSON-safe `meta: { playbook: { stateId, description, role?, result? } }` naming the
   state's public playbook identity per the identity rule below and repeating
   its description so linked runtimes can discover active public
   identities through `snapshot.getMeta()` without private XState nodes. A
   delegated-role state shall also carry the canonical lowercase source role id in
-  `meta.playbook.role`; every other state shall omit `role`;
+  `meta.playbook.role`; every other state shall omit `role`. Supply
+  `meta.playbook.result` only for annotated dynamic player inputs as specified
+  in the result contract above;
 - if it invokes the direct `captain` actor: `invoke.input` carrying
   `sourceItem`, `prompt`, and `result` (per [Setup](#setup));
 - if it invokes the delegated `player` actor: `invoke.input` additionally

@@ -1389,6 +1389,7 @@ export type PlaybookSemanticFieldAuthority =
 export interface PlaybookSemanticOutcomeSpec {
   readonly fields: Readonly<Record<string, PlaybookSemanticFieldAuthority>>;
   readonly repositoryDisposition: PlaybookRepositoryDisposition;
+  readonly runtimeFieldSources?: Readonly<Record<string, 'acceptedPhysicalBoundaryId'>>;
 }
 
 /**
@@ -1470,6 +1471,11 @@ export interface PlaybookSemanticEvidenceInput {
   readonly finalText?: unknown;
   readonly receipt?: unknown;
   readonly runtimeFields?: unknown;
+  /** The expected exchange and its independently acknowledged ledger entry. */
+  readonly producingBoundary?: {
+    readonly expectedBoundaryId: string;
+    readonly boundary: PlaybookEffectBoundary;
+  };
   /**
    * What the repository check found at the exchange's end
    * (call-continuation-2): a `deferred` arm beside a commit arm matches
@@ -1936,6 +1942,32 @@ function finalTextNamesCommit(finalText: string, oid: string): boolean {
   return false;
 }
 
+function acknowledgedPhysicalBoundaryId(
+  input: PlaybookSemanticEvidenceInput,
+  receipt: PlaybookRepositoryReceipt,
+  candidate: Readonly<Record<string, JsonValue>>,
+): string | undefined {
+  try {
+    const source = snapshotJsonValue(input.producingBoundary, 'producing boundary evidence');
+    if (!isRecord(source) || !isRecord(source.boundary)) return undefined;
+    const sequence = effectInteger(source.boundary.sequence, 'producing boundary sequence', 1);
+    const boundary = effectBoundary(source.boundary, sequence - 1);
+    if (
+      boundary.boundaryId !== source.expectedBoundaryId ||
+      boundary.physicalReceipt === undefined ||
+      boundary.check === 'failed' ||
+      !isRecord(boundary.sourceOutcomeSchema) ||
+      !own(boundary.sourceOutcomeSchema, String(candidate.guard)) ||
+      boundary.finalText !== input.finalText ||
+      !isDeepStrictEqual(boundary.semanticCandidate, candidate) ||
+      !isDeepStrictEqual(boundary.callReceipt ?? boundary.physicalReceipt, receipt)
+    ) return undefined;
+    return boundary.boundaryId;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Reconcile one exact semantic candidate with host-owned effect evidence.
  * Presentation prose remains opaque: it is retained verbatim and only its
@@ -2063,7 +2095,8 @@ export function reconcilePlaybookSemanticEvidence(
     }
   }
   const declaredRuntimeFields = Object.entries(outcome.fields)
-    .filter(([, authority]) => authority === 'runtime')
+    .filter(([field, authority]) =>
+      authority === 'runtime' && !Object.hasOwn(outcome.runtimeFieldSources ?? {}, field))
     .map(([field]) => field);
   if (
     Object.keys(runtimeFields).some(
@@ -2071,6 +2104,18 @@ export function reconcilePlaybookSemanticEvidence(
     )
   ) {
     return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
+  }
+
+  const sources = outcome.runtimeFieldSources;
+  let producingId: string | undefined;
+  if (sources !== undefined) {
+    if (input.producingBoundary === undefined) {
+      return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
+    }
+    producingId = acknowledgedPhysicalBoundaryId(input, receipt, candidate);
+    if (producingId === undefined) {
+      return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
+    }
   }
 
   const output: Record<string, JsonValue> = {};
@@ -2101,8 +2146,10 @@ export function reconcilePlaybookSemanticEvidence(
       if (value === undefined) {
         return unresolvedSemanticEvidence('missing-effect-evidence', evidence);
       }
+    } else if (sources !== undefined && Object.hasOwn(sources, field)) {
+      value = producingId!;
     } else {
-      const runtimeValue = runtimeFields[field];
+      const runtimeValue = Object.hasOwn(runtimeFields, field) ? runtimeFields[field] : undefined;
       if (runtimeValue === undefined) {
         return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
       }

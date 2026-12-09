@@ -11391,16 +11391,23 @@ const withoutKey = (
   return Object.keys(next).length > 0 ? next : undefined;
 };
 
-function pairRegion(role: PairRole) {
+function pairRegion(role: PairRole, useBoundarySource: boolean) {
   const stateId = pairWorkingId(role);
   const waitId = role === 'alpha' ? 'waitAlpha' : 'waitBeta';
+  const result = {
+    proposed: useBoundarySource
+      ? 'The player proposed a design. Output shall include `proposal: <verbatim final text>` and `origin: <accepted physical boundary ID>`.'
+      : 'The player proposed a design. Output shall include `proposal: <verbatim final text>`.',
+    needsBossReply:
+      'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
+  };
   return {
     initial: 'working',
     states: {
       working: {
         id: stateId,
         tags: ['playbook.busy'],
-        meta: roleMeta(stateId, role),
+        meta: { playbook: { ...roleMeta(stateId, role).playbook, ...(useBoundarySource ? { result } : {}) } },
         invoke: {
           src: 'player',
           input: ({ context }: { context: any }) => ({
@@ -11416,12 +11423,7 @@ function pairRegion(role: PairRole) {
                   bossReply: context.bossReplies[stateId],
                 }
               : {}),
-            result: {
-              proposed:
-                'The player proposed a design. Output shall include `proposal: <verbatim final text>`.',
-              needsBossReply:
-                'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
-            },
+            result,
           }),
           onDone: [
             {
@@ -11448,7 +11450,7 @@ function pairRegion(role: PairRole) {
               actions: assign({
                 staged: ({ context, event }: any) => ({
                   ...context.staged,
-                  [role]: event.output.proposal,
+                  [role]: useBoundarySource ? event.output.origin : event.output.proposal,
                 }),
                 pendingBossQuestions: ({ context }: any) =>
                   withoutKey(context.pendingBossQuestions, stateId),
@@ -11498,7 +11500,7 @@ function pairRegion(role: PairRole) {
   };
 }
 
-const pairMachine = createMachine({
+const makePairMachine = (useBoundarySource = false) => createMachine({
   id: 'pair',
   context: () => ({
     task: undefined as string | undefined,
@@ -11544,7 +11546,7 @@ const pairMachine = createMachine({
       id: 'proposals',
       type: 'parallel',
       meta: meta('proposals'),
-      states: { alpha: pairRegion('alpha'), beta: pairRegion('beta') },
+      states: { alpha: pairRegion('alpha', useBoundarySource), beta: pairRegion('beta', useBoundarySource) },
       onDone: {
         target: 'done',
         actions: assign({
@@ -11574,6 +11576,7 @@ const pairMachine = createMachine({
   },
   output: ({ context }: any) => ({ proposals: context.proposals }),
 } as any);
+const pairMachine = makePairMachine();
 
 const PAIR_OUTCOMES = {
   proposed: {
@@ -12068,6 +12071,44 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       ).toBe(2);
     }
     await runtime.dispose();
+  });
+
+  it("delivers each cohort member's own acknowledged physical UUID", async () => {
+    const mappedOutcomes = {
+      ...PAIR_OUTCOMES,
+      proposed: {
+        ...PAIR_OUTCOMES.proposed,
+        fields: { ...PAIR_OUTCOMES.proposed.fields, origin: 'runtime' },
+        runtimeFieldSources: { origin: 'acceptedPhysicalBoundaryId' },
+      },
+    } as const;
+    const factory = createXStatePlaybookRuntime(makePairMachine(true), {
+      ...pairSpec,
+      outcomeAuthority: {
+        governedPlayerStates: { askAlpha: mappedOutcomes, askBeta: mappedOutcomes },
+      },
+    });
+    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
+    const { ports } = makeRecordingPorts({
+      callPlayer: async (role) => ({ status: 'ok', finalText: `${role} proposal` }),
+      callJudge: async () => '{"guard":"proposed"}',
+    });
+    const runtime = factory(host.construction);
+    await runtime.init(makeSession(ports));
+    try {
+      const result = await runtime.handleBossInput(turn('Pick a cache design.'));
+      const members = host.ledger().boundaries;
+      expect(members.map(({ roleId }) => roleId)).toEqual(['alpha', 'beta']);
+      expect(members[0]!.cohortId).toBeDefined();
+      expect(members[0]!.cohortId).toBe(members[1]!.cohortId);
+      expect(members[0]!.boundaryId).not.toBe(members[1]!.boundaryId);
+      expect(result).toMatchObject({
+        outcome: 'terminal',
+        output: { proposals: { alpha: members[0]!.boundaryId, beta: members[1]!.boundaryId } },
+      });
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it("spends one member's correction by rewriting every cohort member in one acknowledged batch", async () => {

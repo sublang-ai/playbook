@@ -1,5 +1,5 @@
 import { type AnyActorRef, type PromiseActorLogic, type SnapshotFrom } from 'xstate';
-import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
+import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
 export * from './xstate-playbook-runtime.js';
 /**
  * Immutable cancellation provenance for one runtime operation. The captured
@@ -53,6 +53,7 @@ export type PlaybookSemanticFieldAuthority = 'presentation' | 'semantic' | 'effe
 export interface PlaybookSemanticOutcomeSpec {
     readonly fields: Readonly<Record<string, PlaybookSemanticFieldAuthority>>;
     readonly repositoryDisposition: PlaybookRepositoryDisposition;
+    readonly runtimeFieldSources?: Readonly<Record<string, 'acceptedPhysicalBoundaryId'>>;
 }
 /**
  * The JSON value shape revealed by probing the compiled machine's guards for
@@ -75,6 +76,11 @@ export interface PlaybookSemanticEvidenceInput {
     readonly finalText?: unknown;
     readonly receipt?: unknown;
     readonly runtimeFields?: unknown;
+    /** The expected exchange and its independently acknowledged ledger entry. */
+    readonly producingBoundary?: {
+        readonly expectedBoundaryId: string;
+        readonly boundary: PlaybookEffectBoundary;
+    };
     /**
      * What the repository check found at the exchange's end
      * (call-continuation-2): a `deferred` arm beside a commit arm matches
