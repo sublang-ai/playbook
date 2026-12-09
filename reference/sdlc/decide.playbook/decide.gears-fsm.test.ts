@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createActor, fromPromise, waitFor } from 'xstate';
 
+import { decodeReviewHandoff } from '../../../src/review-handoff.js';
 import {
   gearsActionItems,
   gearsItemBodies,
@@ -67,8 +68,8 @@ const machineConfig = (
 ).config;
 const states = machineConfig.states;
 
-// The compiled context is typed and total: every field has its `''`,
-// `false`, `null`, or empty-record default rather than being optional.
+// The compiled context defaults its persisted fields and adds the review
+// handoff once the synthesis commit has qualified.
 const CONTEXT: DecideContext = {
   callerTopic: 'Choose a durable design.',
   stagedCoderProposal: '',
@@ -76,7 +77,8 @@ const CONTEXT: DecideContext = {
   coderProposal: 'Coder proposes package items.',
   reviewerProposal: 'Reviewer proposes one DR.',
   coderOutput: 'Committed the synthesized design.',
-  decideCommit: 'abc123',
+  decideCommit: 'a'.repeat(40),
+  reviewHandoff: { kind: 'review-design' },
   evaluatedRevision: '',
   reviewStatus: null,
   reviewError: null,
@@ -264,7 +266,19 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       guard: 'reviewApproved',
       target: 'done',
       context: CONTEXT,
-      event: done({ evaluatedRevision: 'def456', noUnsettledFindings: true }),
+      event: done({ evaluatedRevision: 'b'.repeat(40), noUnsettledFindings: true }),
+    },
+    {
+      guard: 'reviewReadyWithFindings',
+      target: 'passedWithFindings',
+      context: CONTEXT,
+      event: done({
+        status: 'ready-with-findings',
+        reviewKind: 'design',
+        evaluatedRevision: 'b'.repeat(40),
+        sourceReviewId: '30000000-0000-4000-8000-000000000001',
+        reviewerOutput: 'The design is ready. CODE can repair the stale citation.',
+      }),
     },
     {
       // The retired approved-latest shape gives no evaluated revision, so it
@@ -560,14 +574,21 @@ describe('DECIDE GEARS to FSM compilation', () => {
     }
   });
 
-  it('composes DECIDE-4 as the literal REVIEW call after the parallel join', () => {
+  it('frames the authored DECIDE-4 request as a design review after the parallel join', () => {
     const state = states.reviewCommit;
     const input = state?.invoke?.input?.({ context: CONTEXT });
-    expect(input).toEqual({
+    expect(input).toMatchObject({
       stateId: 'reviewCommit',
       sourceItem: 'DECIDE-4',
       playbookId: 'review',
-      text: byId
+    });
+    if (input === undefined || !('text' in input)) {
+      throw new Error('DECIDE-4 must supply the nested request text');
+    }
+    const decoded = decodeReviewHandoff('review', input.text);
+    expect(decoded).toEqual({
+      handoff: { kind: 'review-design' },
+      request: byId
         .get('decide-4')
         ?.prompt.join('\n')
         .replaceAll('<caller-topic>', CONTEXT.callerTopic)
@@ -575,7 +596,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
         .replaceAll('<coder-proposal>', CONTEXT.coderProposal)
         .replaceAll('<coder-output>', CONTEXT.coderOutput),
     });
-    expect(input && 'text' in input ? input.text : '').toContain(
+    expect(decoded.request).toContain(
       "> Coder's independent proposal: Coder proposes package items.",
     );
     expect(tagsOf(state ?? {})).toContain('playbook.suspended');
@@ -588,29 +609,38 @@ describe('DECIDE GEARS to FSM compilation', () => {
   });
 
   it('pins every authored post-REVIEW outcome to its compiled route', () => {
-    for (const clause of [
-      '`decide` is complete only when `review` returns a result that applies to the supplied review scope, gives the exact evaluated repository revision, and affirmatively establishes that no unsettled findings remain.',
-      'It then returns the `decide`-owned commit and that evaluated revision to its caller.',
-      'When `review` returns an authored abort or failure, or a terminal result that does not establish those facts, `decide` shall report the failure and the last `decide`-owned commit to its caller.',
-      'When the nested `review` call fails outside that authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.',
+    const clean = '{decideCommit,evaluatedRevision,noUnsettledFindings:true}';
+    const ready = "{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}";
+    const header = "`SDLC-Review/1` header `{kind:'review-design'}`";
+    for (const phrase of [
+      header,
+      clean,
+      ready,
+      'Preserve the complete report verbatim.',
+      'shall report the failure and the last `decide`-owned commit',
+      'shall park as failed and retain the control-plane error',
     ]) {
-      expect(sourceText).toContain(clause);
+      expect(sourceText).toContain(phrase);
     }
-    // DR-108: each post-REVIEW outcome is a requirement item of its own.
-    const itemBody = (id: string) => {
-      const item = itemBodies.find((candidate) => candidate.id === id);
-      expect(item, id).toBeDefined();
-      return item?.body ?? '';
-    };
-    expect(itemBody('decide-6')).toContain(
-      '`decide` shall complete, returning to its caller the `decide`-owned commit [[decide-14](#decide-14)] and the evaluated repository revision, only when `review` returns a result [[decide-4](#decide-4)] that:\n\n- applies to the supplied review scope;\n- gives the exact evaluated repository revision;\n- affirmatively establishes that no unsettled findings remain.',
-    );
-    expect(itemBody('decide-7')).toContain(
-      'When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that leaves unestablished any fact that completion requires [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller.',
-    );
-    expect(itemBody('decide-8')).toContain(
-      'When the nested `review` call [[decide-4](#decide-4)] fails outside its authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.',
-    );
+    for (const [id, phrases] of [
+      ['decide-6', [
+        'correlated design review',
+        "REVIEW's exact `evaluatedRevision`",
+        clean,
+        ready,
+        'Carry the complete report verbatim',
+      ]],
+      ['decide-7', [
+        'authored abort or failure',
+        'shall report the failure and the last `decide`-owned commit',
+        'A conflicting clean flag or an implementation verification witness',
+      ]],
+      ['decide-8', ['shall park as failed and retain the control-plane error']],
+      ['decide-15', [header, "CODE's first implementation task as the next step"]],
+    ] as const) {
+      const body = itemBodies.find((item) => item.id === id)?.body;
+      for (const phrase of phrases) expect(body, id).toContain(phrase);
+    }
 
     const review = states.reviewCommit?.invoke;
     const route = (transition: RawTransition | undefined) => ({
@@ -622,7 +652,10 @@ describe('DECIDE GEARS to FSM compilation', () => {
       approved: route(
         Array.isArray(review?.onDone) ? review.onDone[0] : review?.onDone,
       ),
-      invalid: route(Array.isArray(review?.onDone) ? review.onDone[1] : undefined),
+      readyWithFindings: route(
+        Array.isArray(review?.onDone) ? review.onDone[1] : undefined,
+      ),
+      invalid: route(Array.isArray(review?.onDone) ? review.onDone[2] : undefined),
       authoredFailure: route(
         Array.isArray(review?.onError) ? review.onError[0] : review?.onError,
       ),
@@ -633,6 +666,11 @@ describe('DECIDE GEARS to FSM compilation', () => {
       approved: {
         guard: 'reviewApproved',
         target: 'done',
+        actions: 'rememberReviewApproval',
+      },
+      readyWithFindings: {
+        guard: 'reviewReadyWithFindings',
+        target: 'passedWithFindings',
         actions: 'rememberReviewApproval',
       },
       invalid: {
@@ -658,7 +696,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
       .filter(([, state]) => state.type === 'final')
       .map(([id]) => id)
       .sort();
-    expect(rootFinals).toEqual(['done', 'reportedReviewFailure']);
+    expect(rootFinals).toEqual(['done', 'passedWithFindings', 'reportedReviewFailure']);
 
     // DR-048: each final state also declares whether its outcome means the
     // workflow succeeded or failed, so DEV routes DECIDE's reported failure
@@ -667,6 +705,13 @@ describe('DECIDE GEARS to FSM compilation', () => {
       playbook: {
         stateId: 'done',
         description: states.done?.description,
+        terminal: 'success',
+      },
+    });
+    expect(states.passedWithFindings?.meta).toEqual({
+      playbook: {
+        stateId: 'passedWithFindings',
+        description: states.passedWithFindings?.description,
         terminal: 'success',
       },
     });
@@ -701,6 +746,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
     // Every arm entering a terminal state carries that state's own outcome, so
     // the description a host quotes holds however the run arrived there.
     expect(entering.get('done')).toEqual(['rememberReviewApproval']);
+    expect(entering.get('passedWithFindings')).toEqual(['rememberReviewApproval']);
     expect(entering.get('reportedReviewFailure')?.sort()).toEqual([
       'rememberAuthoredReviewFailure',
       'rememberUnestablishedReview',
@@ -708,6 +754,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
     expect(states.done?.description).toContain(
       'review established no unsettled findings',
     );
+    expect(states.passedWithFindings?.description).toMatch(/first implementation task.*remaining corrections/i);
     expect(states.reportedReviewFailure?.description).toContain(
       "reported review's abort, failure, or unestablished result",
     );
@@ -760,7 +807,8 @@ describe('DECIDE GEARS to FSM compilation', () => {
         },
       }),
     ).start();
-    const initial = { ...CONTEXT, coderProposal: '', reviewerProposal: '' };
+    const { reviewHandoff: _reviewHandoff, ...beforeReview } = CONTEXT;
+    const initial = { ...beforeReview, coderProposal: '', reviewerProposal: '' };
     expect(actor.getSnapshot().context).toEqual({
       ...initial,
       callerTopic: '',

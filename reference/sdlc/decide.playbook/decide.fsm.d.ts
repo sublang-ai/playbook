@@ -1,3 +1,4 @@
+import { type ReviewHandoff, type ReviewReport } from '@sublang/playbook/xstate-runtime';
 import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
@@ -121,11 +122,16 @@ export interface PlaybookInput {
 }
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
-/** Public output interface of the packaged builtin `review`. */
-export interface ReviewOutput {
+/** REVIEW successes applicable to DECIDE's declared design scope. */
+type CleanReview = {
     readonly noUnsettledFindings: true;
     readonly evaluatedRevision: string;
-}
+};
+type ReadyDesign = ReviewReport & {
+    readonly status: 'ready-with-findings';
+    readonly reviewKind: 'design';
+};
+export type ReviewOutput = CleanReview | ReadyDesign;
 /** Sanitized completed-result evidence of the `review` call that ended DECIDE. */
 export type CompletedReviewResult = {
     readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
@@ -157,6 +163,10 @@ export interface DecideContext {
     readonly coderOutput: string;
     /** `<decide-commit>`: DECIDE-3's accepted, receipt-owned `latestCommit`. */
     readonly decideCommit: string;
+    /** Absent in snapshots suspended at REVIEW before design declarations. */
+    readonly reviewHandoff?: Extract<ReviewHandoff, {
+        kind: 'review-design';
+    }> | null;
     /** Revision evaluated by the passing `review`. */
     readonly evaluatedRevision: string;
     /** Reported status when `review` did not pass the commit. */
@@ -190,7 +200,10 @@ export type DecideOutput = {
     readonly decideCommit: string;
     readonly evaluatedRevision: string;
     readonly noUnsettledFindings: true;
-} | {
+} | (ReviewReport & {
+    readonly status: 'ready-with-findings';
+    readonly decideCommit: string;
+}) | {
     readonly lastDecideCommit: string;
     readonly noUnsettledFindings: false;
     readonly reviewStatus: ReviewStatus;
@@ -315,7 +328,10 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
 } | {
     type: "reviewApproved";
     params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "synthesizeCommit" | "reviewCommit" | "reportedReviewFailure" | {
+} | {
+    type: "reviewReadyWithFindings";
+    params: unknown;
+}, never, "done" | "failed" | "ready" | "awaitBossReply" | "passedWithFindings" | "synthesizeCommit" | "reviewCommit" | "reportedReviewFailure" | {
     independentProposals: {
         coderProposalRegion: "askCoderProposal" | "awaitCoderProposalReply" | "coderProposalStaged";
         reviewerProposalRegion: "askReviewerProposal" | "awaitReviewerProposalReply" | "reviewerProposalStaged";
@@ -324,7 +340,10 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
     readonly decideCommit: string;
     readonly evaluatedRevision: string;
     readonly noUnsettledFindings: true;
-} | {
+} | (ReviewReport & {
+    readonly status: "ready-with-findings";
+    readonly decideCommit: string;
+}) | {
     readonly lastDecideCommit: string;
     readonly noUnsettledFindings: false;
     readonly reviewStatus: ReviewStatus;
@@ -385,6 +404,9 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
         };
         readonly done: {
             id: "done";
+        };
+        readonly passedWithFindings: {
+            id: "passedWithFindings";
         };
     };
 }>;

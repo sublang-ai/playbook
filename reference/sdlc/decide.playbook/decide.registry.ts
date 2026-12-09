@@ -103,7 +103,7 @@ export const decidePlaybookRegistryEntry: DecidePlaybookRegistryEntry = {
   id: 'decide',
   command: 'decide',
   intent:
-    'synthesize independent Coder and Reviewer proposals into an approved spec-design commit',
+    'synthesize independent Coder and Reviewer proposals into one design commit and review its readiness for CODE',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
