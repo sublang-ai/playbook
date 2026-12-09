@@ -213,6 +213,9 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         readonly acceptedOutcome: string;
     };
 } | {
+    type: "playbook.deliveryMilestone";
+    params: JsonValue;
+} | {
     type: "rememberActorError";
     params: import("xstate").NonReducibleUnknown;
 } | {

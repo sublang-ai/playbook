@@ -169,6 +169,9 @@ export declare const devMachine: import("xstate").StateMachine<DevContext, {
         readonly acceptedOutcome: string;
     };
 } | {
+    type: "playbook.deliveryMilestone";
+    params: JsonValue;
+} | {
     type: "rememberActorError";
     params: import("xstate").NonReducibleUnknown;
 } | {

@@ -982,6 +982,14 @@ function resumableStates(ids) {
         actions: 'rememberBossReply',
     }));
 }
+// DR-117 keeps the same pin order as publication advances to repair and
+// merge. Each marker reads the context after that arm's assignments.
+const deliveryIdentifiers = [
+    'pullRequest', 'pullRequestUrl', 'pullRequestRepository',
+    'pullRequestBase', 'deliveryBranch', 'publishedHead',
+].map((name) => ({
+    name, from: 'context', path: [name],
+}));
 const machineSetup = setup({
     types: {},
     actors: {
@@ -1019,6 +1027,7 @@ const machineSetup = setup({
         localDefaultNotUpdated: scriptOutcome('localDefaultNotUpdated', 'nonzero'),
     },
     actions: {
+        'playbook.deliveryMilestone': (_args, _params) => undefined,
         'playbook.acceptedOutcome': (_args, _params) => undefined,
         startPr: assign(({ event }) => {
             if (event.type !== 'START_PR')
@@ -1266,6 +1275,13 @@ export const prMachine = machineSetup.createMachine({
                             },
                             'rememberOpened',
                             'clearBossReplyContext',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'pr', meaning: 'PR opening reported and accepted', complete: false,
+                                    identifiers: deliveryIdentifiers,
+                                },
+                            },
                         ],
                     },
                     {
@@ -1474,7 +1490,20 @@ export const prMachine = machineSetup.createMachine({
                     result: PUBLISH_FIX_RESULTS,
                 }),
                 onDone: [
-                    { guard: 'fixPublished', target: 'waitForFixChecks', actions: 'rememberPublishedFix' },
+                    {
+                        guard: 'fixPublished',
+                        target: 'waitForFixChecks',
+                        actions: [
+                            'rememberPublishedFix',
+                            {
+                                type: 'playbook.deliveryMilestone',
+                                params: {
+                                    key: 'pr', meaning: 'Repaired PR head confirmed', complete: false,
+                                    identifiers: deliveryIdentifiers, scriptExit: 0,
+                                },
+                            },
+                        ],
+                    },
                     {
                         guard: 'fixNotPublished',
                         target: 'fixNotPublished',
@@ -1520,7 +1549,17 @@ export const prMachine = machineSetup.createMachine({
                     result: MERGE_RESULTS,
                 }),
                 onDone: [
-                    { guard: 'merged', target: 'updateLocalDefault' },
+                    {
+                        guard: 'merged',
+                        target: 'updateLocalDefault',
+                        actions: {
+                            type: 'playbook.deliveryMilestone',
+                            params: {
+                                key: 'pr', meaning: 'Pull request merged', complete: true,
+                                identifiers: deliveryIdentifiers, scriptExit: 0,
+                            },
+                        },
+                    },
                     {
                         guard: 'mergeRefused',
                         target: 'mergeUnconfirmed',
