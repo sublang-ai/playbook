@@ -47,7 +47,9 @@ Coder reports opened or not published, or asks Boss one question before publicat
 Each outcome requires affirmative support in Coder's result, and no outcome depends on a fixed presentation format of Coder's reply.
 Every outcome keeps the repository exact: pushing a branch and opening a pull request change neither HEAD's commit nor the working tree.
 Every outcome also preserves the index.
-For opened, `pr` retains the exact confirmed pull request number and URL, GitHub repository, base branch, delivery branch, and resolved merge policy, and takes the published head from the observed HEAD in the matching unchanged repository receipt. For every diagnosis and repair, retain Coder's complete opening report and the original evaluated revision from that receipt.
+For opened, `pr` accepts the confirmed `pullRequest` number from the Judge as a JSON integer from 1 through 2,147,483,647 or a string of ASCII decimal digits representing an integer in that range.
+`pr` preserves the original Judge candidate in the ledger and stores the accepted number as an unpadded decimal string for subsequent steps and each terminal that returns it.
+`pr` retains the exact confirmed URL, GitHub repository, base branch, delivery branch, and resolved merge policy, and takes the published head from the observed HEAD in the matching unchanged repository receipt. For every diagnosis and repair, retain Coder's complete opening report and the original evaluated revision from that receipt.
 For not published, `pr` fails and reports Coder's complete result with its reason to its caller.
 When Boss answers Coder's question, `pr` resumes the same governed publication call with that answer.
 
