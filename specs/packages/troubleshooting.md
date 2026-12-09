@@ -154,7 +154,7 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 | Recommended | Carried out when |
 | --- | --- |
 | An action the run's leaf advertises: a continuation, a return to an earlier step, a reconciliation, an ending | The Captain selects the advertised action Boss asks for, or a host selects it |
-| Closing a delivered run | The host selects the advertised `close-delivered` control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)]; a prose request receives an explanation and leaves the run untouched [[captain-playbook-1](captain-playbook.md#captain-playbook-1)] |
+| Closing a delivered run | The host selects the advertised `close-delivered` control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)]. Prose follow-ups use the Captain's response path [[captain-playbook-1](captain-playbook.md#captain-playbook-1)]. |
 | What Boss could tell the stopped step's player | His words to the player of an open call are delivered as his [[call-continuation-11](call-continuation.md#call-continuation-11)] |
 | A fresh run | An ordinary start, or a switch where one is admitted, which the Captain requests from the diagnosis, adding no work Boss did not ask for |
 
@@ -215,5 +215,5 @@ When integration tests investigate a defective run with complete proof and an el
 - The turn that stopped each run neither invokes an investigation nor puts its failure or controls ahead of proved delivery [[troubleshooting-7](#troubleshooting-7)] [[troubleshooting-15](#troubleshooting-15)].
 - The investigation receives the reached run's authorized delivery projection where present and current close availability, and derives no proof from the host's claim [[troubleshooting-3](#troubleshooting-3)] [[troubleshooting-8](#troubleshooting-8)].
 - The diagnosis recommends host close in the eligible case, explains its unavailability where proved delivery cannot be closed, and preserves the ordinary recommendation for a defective run without complete proof [[troubleshooting-13](#troubleshooting-13)].
-- A subsequent prose request leaves settlement unchanged, while the eligible host selection closes the run [[troubleshooting-12](#troubleshooting-12)].
+- Recommending close leaves the run untouched, including after a prose follow-up, until the host selects the control [[troubleshooting-12](#troubleshooting-12)].
 - When Boss then asks to investigate the successfully closed run while idle, no investigation of it is advertised or invoked and the reply uses its retained diagnostic history [[troubleshooting-6](#troubleshooting-6)] [[troubleshooting-7](#troubleshooting-7)].
