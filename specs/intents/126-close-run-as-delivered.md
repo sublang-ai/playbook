@@ -5,7 +5,8 @@
 
 ## Status
 
-Implementation complete on `close-run-as-delivered`, pending cumulative REVIEW, owner acceptance and PR delivery.
+Tasks 1–8 and 10 are implemented on `close-run-as-delivered`.
+Cumulative review settlement, owner acceptance and PR delivery remain pending.
 Task 1 corrected citation finding 16 against the design Boss accepted through `70f64ee2`.
 Task 2 records delivery evidence in one runtime and preserves it across restore and adoption.
 Task 3 carries that evidence across owned nested calls, including same-drive returns and child restarts.
@@ -22,7 +23,7 @@ Task 10 verified the later PR and caller stops with real Git, including a refuse
 Implement [DR-117](../decisions/117-close-a-delivered-run.md) so Boss sees what shipped before what failed and can close a proved delivery as a success without repeating work.
 After the final task, CODE calls REVIEW once over the cumulative implementation.
 After REVIEW settles, the standalone PR run delivers this same branch to `sublang-ai/playbook` against `main` and merges on green.
-Its PR description identifies the deferred Captain guidance and tells Spex IDE how to show delivery first, offer the advertised control, recognize success live and on reopen, and coordinate the shared-store upgrade.
+Its PR description identifies the deferred task 9 behaviors, including the risk that typing the close label can dismiss the run, and tells Spex IDE how to show delivery first, offer the advertised control, recognize success live and on reopen, and coordinate the shared-store upgrade.
 Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` out of every commit and keep release, tag and version changes outside this intent.
 
 ## Deliverables
@@ -32,6 +33,7 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 - [x] Delivery-first stop reports, recovery and host-visible stop evidence.
 - [x] A host-selected, durable `delivered` success with the proved terminal meaning and the later step's diagnostic.
 - [x] Passing integration and acceptance evidence for the final implementation inputs.
+- [ ] Task 9 in a later delivery will have Captain explain prose and typed close requests [[captain-playbook-1](../packages/captain-playbook.md#captain-playbook-1)] [[captain-playbook-16](../packages/captain-playbook.md#captain-playbook-16)], skip the decision-port request on host close [[captain-playbook-6](../packages/captain-playbook.md#captain-playbook-6)], and give investigations authorized delivery proof and close availability for their recommendations [[troubleshooting-8](../packages/troubleshooting.md#troubleshooting-8)] [[troubleshooting-13](../packages/troubleshooting.md#troubleshooting-13)]. This delivery does not depend on that work.
 
 ## Tasks
 
