@@ -1247,6 +1247,8 @@ interface XStatePlaybookRuntimeSpecBase<TOptions> {
     /** @deprecated Step checkpoints now carry the accepted input directly. */
     contextField?: string;
   };
+  /** Private text entry declared by the FSM for a freshly called child. */
+  nestedEntryEvent?: { type: string; textField: string };
   /**
    * Exact flat Boss-event contracts whose non-text fields the judge may
    * select. `entryEvent` and scalar `BOSS_REPLY` contracts are supplied by
@@ -5434,6 +5436,23 @@ export function createXStatePlaybookRuntime<
       ),
     ),
   );
+  let nestedEntryEvent: { type: string; textField: string } | undefined;
+  if (spec.nestedEntryEvent !== undefined) {
+    const entry = snapshotJsonValue(spec.nestedEntryEvent, `${label} nestedEntryEvent`);
+    if (
+      !isPlainObject(entry) || Object.keys(entry).length !== 2 ||
+      typeof entry.type !== 'string' || !entry.type.trim() ||
+      typeof entry.textField !== 'string' || !entry.textField.trim() ||
+      ['type', '__proto__', 'constructor', 'prototype'].includes(entry.textField) ||
+      !initialEntryEventTypes.has(entry.type) || entry.type === '*' ||
+      entry.type.startsWith('xstate.') || entry.type === 'BOSS_INTERRUPT' ||
+      entry.type === spec.entryEvent?.type ||
+      spec.bossEvents?.some(contract => contract.type === entry.type)
+    ) {
+      throw new TypeError(`${label} nestedEntryEvent must name a distinct private initial text event`);
+    }
+    nestedEntryEvent = { type: entry.type, textField: entry.textField };
+  }
   const normalizeTransitionEvent =
     spec.normalizeTransitionEvent ??
     makeDefaultNormalizeTransitionEvent(spec.transitionEventFields ?? []);
@@ -5841,6 +5860,9 @@ export function createXStatePlaybookRuntime<
 
     let traceSequence = 0;
     let turnSequence = 0;
+    // Only init can arm the nested entry. Restore/adopt may reset turn
+    // counters and even resume at ready, but already own their saved input.
+    let pendingNestedEntry: typeof nestedEntryEvent;
     let judgeCallSequence = 0;
     let playerCallSequence = 0;
     let playbookCallSequence = 0;
@@ -12184,6 +12206,7 @@ export function createXStatePlaybookRuntime<
       initialized = false;
       traceSequence = 0;
       turnSequence = 0;
+      pendingNestedEntry = undefined;
       judgeCallSequence = 0;
       playerCallSequence = 0;
       playbookCallSequence = 0;
@@ -13797,6 +13820,12 @@ export function createXStatePlaybookRuntime<
         initInFlight = initialization;
         const initTask = (async () => {
           session = boundSession;
+          if (
+            boundSession.depth > 0 && boundSession.parentSessionId !== undefined &&
+            boundSession.parentCallId !== undefined
+          ) {
+            pendingNestedEntry = nestedEntryEvent;
+          }
           syncDeferredReconciliationOverlay();
           refreshUnresolvedSemanticReconciliation(effectLedgerMirror);
           savedPorts = boundSession.ports;
@@ -14409,6 +14438,8 @@ export function createXStatePlaybookRuntime<
         }
         assertDeferredSettlementOpen('handleBossInput');
         refreshRetainedEffectFenceFromHost();
+        const firstChildEntry = pendingNestedEntry;
+        pendingNestedEntry = undefined;
         const turnId = ++turnSequence;
         activeTurnId = turnId;
         publicBoundarySequence += 1;
@@ -14512,6 +14543,11 @@ export function createXStatePlaybookRuntime<
               ) {
                 event = undefined;
               } else if (
+                firstChildEntry !== undefined && !terminal &&
+                machine.root.initial.target?.some(node => node.key === stateId)
+              ) {
+                event = { type: firstChildEntry.type, [firstChildEntry.textField]: text };
+              } else if (
                 spec.entryEvent !== undefined &&
                 (stateId === 'ready' || stateId === 'failed' || terminal)
               ) {
@@ -14555,6 +14591,11 @@ export function createXStatePlaybookRuntime<
                       terminal ? initialEntryEventTypes : undefined,
                     );
                 if (
+                  event !== undefined && event.type === nestedEntryEvent?.type
+                ) {
+                  await runtimePorts!.emitStatus('Classifier selected a private nested entry event');
+                  event = undefined;
+                } else if (
                   terminal &&
                   event !== undefined &&
                   (!initialEntryEventTypes.has(event.type) ||

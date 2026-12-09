@@ -3412,6 +3412,21 @@ export function createXStatePlaybookRuntime(machine, spec) {
     // Initial-state-owned events describe new runs independently of whether
     // their payload is deterministic. Root interrupts are deliberately absent.
     const initialEntryEventTypes = new Set((machine.root.initial.target ?? []).flatMap((node) => Object.keys(node.config.on ?? {}).filter((type) => type !== 'BOSS_REPLY' && type !== 'NO_ACTION')));
+    let nestedEntryEvent;
+    if (spec.nestedEntryEvent !== undefined) {
+        const entry = snapshotJsonValue(spec.nestedEntryEvent, `${label} nestedEntryEvent`);
+        if (!isPlainObject(entry) || Object.keys(entry).length !== 2 ||
+            typeof entry.type !== 'string' || !entry.type.trim() ||
+            typeof entry.textField !== 'string' || !entry.textField.trim() ||
+            ['type', '__proto__', 'constructor', 'prototype'].includes(entry.textField) ||
+            !initialEntryEventTypes.has(entry.type) || entry.type === '*' ||
+            entry.type.startsWith('xstate.') || entry.type === 'BOSS_INTERRUPT' ||
+            entry.type === spec.entryEvent?.type ||
+            spec.bossEvents?.some(contract => contract.type === entry.type)) {
+            throw new TypeError(`${label} nestedEntryEvent must name a distinct private initial text event`);
+        }
+        nestedEntryEvent = { type: entry.type, textField: entry.textField };
+    }
     const normalizeTransitionEvent = spec.normalizeTransitionEvent ??
         makeDefaultNormalizeTransitionEvent(spec.transitionEventFields ?? []);
     const statusesForState = spec.statusesForState ??
@@ -3677,6 +3692,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
         let suppressInspectionEmissions = false;
         let traceSequence = 0;
         let turnSequence = 0;
+        // Only init can arm the nested entry. Restore/adopt may reset turn
+        // counters and even resume at ready, but already own their saved input.
+        let pendingNestedEntry;
         let judgeCallSequence = 0;
         let playerCallSequence = 0;
         let playbookCallSequence = 0;
@@ -8454,6 +8472,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             initialized = false;
             traceSequence = 0;
             turnSequence = 0;
+            pendingNestedEntry = undefined;
             judgeCallSequence = 0;
             playerCallSequence = 0;
             playbookCallSequence = 0;
@@ -9707,6 +9726,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 initInFlight = initialization;
                 const initTask = (async () => {
                     session = boundSession;
+                    if (boundSession.depth > 0 && boundSession.parentSessionId !== undefined &&
+                        boundSession.parentCallId !== undefined) {
+                        pendingNestedEntry = nestedEntryEvent;
+                    }
                     syncDeferredReconciliationOverlay();
                     refreshUnresolvedSemanticReconciliation(effectLedgerMirror);
                     savedPorts = boundSession.ports;
@@ -10222,6 +10245,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
                 assertDeferredSettlementOpen('handleBossInput');
                 refreshRetainedEffectFenceFromHost();
+                const firstChildEntry = pendingNestedEntry;
+                pendingNestedEntry = undefined;
                 const turnId = ++turnSequence;
                 activeTurnId = turnId;
                 publicBoundarySequence += 1;
@@ -10304,6 +10329,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 !failedAttemptAllowsReplay()) {
                                 event = undefined;
                             }
+                            else if (firstChildEntry !== undefined && !terminal &&
+                                machine.root.initial.target?.some(node => node.key === stateId)) {
+                                event = { type: firstChildEntry.type, [firstChildEntry.textField]: text };
+                            }
                             else if (spec.entryEvent !== undefined &&
                                 (stateId === 'ready' || stateId === 'failed' || terminal)) {
                                 event = {
@@ -10329,7 +10358,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 event = spec.classifyBossText !== undefined
                                     ? await spec.classifyBossText(text, runtimePorts, signal, classificationSnapshot, boundary, boundOptions)
                                     : await derivedClassifyBossText(text, runtimePorts, signal, classificationSnapshot, boundary, terminal ? initialEntryEventTypes : undefined);
-                                if (terminal &&
+                                if (event !== undefined && event.type === nestedEntryEvent?.type) {
+                                    await runtimePorts.emitStatus('Classifier selected a private nested entry event');
+                                    event = undefined;
+                                }
+                                else if (terminal &&
                                     event !== undefined &&
                                     (!initialEntryEventTypes.has(event.type) ||
                                         (spec.classifyBossText !== undefined &&

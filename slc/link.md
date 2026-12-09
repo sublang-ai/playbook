@@ -108,7 +108,7 @@ The emitted composer preserves the installed shared fresh/resumed Q&A prefix
 and does not modify the original input. Labelled relays, identity-specific
 composition, structured renderers, and other custom strategies require
 ordinary linking; do not select either profile for those requirements.
-Every top-level member is required; unknown members are errors.
+Every top-level member shown is required; unknown members are errors.
 `options` maps each configured option to `{ "type": "string" | "number" |
 "boolean", "required": true | false }`; `inputMapping` maps each FSM input
 field to its supplying option name.
@@ -125,6 +125,12 @@ NodeNext rule under Output; omit it for a source-only host, where the tool
 derives the specifier from the `--fsm` path.
 An explicit `entryEvent: null` selects the shared classifier only where this
 definition permits no deterministic entry; it does not relax entry rules.
+When the FSM has a [typed nested entry](#typed-nested-entry), supply the
+optional `nestedEntryEvent: { type, textField }` descriptor member with its exact
+event name and raw text field. The emitted spec passes this metadata to the
+shared factory for any otherwise supported profile. A nested entry requires an
+engine with typed nested-entry support. The helper checks the installed engine's
+review handoff codec exports and reports `unsupported` when they are absent.
 `bossEvents` retains the exact additional erased event fields, source ownership,
 requiredness, and closed values specified under Output.
 The state/outcome/field authority and runtime field source maps, placeholder exceptions, transition and
@@ -1771,6 +1777,28 @@ place them in the actor's result, machine context, a saved step result,
 prompts, status lines, or trace payloads. Guard selection reads the exit
 status alone.
 
+## Typed nested entry
+
+Where the FSM declares a [typed text handoff](gears2fsm.md#typed-text-handoffs),
+supply `nestedEntryEvent: { type, textField }` in the shared-factory spec. Its
+event type is distinct from the ordinary `entryEvent` and the `bossEvents` and
+shall never be offered to or accepted from the Boss classifier. Omit this
+metadata for an FSM with only ordinary Boss input.
+
+The shared runtime uses this mapping only for the first text delivery to a
+freshly initialized child whose host-bound `PlaybookSession` has both
+`parentSessionId` and `parentCallId` and a positive `depth`. The event carries
+the exact full input string in `textField`. The runtime routes this delivery
+by session identity and startup position independently of the text's contents,
+without invoking the classifier. Root deliveries and later Boss turns on the
+child use the ordinary Boss-event mapping. Restored and adopted children
+continue from their saved position and do not receive this initial event.
+
+The shared bridge and host carry the entire text unchanged. All decoding,
+quote processing, validation against typed pins, and accepted handoff state
+belong to the FSM. The linker supplies event metadata and the runtime delivers
+the text without inspecting the wire format.
+
 ## Nested playbook bridge
 
 Where the FSM declares the typed `playbook` actor from
@@ -1999,7 +2027,9 @@ The `PlaybookRuntime` shall:
 - Per `handleBossInput`:
   1. Allocate a runtime-local turn id and trace the exact Boss text.
   2. Map `turn.text` through the Boss-event mapping, using deterministic exact
-     entry where applicable and classification otherwise.
+     entry where applicable and classification otherwise. When the first
+     delivery qualifies for the [typed nested entry](#typed-nested-entry), use
+     that mapping instead.
      If mapping produces no event, return after draining any port emissions.
      If the classifier port rejects, emit and drain the Boss-settled error
      boundary, send no event, leave the actor unchanged (including a terminal
@@ -2013,7 +2043,7 @@ The `PlaybookRuntime` shall:
      `final` state, dispose and reconstruct it — `final` is terminal and cannot
      accept new events. `NO_ACTION`, classifier rejection, invalid initial guards, and malformed
      classification shall leave a terminal actor untouched.
-  4. Bind the active public-boundary signal and send the classified event to
+  4. Bind the active public-boundary signal and send the mapped event to
      the actor.
   5. **Drive to quiescence**: provide each invoked actor according to its
      declared kind. For `player`, build a player prompt, call `callPlayer`,
@@ -2716,7 +2746,9 @@ The thin emitted module:
   §Boss-event mapping prescribes deterministic entry, naming with it the FSM
   context member that event's own transition action copies the exact Boss
   text into wherever the machine keeps one, so the failure-state retry of
-  §Control surface survives a restore; compact `bossEvents`
+  §Control surface survives a restore; optional `nestedEntryEvent` with the
+  separate event name and exact raw text field for §Typed nested entry;
+  compact `bossEvents`
   metadata for each additional Boss-union arm whose exact required/optional
   judge fields, runtime-owned text fields, or closed string values disappear
   under TypeScript erasure; `placeholderFields` only for authored token/field

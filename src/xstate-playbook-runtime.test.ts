@@ -13494,6 +13494,27 @@ describe('every role hears the Boss (DR-090)', () => {
 
 
 describe('classified entry lifecycle', () => {
+  it.each(['default', 'override'])('keeps the private nested event out of the %s Boss classifier', async (mode) => {
+    const { ports } = makeRecordingPorts({
+      callJudge: async prompt => {
+        expect(prompt).not.toContain('"type": "START"');
+        return '{"type":"START"}';
+      },
+    });
+    const factory = createXStatePlaybookRuntime(workflowMachine, {
+      ...workflowSpec,
+      entryEvent: undefined,
+      nestedEntryEvent: { type: 'START', textField: 'task' },
+      ...(mode === 'override' ? { classifyBossText: async () => ({ type: 'START', task: 'private' }) } : {}),
+    });
+    const runtime = factory(governedRuntimeConstruction({}, 'factory-test'));
+    await runtime.init(makeSession(ports));
+    try {
+      const result = await runtime.handleBossInput(turn('SDLC-Review/1 {"kind":"review-design"}\nrequest'));
+      expect(result).toMatchObject({ outcome: 'no-action', state: { stateId: 'ready' } });
+    } finally { await runtime.dispose(); }
+  });
+
   it('restarts a finished classified workflow with required mode and exact text', async () => {
     const prompts: string[] = [];
     const { ports } = makeRecordingPorts({

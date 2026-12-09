@@ -14,7 +14,7 @@ This package specifies the host-facing and internal contracts of linked playbook
 #### playbook-runtime-1
 
 Where a fresh nonempty Boss turn reaches CODE, REVIEW, or DECIDE while the runtime is ready, failed, or terminal and has no pending Boss question and no call parked open [[call-continuation-14](call-continuation.md#call-continuation-14)], the runtime shall send the artifact's deterministic initial event with the exact Boss text in its declared input field: `START_CODE.callerInput`, `START_REVIEW.callerInput`, or `START_DECIDE.callerTopic`, except that a governed artifact-schema-3 failure-state retry shall remain unmapped when the automatic-replay fence of [[playbook-runtime-71](#playbook-runtime-71)] does not authorize it.
-The runtime shall make no judge call for that entry and shall treat slash-prefixed text that reaches it as ordinary Boss text.
+The runtime shall make no judge call for that entry and shall treat slash-prefixed text that reaches it as ordinary Boss text. The first delivery to a fresh child with a declared typed nested entry uses that mapping under [[compiler-nested-calls-5](compiler-nested-calls.md#compiler-nested-calls-5)].
 
 #### playbook-runtime-2
 

@@ -78,9 +78,7 @@ const DESCRIPTOR_KEYS = [
   'transitionEventFields', 'verbatimPayloadFields', 'resumableStateIds',
   'unfinishedFinalStateIds', 'controlContextFields',
 ];
-// Optional: the runtime specifier of the FSM's emitted JavaScript sibling, for
-// a module inside a package that compiles and ships `.js` beside its sources.
-const OPTIONAL_KEYS = ['fsmSpecifier'];
+const OPTIONAL_KEYS = ['fsmSpecifier', 'nestedEntryEvent'];
 const JS_SPECIFIER = /^\.\.?\/.+\.js$/;
 const LABELLED_KEYS = ['playerInputExport', 'omitEmptyRelayLines', 'identityPlaceholders'];
 const TOKEN = /^(#|[A-Za-z_$][A-Za-z0-9_$-]*)$/;
@@ -173,6 +171,12 @@ function validateDescriptor(value, engine) {
   if (descriptor.entryEvent !== null) {
     record(descriptor.entryEvent, 'entryEvent', ['type', 'textField', 'contextField'], ['type', 'textField']);
     for (const [key, value] of Object.entries(descriptor.entryEvent)) nonempty(value, `entryEvent.${key}`);
+  }
+  if (descriptor.nestedEntryEvent !== undefined) {
+    record(descriptor.nestedEntryEvent, 'nestedEntryEvent', ['type', 'textField'], ['type', 'textField']);
+    if (typeof engine.encodeReviewHandoff !== 'function' || typeof engine.decodeReviewHandoff !== 'function') {
+      throw new UnsupportedLinkProfile('typed nested entry requires a handoff-capable shared engine');
+    }
   }
   if (!Array.isArray(descriptor.bossEvents)) throw new TypeError('bossEvents must be an array');
   const eventTypes = new Set();
@@ -345,6 +349,7 @@ export function materializeLink({ machine, descriptor: value, fsmSpecifier, engi
     machineInput: (options) => Object.fromEntries(Object.entries(descriptor.inputMapping)
       .filter(([, key]) => options[key] !== undefined).map(([field, key]) => [field, options[key]])),
     ...(descriptor.entryEvent === null ? {} : { entryEvent: descriptor.entryEvent }),
+    ...(descriptor.nestedEntryEvent === undefined ? {} : { nestedEntryEvent: descriptor.nestedEntryEvent }),
     bossEvents: descriptor.bossEvents,
     roleStates,
     outcomeAuthority: descriptor.outcomeAuthority,

@@ -12,6 +12,10 @@ const gears2fsm = readFileSync(
   new URL('../slc/gears2fsm.md', import.meta.url),
   'utf8',
 );
+const link = readFileSync(
+  new URL('../slc/link.md', import.meta.url),
+  'utf8',
+);
 
 it('defines exact nested call syntax without sequencing inside the verb phrase', () => {
   expect(text2gears).toContain(
@@ -60,6 +64,45 @@ it('defines unreachable nested onDone omission without dropping authored failure
   expect(gears2fsm).toContain(
     'An invalid result returns no authored outcome and takes the existing\ncontrol-error fallback.',
   );
+});
+
+it('preserves the ordinary request and puts authored handoff authority in requirements', () => {
+  const definition = text2gears.split('#### Typed text handoffs')[1]
+    ?.split(/^#{1,4} /m)[0].replace(/\s+/g, ' ');
+
+  expect(definition).toContain("keep the ordinary request in the call's blockquote");
+  expect(definition).toMatch(/sender paths require each variant.*accepted typed result fields.*receipt-owned pins.*requirement items citing the call/);
+  expect(definition).toMatch(/receiver's validation and rejection checks.*receiving requirements/);
+  expect(definition).toMatch(/stop before child invocation.*before the receiver acts or publishes/);
+  expect(definition).toContain('Keep the wire frame out of the request blockquote and acting prompts');
+});
+
+it('requires the compiled FSM to encode accepted typed values, then decode once before reading quotes', () => {
+  const definition = gears2fsm.split('### Typed text handoffs')[1]
+    ?.split(/^## /m)[0].replace(/\s+/g, ' ');
+
+  expect(definition).toMatch(/typed values retained after the authored acceptance checks.*scope, revision, and commit pins/);
+  expect(definition).toMatch(/Prose, including report text, cannot decide the variant or supply a missing field or pin/);
+  expect(definition).toContain('before entering the call state if any required data is absent or invalid');
+  expect(definition).toMatch(/entry recognizes the protocol, escape.*`SDLC-Review\/` prefix as `literal`/);
+  expect(definition).toMatch(/entry does not recognize the protocol receives unchanged ordinary text even when it starts with the prefix/);
+  expect(definition).toMatch(/decode and validate it exactly once before removing any quote layer, deriving a labelled section, or starting an acting call or publication/);
+  expect(definition).toMatch(/Reject unsupported versions, malformed or inapplicable variants, and conflicts with supplied typed revision or commit pins/);
+  expect(definition).toMatch(/marker exposed by dequoting, or contained anywhere in the decoded request or report, is data/);
+  expect(definition).toMatch(/`encodeReviewHandoff\(target, request, handoff\?\)`.*`decodeReviewHandoff\(target, text, pins\?\)`.*from `@sublang\/playbook\/xstate-runtime`/);
+});
+
+it('links raw text to the distinct nested event only for a fresh child’s first delivery', () => {
+  const definition = link.split('## Typed nested entry')[1]
+    ?.split(/^## /m)[0].replace(/\s+/g, ' ');
+
+  expect(definition).toContain('`nestedEntryEvent: { type, textField }` in the shared-factory spec');
+  expect(definition).toContain('shall never be offered to or accepted from the Boss classifier');
+  expect(definition).toMatch(/only for the first text delivery to a freshly initialized child.*`parentSessionId` and `parentCallId` and a positive `depth`/);
+  expect(definition).toContain('exact full input string in `textField`');
+  expect(definition).toContain('Root deliveries and later Boss turns on the child use the ordinary Boss-event mapping');
+  expect(definition).toMatch(/Restored and adopted children continue from their saved position/);
+  expect(link.replace(/\s+/g, ' ')).toMatch(/optional `nestedEntryEvent: \{ type, textField \}` descriptor member.*passes this metadata to the shared factory/);
 });
 
 it('joins the paths that share one nested call in one item, as the maintained DEV GEARS does', () => {

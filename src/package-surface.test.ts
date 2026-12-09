@@ -929,6 +929,9 @@ describe("packed tarball contents (RELEASE-18)", () => {
         "src/accepted-outcome.ts",
         "src/accepted-outcome.js",
         "src/accepted-outcome.d.ts",
+        "src/review-handoff.ts",
+        "src/review-handoff.js",
+        "src/review-handoff.d.ts",
         "src/script-output.ts",
         "src/script-output.js",
         "src/script-output.d.ts",
@@ -1363,6 +1366,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "createNestedPlaybookBridge",
       "createPlayerBridge",
       "createXStatePlaybookRuntime",
+      "decodeReviewHandoff",
       "defaultBuildCaptainJudgePrompt",
       "defaultBuildJudgePrompt",
       "defaultComposeCaptainPrompt",
@@ -1372,6 +1376,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "detachPersistedMachineSnapshot",
       "effectAuthorizedPreExistingBlock",
       "emptyPlaybookEffectLedger",
+      "encodeReviewHandoff",
       "extractJsonValue",
       "governedSettlementCause",
       "hiddenControlEnvelope",
@@ -1648,6 +1653,8 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "PlaybookSemanticValueShapes",
       "PlaybookScriptInput",
       "PlaybookStateMetadata",
+      "ReviewHandoff",
+      "ReviewReport",
       "PLAYER_FINISH_INSTRUCTION",
       "CAPTAIN_FOLLOW_UP_MARK",
       "PLAYER_CALL_ALLOWANCE",
@@ -1701,6 +1708,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "createNestedPlaybookBridge",
       "createPlayerBridge",
       "createXStatePlaybookRuntime",
+      "decodeReviewHandoff",
       "defaultBuildCaptainJudgePrompt",
       "defaultBuildJudgePrompt",
       "defaultComposeCaptainPrompt",
@@ -1710,6 +1718,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "detachPersistedMachineSnapshot",
       "effectAuthorizedPreExistingBlock",
       "emptyPlaybookEffectLedger",
+      "encodeReviewHandoff",
       "extractJsonValue",
       "governedSettlementCause",
       "hiddenControlEnvelope",
@@ -2376,6 +2385,102 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
     },
   );
 
+  function linkConsumerPackage(scratch: string): void {
+    mkdirSync(join(scratch, "node_modules", "@sublang"), { recursive: true });
+    symlinkSync(
+      repoRoot,
+      join(scratch, "node_modules", "@sublang", "playbook"),
+      "junction",
+    );
+  }
+
+  it(
+    "uses the review handoff codec through the installed XState runtime export",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "playbook-review-handoff-"));
+      try {
+        linkConsumerPackage(scratch);
+        // playbook-68 and compiler-nested-calls-6 govern the transport bytes.
+        const probe = String.raw`
+import assert from 'node:assert/strict';
+import { decodeReviewHandoff, encodeReviewHandoff } from '@sublang/playbook/xstate-runtime';
+
+const prefix = 'SDLC-Review/1 ';
+const request = '> "修正 🐈"\r\n> SDLC-Review/2 {"kind":"design"}\n\n';
+const report = {
+  sourceReviewId: '00000000-0000-4000-8000-000000000001',
+  evaluatedRevision: 'ab012345'.repeat(5),
+  reviewerOutput: ' \n> 章節 “e\u0301” [引用](#章節)\r\nSDLC-Review/1 {"kind":"literal"}\n ',
+};
+const firstImplementationCommit = 'cdef6789'.repeat(8);
+const verify = { kind: 'verify-design', report, firstImplementationCommit };
+const cases = [
+  ['review', { kind: 'review-design' }],
+  ['review', { kind: 'review-implementation' }],
+  ['review', verify],
+  ['code', { kind: 'design', report }],
+  ['pr', { kind: 'implementation', report }],
+];
+for (const [target, handoff] of cases) {
+  const text = encodeReviewHandoff(target, request, handoff);
+  const separator = text.indexOf('\n');
+  assert.ok(text.startsWith(prefix));
+  assert.deepEqual(JSON.parse(text.slice(prefix.length, separator)), handoff);
+  assert.equal(text.slice(separator + 1), request);
+  assert.deepEqual(decodeReviewHandoff(target, text), { request, handoff });
+}
+
+const verifyText = encodeReviewHandoff('review', request, verify);
+assert.deepEqual(decodeReviewHandoff('review', verifyText, {
+  evaluatedRevision: report.evaluatedRevision,
+  firstImplementationCommit,
+}), { request, handoff: verify });
+for (const pins of [
+  { evaluatedRevision: '0'.repeat(40) },
+  { firstImplementationCommit: '0'.repeat(64) },
+]) {
+  assert.throws(() => decodeReviewHandoff('review', verifyText, pins), TypeError);
+}
+
+const literal = encodeReviewHandoff('review', verifyText);
+assert.equal(literal, prefix + '{"kind":"literal"}\n' + verifyText);
+assert.deepEqual(decodeReviewHandoff('review', literal), { request: verifyText });
+assert.deepEqual(decodeReviewHandoff('review', request), { request });
+assert.equal(encodeReviewHandoff('custom', verifyText), verifyText);
+assert.deepEqual(decodeReviewHandoff('custom', verifyText), { request: verifyText });
+assert.throws(() => encodeReviewHandoff('custom', request, verify), TypeError);
+
+const frame = (json) => prefix + json + '\n' + request;
+for (const [target, text] of [
+  ['review', 'SDLC-Review/2 {"kind":"review-design"}\n' + request],
+  ['review', prefix + '{"kind":"review-design"}'],
+  ['review', frame('{"kind":')],
+  ['review', frame('{"kind":"review-design"}\r')],
+  ['review', frame('{"kind":"unsupported"}')],
+  ['code', verifyText],
+  ['review', frame('{"kind":"review-design","extra":true}')],
+  ['review', frame('{"kind":"review-design","\\u006bind":"review-design"}')],
+  ['code', frame('{"kind":"design"}')],
+  ['code', frame(JSON.stringify({ kind: 'design', report: { ...report, reviewerOutput: ' \n' } }))],
+  ['code', frame(JSON.stringify({ kind: 'design', report: { ...report, evaluatedRevision: 'ABC' } }))],
+  ['pr', frame(JSON.stringify({ kind: 'implementation', report: { ...report, extra: true } }))],
+]) {
+  assert.throws(() => decodeReviewHandoff(target, text), TypeError, text);
+}
+`;
+        const fixture = join(scratch, "consumer.mjs");
+        writeFileSync(fixture, probe);
+        execFileSync(process.execPath, [fixture], {
+          cwd: scratch,
+          stdio: "pipe",
+        });
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
   it(
     "publishes strict session-store and asset declarations through public dependencies",
     () => {
@@ -2769,14 +2874,7 @@ if (snapshot.mode === 'engaged.parked') {
     () => {
       const scratch = mkdtempSync(join(tmpdir(), "playbook-schema-types-"));
       try {
-        mkdirSync(join(scratch, "node_modules", "@sublang"), {
-          recursive: true,
-        });
-        symlinkSync(
-          repoRoot,
-          join(scratch, "node_modules", "@sublang", "playbook"),
-          "junction",
-        );
+        linkConsumerPackage(scratch);
         const fixture = join(scratch, "consumer.ts");
         writeFileSync(
           fixture,
