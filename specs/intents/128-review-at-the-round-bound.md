@@ -5,7 +5,7 @@
 
 ## Status
 
-All eleven implementation tasks are planned and open.
+Task 1 is complete, and Tasks 2 through 11 remain open.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
 One independent REVIEW will cover the implementation commits together.
 Boss retains acceptance and manual publication.
@@ -20,7 +20,7 @@ Keep the IDE’s `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/`
 
 ## Deliverables
 
-- [ ] One first implementation commit settling findings 10, 11 and the remaining parts of 6 and 9 from the review of `58ce3809`, `bde3d6e0` and `5473fa5f`.
+- [x] One first implementation commit settling findings 10, 11 and the remaining parts of 6 and 9 from the review of `58ce3809`, `bde3d6e0` and `5473fa5f`.
 - [ ] Matching specs, compiler definitions, public workflow contracts, maintained sources, GEARS, compiled machines, linked runtimes, registries and shipping files.
 - [ ] Receipt-backed reporting to Boss for blocked reviews, verified design corrections and implementation follow-ups recorded locally or on a PR, including after interruption.
 - [ ] Passing compiled-machine regressions for both incidents, their blocking controls, and live acceptance with the configured Reviewer and Judge.
@@ -30,7 +30,7 @@ Keep the IDE’s `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/`
 Each numbered task is one commit. Include its integration tests and any necessary refinement of the owning specs.
 For each workflow, update any changed public contract in `slc/workflow-contracts.json` before compiling against it, refresh the affected compiler input pins, and keep its Source, GEARS, FSM, linked module, registration and generated siblings together.
 
-1. [ ] **Settle the final design review.** Use the round-three Reviewer report in Spex session `ab937deb-75df-4d24-8cd1-f1cecf64c891`, replay sequence 1015. Reconcile DR-118 with the corrected items and record each disposition and its location in this commit.
+1. [x] **Settle the final design review.** Use the round-three Reviewer report in Spex session `ab937deb-75df-4d24-8cd1-f1cecf64c891`, replay sequence 1015. Reconcile DR-118 with the corrected items and record each disposition and its location in this commit.
    - **10.** In [[playbook-68](../packages/playbook.md#playbook-68)], take the design report’s revision from conditional DECIDE’s `evaluatedRevision`, carry it unchanged in `verify-design`, and use conditional CODE’s `finalEvaluatedRevision` for the implementation report.
    - **11.** In [[playbook-cli-109](../packages/playbook-cli.md#playbook-cli-109)], register both `firstReview` and `firstReviewUnclassified` as `existing-work`. Add the verification assertion that direct REVIEW on an unborn HEAD stops before its first Reviewer call.
    - **6.** Define the confirmation phase by phase in [[compiler-optimization-4](../packages/compiler-optimization.md#compiler-optimization-4)]. Source names the pending report and publication pins confirmed by a zero exit. text2gears preserves the requirement. The optimizer annotates the zero-exit `Results:` bullet within the two-bullet script contract. gears2fsm binds the closed `confirmOnZero` shape from the command’s raw values, and link emits and checks it. Widen the package Intent and its map summary.
