@@ -424,6 +424,45 @@ void missing;
     `);
   });
 
+  it('links a private nested entry and rejects an ambiguous declaration before replacing the module', () => {
+    writeFileSync(fsm, fixture(false)
+      .replace("id: 'fixture', initial: 'ready',", "id: 'fixture', initial: 'ready', output: ({ context }) => context.bossIntent,")
+      .replace("on: { BOSS_TASK:", "on: { FROM_CALL: { target: 'done', actions: assign({ bossIntent: ({ event }) => event.rawText }) }, BOSS_TASK:"));
+    const value = descriptor(false);
+    value.nestedEntryEvent = { type: 'FROM_CALL', textField: 'rawText' };
+    const emitted = emit(value);
+    expect(emitted.status, emitted.stderr).toBe(0);
+    execute(`
+      import assert from 'node:assert/strict';
+      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
+      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
+      const forbid = () => { throw new Error('unexpected host boundary'); };
+      const runtime = createRuntime({ configuredOptions: { enabled: true },
+        hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
+      await runtime.init({ sessionId: 'child', parentSessionId: 'root', parentCallId: 'call', rootSessionId: 'root', depth: 1,
+        playbookId: 'fixture', ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid,
+          emitStatus: () => {}, emitTelemetry: () => {} } });
+      try {
+        const text = 'SDLC-Review/1 {"kind":"review-design"}\\n> preserve this text\\n';
+        const result = await runtime.handleBossInput({ text, signal: new AbortController().signal });
+        assert.equal(result.outcome, 'terminal');
+        assert.equal(result.output, text);
+      } finally { await runtime.dispose(); }
+    `);
+    const previous = readFileSync(out, 'utf8');
+    for (const invalid of [
+      { type: 'FROM_CALL', textField: 'rawText', extra: true },
+      { type: 'ABSENT', textField: 'rawText' },
+      { type: 'BOSS_TASK', textField: 'rawText' },
+      { type: 'FROM_CALL', textField: 'type' },
+    ]) {
+      const refused = emit({ ...value, nestedEntryEvent: invalid });
+      expect(refused.status, refused.stderr).toBe(1);
+      expect(JSON.parse(refused.stderr).message).toContain('nestedEntryEvent');
+      expect(readFileSync(out, 'utf8')).toBe(previous);
+    }
+  });
+
   it('runs an emitted script-only workflow through the real shared engine', () => {
     writeFileSync(fsm, fixture(false));
     const result = emit(descriptor(false));

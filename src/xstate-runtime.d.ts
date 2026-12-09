@@ -1,6 +1,8 @@
 import { type AnyActorRef, type PromiseActorLogic, type SnapshotFrom } from 'xstate';
 import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
 export * from './xstate-playbook-runtime.js';
+export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
+export type { ReviewHandoff, ReviewReport } from './review-handoff.js';
 /**
  * Immutable cancellation provenance for one runtime operation. The captured
  * signal identities do not change when a mutable runtime advances to another
