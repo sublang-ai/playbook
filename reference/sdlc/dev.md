@@ -29,7 +29,7 @@ If the request names a GitHub issue, read the issue and its comments with `gh is
 For authorized work, choose CODE if existing decisions and spec items settle the design. Choose DECIDE then CODE if the work depends on an open or contradicted design decision. The size of the change does not determine the path.
 Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.
 Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.
-For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.
+A PR path creates a delivery branch, opens or reuses its matching pull request and merges on green. If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branching. For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.
 If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.
 
 Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work. State the alternatives and any obstacle. Leave design choices to DECIDE and implementation choices to CODE.
@@ -94,6 +94,8 @@ On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr
 > Branch: <branch>
 > Base revision: <base-revision>
 > CODE commit: <last-code-commit>
+> CODE review: passed
+> DECIDE review: <design-review>
 > Evaluated revision: <final-evaluated-revision>
 
 A plain path calls neither `branch` nor `pr`.
