@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-12-09).
-Amends [DR-035](035-truthful-terminal-meaning.md), [DR-037](037-terminal-result-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-063](063-failures-explain-themselves.md), [DR-073](073-durable-step-progress.md), [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
+Amends [DR-016](016-script-actors-and-optimize-pass.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-035](035-truthful-terminal-meaning.md), [DR-037](037-terminal-result-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-063](063-failures-explain-themselves.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -21,7 +21,10 @@ Both runs stopped until Boss started DEV again and assigned the correction as CO
 ### The verdict at the bound
 
 REVIEW keeps the three Reviewer rounds and two Coder dispositions of [DR-102](102-code-reviews-the-intent-once.md).
-In each round Reviewer judges each finding against the actual next step, using the same instructions and standard throughout.
+DECIDE declares a design review for CODE’s first implementation task.
+CODE declares an implementation review for delivery, even when the committed work consists entirely of specs or IR edits.
+Each round evaluates the declared next step.
+Only a review without a declaration infers its next step from the requested scope.
 Before the bound, every finding goes to Coder for the usual fix or rebuttal.
 A rebuttal settles a finding only when the evidence resolves it.
 A count of rebuttals proves nothing about correctness, so a blocker still in dispute at round three stops any REVIEW caller at `unsettled`.
@@ -44,21 +47,27 @@ REVIEW adds no approval wait or extra round.
 ### Who settles the finding
 
 - **Design to implementation.** DEV hands CODE the complete design report. The first actual implementation task accounts for every item in its commit. CODE's one independent REVIEW must affirm that the corrections hold both in that commit and at the final evaluated revision. A successful CODE result identifies the verified source report and both commit locations. A new IR records the obligations before implementation begins.
-- **Implementation to delivery.** The complete report names each open correction and how to check it. Local delivery records that report in Boss's settled reply. PR delivery records only the implementation report in the description of the pinned new or existing PR. A single mechanical step checks the recording when that head is published, including after a CI repair that produced its own report. It preserves other PR text, verifies the exact report and head, and records the URL. Recording fulfills the delivery obligation. The correction itself remains open.
-- **Standalone use.** REVIEW and DECIDE can return the report for a later authorized step. A local run that Boss will publish by hand completes with the local report. Only a confirmed PR recording establishes remote publication.
+- **Implementation to delivery.** The complete report names each open correction and how to check it. Local delivery records that report in Boss's settled reply. PR delivery records only the implementation report in the description of the pinned new or existing PR. A single mechanical step preserves other PR text, verifies the exact report at its published head and records the URL. A clean repair has no pending report. A conditional repair supplies its own. Recording fulfills the delivery obligation. The correction itself remains open.
+- **Standalone use.** REVIEW and DECIDE can return the report for a later authorized step. A local run that Boss will publish by hand completes with the local report. A later direct PR start uses independent review and passing verification at its candidate without importing an earlier run’s obligations or claiming its report was recorded on that PR.
 
-A handoff is one report identified by its producing Reviewer boundary and evaluated revision.
-Nested calls keep their text interface: a validated, versioned header carries the report separately from the ordinary request.
-The receiving machine checks the declared result and those identities. Reviewer and Judge decide readiness.
+Each relayed report is identified by its producing Reviewer boundary and evaluated revision.
+Compiled callers check their child’s result and receipt-owned pins, then frame the handoff in the initial nested request.
+The receiving machine decodes that frame once.
+Direct Boss requests and later replies remain ordinary text.
+The runtime takes the source report identity from its declared evidence source, the acknowledged Reviewer exchange, independent of the output field’s name.
 Conditional REVIEW, DECIDE and CODE successes have distinct terminal meanings and omit the clean assertions required by older callers.
 The typed child bridge continues to route authored failures under [DR-048](048-typed-terminal-outcomes.md).
 
 ### What Boss sees
 
 The host ties the complete findings to the accepted Reviewer exchange, its unchanged receipt and the reached final state.
-It quotes the attributed report in a separate block, outside the failure renderer's word checks under [DR-063](063-failures-explain-themselves.md) and the commit, failure and control marks under [DR-090](090-every-role-hears-the-boss.md).
+Under [DR-029](029-session-scoped-conversational-captain.md) and [DR-077](077-portable-assets-and-inspection.md), model-facing evidence keeps its existing excerpt limits.
+Only the host’s deterministic Boss-facing block quotes the complete escaped report, including on fallback and restore.
+This block stands outside the failure renderer's word checks under [DR-063](063-failures-explain-themselves.md) and the commit, failure and control marks under [DR-090](090-every-role-hears-the-boss.md).
 The authored state description remains the source of the terminal completion fact under [DR-037](037-terminal-result-meaning.md).
-The host reports verified design work from the matching CODE success, and follow-up recording from a checked PR step or the settled local delivery reply.
+The host reports verified design work from the matching CODE success and local recording from the settled delivery reply.
+Under [DR-016](016-script-actors-and-optimize-pass.md), a recording script may declare the report and publication pins that its zero exit confirms.
+The runtime publishes those values with the accepted step result, giving the host checkable evidence before PR continues.
 One report-level disposition covers all listed items because the verifier checks the whole report.
 The full original text and typed events survive caller failure, interruption and resumption.
 A reply acknowledges its review events only at durable settlement, separately from the repository-effect identities of [DR-115](115-boss-is-told-what-the-ledger-proves.md).

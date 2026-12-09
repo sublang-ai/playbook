@@ -24,8 +24,16 @@ The shipped optimization definition shall distinguish its repository-setup examp
 
 The examples shall use the target GEARS acting syntax: `Captain shall run:`, a blockquote on every script line, and exactly the zero-exit and nonzero-exit `Results:` bullets.
 
+### compiler-optimization-4
+
+Where Source declares a typed confirmation of a script's successful effect, the optimizer shall preserve it on the zero-exit result, and the gears2fsm and link definitions shall carry the declared confirmation through to the linked script invocation from its retained inputs [[playbook-runtime-112](playbook-runtime.md#playbook-runtime-112)].
+
 ## Verification
 
 ### compiler-optimization-3
 
 When the integration suite extracts the two example scripts from their GEARS acting syntax in the shipped definition and executes them with real Git in plain directories, existing roots, subdirectories of ancestor repositories, linked-worktree roots, and an invalid `.git` fixture, it shall verify the respective predicates, required blockquotes and result forms, and resource locations [[compiler-optimization-2](#compiler-optimization-2)] while preserving the existing containing repository and valid root identities [[compiler-optimization-1](#compiler-optimization-1)].
+
+### compiler-optimization-5
+
+When compiler integration exercises a declared publication confirmation, the suite shall verify that the optimized GEARS preserves the declaration, the FSM binds its values from the same report and publication pins as the command, and the linked invocation exposes the confirmation only on the accepted zero exit [[compiler-optimization-4](#compiler-optimization-4)].

@@ -23,7 +23,7 @@ The helper shall accept only schema `sublang.playbook.link.v1`, profiles `flat-d
 
 ### link-materialization-4
 
-The descriptor shall carry the exact erased and authored metadata through these required members, including the source-derived outcome authorities and repository dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
+The descriptor shall carry the exact erased and authored metadata through these required members, including the source-derived outcome authorities, runtime field source maps, and repository dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
 
 | Member | Shape |
 | --- | --- |
@@ -33,7 +33,7 @@ The descriptor shall carry the exact erased and authored metadata through these 
 | `inputMapping` | FSM input-field to declared option-name map; every non-`cwd` option is mapped. |
 | `entryEvent` | `{ type, textField, contextField? }` strings, or explicit null. |
 | `bossEvents` | Exact additional event contracts with `type` and optional `fields` mapping each field to `{ source: 'judge' \| 'text', required?: boolean, values?: string[] }`. |
-| `outcomeAuthority` | `{ governedPlayerStates: { [state]: { [outcome]: { fields, repositoryDisposition } } } }` with the existing schema-3 authorities and dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
+| `outcomeAuthority` | `{ governedPlayerStates: { [state]: { [outcome]: { fields, repositoryDisposition, runtimeFieldSources? } } } }` with the exact schema-3 authorities, dispositions, and source maps [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
 | `placeholderFields` | Authored placeholder-token to input-field string map. |
 | `resumableStateIds` | Explicit duplicate-free delegated-player state ids allowed to suspend for and resume from a Boss reply, according to the FSM's resumption registry or `BOSS_REPLY` branches, independently of its interrupt targets. |
 | `transitionEventFields`, `verbatimPayloadFields`, `unfinishedFinalStateIds`, `controlContextFields` | Explicit duplicate-free string arrays, including empty arrays. |
@@ -135,6 +135,7 @@ Where the real CLI emits an ordinary workflow against the actual shared engine, 
 
 When the integration suite invokes the real CLI over supported and unsupported source loading, profile, topology, actor, option shape, invalid metadata and output failure cases, it shall verify each diagnostic and existing-target preservation [[link-materialization-2](#link-materialization-2)] [[link-materialization-3](#link-materialization-3)] [[link-materialization-5](#link-materialization-5)] [[link-materialization-10](#link-materialization-10)] [[link-materialization-11](#link-materialization-11)].
 It shall also verify that a declared `fsmSpecifier` is emitted verbatim as the FSM import of a module materialized from a TypeScript FSM and that one naming another directory or basename is rejected with the target preserved [[link-materialization-4](#link-materialization-4)].
+It shall also verify that the CLI preserves a declared runtime field source map through emission and shared-factory preflight, accepts an older descriptor without such a map, and rejects an unknown source or a map that disagrees with the FSM's declarations with the existing target preserved [[link-materialization-4](#link-materialization-4)] [[link-materialization-9](#link-materialization-9)] [[link-materialization-11](#link-materialization-11)].
 It shall also verify that a compiled two-region root parallel state is emitted with its region working leaves as role states and loads and constructs with the shared engine, while a malformed parallel state fails factory preflight with the target preserved [[link-materialization-3](#link-materialization-3)] [[link-materialization-6](#link-materialization-6)] [[link-materialization-9](#link-materialization-9)].
 
 ### link-materialization-19
