@@ -69,6 +69,7 @@ const states = machineConfig.states ?? {};
 
 const expected = [
   ['firstReview', 'REVIEW-1'],
+  ['firstReviewUnclassified', 'REVIEW-1'],
   ['fixFindings', 'REVIEW-2'],
   ['reviewAfterFix', 'REVIEW-3'],
   ['reviewAfterRejection', 'REVIEW-4'],
@@ -85,11 +86,17 @@ const request: ReviewContext = {
 
 const context: ReviewContext = {
   ...request,
+  reviewKind: 'implementation',
   reviewerOutput: 'Reviewer findings',
   coderOutput: 'Coder disposition',
   latestCommit: '1111111111111111111111111111111111111111',
   evaluatedRevision: '3333333333333333333333333333333333333333',
 };
+
+const findingsEvidence = {
+  sourceReviewId: '11111111-2222-4333-8444-555555555555',
+  evaluatedRevision: '3333333333333333333333333333333333333333',
+} as const;
 
 const done = (output: unknown) => ({
   type: 'xstate.done.actor.player',
@@ -99,6 +106,7 @@ const done = (output: unknown) => ({
 const pendingContext = (
   stateId:
     | 'firstReview'
+    | 'firstReviewUnclassified'
     | 'fixFindings'
     | 'reviewAfterFix'
     | 'reviewAfterRejection',
@@ -130,8 +138,14 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
     {
       guard: '<inline>',
       target: '#firstReview',
-      context: request,
+      context,
       event: interrupt('firstReview'),
+    },
+    {
+      guard: '<inline>',
+      target: '#firstReviewUnclassified',
+      context: request,
+      event: interrupt('firstReviewUnclassified'),
     },
     {
       guard: '<inline>',
@@ -181,6 +195,32 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       event: done({ guard: 'hasFindings' }),
     },
   ],
+  'firstReviewUnclassified.invoke.onDone': [
+    {
+      guard: 'acceptInferredFindings',
+      target: '#fixFindings',
+      context: request,
+      event: done({ guard: 'hasFindings', reviewKind: 'design', reviewerOutput: 'Finding 1' }),
+    },
+    {
+      guard: 'acceptNoFindings',
+      target: '#done',
+      context: request,
+      event: done({ guard: 'noFindings', evaluatedRevision: findingsEvidence.evaluatedRevision }),
+    },
+    {
+      guard: 'acceptNeedsBossReply',
+      target: '#awaitBossReply',
+      context: request,
+      event: done({ guard: 'needsBossReply', question: 'Which next step?' }),
+    },
+    {
+      guard: undefined,
+      target: '#failed',
+      context: request,
+      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 1' }),
+    },
+  ],
   'fixFindings.invoke.onDone': [
     {
       guard: 'acceptCommitted',
@@ -221,14 +261,26 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       guard: 'acceptHasFindingsBeforeBound',
       target: '#fixFindings',
       context: { ...context, round: 2 },
-      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 2' }),
+      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 2', ...findingsEvidence }),
     },
     {
       // playbook-62 / DR-102: the third round's findings stay unsettled.
       guard: 'acceptHasFindingsAtBound',
       target: '#unsettled',
       context: { ...context, round: 3 },
-      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 2' }),
+      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding 2', ...findingsEvidence }),
+    },
+    {
+      guard: 'acceptReadyBeforeBound',
+      target: '#fixFindings',
+      context: { ...context, round: 2 },
+      event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
+    },
+    {
+      guard: 'acceptReadyAtBound',
+      target: '#passedWithFindings',
+      context: { ...context, round: 3 },
+      event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
     },
     {
       guard: 'acceptNoFindings',
@@ -257,14 +309,26 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       guard: 'acceptHasFindingsBeforeBound',
       target: '#fixFindings',
       context: { ...context, round: 2 },
-      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding remains' }),
+      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding remains', ...findingsEvidence }),
     },
     {
       // playbook-62 / DR-102: the third round's findings stay unsettled.
       guard: 'acceptHasFindingsAtBound',
       target: '#unsettled',
       context: { ...context, round: 3 },
-      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding remains' }),
+      event: done({ guard: 'hasFindings', reviewerOutput: 'Finding remains', ...findingsEvidence }),
+    },
+    {
+      guard: 'acceptReadyBeforeBound',
+      target: '#fixFindings',
+      context: { ...context, round: 2 },
+      event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
+    },
+    {
+      guard: 'acceptReadyAtBound',
+      target: '#passedWithFindings',
+      context: { ...context, round: 3 },
+      event: done({ guard: 'readyWithFindings', reviewerOutput: 'Ready with findings', ...findingsEvidence }),
     },
     {
       guard: 'acceptNoFindings',
@@ -308,6 +372,16 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       event: {
         type: 'BOSS_REPLY',
         questionId: 'firstReview',
+        answer: 'Answer',
+      },
+    },
+    {
+      guard: '<inline>',
+      target: '#firstReviewUnclassified',
+      context: pendingContext('firstReviewUnclassified', 'REVIEW-1', 'reviewer', { reviewKind: undefined }),
+      event: {
+        type: 'BOSS_REPLY',
+        questionId: 'firstReviewUnclassified',
         answer: 'Answer',
       },
     },
@@ -414,7 +488,7 @@ function acceptedOutcomeMarkers(
 }
 
 describe('REVIEW GEARS to FSM compilation', () => {
-  it('maps every REVIEW item once with its canonical role and exact prompt', () => {
+  it('preserves the canonical role and exact prompt of each REVIEW action', () => {
     expect([...gears.keys()]).toEqual([
       'review-1',
       'review-2',
@@ -449,6 +523,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
           stateId,
           description: expect.any(String),
           role: item?.player?.toLowerCase(),
+          ...(stateId === 'reviewAfterFix' || stateId === 'reviewAfterRejection' ? { result: input?.result } : {}),
         },
       });
     }
@@ -458,11 +533,17 @@ describe('REVIEW GEARS to FSM compilation', () => {
     for (const [stateId, sourceItem] of expected) {
       const input = states[stateId]?.invoke?.input?.({ context });
       const entries = Object.entries(input?.result ?? {});
-      expect(entries.slice(0, -1)).toEqual(
-        (gearsItem(sourceItem)?.results ?? []).map(
-          ({ guard, description }) => [guard, description],
-        ),
+      const authored = (gearsItem(sourceItem)?.results ?? []).map(
+        ({ guard, description }: { guard: string; description: string }) => [guard, description],
       );
+      if (stateId === 'firstReviewUnclassified') {
+        const findings = input?.result.hasFindings;
+        expect(findings).toContain('Reviewer resolved the next step as design for implementation or implementation for delivery.');
+        expect(findings).toContain('`reviewKind: <design or implementation>`');
+        expect(entries.slice(1, -1)).toEqual(authored.slice(1));
+      } else {
+        expect(entries.slice(0, -1)).toEqual(authored);
+      }
       expect(entries.at(-1)?.[0]).toBe('needsBossReply');
     }
   });
@@ -473,28 +554,25 @@ describe('REVIEW GEARS to FSM compilation', () => {
     // progress report, status update, or promise of a later result supports
     // no review outcome sits in every Reviewer result the judge selects from.
     const qualification =
-      'a progress report, status update, or promise of a later result supports no review outcome';
+      /a progress report, status update,? or promise of a later result supports no review outcome/i;
     for (const [stateId, sourceItem] of expected) {
       const input = states[stateId]?.invoke?.input?.({ context });
       if (input?.role !== 'reviewer') continue;
-      expect(Object.keys(input.result), stateId).toEqual([
-        'hasFindings',
-        'noFindings',
-        'needsBossReply',
-      ]);
-      for (const guard of ['hasFindings', 'noFindings']) {
-        expect(input.result[guard], `${stateId}.${guard}`).toContain(
-          qualification,
-        );
+      const verdicts = input.result.readyWithFindings === undefined
+        ? ['hasFindings', 'noFindings']
+        : ['hasFindings', 'readyWithFindings', 'noFindings'];
+      expect(Object.keys(input.result), stateId).toEqual([...verdicts, 'needsBossReply']);
+      for (const guard of verdicts) {
+        expect(input.result[guard], `${stateId}.${guard}`).toMatch(qualification);
       }
       for (const { guard, description } of gearsItem(sourceItem)?.results ??
         []) {
-        expect(description, `${sourceItem}.${guard}`).toContain(qualification);
+        expect(description, `${sourceItem}.${guard}`).toMatch(qualification);
       }
     }
   });
 
-  it.each(['firstReview', 'reviewAfterFix', 'reviewAfterRejection'])(
+  it.each(['firstReview', 'firstReviewUnclassified', 'reviewAfterFix', 'reviewAfterRejection'])(
     'requires committed scope and CODE verification evidence in %s',
     (stateId) => {
       const input = states[stateId]?.invoke?.input?.({ context });
@@ -505,27 +583,31 @@ describe('REVIEW GEARS to FSM compilation', () => {
           "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
           "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
           "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
-          'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
+          'Missing, failed or stale required verification blocks delivery. Approve an implementation review only when every required check has passing evidence for the evaluated revision.',
+          "Account for each previous finding against Coder's disposition. A fix or an evidenced rebuttal settles it only if it resolves the concern. Keep every unaccounted-for or disputed blocker in the report.",
+          'State the next step. For each remaining finding, keep its reference stable, say whether the next step can proceed, and give the action and evidence that would settle it. For each finding that can proceed, name its receiver and explain why that action suffices.',
         ]),
       );
-      expect(input?.result.hasFindings).toContain(
-        'identified the requested committed scope',
-      );
-      expect(input?.result.hasFindings).toContain(
-        'Missing, failed or stale required verification is a finding in a CODE implementation review',
+      expect(input?.result.noFindings).toContain(
+        'All previous findings are accounted for and every required check passes on this revision.',
       );
       expect(input?.result.noFindings).toContain(
-        'identified the requested committed scope',
-      );
-      expect(input?.result.noFindings).toContain(
-        'For CODE, every required check has passing evidence on the evaluated revision',
-      );
-      expect(input?.result.noFindings).toContain(
-        'taken from repository authority',
+        'When the step\'s instruction supplies inherited design findings, Reviewer explicitly checked every item at the first implementation commit and the evaluated revision.',
       );
       expect(input?.result.noFindings).toContain(
         '`evaluatedRevision: <repository revision>`',
       );
+      if (input?.result.readyWithFindings !== undefined) {
+        expect(input.result.hasFindings).toContain('a prior finding left unaccounted for');
+        expect(input.result.hasFindings).toContain('a disputed blocker, or missing, failed or stale required verification');
+        expect(input.result.readyWithFindings).toContain('Every previous finding is accounted for and every remaining finding explicitly permits the step, with a named receiver, a sufficient action and a check.');
+        expect(input.result.readyWithFindings).toContain('Intended behavior, interfaces, explicit acceptance requirements and required passing verification are intact.');
+        expect(input.result.readyWithFindings).toContain('Reviewer explicitly checked every item at the first implementation commit and the evaluated revision.');
+        for (const guard of ['hasFindings', 'readyWithFindings'] as const) {
+          expect(input.result[guard]).toContain('`sourceReviewId: <accepted physical boundary ID>`');
+          expect(input.result[guard]).toContain('`evaluatedRevision: <repository revision>`');
+        }
+      }
     },
   );
 
@@ -578,111 +660,40 @@ describe('REVIEW GEARS to FSM compilation', () => {
     }
   });
 
-  it('marks all fourteen governed outcomes with stable identities', () => {
-    const governed = [
-      {
-        stateId: 'firstReview',
-        expected: [
-          {
-            source: 'firstReview',
-            target: 'fixFindings',
-            acceptedOutcome: 'hasFindings',
-          },
-          {
-            source: 'firstReview',
-            target: 'done',
-            acceptedOutcome: 'noFindings',
-          },
-          {
-            source: 'firstReview',
-            target: 'awaitBossReply',
-            acceptedOutcome: 'needsBossReply',
-          },
-        ],
-      },
-      {
-        stateId: 'fixFindings',
-        expected: [
-          {
-            source: 'fixFindings',
-            target: 'reviewAfterFix',
-            acceptedOutcome: 'committed',
-          },
-          {
-            source: 'fixFindings',
-            target: 'reviewAfterRejection',
-            acceptedOutcome: 'rejectedAll',
-          },
-          {
-            source: 'fixFindings',
-            target: 'awaitBossReply',
-            acceptedOutcome: 'needsBossReply',
-          },
-        ],
-      },
-      {
-        stateId: 'reviewAfterFix',
-        expected: [
-          {
-            source: 'reviewAfterFix',
-            target: 'fixFindings',
-            acceptedOutcome: 'hasFindings',
-          },
-          {
-            source: 'reviewAfterFix',
-            target: 'unsettled',
-            acceptedOutcome: 'hasFindings',
-          },
-          {
-            source: 'reviewAfterFix',
-            target: 'done',
-            acceptedOutcome: 'noFindings',
-          },
-          {
-            source: 'reviewAfterFix',
-            target: 'awaitBossReply',
-            acceptedOutcome: 'needsBossReply',
-          },
-        ],
-      },
-      {
-        stateId: 'reviewAfterRejection',
-        expected: [
-          {
-            source: 'reviewAfterRejection',
-            target: 'fixFindings',
-            acceptedOutcome: 'hasFindings',
-          },
-          {
-            source: 'reviewAfterRejection',
-            target: 'unsettled',
-            acceptedOutcome: 'hasFindings',
-          },
-          {
-            source: 'reviewAfterRejection',
-            target: 'done',
-            acceptedOutcome: 'noFindings',
-          },
-          {
-            source: 'reviewAfterRejection',
-            target: 'awaitBossReply',
-            acceptedOutcome: 'needsBossReply',
-          },
-        ],
-      },
-    ] as const;
+  it('marks each governed transition with its stable source, target and outcome', () => {
+    const firstReview = [
+      ['fixFindings', 'hasFindings'],
+      ['done', 'noFindings'],
+      ['awaitBossReply', 'needsBossReply'],
+    ];
+    const laterReview = [
+      ['fixFindings', 'hasFindings'],
+      ['unsettled', 'hasFindings'],
+      ['fixFindings', 'readyWithFindings'],
+      ['passedWithFindings', 'readyWithFindings'],
+      ['done', 'noFindings'],
+      ['awaitBossReply', 'needsBossReply'],
+    ];
+    const governed = {
+      firstReview,
+      firstReviewUnclassified: firstReview,
+      fixFindings: [
+        ['reviewAfterFix', 'committed'],
+        ['reviewAfterRejection', 'rejectedAll'],
+        ['awaitBossReply', 'needsBossReply'],
+      ],
+      reviewAfterFix: laterReview,
+      reviewAfterRejection: laterReview,
+    };
 
-    for (const { stateId, expected } of governed) {
+    for (const [stateId, outcomes] of Object.entries(governed)) {
       const onDone = states[stateId]?.invoke?.onDone;
       expect(Array.isArray(onDone), stateId).toBe(true);
       const arms = onDone as readonly RawTransition[];
-      // The trailing unguarded malformed-output fallback accepts no outcome
-      // and so carries no marker.
-      expect(arms).toHaveLength(expected.length + 1);
-      expect(
-        arms.map((arm) => acceptedOutcomeMarkers(arm)),
-        stateId,
-      ).toEqual([...expected.map((marker) => [marker]), []]);
+      expect(arms.map((arm) => acceptedOutcomeMarkers(arm)), stateId).toEqual([
+        ...outcomes.map(([target, acceptedOutcome]) => [{ source: stateId, target, acceptedOutcome }]),
+        [],
+      ]);
       expect(arms.at(-1)?.guard, stateId).toBeUndefined();
     }
   });
@@ -692,16 +703,23 @@ describe('REVIEW GEARS to FSM compilation', () => {
     // evidence: no prompt assumes what an earlier one told its conversation.
     for (const [id, item] of gears) {
       expect(item.prompt, id).toContain('> Original request: <caller-input>');
+      expect(item.prompt, id).toContain('> Next step: <next-step>');
+      expect(item.prompt, id).toContain('> Inherited design findings: <design-findings>');
+      expect(item.prompt, id).toContain('> First implementation commit: <first-implementation-commit>');
       expect(item.prompt.join('\n'), id).not.toContain('<original-intent>');
     }
     expect(gears.get('review-2')?.prompt).toContain('> Reviewer findings: <reviewer-output>');
     expect(gears.get('review-3')?.prompt).toEqual(
       expect.arrayContaining([
         '> Latest commit: <latest-commit>',
+        '> Previous findings: <reviewer-output>',
         '> Coder output: <coder-output>',
       ]),
     );
-    expect(gears.get('review-4')?.prompt).toContain('> Coder output: <coder-output>');
+    expect(gears.get('review-4')?.prompt).toEqual(expect.arrayContaining([
+      '> Previous findings: <reviewer-output>',
+      '> Coder output: <coder-output>',
+    ]));
     // The evaluated revision relays only where a receipt-derived review-fix
     // commit exists; no other round leaves a placeholder without a producer.
     for (const [id, item] of gears) {
@@ -745,12 +763,12 @@ describe('REVIEW GEARS to FSM compilation', () => {
   it.each(
     (
       [
-        ['firstReview', []],
-        ['fixFindings', [{ guard: 'hasFindings', reviewerOutput: '1. Finding' }]],
+        ['firstReviewUnclassified', []],
+        ['fixFindings', [{ guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Finding' }]],
         [
           'reviewAfterFix',
           [
-            { guard: 'hasFindings', reviewerOutput: '1. Finding' },
+            { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Finding' },
             {
               guard: 'committed',
               latestCommit: '2222222222222222222222222222222222222222',
@@ -761,7 +779,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
         [
           'reviewAfterRejection',
           [
-            { guard: 'hasFindings', reviewerOutput: '1. Finding' },
+            { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Finding' },
             { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
           ],
         ],
@@ -787,14 +805,15 @@ describe('REVIEW GEARS to FSM compilation', () => {
       const actor = createActor(
         reviewMachine.provide({
           actors: {
-            player: fromPromise(async ({ input }: { input: PlayerInput }) => {
+            player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
               inputs.push(input);
               const next = script.shift();
               if (next instanceof Error) throw next;
-              return next as never;
+              return next as PlayerOutput;
             }),
           },
         }),
+        { input: {} },
       ).start();
       actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
       await waitFor(actor, (snapshot) => snapshot.matches('awaitBossReply'));
@@ -849,9 +868,9 @@ describe('REVIEW GEARS to FSM compilation', () => {
   ] as const)('relays %s whole in every round', async (_name, callerInput) => {
     const inputs: PlayerInput[] = [];
     const script: PlayerOutput[] = [
-      { guard: 'hasFindings', reviewerOutput: '1. Finding' },
+      { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Finding' },
       { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-      { guard: 'hasFindings', reviewerOutput: '1. Finding kept' },
+      { guard: 'hasFindings', reviewerOutput: '1. Finding kept', ...findingsEvidence },
       {
         guard: 'committed',
         latestCommit: '2222222222222222222222222222222222222222',
@@ -928,18 +947,18 @@ describe('REVIEW GEARS to FSM compilation', () => {
 
   it('stops after the third round with its findings unsettled', async () => {
     const { actor, inputs } = scriptedActor([
-      { guard: 'hasFindings', reviewerOutput: '1. Round one finding' },
+      { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Round one finding' },
       commit,
-      { guard: 'hasFindings', reviewerOutput: '1. Round two finding' },
+      { guard: 'hasFindings', reviewerOutput: '1. Round two finding', ...findingsEvidence },
       { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-      { guard: 'hasFindings', reviewerOutput: '1. Round three finding' },
+      { guard: 'hasFindings', reviewerOutput: '1. Round three finding', ...findingsEvidence },
     ]);
     actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
     const stopped = await waitFor(actor, (snapshot) => snapshot.status === 'done');
     expect(stopped.value).toBe('unsettled');
     expect(stopped.context.round).toBe(3);
     expect(inputs.map(({ stateId }) => stateId)).toEqual([
-      'firstReview',
+      'firstReviewUnclassified',
       'fixFindings',
       'reviewAfterFix',
       'fixFindings',
@@ -949,15 +968,16 @@ describe('REVIEW GEARS to FSM compilation', () => {
     expect(stopped.output).toEqual({
       noUnsettledFindings: false,
       reviewerOutput: '1. Round three finding',
+      ...findingsEvidence,
     });
     actor.stop();
   });
 
   it('sends the second round findings to Coder before the bound', async () => {
     const { actor, inputs } = scriptedActor([
-      { guard: 'hasFindings', reviewerOutput: '1. Round one finding' },
+      { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Round one finding' },
       { guard: 'rejectedAll', coderOutput: 'Rejected with evidence.' },
-      { guard: 'hasFindings', reviewerOutput: '1. Round two finding' },
+      { guard: 'hasFindings', reviewerOutput: '1. Round two finding', ...findingsEvidence },
       'pending',
     ]);
     actor.send({ type: 'START_REVIEW', callerInput: 'Review the release.' });
@@ -977,7 +997,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
 
   it('restarts the round count only on a Boss jump to the first review', async () => {
     const { actor, inputs } = scriptedActor([
-      { guard: 'hasFindings', reviewerOutput: '1. Round one finding' },
+      { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Round one finding' },
       commit,
       'pending',
       'pending',
@@ -1024,7 +1044,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
           ),
         );
     expect(enterable(blank)).toEqual([]);
-    expect(enterable(request)).toEqual(['firstReview']);
+    expect(enterable(request)).toEqual(['firstReviewUnclassified']);
     // Findings and a Coder disposition exist, but no disposition is recorded,
     // so neither follow-up round can be entered.
     expect(enterable(context)).toEqual(['firstReview', 'fixFindings']);
@@ -1092,23 +1112,23 @@ describe('REVIEW GEARS to FSM compilation', () => {
     // the output derivation refuses to fabricate one.
     expect(() =>
       output({ context: { ...request, latestCommit: context.latestCommit } }),
-    ).toThrow(/without the evaluated repository revision/);
-    // playbook-62 / DR-102: the bound's stop returns the unsettled findings,
-    // never a revision, and refuses to stop without them.
+    ).toThrow(/lacks an evaluated revision/);
+    // playbook-62: the stop requires the complete report and its producing evidence.
     expect(
       output({
         context: {
           ...context,
+          ...findingsEvidence,
           findingsUnsettled: true,
           reviewerOutput: 'Finding remains',
         },
       }),
-    ).toEqual({ noUnsettledFindings: false, reviewerOutput: 'Finding remains' });
+    ).toEqual({ noUnsettledFindings: false, reviewerOutput: 'Finding remains', ...findingsEvidence });
     expect(() =>
       output({
         context: { ...context, findingsUnsettled: true, reviewerOutput: '' },
       }),
-    ).toThrow(/without the unsettled findings/);
+    ).toThrow(/lacks the final findings or their source/);
   });
 
   it('declares the terminal kind of each final state', () => {
@@ -1122,15 +1142,13 @@ describe('REVIEW GEARS to FSM compilation', () => {
         };
       }
     ).config.states;
-    // DR-048: a clean review is REVIEW's only success; DR-102 / playbook-62:
-    // stopping at the round bound with findings unsettled is a failure, so a
-    // caller's `onDone` never reads it as approval.
+    // DR-048: REVIEW distinguishes both forms of success from its terminal failure.
     expect(
       Object.entries(states)
         .filter(([, state]) => state.type === 'final')
         .map(([id]) => id)
         .sort(),
-    ).toEqual(['done', 'unsettled']);
+    ).toEqual(['done', 'passedWithFindings', 'unsettled']);
     expect(states.done?.meta).toEqual({
       playbook: {
         stateId: 'done',
@@ -1138,6 +1156,14 @@ describe('REVIEW GEARS to FSM compilation', () => {
         terminal: 'success',
       },
     });
+    expect(states.passedWithFindings?.meta).toEqual({
+      playbook: {
+        stateId: 'passedWithFindings',
+        description: states.passedWithFindings?.description,
+        terminal: 'success',
+      },
+    });
+    expect(states.passedWithFindings?.description).toMatch(/ready for the next step with the reported findings/i);
     expect(states.unsettled?.meta).toEqual({
       playbook: {
         stateId: 'unsettled',

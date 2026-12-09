@@ -32,7 +32,10 @@ export interface ReviewPlaybookRegistryEntry {
   };
   requiredRoleIds: readonly ['coder', 'reviewer'];
   concurrentRoleSets: readonly [];
-  readonly repositoryEntry: Readonly<{ firstReview: 'existing-work' }>;
+  readonly repositoryEntry: Readonly<{
+    firstReview: 'existing-work';
+    firstReviewUnclassified: 'existing-work';
+  }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): ReviewOptions;
   // The linked module types live authority as opaque (link-materialization);
@@ -46,6 +49,7 @@ export interface ReviewPlaybookRegistryEntry {
 
 export const reviewStateCountLabels = {
   firstReview: 'review round',
+  firstReviewUnclassified: 'review round',
   reviewAfterFix: 'review round',
   reviewAfterRejection: 'rebuttal',
 } as const;
@@ -117,7 +121,10 @@ export const reviewPlaybookRegistryEntry: ReviewPlaybookRegistryEntry = {
   }),
   requiredRoleIds: ['coder', 'reviewer'],
   concurrentRoleSets: [],
-  repositoryEntry: Object.freeze({ firstReview: 'existing-work' }),
+  repositoryEntry: Object.freeze({
+    firstReview: 'existing-work',
+    firstReviewUnclassified: 'existing-work',
+  }),
   summaryPolicy: reviewSummaryPolicy,
   validateOptions: validateReviewOptions,
   createRuntime(options, hostCapabilities) {

@@ -8,6 +8,7 @@ const OPTION_SCHEMA = {};
 const INPUT_MAPPING = {};
 const RESUMABLE_STATE_IDS = new Set([
     "firstReview",
+    "firstReviewUnclassified",
     "fixFindings",
     "reviewAfterFix",
     "reviewAfterRejection"
@@ -44,7 +45,7 @@ function renderPlayerPrompt(input, promptIdentity, resuming = false) {
     const fields = input;
     const mapping = {};
     const identities = { "coder-llm": "coder", "reviewer-llm": "reviewer" };
-    const omitted = new Set([]);
+    const omitted = new Set(["> Inherited design findings: <design-findings>", "> First implementation commit: <first-implementation-commit>"]);
     const fieldFor = (token) => Object.hasOwn(mapping, token) ? mapping[token] : (token === '#' ? 'irNumber' : token.replace(/-([A-Za-z0-9_$])/g, (_match, next) => next.toUpperCase()));
     const parts = input.prompt.split(/(\r?\n)/);
     let body = '';
@@ -78,11 +79,19 @@ const runtimeSpec = {
             "textField": "callerInput",
             "contextField": "callerInput"
         },
+        "nestedEntryEvent": {
+            "type": "START_NESTED_REVIEW",
+            "textField": "wire"
+        },
         "bossEvents": [],
         "roleStates": {
             "firstReview": {
                 "role": "reviewer",
                 "label": "Reviewer identifies the requested committed scope and evaluates it in the first round."
+            },
+            "firstReviewUnclassified": {
+                "role": "reviewer",
+                "label": "Reviewer identifies the committed scope and its next step."
             },
             "fixFindings": {
                 "role": "coder",
@@ -102,6 +111,27 @@ const runtimeSpec = {
                 "firstReview": {
                     "hasFindings": {
                         "fields": {
+                            "reviewerOutput": "presentation"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    },
+                    "noFindings": {
+                        "fields": {
+                            "evaluatedRevision": "effect"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    },
+                    "needsBossReply": {
+                        "fields": {
+                            "question": "presentation"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    }
+                },
+                "firstReviewUnclassified": {
+                    "hasFindings": {
+                        "fields": {
+                            "reviewKind": "semantic",
                             "reviewerOutput": "presentation"
                         },
                         "repositoryDisposition": "unchanged"
@@ -143,9 +173,25 @@ const runtimeSpec = {
                 "reviewAfterFix": {
                     "hasFindings": {
                         "fields": {
-                            "reviewerOutput": "presentation"
+                            "reviewerOutput": "presentation",
+                            "sourceReviewId": "runtime",
+                            "evaluatedRevision": "effect"
                         },
-                        "repositoryDisposition": "unchanged"
+                        "repositoryDisposition": "unchanged",
+                        "runtimeFieldSources": {
+                            "sourceReviewId": "acceptedPhysicalBoundaryId"
+                        }
+                    },
+                    "readyWithFindings": {
+                        "fields": {
+                            "reviewerOutput": "presentation",
+                            "sourceReviewId": "runtime",
+                            "evaluatedRevision": "effect"
+                        },
+                        "repositoryDisposition": "unchanged",
+                        "runtimeFieldSources": {
+                            "sourceReviewId": "acceptedPhysicalBoundaryId"
+                        }
                     },
                     "noFindings": {
                         "fields": {
@@ -163,9 +209,25 @@ const runtimeSpec = {
                 "reviewAfterRejection": {
                     "hasFindings": {
                         "fields": {
-                            "reviewerOutput": "presentation"
+                            "reviewerOutput": "presentation",
+                            "sourceReviewId": "runtime",
+                            "evaluatedRevision": "effect"
                         },
-                        "repositoryDisposition": "unchanged"
+                        "repositoryDisposition": "unchanged",
+                        "runtimeFieldSources": {
+                            "sourceReviewId": "acceptedPhysicalBoundaryId"
+                        }
+                    },
+                    "readyWithFindings": {
+                        "fields": {
+                            "reviewerOutput": "presentation",
+                            "sourceReviewId": "runtime",
+                            "evaluatedRevision": "effect"
+                        },
+                        "repositoryDisposition": "unchanged",
+                        "runtimeFieldSources": {
+                            "sourceReviewId": "acceptedPhysicalBoundaryId"
+                        }
                     },
                     "noFindings": {
                         "fields": {

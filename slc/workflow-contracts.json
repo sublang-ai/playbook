@@ -46,6 +46,30 @@
         }
       ]
     },
+    "verifiedDesign": {
+      "type": "object",
+      "description": "Witness produced only for successful verify-design entry, after independent review verifies every inherited design finding at the first implementation commit and the final evaluated revision.",
+      "properties": {
+        "sourceReviewId": {
+          "type": "string",
+          "description": "UUID of the accepted Reviewer effect boundary that produced the inherited design report."
+        },
+        "designRevision": {
+          "type": "string",
+          "description": "Exact receipt-proven repository revision evaluated by the design review."
+        },
+        "firstImplementationCommit": {
+          "type": "string",
+          "description": "Exact receipt-proven commit for the first implementation phase accounting for the inherited design findings."
+        }
+      },
+      "required": [
+        "sourceReviewId",
+        "designRevision",
+        "firstImplementationCommit"
+      ],
+      "additionalProperties": false
+    },
     "completedCodeResult": {
       "anyOf": [
         {
@@ -97,6 +121,9 @@
               "evaluatedRevision": {
                 "type": "string",
                 "description": "Exact receipt-observed repository revision evaluated by the final clean review round; it can include REVIEW-owned fixes after the caller's original commit."
+              },
+              "verifiedDesign": {
+                "$ref": "#/$defs/verifiedDesign"
               }
             },
             "required": ["noUnsettledFindings", "evaluatedRevision"],
@@ -105,12 +132,107 @@
           {
             "type": "object",
             "properties": {
+              "status": {
+                "const": "ready-with-findings"
+              },
+              "reviewKind": {
+                "const": "design",
+                "description": "Caller-declared or standalone design review. Its remaining findings permit CODE's first implementation task."
+              },
+              "sourceReviewId": {
+                "type": "string",
+                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+              },
+              "evaluatedRevision": {
+                "type": "string",
+                "description": "Exact receipt-observed repository revision evaluated by the third review round."
+              },
+              "reviewerOutput": {
+                "type": "string",
+                "description": "Complete canonical third-round Reviewer report, preserved verbatim."
+              }
+            },
+            "required": [
+              "status",
+              "reviewKind",
+              "sourceReviewId",
+              "evaluatedRevision",
+              "reviewerOutput"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "ready-with-findings"
+              },
+              "reviewKind": {
+                "const": "implementation",
+                "description": "Caller-declared or standalone implementation review. Its remaining findings permit delivery."
+              },
+              "sourceReviewId": {
+                "type": "string",
+                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+              },
+              "evaluatedRevision": {
+                "type": "string",
+                "description": "Exact receipt-observed repository revision evaluated by the third review round."
+              },
+              "reviewerOutput": {
+                "type": "string",
+                "description": "Complete canonical third-round Reviewer report, preserved verbatim."
+              },
+              "verifiedDesign": {
+                "$ref": "#/$defs/verifiedDesign"
+              }
+            },
+            "required": [
+              "status",
+              "reviewKind",
+              "sourceReviewId",
+              "evaluatedRevision",
+              "reviewerOutput"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "noUnsettledFindings": {
+                "const": false
+              },
+              "sourceReviewId": {
+                "type": "string",
+                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+              },
+              "reviewerOutput": {
+                "type": "string",
+                "description": "Complete canonical third-round Reviewer report whose remaining findings blocked the next step."
+              },
+              "evaluatedRevision": {
+                "type": "string",
+                "description": "Exact receipt-observed repository revision evaluated by the third review round."
+              }
+            },
+            "required": [
+              "noUnsettledFindings",
+              "sourceReviewId",
+              "reviewerOutput",
+              "evaluatedRevision"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "description": "Historical blocked review recorded before failure outputs included a source boundary and evaluated revision.",
+            "properties": {
               "noUnsettledFindings": {
                 "const": false
               },
               "reviewerOutput": {
                 "type": "string",
-                "description": "Reviewer's final findings, raised or kept at the third round and left unsettled; the failure terminal of a review that reached its round bound."
+                "description": "Reviewer's report of the unsettled findings at the third round."
               }
             },
             "required": ["noUnsettledFindings", "reviewerOutput"],

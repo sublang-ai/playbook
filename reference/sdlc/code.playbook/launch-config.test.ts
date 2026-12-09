@@ -538,7 +538,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       [codeEntry, { firstPhase: 'new-work' }],
       [decideEntry, { synthesizeCommit: 'new-work' }],
       [branchEntry, { createBranch: 'existing-work' }],
-      [reviewEntry, { firstReview: 'existing-work' }],
+      [reviewEntry, { firstReview: 'existing-work', firstReviewUnclassified: 'existing-work' }],
       [prEntry, { openPullRequest: 'existing-work' }],
       [devEntry, undefined],
       [inspectEntry, undefined],

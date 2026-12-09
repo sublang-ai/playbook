@@ -458,6 +458,12 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
           evidence: { phase: 'target', reason: expect.stringMatching(/requires.*commit/i) },
         },
       });
+      if (id === 'review') {
+        expect(turn.saved.snapshot.frames?.at(-1)?.runtime).toMatchObject({
+          state: { stateId: 'failed' },
+          recoveryCheckpoint: { stateId: 'firstReviewUnclassified', call: { exchanges: 0 } },
+        });
+      }
       expect(turn.saved.effectLedger.boundaries).toEqual([]);
       expect(turn.setup).toEqual([]);
       f.expectUnprepared();
@@ -470,7 +476,7 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
       const turn = await f.turn(`/${id} ${caller}`);
       expect(f.head()).toBe(head);
       expect(turn.setup).toEqual([]);
-      const stateId = { branch: 'createBranch', review: 'firstReview', pr: 'openPullRequest' }[id];
+      const stateId = { branch: 'createBranch', review: 'firstReviewUnclassified', pr: 'openPullRequest' }[id];
       expect(turn.saved.effectLedger.boundaries.findLast(({ playbookId }) => playbookId === id))
         .toMatchObject({ sourceStateId: stateId, baseline: { head } });
     }
@@ -508,7 +514,7 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
     expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(baseline);
     const authoringBoundaries = entry.saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId !== 'dev');
     expect(authoringBoundaries.map(({ playbookId, sourceStateId }) => [playbookId, sourceStateId]))
-      .toEqual([['code', 'firstPhase'], ['review', 'firstReview']]);
+      .toEqual([['code', 'firstPhase'], ['review', 'firstReviewUnclassified']]);
     expect(authoringBoundaries[0]).toMatchObject({
       baseline: { head: baseline },
       physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, preExisting: { absorbed: ['pre-existing.txt'] } },
@@ -548,6 +554,8 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
     expect(f.calls.map(({ step }) => step)).toEqual(['proposals', 'proposals', 'synthesis', 'review']);
     expect(turn.saved.effectLedger.boundaries.find(({ sourceStateId }) => sourceStateId === 'synthesizeCommit'))
       .toMatchObject({ baseline: { head: baseline }, physicalReceipt: { commitOid: f.head() } });
+    expect(turn.saved.effectLedger.boundaries.find(({ playbookId }) => playbookId === 'review'))
+      .toMatchObject({ sourceStateId: 'firstReviewUnclassified', baseline: { head: f.head() } });
   });
 });
 

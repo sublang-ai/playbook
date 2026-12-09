@@ -149,6 +149,7 @@ const decideCommand =
   'It shall require the repository-root file acceptance-decide.txt to ' +
   'contain exactly DECIDE_ACCEPTANCE_OK followed by a newline. ' +
   'This run is documentation-only: do not create the implementation file. ' +
+  'Review the resulting design for readiness for a later CODE implementation task. ' +
   'The specs/map.md index already lists the file, so leave it untouched. ' +
   'Converge quickly and commit only the agreed spec item file. ' +
   'For this acceptance fixture only, during the independent proposal ' +
@@ -179,7 +180,8 @@ const reviewerContinuityInstruction =
   'merely describe the marker.';
 const reviewTask =
   'Review the latest commit and resulting repository state against its ' +
-  'documented requirements. Resolve only material findings.';
+  'documented requirements. Check whether the implementation is ready for ' +
+  'delivery and resolve only material findings.';
 const reviewToken = 'REVIEW_ACCEPTANCE_OK';
 // This gate checks both exact-token delivery and Captain completion meaning.
 // Ask for both explicitly; the worker fixture still returns only its token.
@@ -1645,12 +1647,13 @@ function expectDecideContinuity(record: DurableSessionRecord): string {
   const nestedFindingBoundaries = boundaries.filter(
     (boundary) =>
       boundary.playbookId === 'review' &&
-      boundary.sourceStateId === 'firstReview' &&
+      boundary.sourceStateId === 'firstReviewUnclassified' &&
       boundary.roleId === 'reviewer',
   );
   expect(nestedFindingBoundaries).toHaveLength(1);
   expect(nestedFindingBoundaries[0]?.semanticCandidate).toEqual({
     guard: 'hasFindings',
+    reviewKind: 'design',
   });
   expect(nestedFindingBoundaries[0]?.finalText).toContain(marker);
 
