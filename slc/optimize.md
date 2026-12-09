@@ -14,8 +14,10 @@ compiled playbook performs them directly, without an agent call.
 The pass is format-preserving: source and target are both GEARS packages, and
 the pass sits between [text2gears](text2gears.md) and
 [gears2fsm](gears2fsm.md) only when the compile requests optimization.
-A playbook compiled without this pass has identical observable behavior; the
-pass trades a compile-time rewrite for cheaper, deterministic runtime steps.
+For ordinary mechanical actions, the pass trades a compile-time rewrite for
+cheaper, deterministic runtime steps with the same observable behavior.
+A workflow that declares zero-exit publication confirmation requires this
+pass to produce the annotated script contract.
 
 ## Formats
 
@@ -38,6 +40,8 @@ The pass shall rewrite an item only when **all** of the following hold:
   `<placeholder>` the source already established for a target the command
   cannot otherwise identify, which binds as a shell literal
   ([text2gears "Script behaviors"](text2gears.md#script-behaviors-optimizer-introduced)).
+  A recording command may also pass the named retained report as literal
+  data to record.
 - No other item's condition or prompt consumes prose this item's acting agent
   would have produced; the item's effect is entirely on the environment
   (files, repository state, directories) plus a success/failure signal.
@@ -112,7 +116,32 @@ For each eligible item, the pass shall:
 
 Target shall be written in the same language as Source: rewritten conditions
 and result descriptions stay in the source language; only guard names and the
-shell script are language-independent.
+shell script and explicit machine annotations are language-independent.
+
+### Zero-exit publication confirmation
+
+Keep a [publication confirmation requirement](text2gears.md#zero-exit-publication-confirmation)
+unchanged and copy its backticked declaration verbatim onto the cited script's
+first, zero-exit `Results:` bullet. Keep the second, nonzero-exit bullet
+unannotated. The command shall use the retained report and the declared URL
+and head from that requirement, with each used placeholder as a single-quoted
+shell word. Do not treat the confirmation as a script output field. An
+ordinary script without that requirement has no confirmation annotation.
+
+For the requirement in the text2gears example, the recording action could be:
+
+~~~markdown
+### recording-1
+
+When the pending report is ready to record, Captain shall run:
+
+> record-follow-up --url '<pr-url>' --head '<published-head>' --body '<report-text>'
+
+Results:
+
+- `recorded`: The command exits zero. `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <review-id>, evaluatedRevision: <review-revision>, pullRequestUrl: <pr-url>, publishedHead: <published-head>}`
+- `recordFailed`: The command exits nonzero.
+~~~
 
 ## Provenance
 

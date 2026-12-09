@@ -5,7 +5,7 @@
 
 ## Status
 
-Tasks 1 through 4 are complete, and Tasks 5 through 11 remain open.
+Tasks 1 through 5 are complete, and Tasks 6 through 11 remain open.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
 One independent REVIEW will cover the implementation commits together.
 Boss retains acceptance and manual publication.
@@ -38,7 +38,7 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
 2. [x] **Bind the producing Reviewer exchange.** Implement the named physical-boundary source through the SLC definitions, materializer and shared runtime. Exercise live and restored exchanges, renamed fields, false or missing evidence, and existing artifacts without the annotation. [[compiler-results-22](../packages/compiler-results.md#compiler-results-22)]
 3. [x] **Compile nested review handoffs.** Implement the caller’s framed text and the child’s one-time typed entry. Test direct requests, literal escaping, malformed nested input, continuation and restore through the real call bridge. [[compiler-nested-calls-5](../packages/compiler-nested-calls.md#compiler-nested-calls-5)]
 4. [x] **Persist review evidence.** Extend progress, session snapshots, interrupted reports and CLI/SDK transfer for immutable source events, dispositions and reported identities. Test old records, atomic saves, retries, withheld replies and recovery without a saved position. [[recovery-18](../packages/recovery.md#recovery-18)]
-5. [ ] **Confirm script publication.** Carry Task 1’s zero-exit declaration through optimization, compilation, linking and the step-record port. Test that only the acknowledged matching result and event can advance a restored recording step. [[playbook-runtime-112](../packages/playbook-runtime.md#playbook-runtime-112)]
+5. [x] **Confirm script publication.** Carry Task 1’s zero-exit declaration through optimization, compilation, linking and the step-record port. Test that only the acknowledged matching result and event can advance a restored recording step. [[playbook-runtime-112](../packages/playbook-runtime.md#playbook-runtime-112)]
 6. [ ] **Implement the bounded REVIEW verdict.** Update REVIEW and both repository entries. Cover clean, ready and unsettled terminals, standalone kind inference, caller-declared next steps, receipt-bound reports, and the independent first-commit and final-revision check for inherited design findings. [[playbook-34](../packages/playbook.md#playbook-34)] [[playbook-62](../packages/playbook.md#playbook-62)]
 7. [ ] **Pass reviewed designs through DECIDE.** Declare the design review’s next step and return the complete eligible report with its source and design revision. Test clean success, conditional success and failure propagation. [[playbook-22](../packages/playbook.md#playbook-22)]
 8. [ ] **Settle design findings in CODE.** Account for every inherited item in the first actual implementation commit on new IR, existing IR and direct paths. Have CODE’s single review verify that commit and the delivered revision. Check the witness on both success variants and stop on missing corrections or verification. [[playbook-67](../packages/playbook.md#playbook-67)]
