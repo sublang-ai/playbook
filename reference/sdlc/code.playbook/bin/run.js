@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
+import { mergeReviewEvents, owedReviewEvents } from "../review-events.js";
 import { createSessionMediaProjector } from "./session-media.js";
 import { attachSessionHints, validateSessionContext } from "./portable-codec.js";
 import { homedir } from "node:os";
@@ -1004,6 +1005,9 @@ export function restoreInterruptedProgress(record, ledger) {
     throw new Error('Captain recovery evidence changed incompatibly');
   }
   const steps = progress?.steps ?? [];
+  const acceptedReviews = mergeReviewEvents(base.reviewEvents ?? [], progress?.reviewEvents, current);
+  const owedReviews = owedReviewEvents(acceptedReviews, base.reportedReviewEvents ?? []);
+  const restoredReviews = acceptedReviews.length ? { reviewEvents: acceptedReviews } : {};
   const saved = progress?.snapshot;
   const changedBoundaries = current.boundaries.filter((boundary, index) => !isDeepStrictEqual(boundary, base.effectLedger.boundaries[index]));
   const changedOperations = current.logicalOperations.filter((operation, index) => !isDeepStrictEqual(operation, base.effectLedger.logicalOperations[index]));
@@ -1059,6 +1063,7 @@ export function restoreInterruptedProgress(record, ledger) {
   // outcome later investigations of that run read.
   const investigated = steps.findLast((step) => step.kind === 'investigation' && step.result !== undefined);
   const report = {
+    ...(owedReviews.length === 0 ? {} : { reviewEvents: owedReviews }),
     ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
     effects: projectUnresolvedEffects(current, [
@@ -1092,7 +1097,7 @@ export function restoreInterruptedProgress(record, ledger) {
         ...(!isActorResult(step?.result) || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
       } };
     });
-    return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...(frames ? { frames } : {}) }), report };
+    return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...restoredReviews, ...(frames ? { frames } : {}) }), report };
   }
   // An investigation changes nothing of the run it reached, so it owns no retained generation.
   const owners = new Set([...changedBoundaries, ...changedOperations, ...(progress?.steps ?? []).filter(({ kind }) => kind !== 'investigation')].map((entry) => entry.runtimeSessionId));
@@ -1101,7 +1106,7 @@ export function restoreInterruptedProgress(record, ledger) {
     .map(([rootPlaybookId]) => ({ kind: 'clear', rootPlaybookId }));
   const { frames, pendingBossQuestions, lastError, retainedEffectReconciliation, ...chat } = base;
   return {
-    snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current }),
+    snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current, ...restoredReviews }),
     report: { ...report, retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
   };
 }
@@ -1356,6 +1361,7 @@ export async function installRetainedGenerationsForLaunch({
   // PBCLI-53: a fresh target takes the reported evidence of the record its
   // initialization published, a transferred predecessor's included.
   let reported;
+  let review;
   if (freshBoundary !== undefined) {
     const record = await lease.initializeSettledWithPredecessor({
       ...freshBoundary,
@@ -1364,14 +1370,21 @@ export async function installRetainedGenerationsForLaunch({
     });
     authoritative = record.retainedGenerations ?? {};
     reported = record.snapshot.reportedEvidence;
+    const { reviewEvents, reportedReviewEvents } = record.snapshot;
+    if (reviewEvents !== undefined || reportedReviewEvents !== undefined) {
+      review = {
+        ...(reviewEvents === undefined ? {} : { reviewEvents }),
+        ...(reportedReviewEvents === undefined ? {} : { reportedReviewEvents }),
+      };
+    }
   }
   await reconcileRepositoryEffects?.();
   if (freshBoundary !== undefined) {
     onFreshRecord?.(await lease.read());
   }
-  await (reported === undefined
-    ? shell.installRetainedGenerations(authoritative)
-    : shell.installRetainedGenerations(authoritative, reported));
+  if (review !== undefined) await shell.installRetainedGenerations(authoritative, reported, review);
+  else if (reported !== undefined) await shell.installRetainedGenerations(authoritative, reported);
+  else await shell.installRetainedGenerations(authoritative);
   await lease.assertOwner();
   return authoritative;
 }
