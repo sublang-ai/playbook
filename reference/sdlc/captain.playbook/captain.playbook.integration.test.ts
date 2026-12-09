@@ -48,6 +48,7 @@ import {
   _internal as captainShellInternal,
   type PlaybookCaptainRetainedGeneration,
   type PlaybookCaptainRegistryEntryV3,
+  type PlaybookCaptainShellSnapshot,
 } from '../code.playbook/playbook-captain.js';
 import createPlaybookRuntime, {
   _internal,
@@ -1563,7 +1564,7 @@ function realEntry(entry: unknown, options?: unknown) {
 interface PlayerScriptResult {
   status: string;
   finalText?: string;
-  error?: { name: string; message: string };
+  error?: string;
   resumeToken?: string;
 }
 
@@ -4212,8 +4213,11 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     expect(closing).toContain(
       `The repository gained one new commit, ${commitOid}, after the step started; its record does not show who made it.`,
     );
+    const reply = `DECIDE finished with its authored terminal meaning.\n\n~ ${commitOid}`;
     expect(harness.surfaced).toEqual([
-      `DECIDE finished with its authored terminal meaning.\n\n~ ${commitOid}`,
+      reviewResult === 'approved'
+        ? reply
+        : `Commits /decide: gained ${commitOid} (maker unknown)\n\n${reply}`,
     ]);
   });
 
@@ -8398,12 +8402,17 @@ function deliveryShellEntry(
     child?: string;
     relay?: boolean;
     immediate?: boolean;
+    command?: string;
+    complete?: boolean;
+    stopAfterProof?: boolean;
     departure?: DeliveryDeparture;
     onDispose?: (runtime: PlaybookRuntime) => void;
   } = {},
 ) {
   const meta = (stateId: string) => ({ playbook: { stateId, description: `Fixture ${stateId}.` } });
-  const acceptedState = options.child ? 'call' : options.immediate ? 'done' : 'waiting';
+  const acceptedState = options.child ? 'call'
+    : options.immediate ? 'done'
+    : options.stopAfterProof ? 'confirm' : 'waiting';
   const machine = createMachine({
     id,
     initial: 'ready',
@@ -8444,7 +8453,7 @@ function deliveryShellEntry(
                   params: {
                     key: 'verified',
                     meaning: 'The requested revision was verified.',
-                    complete: options.child === undefined,
+                    complete: options.complete ?? (options.child === undefined),
                     identifiers: [{ name: 'revision', from: 'result', path: ['revision'] }],
                   },
                 },
@@ -8490,6 +8499,40 @@ function deliveryShellEntry(
         tags: ['playbook.parked'],
         on: { START: 'empty', FINISH: 'done' },
       },
+      confirm: {
+        meta: { playbook: { ...meta('confirm').playbook, role: 'worker' } },
+        tags: ['playbook.busy'],
+        invoke: {
+          src: 'player',
+          input: {
+            stateId: 'confirm',
+            sourceItem: 'FIXTURE-2',
+            role: 'worker',
+            prompt: 'Check the follow-up condition.',
+            result: { confirmed: 'The follow-up condition was checked.' },
+          },
+          onDone: {
+            guard: ({ event }) => (event.output as { guard: string }).guard === 'confirmed',
+            target: 'done',
+            actions: {
+              type: 'playbook.acceptedOutcome',
+              params: { source: 'confirm', target: 'done', acceptedOutcome: 'confirmed' },
+            },
+          },
+          onError: {
+            target: 'failed',
+            actions: assign({
+              lastError: ({ event }) => event.error instanceof Error
+                ? { name: event.error.name, message: event.error.message }
+                : { name: 'Error', message: String(event.error) },
+            }),
+          },
+        },
+      },
+      failed: {
+        meta: meta('failed'),
+        tags: ['playbook.parked'],
+      },
       empty: {
         meta: meta('empty'),
         tags: ['playbook.parked'],
@@ -8519,11 +8562,17 @@ function deliveryShellEntry(
     classifyBossText: async (text) => ({
       type: text === 'finish' ? 'FINISH' : text === 'prove again' ? 'PROVE' : 'START',
     }),
-    roleStates: { verify: { role: 'worker', label: meta('verify').playbook.description } },
+    roleStates: {
+      verify: { role: 'worker', label: meta('verify').playbook.description },
+      confirm: { role: 'worker', label: meta('confirm').playbook.description },
+    },
     outcomeAuthority: {
       governedPlayerStates: {
         verify: {
           verified: { fields: { revision: 'semantic' }, repositoryDisposition: 'unchanged' },
+        },
+        confirm: {
+          confirmed: { fields: {}, repositoryDisposition: 'unchanged' },
         },
       },
     },
@@ -8531,7 +8580,7 @@ function deliveryShellEntry(
   const sessions: PlaybookSession[] = [];
   const entry: PlaybookCaptainRegistryEntryV3 = {
     id,
-    command: id,
+    command: options.command ?? id,
     intent: 'Verify delivery evidence for the requested revision.',
     artifactSchema: 3,
     runtimeProfile: { kind: 'shared-factory', compat },
@@ -8874,6 +8923,227 @@ describe('IR-126 delivery evidence across the Captain shell stack', () => {
         expect(resume).not.toHaveBeenCalled();
       }
       expect(harness.shell.describeRootDelivery?.()).toBeUndefined();
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+});
+
+describe('IR-126 Captain delivery stop reports', () => {
+  const modelReply = 'The follow-up could not proceed.';
+  const diagnostic = 'Follow-up service refused the request';
+  const firstRevision = '1'.padStart(40, '0');
+  const secondRevision = '2'.padStart(40, '0');
+
+  function stopHarness(entries: readonly RegisteredEntry[], closing = modelReply) {
+    let revision = 0;
+    return realArtifactHarness(entries, {
+      players: (_playerId, prompt) => prompt.includes('Check the follow-up condition.')
+        ? { status: 'error', error: diagnostic }
+        : { status: 'ok', finalText: 'Verified the requested revision.' },
+      adjudicate: () => ({ guard: 'verified', revision: String(++revision).padStart(40, '0') }),
+      decide: (_prompt, advertised, boss) => {
+        if (boss === 'Retry the follow-up.') {
+          const actionId = advertised.find((id) => id.startsWith('retry:'));
+          expect(actionId).toBeDefined();
+          return { action: 'runtime', actionId };
+        }
+        return { action: 'respond', text: 'The follow-up is still stopped.' };
+      },
+      closing: () => closing,
+    });
+  }
+
+  function projection(
+    root: ReturnType<typeof deliveryShellEntry>,
+    complete: boolean,
+    revision: string,
+  ) {
+    return {
+      rootSessionId: root.sessions[0]!.sessionId,
+      command: `/${root.entry.command}`,
+      complete,
+      milestones: [{
+        key: `${root.entry.id}/verified`,
+        meaning: 'The requested revision was verified.',
+        complete,
+        identifiers: [{ name: 'revision', value: revision }],
+      }],
+      commits: [],
+    };
+  }
+
+  function shellStates(harness: ReturnType<typeof stopHarness>, from = 0) {
+    return harness.telemetry.slice(from)
+      .filter(({ topic }) => topic === 'playbook.captain.fsm.state')
+      .map(({ payload }) => payload as {
+        from: string;
+        to: string;
+        event: string;
+        ledger: object;
+        delivery?: unknown;
+      });
+  }
+
+  function stopOutcomes(snapshot: PlaybookCaptainShellSnapshot, turnId: number) {
+    return snapshot.journal.filter((record) => {
+      const { kind, payload } = record;
+      return record.turnId === turnId && kind === 'outcome' && payload !== null &&
+        typeof payload === 'object' && 'delivery' in payload;
+    });
+  }
+
+  function expectFirstResultFacts(prompt: string, summary: readonly string[]) {
+    const facts = prompt.split('\nOutcome report facts (verbatim):\n')[1];
+    expect(facts?.split('\n').slice(0, summary.length)).toEqual(summary.map((line) => `- ${line}`));
+    expect(facts).toContain(diagnostic);
+  }
+
+  it.each([
+    { complete: false, reply: 'model', label: 'Progress' },
+    { complete: false, reply: 'fallback', label: 'Progress' },
+    { complete: true, reply: 'model', label: 'Delivered' },
+    { complete: true, reply: 'fallback', label: 'Delivered' },
+  ])('starts the $reply reply with $label proof on an ordinary failure transition', async ({
+    complete, reply, label,
+  }) => {
+    const fallback = reply === 'fallback';
+    const root = deliveryShellEntry('delivery-root', { command: 'shipment', complete, stopAfterProof: true });
+    const harness = stopHarness([root], fallback ? '' : modelReply);
+    await harness.init();
+    try {
+      await harness.turn('/shipment verify revision');
+      const expected = projection(root, complete, firstRevision);
+      const summary = `${label} /shipment: The requested revision was verified. · revision=${firstRevision}`;
+      const snapshot = harness.shell.exportSnapshot()!;
+      expect(snapshot).toMatchObject({ mode: 'engaged.parked', lastError: { message: diagnostic } });
+      expect(harness.playerCalls).toHaveLength(2);
+
+      const closings = harness.closingPrompts();
+      expect(closings).toHaveLength(fallback ? 2 : 1);
+      for (const prompt of closings) {
+        expectFirstResultFacts(prompt, [summary]);
+        expect(prompt).toMatch(/(?:distinguish|separate)[^\n]*delivery[^\n]*(?:stop|fail)/i);
+        expect(prompt).toMatch(/accepted publication[^\n]*confirmed merge/i);
+        expect(prompt).toMatch(/(?:do not|never|no)[^\n]*contradict[^\n]*delivery/i);
+      }
+      expect(harness.surfaced).toHaveLength(1);
+      const [firstLine, ...remainingLines] = harness.surfaced[0]!.split('\n');
+      expect(firstLine).toBe(summary);
+      expect(remainingLines).not.toContain(summary);
+      const rest = remainingLines.join('\n').trimStart();
+      expect(rest).toMatch(fallback ? /^I could not finish reporting that turn/ : /^The follow-up could not proceed\./);
+      expect(rest).toMatch(fallback ? /Follow-up service refused the request/i : /^✕ player-failed · worker/m);
+      expect(rest).toMatch(/^▸ Stop \/shipment$/m);
+
+      const states = shellStates(harness);
+      const stops = states.filter(({ delivery }) => delivery !== undefined);
+      expect(stops).toEqual([{
+        from: 'engaged.driving',
+        to: 'engaged.parked',
+        event: 'sub-runtime:failed',
+        ledger: expect.objectContaining({ rootSessionId: expected.rootSessionId, mode: 'engaged.parked' }),
+        delivery: expected,
+      }]);
+      expect(states.map(({ event }) => event)).not.toContain('delivery-stop');
+      expect(stopOutcomes(snapshot, 1)).toMatchObject([{ payload: {
+        delivery: stops[0]!.delivery,
+        facts: expect.arrayContaining([expect.stringContaining(diagnostic)]),
+      } }]);
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('reports a failed retry once while the shell stays parked', async () => {
+    const root = deliveryShellEntry('delivery-root', { stopAfterProof: true });
+    const harness = stopHarness([root]);
+    await harness.init();
+    try {
+      await harness.turn('/delivery-root verify revision', 1);
+      const telemetryStart = harness.telemetry.length;
+      const expected = projection(root, true, firstRevision);
+
+      await harness.turn('Retry the follow-up.', 2);
+
+      expect(harness.playerPrompts.filter((prompt) => prompt.includes('Check the follow-up condition.'))).toHaveLength(2);
+      const snapshot = harness.shell.exportSnapshot()!;
+      expect(snapshot).toMatchObject({ mode: 'engaged.parked', lastError: { message: diagnostic } });
+      const summary = `Delivered /delivery-root: The requested revision was verified. · revision=${firstRevision}`;
+      expect(harness.surfaced.map((text) => text.split('\n')[0])).toEqual([summary, summary]);
+      const states = shellStates(harness, telemetryStart);
+      expect(states).toEqual([{
+        from: 'engaged.parked',
+        to: 'engaged.parked',
+        event: 'delivery-stop',
+        ledger: expect.objectContaining({ rootSessionId: expected.rootSessionId, mode: 'engaged.parked' }),
+        delivery: expected,
+      }]);
+      expect(stopOutcomes(snapshot, 1)).toMatchObject([{ payload: { delivery: expected } }]);
+      expect(stopOutcomes(snapshot, 2)).toMatchObject([{ payload: {
+        delivery: states[0]!.delivery,
+        status: 'failed',
+        receipt: { disposition: 'failed', error: { message: diagnostic } },
+      } }]);
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('keeps both switch stops in order in the reply, telemetry, and reopened journal', async () => {
+    const outgoing = deliveryShellEntry('outgoing-root', { command: 'outgoing', complete: false });
+    const incoming = deliveryShellEntry('incoming-root', { command: 'incoming', stopAfterProof: true });
+    const harness = stopHarness([outgoing, incoming]);
+    await harness.init();
+    try {
+      await harness.turn('/outgoing verify the first revision', 1);
+      expect(harness.surfaced).toEqual([modelReply]);
+      expect(shellStates(harness).every(({ delivery }) => delivery === undefined)).toBe(true);
+      const telemetryStart = harness.telemetry.length;
+
+      await harness.turn('/incoming verify the second revision', 2);
+
+      const expected = [projection(outgoing, false, firstRevision), projection(incoming, true, secondRevision)];
+      const snapshot = harness.shell.exportSnapshot()!;
+      expect(snapshot).toMatchObject({ mode: 'engaged.parked', lastError: { message: diagnostic } });
+      expect(stopOutcomes(snapshot, 1)).toEqual([]);
+      expect(snapshot.journal.filter(({ turnId, kind }) => turnId === 2 && kind === 'action'))
+        .toMatchObject([{ payload: { action: 'switch', playbookId: incoming.entry.id } }]);
+
+      const summary = [
+        `Progress /outgoing: The requested revision was verified. · revision=${firstRevision}`,
+        `Delivered /incoming: The requested revision was verified. · revision=${secondRevision}`,
+      ];
+      const reply = harness.surfaced[1]!;
+      expect(reply.split('\n').slice(0, summary.length)).toEqual(summary);
+      expectFirstResultFacts(harness.closingPrompts().at(-1)!, summary);
+
+      const states = shellStates(harness, telemetryStart).filter(({ delivery }) => delivery !== undefined);
+      expect(states).toMatchObject([
+        { from: 'engaged.parked', to: 'chat', event: 'dismiss' },
+        { from: 'engaged.driving', to: 'engaged.parked', event: 'sub-runtime:failed' },
+      ]);
+      expect(states.map(({ delivery }) => delivery)).toEqual(expected);
+      const outcomes = stopOutcomes(snapshot, 2);
+      expect(outcomes.map(({ payload }) => payload)).toMatchObject([
+        { delivery: states[0]!.delivery },
+        { delivery: states[1]!.delivery, facts: expect.arrayContaining([expect.stringContaining(diagnostic)]) },
+      ]);
+
+      const reopened = stopHarness([outgoing, incoming]);
+      try {
+        const saved = JSON.parse(JSON.stringify(snapshot)) as PlaybookCaptainShellSnapshot;
+        reopened.replaceEffectLedger(structuredClone(saved.effectLedger));
+        await reopened.shell.restore(reopened.session as never, saved);
+
+        const restored = reopened.shell.exportSnapshot()!;
+        expect(restored.journal).toEqual(saved.journal);
+        expect(stopOutcomes(restored, 2)).toEqual(outcomes);
+        expect(reopened.playerCalls).toEqual([]);
+        expect(reopened.captainCalls).toEqual([]);
+      } finally {
+        await reopened.shell.dispose?.();
+      }
     } finally {
       await harness.shell.dispose?.();
     }

@@ -2,11 +2,26 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import type {
+  PlaybookDeliveryRecord,
   PlaybookEffectBoundary,
   PlaybookEffectLedger,
   PlaybookEffectLogicalOperation,
   PlaybookRepositoryReceipt,
 } from '../../../src/runtime.js';
+
+interface DeliveryCommit {
+  readonly oid: string;
+  readonly standing: 'made' | 'gained' | 'already-at';
+  readonly branch?: string;
+}
+
+export interface DeliveryProjection {
+  readonly rootSessionId: string;
+  readonly command: string;
+  readonly complete: boolean;
+  readonly milestones: PlaybookDeliveryRecord['milestones'];
+  readonly commits: readonly DeliveryCommit[];
+}
 
 /**
  * DR-115 §2: the piece of evidence a fact is read from, named under its own
@@ -168,6 +183,16 @@ export function readLedgerFacts(
   ledger: PlaybookEffectLedger,
   unplaced: ReadonlySet<string> = new Set(),
 ): readonly LedgerFact[] {
+  const facts: LedgerFact[] = [];
+  visitLedgerFacts(ledger, (id) => unplaced.has(id), (fact) => facts.push(fact));
+  return facts;
+}
+
+function visitLedgerFacts(
+  ledger: PlaybookEffectLedger,
+  unplaced: (id: string) => boolean,
+  addFact: (fact: LedgerFact, standing?: DeliveryCommit['standing'], branch?: string) => void,
+): void {
   const boundaryById = new Map<string, PlaybookEffectBoundary>(
     ledger.boundaries.map((boundary) => [boundary.boundaryId, boundary]),
   );
@@ -175,11 +200,10 @@ export function readLedgerFacts(
     ledger.logicalOperations.map((operation) => [operation.operationId, operation]),
   );
   const namesByOperation = new Map<string, OperationNames>();
-  const facts: LedgerFact[] = [];
   const ordered = [...ledger.boundaries].sort((a, b) => a.sequence - b.sequence);
   for (const boundary of ordered) {
     const receipt = boundary.physicalReceipt;
-    if (receipt === undefined || unplaced.has(boundary.boundaryId)) continue;
+    if (receipt === undefined || unplaced(boundary.boundaryId)) continue;
     const operation =
       boundary.logicalOperationId === undefined
         ? undefined
@@ -196,11 +220,12 @@ export function readLedgerFacts(
     }
     const evidence: LedgerFactEvidence = { kind: 'boundaries', id: boundary.boundaryId };
     const earlier = operation?.boundaryIds.slice(0, Math.max(position, 0)) ?? [];
+    const earlierUnplaced = earlier.some(unplaced);
     // CAPTAIN-83, CAPTAIN-65: a later boundary's `callReceipt` is read only
     // where it passed its repository check or its own receipt proves commits.
     const callReceipt =
       later &&
-      !earlier.some((id) => unplaced.has(id)) &&
+      !earlierUnplaced &&
       (boundary.check === 'passed' || provesCommits(receipt))
         ? boundary.callReceipt
         : undefined;
@@ -215,7 +240,7 @@ export function readLedgerFacts(
       const checked =
         boundary.check !== undefined &&
         earlier.every((id) => boundaryById.get(id)?.check !== undefined);
-      facts.push(commitFact(evidence, commits, branch, checked));
+      addFact(commitFact(evidence, commits, branch, checked), checked ? 'made' : 'gained', branch);
     } else if (
       boundary.check === 'passed' &&
       boundary.after !== undefined &&
@@ -232,7 +257,7 @@ export function readLedgerFacts(
         Object.keys(boundary.after.projection ?? {}).length > 0
           ? ' and left changes uncommitted'
           : '';
-      facts.push({
+      addFact({
         evidence,
         kind: 'commit',
         line: `${MARK_DONE} ${boundary.baseline.head} ${MARK_TO} ${boundary.after.head}${shownBranch}`,
@@ -242,24 +267,24 @@ export function readLedgerFacts(
     if (boundary.namedCommit !== undefined) {
       const head = boundary.namedCommit;
       const on = branch === undefined ? '' : ` on branch ${branch}`;
-      facts.push({
+      addFact({
         evidence: { kind: 'named', id: boundary.boundaryId },
         kind: 'commit',
         line: `${MARK_DONE} = ${head}${branch === undefined ? '' : ` ${MARK_BRANCH} ${branch}`}`,
         statement: `The step made no new commit; it named ${head}, already at HEAD${on}, as its work.`,
         commits: [head],
-      });
+      }, 'already-at', branch);
     }
     const carriedReceipt =
       operation === undefined || position === 0 ? receipt : callReceipt;
     const carried = readCarried(evidence, carriedReceipt, names);
-    if (carried !== undefined) facts.push(carried);
-    // An operation's own facts follow those of its last boundary.
+    if (carried !== undefined) addFact(carried);
+    // An operation's own facts follow its last boundary when all are placed.
     if (
       operation === undefined ||
       operation.logicalReceipt === undefined ||
       operation.boundaryIds.at(-1) !== boundary.boundaryId ||
-      earlier.some((id) => unplaced.has(id))
+      earlierUnplaced
     ) {
       continue;
     }
@@ -274,13 +299,10 @@ export function readLedgerFacts(
       const checked = operation.boundaryIds.every(
         (id) => boundaryById.get(id)?.check !== undefined,
       );
-      facts.push(
-        commitFact(
-          operationEvidence,
-          unnamed,
-          boundary.after?.branch,
-          checked,
-        ),
+      addFact(
+        commitFact(operationEvidence, unnamed, branch, checked),
+        checked ? 'made' : 'gained',
+        branch,
       );
     }
     const operationCarried = readCarried(
@@ -288,9 +310,82 @@ export function readLedgerFacts(
       operation.logicalReceipt,
       names,
     );
-    if (operationCarried !== undefined) facts.push(operationCarried);
+    if (operationCarried !== undefined) addFact(operationCarried);
   }
-  return facts;
+}
+
+/** Current request proof, in milestone and receipt order (delivered-runs-2). */
+export function projectDelivery(
+  rootSessionId: string,
+  command: string,
+  record: PlaybookDeliveryRecord | undefined,
+  ledger: PlaybookEffectLedger,
+): DeliveryProjection | undefined {
+  if (record === undefined) return undefined;
+  const { milestones } = record;
+  const boundaryIds = new Set(record.boundaryIds);
+  const commits: DeliveryCommit[] = [];
+  const seen = new Set<string>();
+  if (boundaryIds.size > 0) {
+    visitLedgerFacts(ledger, (id) => !boundaryIds.has(id), (fact, standing, branch) => {
+      if (standing === undefined || fact.commits === undefined) return;
+      for (const oid of fact.commits) {
+        const identity = JSON.stringify([oid, standing, branch]);
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+        commits.push({ oid, standing, ...(branch === undefined ? {} : { branch }) });
+      }
+    });
+  }
+  if (milestones.length === 0 && commits.length === 0) return undefined;
+  return { rootSessionId, command, complete: milestones.some(({ complete }) => complete), milestones, commits };
+}
+
+function deliveryField(value: string): string {
+  let text = '';
+  let length = 0;
+  for (const scalar of value) {
+    if (length === 160) return `${text}…`;
+    text += /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(scalar) ? ' ' : scalar;
+    length++;
+  }
+  return text;
+}
+
+const DELIVERY_MILESTONE_LIMIT = 4;
+const DELIVERY_LIST_LIMIT = 8;
+const DELIVERY_SEPARATOR = ` ${MARK_SEP} `;
+
+/** The bounded plain-text prefix for a reported stop (delivered-runs-3). */
+export function renderDelivery(projection: DeliveryProjection): string[] {
+  const command = deliveryField(projection.command);
+  const milestones = [...projection.milestones].reverse();
+  const complete = milestones.findIndex((milestone) => milestone.complete);
+  if (complete > 0) milestones.unshift(...milestones.splice(complete, 1));
+  const lines = milestones.slice(0, DELIVERY_MILESTONE_LIMIT).map((milestone) => {
+    const label = milestone.complete ? 'Delivered' : 'Progress';
+    const identifiers = milestone.identifiers.slice(0, DELIVERY_LIST_LIMIT).map(
+      ({ name, value }) => `${deliveryField(name)}=${deliveryField(value)}`,
+    );
+    const omitted = milestone.identifiers.length - identifiers.length;
+    if (omitted > 0) identifiers.push(`+${omitted} more`);
+    return [`${label} ${command}: ${deliveryField(milestone.meaning)}`, ...identifiers]
+      .join(DELIVERY_SEPARATOR);
+  });
+  const omittedMilestones = milestones.length - lines.length;
+  if (omittedMilestones > 0) lines.push(`${MARK_SEP} +${omittedMilestones} more`);
+  if (projection.commits.length > 0) {
+    const commits = projection.commits.slice(-DELIVERY_LIST_LIMIT).map(({ oid, standing, branch }) => {
+      const label = standing === 'already-at' ? 'already at' : standing;
+      const maker = standing === 'gained' ? ' (maker unknown)' : '';
+      const on = branch === undefined ? '' : ` ${MARK_BRANCH} ${deliveryField(branch)}`;
+      return `${label} ${deliveryField(oid)}${maker}${on}`;
+    });
+    const omitted = projection.commits.length - commits.length;
+    if (omitted > 0) commits.push(`+${omitted} more`);
+    lines.push(`Commits ${command}: ${commits.join(DELIVERY_SEPARATOR)}`);
+  }
+  return lines;
 }
 
 /** DR-115 §3: the identities, by kind, of the evidence a settled reply carried. */
