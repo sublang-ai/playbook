@@ -115,7 +115,7 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   summaryPolicy: prSummaryPolicy,
   validateOptions: validatePrOptions,
   createRuntime(options, hostCapabilities) {
-    // The five script states run `gh` and `git` in the repository the host
+    // The script states run `gh` and `git` in the repository the host
     // governs: the linked `cwd` option is composed here from the host's
     // authority working directory (DR-040 §2), never from configuration.
     return createPlaybookRuntime({
