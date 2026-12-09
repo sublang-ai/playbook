@@ -555,7 +555,10 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
     expect(turn.saved.effectLedger.boundaries.find(({ sourceStateId }) => sourceStateId === 'synthesizeCommit'))
       .toMatchObject({ baseline: { head: baseline }, physicalReceipt: { commitOid: f.head() } });
     expect(turn.saved.effectLedger.boundaries.find(({ playbookId }) => playbookId === 'review'))
-      .toMatchObject({ sourceStateId: 'firstReviewUnclassified', baseline: { head: f.head() } });
+      .toMatchObject({ sourceStateId: 'firstReview', baseline: { head: f.head() } });
+    expect(turn.replay.find(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.review)))
+      .toMatchObject({ prompt: expect.stringContaining("> Next step: Design for CODE's first implementation task.") });
   });
 });
 

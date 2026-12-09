@@ -227,6 +227,42 @@ it("publishes exact REVIEW success and failure shapes, including historical fail
   expect(matches(output, { ...failure, verifiedDesign })).toBe(false);
 });
 
+it("publishes separate clean, conditional, and failure DECIDE output shapes", () => {
+  const output = catalog.workflows.decide.output;
+  const decideCommit = "a".repeat(40);
+  const evaluatedRevision = "b".repeat(40);
+  const sourceReviewId = "00000000-0000-4000-8000-000000000001";
+  const reviewerOutput = "Finding 1 belongs to CODE's first implementation task.";
+  const conditional = {
+    status: "ready-with-findings",
+    decideCommit,
+    evaluatedRevision,
+    sourceReviewId,
+    reviewerOutput,
+  };
+  const clean = { decideCommit, evaluatedRevision, noUnsettledFindings: true };
+  const failure = {
+    lastDecideCommit: decideCommit,
+    noUnsettledFindings: false,
+    reviewStatus: "error",
+    error: { name: "ReviewNotEstablished", message: "Review did not pass." },
+  };
+  expect(matches(output, conditional)).toBe(true);
+  expect(matches(output, clean)).toBe(true);
+  expect(matches(output, failure)).toBe(true);
+  for (const key of Object.keys(conditional)) {
+    const incomplete: Partial<typeof conditional> = { ...conditional };
+    delete incomplete[key as keyof typeof conditional];
+    expect(matches(output, incomplete), `requires ${key}`).toBe(false);
+  }
+  expect(matches(output, { ...conditional, status: "complete" })).toBe(false);
+  expect(matches(output, { ...conditional, noUnsettledFindings: true })).toBe(false);
+  expect(matches(output, { ...conditional, noUnsettledFindings: false })).toBe(false);
+  expect(matches(output, { ...conditional, reviewKind: "design" })).toBe(false);
+  expect(matches(output, { ...clean, sourceReviewId, reviewerOutput })).toBe(false);
+  expect(matches(output, { ...failure, sourceReviewId, reviewerOutput })).toBe(false);
+});
+
 it("keeps dependency-interface failures distinct from authored behavioral ambiguity", () => {
   const definition = readFileSync(join(root, "slc/gears2fsm.md"), "utf8");
   expect(definition).toContain("[workflow contracts](workflow-contracts.json)");
@@ -331,7 +367,7 @@ describe.runIf(compiler !== undefined)("real SLC closure discovery", () => {
       const catalogPath = join(pipeline, "workflow-contracts.json");
       const original = await readFile(catalogPath, "utf8");
       const before = await harness.pipelineInputIdentity(pipeline, discovery);
-      const ready = catalog.workflows.review.output.anyOf.find(
+      const ready = catalog.workflows.decide.output.anyOf.find(
         (arm: Schema) => arm.properties?.status?.const === "ready-with-findings",
       );
       const description = ready.properties.reviewerOutput.description;

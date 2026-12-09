@@ -270,6 +270,38 @@
           {
             "type": "object",
             "properties": {
+              "status": {
+                "const": "ready-with-findings"
+              },
+              "decideCommit": {
+                "type": "string",
+                "description": "Exact DECIDE-owned commit."
+              },
+              "evaluatedRevision": {
+                "type": "string",
+                "description": "Exact receipt-observed repository revision evaluated by the design review."
+              },
+              "sourceReviewId": {
+                "type": "string",
+                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+              },
+              "reviewerOutput": {
+                "type": "string",
+                "description": "Complete Reviewer report assigning the remaining design findings to CODE's first implementation task, preserved verbatim."
+              }
+            },
+            "required": [
+              "status",
+              "decideCommit",
+              "evaluatedRevision",
+              "sourceReviewId",
+              "reviewerOutput"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
               "lastDecideCommit": {
                 "type": "string",
                 "description": "Exact last DECIDE-owned commit."
