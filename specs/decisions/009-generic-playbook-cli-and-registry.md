@@ -5,8 +5,8 @@
 
 ## Status
 
-Accepted.
-Amended by [DR-021](021-inline-agent-settings.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-050](050-pull-request-delivery.md), [DR-080](080-packaged-review-admission.md), [DR-083](083-module-locations-supplied-at-launch.md).
+Accepted (2026-06-27).
+Amended by [DR-021](021-inline-agent-settings.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-050](050-pull-request-delivery.md), [DR-080](080-packaged-review-admission.md), [DR-083](083-module-locations-supplied-at-launch.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -19,6 +19,7 @@ The configuration must remain inspectable and must not grant an imported registr
 ### 1. Registry manifests
 
 Each enabled playbook shall be loaded from an explicit module, supplied by the launch or else by its configured `from` ([DR-083](083-module-locations-supplied-at-launch.md)), whose default export declares its stable id, default command, routing intent, required local roles, optional summary policy, option validator, and runtime factory.
+The manifest may declare the repository entry mode its own player states require under [DR-116](116-end-to-end-development.md).
 The shell shall validate each registry against only that playbook's namespaced option slice, persisted as plain JSON apart from the current host's runtime-construction capabilities ([DR-040](040-outcome-authority-effect-reconciliation.md)), and shall derive lifecycle from runtime results and structured descriptors rather than registry state ids.
 The bundled external registries include CODE with role `coder`, REVIEW with roles `coder` and `reviewer`, and DECIDE with roles `coder` and `reviewer`.
 Fresh engagement of the packaged CODE or DECIDE registry requires REVIEW to be enabled, checked before the working frame is built and without rejecting the configuration ([DR-080](080-packaged-review-admission.md)).

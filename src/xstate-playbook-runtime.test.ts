@@ -7464,6 +7464,29 @@ describe('boundary hygiene', () => {
 });
 
 describe('runtime compatibility declaration (DR-022)', () => {
+  it.each(['preparePlayerEntry', 'prepareEntry'] as const)(
+    'requires %s to be an own callable data property when supplied',
+    (key) => {
+      const construction = governedRuntimeConstruction({}, 'factory-test');
+      const host = construction.hostCapabilities;
+      const original = key === 'prepareEntry' ? host.repository : host;
+      const invoke = vi.fn();
+      const construct = (member: object) => createWorkflowRuntimeFactory({
+        ...construction,
+        hostCapabilities: key === 'prepareEntry' ? { ...host, repository: member } : member,
+      } as typeof construction);
+
+      expect(construct(original)).toBeDefined();
+      expect(construct({ ...original, [key]: invoke })).toBeDefined();
+      const inherited = Object.assign(Object.create({ [key]: invoke }), original);
+      const accessor = Object.defineProperty({ ...original }, key, { get: invoke });
+      for (const invalid of [inherited, accessor, { ...original, [key]: undefined }]) {
+        expect(() => construct(invalid)).toThrow(`${key} must be an own callable data property`);
+      }
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
   it('reports an integer ABI and a supported-schema set that admits it', () => {
     expect(Number.isSafeInteger(RUNTIME_ABI)).toBe(true);
     expect(SUPPORTED_ARTIFACT_SCHEMAS.length).toBeGreaterThan(0);
@@ -11955,7 +11978,11 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return JSON.stringify({ guard: 'proposed' });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const preparePlayerEntry = vi.fn(async () => {});
+    const runtime = createPairRuntimeFactory({
+      ...host.construction,
+      hostCapabilities: { ...host.construction.hostCapabilities, preparePlayerEntry },
+    });
     await runtime.init(makeSession(ports));
     const running = runtime.handleBossInput(turn('Pick a cache design.'));
     await vi.waitFor(() => expect(activeCalls).toBe(2));
@@ -11968,6 +11995,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         proposals: { alpha: 'Alpha proposal', beta: 'Beta proposal' },
       },
     });
+    expect(preparePlayerEntry).not.toHaveBeenCalled();
     expect(maxActiveCalls).toBe(2);
     expect(maxActiveJudges).toBe(1);
     expect(host.cohortCalls).toEqual([
@@ -12597,7 +12625,11 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const preparePlayerEntry = vi.fn(async () => {});
+    const runtime = createPairRuntimeFactory({
+      ...host.construction,
+      hostCapabilities: { ...host.construction.hostCapabilities, preparePlayerEntry },
+    });
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
@@ -12662,6 +12694,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(alphaCalls).toBe(2);
     expect(host.cohortCalls).toHaveLength(1);
     expect(host.exclusiveCalls).toEqual(['askAlpha']);
+    expect(preparePlayerEntry).not.toHaveBeenCalled();
     expect(runtime.exportSnapshot!()!.pendingBossQuestions).toEqual([both[1]]);
     await runtime.dispose();
   });

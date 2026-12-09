@@ -3,7 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -46,6 +46,11 @@ type RepositoryEffect =
 type PlayerFixture = PlayerResult & {
   readonly repositoryEffect?: RepositoryEffect;
 };
+type PlayerScript = (repo: string, prompt: string) => Promise<PlayerFixture>;
+
+const RESOLVE_SCOPE_INSTRUCTION =
+  'Use Git history and any clarification from Boss to identify the requested commits or committed changes. ' +
+  'If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.';
 
 interface PlayerCall {
   playerId: string;
@@ -69,7 +74,7 @@ function session(ports: PlaybookPorts): PlaybookSession {
 }
 
 interface HarnessInput {
-  playerResults: PlayerFixture[];
+  playerResults: (PlayerFixture | PlayerScript)[];
   judgeReplies: string[];
   playerCalls: PlayerCall[];
 }
@@ -101,6 +106,49 @@ async function initRepository(): Promise<string> {
   await git(repo, 'add', '--all');
   await git(repo, 'commit', '--quiet', '-m', 'base');
   return repo;
+}
+
+async function prepareReviewHistory(repo: string) {
+  async function commit(path: string, content: string, subject: string) {
+    await writeFile(join(repo, path), content);
+    await git(repo, 'add', path);
+    await git(repo, 'commit', '--quiet', '-m', subject);
+    return git(repo, 'rev-parse', 'HEAD');
+  }
+
+  const initialRetry = await commit('retry.txt', 'Retry once.\n', 'Describe the retry policy');
+  const timeoutRetry = await commit(
+    'retry.txt',
+    'Retry once.\nWait before retrying after a timeout.\n',
+    'Preserve the retry policy on timeout',
+  );
+  const uploadCommit = await commit(
+    'upload.txt',
+    'Stop on timeout.\n',
+    'Preserve the upload policy on timeout',
+  );
+  await writeFile(join(repo, 'base.txt'), 'Unrelated local edit.\n');
+  return { retryCommits: [initialRetry, timeoutRetry], uploadCommit };
+}
+
+async function reviewRetryPolicy(repo: string, commits: readonly string[]): Promise<PlayerFixture> {
+  const subjects = await Promise.all(commits.map((oid) => git(repo, 'show', '-s', '--format=%s', oid)));
+  expect(subjects).toEqual(['Describe the retry policy', 'Preserve the retry policy on timeout']);
+  expect(await git(repo, 'show', 'HEAD:retry.txt')).toBe(
+    'Retry once.\nWait before retrying after a timeout.',
+  );
+  return {
+    status: 'ok',
+    finalText: 'I reviewed the committed retry policy changes. No unsettled findings remain.',
+    resumeToken: 'reviewer-approved',
+  };
+}
+
+async function expectPreservedWorktree(repo: string, head: string) {
+  expect(await git(repo, 'rev-parse', 'HEAD')).toBe(head);
+  expect(await git(repo, 'diff', '--cached', '--name-only')).toBe('');
+  expect(await git(repo, 'diff', '--name-only')).toBe('base.txt');
+  expect(await readFile(join(repo, 'base.txt'), 'utf8')).toBe('Unrelated local edit.\n');
 }
 
 function effectLedgerService() {
@@ -228,8 +276,9 @@ async function harness(input: HarnessInput) {
   const ports: PlaybookPorts = {
     async callPlayer(playerId, prompt, _signal, options) {
       input.playerCalls.push({ playerId, prompt, options });
-      const result = input.playerResults.shift();
-      if (result === undefined) throw new Error('unexpected player call');
+      const fixture = input.playerResults.shift();
+      if (fixture === undefined) throw new Error('unexpected player call');
+      const result = typeof fixture === 'function' ? await fixture(repo, prompt) : fixture;
       const { repositoryEffect = 'unchanged', ...playerResult } = result;
       await applyRepositoryEffect(repositoryEffect);
       return playerResult;
@@ -259,14 +308,7 @@ async function harness(input: HarnessInput) {
   };
   const capabilities = await createRepositoryEffectCapabilities({
     cwd: repo,
-    catalog: {
-      review: {
-        id: 'review',
-        artifactSchema: 3,
-        requiredRoleIds: ['coder', 'reviewer'],
-        concurrentRoleSets: [],
-      },
-    },
+    catalog: { review: reviewPlaybookRegistryEntry },
     sessionId: '20000000-0000-4000-8000-000000000001',
     sessionLease: {
       sessionId: '20000000-0000-4000-8000-000000000001',
@@ -276,6 +318,7 @@ async function harness(input: HarnessInput) {
     createWriteAhead: () => ledgerService,
   });
   return {
+    repo,
     ports,
     telemetry,
     statuses,
@@ -288,6 +331,20 @@ async function harness(input: HarnessInput) {
 }
 
 type ReviewHarness = Awaited<ReturnType<typeof harness>>;
+
+function registeredRuntime(host: ReviewHarness) {
+  return reviewPlaybookRegistryEntry.createRuntime(validateReviewOptions(undefined), {
+    ...host.hostCapabilities,
+    async preparePlayerEntry({ sourceStateId, signal }) {
+      if (sourceStateId === 'firstReview') {
+        await host.hostCapabilities.repository.prepareEntry(
+          reviewPlaybookRegistryEntry.repositoryEntry[sourceStateId],
+          signal,
+        );
+      }
+    },
+  });
+}
 
 function linkedRuntime(host: ReviewHarness, options: unknown = {}) {
   return createPlaybookRuntime({
@@ -305,6 +362,129 @@ function acceptedOutcomes(host: ReviewHarness): unknown[] {
 }
 
 describe('linked REVIEW runtime', () => {
+  it.each(['explicit commit set', 'identifiable description'] as const)(
+    'reviews the requested committed scope from an %s',
+    async (scope) => {
+      const playerCalls: PlayerCall[] = [];
+      const playerResults: HarnessInput['playerResults'] = [];
+      const host = await harness({
+        playerCalls,
+        playerResults,
+        judgeReplies: ['{"guard":"noFindings"}'],
+      });
+      const { retryCommits, uploadCommit } = await prepareReviewHistory(host.repo);
+      const request = scope === 'explicit commit set'
+        ? `Review only commits ${retryCommits.join(' and ')}.`
+        : 'Review the committed retry policy changes touching retry.txt.';
+      playerResults.push(async (repo, prompt) => {
+        expect(prompt).toContain(`> Original request: ${request}`);
+        expect(prompt).toContain(RESOLVE_SCOPE_INSTRUCTION);
+        expect(prompt).toContain('Evaluate the resolved scope in its cumulative committed state');
+        const resolved = scope === 'explicit commit set'
+          ? prompt.match(/\b[0-9a-f]{40,64}\b/g) ?? []
+          : (await git(repo, 'log', '--reverse', '--format=%H', '--', 'retry.txt')).split('\n');
+        expect(resolved).toEqual(retryCommits);
+        return reviewRetryPolicy(repo, resolved);
+      });
+      const runtime = registeredRuntime(host);
+      await runtime.init(session(host.ports));
+
+      const result = await runtime.handleBossInput({
+        text: request,
+        signal: new AbortController().signal,
+      });
+
+      assertWorkflowTerminal('review', result);
+      expect(result).toMatchObject({
+        outcome: 'terminal',
+        state: { stateId: 'done' },
+        output: { noUnsettledFindings: true, evaluatedRevision: uploadCommit },
+      });
+      expect(playerCalls.map(({ playerId }) => playerId)).toEqual(['reviewer']);
+      expect(host.effectLedger.snapshot().boundaries).toMatchObject([
+        {
+          sourceStateId: 'firstReview',
+          physicalReceipt: { classification: 'unchanged', after: { head: uploadCommit } },
+        },
+      ]);
+      await expectPreservedWorktree(host.repo, uploadCommit);
+      await runtime.dispose();
+    },
+  );
+
+  it('asks one question about ambiguous committed scope and resumes the same Reviewer round', async () => {
+    const playerCalls: PlayerCall[] = [];
+    const playerResults: HarnessInput['playerResults'] = [];
+    const host = await harness({
+      playerCalls,
+      playerResults,
+      judgeReplies: ['{"guard":"needsBossReply"}', '{"type":"BOSS_REPLY"}', '{"guard":"noFindings"}'],
+    });
+    const { retryCommits, uploadCommit } = await prepareReviewHistory(host.repo);
+    const request = 'Review the committed policy changes for timeouts.';
+    const question = 'Should I review the retry policy or the upload policy changes for timeouts?';
+    const answer = `Review the retry policy only, including ${retryCommits.join(' and ')}.`;
+    playerResults.push(
+      async (repo, prompt) => {
+        expect(prompt).toContain(`> Original request: ${request}`);
+        expect(prompt).toContain(RESOLVE_SCOPE_INSTRUCTION);
+        const candidates = await git(repo, 'log', '--reverse', '--format=%H', '--grep=on timeout$');
+        expect(candidates.split('\n')).toEqual([retryCommits[1], uploadCommit]);
+        return { status: 'ok', finalText: question, resumeToken: 'reviewer-question' };
+      },
+      async (repo, prompt) => {
+        expect(prompt).toContain(`> Original request: ${request}`);
+        expect(prompt).toContain(`Boss ⟶\n${answer}`);
+        expect(prompt).toContain(RESOLVE_SCOPE_INSTRUCTION);
+        const resolved = prompt.match(/\b[0-9a-f]{40,64}\b/g) ?? [];
+        expect(resolved).toEqual(retryCommits);
+        return reviewRetryPolicy(repo, resolved);
+      },
+    );
+    const runtime = registeredRuntime(host);
+    await runtime.init(session(host.ports));
+
+    const signal = new AbortController().signal;
+    const parked = await runtime.handleBossInput({ text: request, signal });
+
+    expect(parked).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+    expect(playerCalls.map(({ playerId }) => playerId)).toEqual(['reviewer']);
+    expect(host.judgePrompts).toHaveLength(1);
+    expect(runtime.describe?.().pendingQuestions).toMatchObject([
+      { questionId: 'firstReview', asker: { kind: 'role', roleId: 'reviewer' }, question },
+    ]);
+    const asked = {
+      source: 'firstReview',
+      target: 'awaitBossReply',
+      acceptedOutcome: 'needsBossReply',
+    };
+    expect(acceptedOutcomes(host)).toEqual([asked]);
+
+    const result = await runtime.handleBossInput({ text: answer, signal });
+
+    assertWorkflowTerminal('review', result);
+    expect(result).toMatchObject({
+      outcome: 'terminal',
+      state: { stateId: 'done' },
+      output: { noUnsettledFindings: true, evaluatedRevision: uploadCommit },
+    });
+    expect(playerCalls.map(({ playerId, options }) => [playerId, options.resume])).toEqual([
+      ['reviewer', false],
+      ['reviewer', 'reviewer-question'],
+    ]);
+    expect(acceptedOutcomes(host)).toEqual([
+      asked,
+      { source: 'firstReview', target: 'done', acceptedOutcome: 'noFindings' },
+    ]);
+    const receipt = { classification: 'unchanged', after: { head: uploadCommit } };
+    expect(host.effectLedger.snapshot().boundaries).toMatchObject([
+      { sourceStateId: 'firstReview', physicalReceipt: receipt },
+      { sourceStateId: 'firstReview', physicalReceipt: receipt },
+    ]);
+    await expectPreservedWorktree(host.repo, uploadCommit);
+    await runtime.dispose();
+  });
+
   it('carries both players verbatim through a commit-fix round', async () => {
     const playerCalls: PlayerCall[] = [];
     const host = await harness({
@@ -376,7 +556,7 @@ describe('linked REVIEW runtime', () => {
       'Keep to the original intent and follow what it asks.',
     );
     expect(playerCalls[0].prompt).toContain(
-      'When the scope names commits, read each commit message for its context and rationale; otherwise use repository history and commit messages wherever they help establish that context.',
+      'Read the commit messages in scope for context and rationale.',
     );
     expect(playerCalls[0].prompt).toContain(
       'For any rebuttal, accept or challenge it.',
@@ -406,6 +586,7 @@ describe('linked REVIEW runtime', () => {
     expect(playerCalls[2].prompt).toContain(
       "Read the latest review-fix commit's message and see Coder's feedback below.",
     );
+    expect(playerCalls[2].prompt).toContain(RESOLVE_SCOPE_INSTRUCTION);
     expect(playerCalls[2].prompt).toContain(
       '> Original request: Review the feature.\n> Run result: focused suite passed.',
     );
@@ -522,6 +703,7 @@ describe('linked REVIEW runtime', () => {
       'No new commit was made because Coder rejected every finding.',
     );
     expect(playerCalls[2].prompt).toContain("See Coder's feedback below.");
+    expect(playerCalls[2].prompt).toContain(RESOLVE_SCOPE_INSTRUCTION);
     expect(playerCalls[2].prompt).toContain(
       '> Original request: Review the latest contract commit.',
     );
@@ -1439,6 +1621,59 @@ describe('linked REVIEW runtime', () => {
       await runtime.dispose();
     },
   );
+
+  it('keeps missing, failed and stale CODE checks unsettled after two rebuttals', async () => {
+    const playerCalls: PlayerCall[] = [];
+    const playerResults: HarnessInput['playerResults'] = [];
+    const host = await harness({
+      playerCalls, playerResults,
+      judgeReplies: ['hasFindings', 'rejectedAll', 'hasFindings', 'rejectedAll', 'hasFindings']
+        .map(guard => JSON.stringify({ guard })),
+    });
+    const { repo, baseCommit } = host;
+    const stale = 'git grep -q base -- base.txt';
+    const failed = 'git grep -q ready -- base.txt';
+    const missing = 'git diff --check HEAD^ HEAD';
+    await git(repo, 'grep', '-q', 'base', '--', 'base.txt');
+    await writeFile(join(repo, 'base.txt'), 'pending\n');
+    await expect(git(repo, 'grep', '-q', 'ready', '--', 'base.txt')).rejects.toMatchObject({ code: 1 });
+    const report = `${stale} passed at ${baseCommit}.\n${failed} exited 1.`;
+    await git(repo, 'add', 'base.txt');
+    await git(repo, 'commit', '-qm', 'Change the implementation input', '-m', report);
+    const head = await git(repo, 'rev-parse', 'HEAD');
+    const request = [
+      `> Original intent: Mark the base ready. Required checks are ${[stale, failed, missing].join(', ')}.`,
+      `> Review scope: every commit of this coding intent, namely ${head}, and its resulting repository state.`,
+      `> Coder output: ${report.replaceAll('\n', '\n> ')}`,
+    ].join('\n');
+    const findings = `At ${head}, the pass for ${stale} is stale, ${failed} failed, and ${missing} has no result.`;
+    const reviewer: PlayerScript = async (cwd, prompt) => {
+      expect(prompt).toContain('Treat missing, failed or stale required verification as a finding');
+      expect(prompt).toContain('unless it identifies a required CODE check that still lacks a valid pass');
+      expect(prompt).toContain(head);
+      expect(await git(cwd, 'show', '-s', '--format=%b', head)).toBe(report);
+      expect(await git(cwd, 'diff', '--name-only', baseCommit, head)).toBe('base.txt');
+      return { status: 'ok', finalText: findings, resumeToken: 'reviewer' };
+    };
+    const rebuttal: PlayerFixture = {
+      status: 'ok', finalText: 'I reject the findings because the test files did not change.',
+      resumeToken: 'coder',
+    };
+    playerResults.push(reviewer, rebuttal, reviewer, rebuttal, reviewer);
+    const runtime = linkedRuntime(host);
+    await runtime.init(session(host.ports));
+    try {
+      const result = await runtime.handleBossInput({ text: request, signal: new AbortController().signal });
+      expect(result).toMatchObject({
+        state: { stateId: 'unsettled' },
+        output: { noUnsettledFindings: false, reviewerOutput: findings },
+      });
+      expect(playerCalls.map(({ playerId }) => playerId)).toEqual(['reviewer', 'coder', 'reviewer', 'coder', 'reviewer']);
+      expect(await git(repo, 'rev-parse', 'HEAD')).toBe(head);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 
   it('counts only Reviewer review and rebuttal states as rounds', () => {
     expect(reviewStateCountLabels).toEqual({

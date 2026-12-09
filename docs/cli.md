@@ -113,24 +113,6 @@ untouched
 ([[playbook-captain-1](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-captain.md#playbook-captain-1)],
 [[playbook-captain-2](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-captain.md#playbook-captain-2)]).
 
-The current CODE, REVIEW, DECIDE, DEV, BRANCH, and PR workflows take their
-deterministic initial event from the selecting Boss turn. CODE and DECIDE then
-call REVIEW as a nested playbook, while DEV — the repository-aware planner
-behind `/dev` — chooses the development path for a request and itself calls
-CODE, or DECIDE and then CODE, as nested playbooks. When the request names a
-GitHub issue or asks for pull-request delivery, DEV reads the issue and its
-comments while planning, calls BRANCH before that path and PR after CODE
-succeeds, and ends with a merged pull request and a closed issue — or with a
-named failure that leaves the pull request open for a later `/pr`. Both are
-usable on their own: `/branch <issue or request>` creates and checks out
-`issue-N-slug` (or a request slug) at the current commit, changing nothing
-else; `/pr` pushes the checked-out branch, opens or reuses its pull request
-against the default branch, waits for the checks, fixes red checks through one
-nested CODE call, merges with a merge commit, and fast-forwards the local
-default branch. A repository without checks merges on CODE's nested review
-alone. BRANCH, PR, and issue-aware DEV planning require the GitHub CLI `gh`,
-authenticated for the repository's GitHub remote
-([DR-050](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/050-pull-request-delivery.md)).
 Local role names do not imply continuity: each frame
 uses the exact stable player IDs configured under its `roles` map. Equal IDs
 share one pane and provider conversation across nested and later root
@@ -149,6 +131,51 @@ with one Captain reply summarizing what changed, grounded in that turn's reporte
 ordinary reply and no saved-counts line
 ([[playbook-captain-19](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-captain.md#playbook-captain-19)]).
 
+### Developing and delivering a change
+
+Use `/dev <goal>` to take a development request through implementation, verification,
+review, and delivery. In a repository with a remote, authorizing development is
+enough to select the pull request path. If you name a GitHub issue, DEV reads it
+and its comments for context. DEV works locally when you request local work or
+the repository has no remote. Discussion alone leaves the repository untouched.
+DEV asks one question when a routing decision is needed, such as whether you
+want repository work, which destination to use, or whether to include existing
+commits outside the request. When the configured remote cannot support delivery,
+DEV names the obstacle and asks you to choose among the available alternatives,
+such as restoring access or proceeding locally.
+
+On the pull request path, DEV starts with BRANCH at the current commit. On either
+path, DEV calls DECIDE when the work requires a design decision and then calls
+CODE. CODE creates or continues an intent record (IR), even for a single task.
+The final implementation commit identifies the IR and records passing results
+for every check in its Verification section, using inputs that match the
+committed change. CODE calls REVIEW once over all its implementation commits.
+If a review fix changes a check or its inputs, REVIEW requires a fresh passing
+result before completing. DECIDE runs its own design review. Standalone `/code`
+can still implement a one-commit change directly.
+
+On the pull request path, PR resolves the merge method before pushing and asks
+you if your instructions conflict with the repository's rules. It publishes the
+exact reviewed revision and opens or reuses the intended pull request. When
+opening a PR for a named issue, it includes `Closes #N` for the target repository or `Closes OWNER/REPO#N` for another repository on the same host.
+PR waits for checks on that head and confirms whether any required check remains
+outstanding when none appear. It diagnoses a failed wait and calls CODE for a
+new actionable remedy. Each repair carries the original verification requirements
+and goes through its own review before PR publishes it and confirms the new head
+on GitHub. If the checks remain blocked and no new remedy remains, PR reports the
+blocker and pull request URL. PR uses the merge queue where required and reports
+success once GitHub confirms the merge. It reports separately whether it could
+update the local default branch while preserving your work. [DR-116](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/116-end-to-end-development.md)
+
+Use `/branch <issue or request>` to create and check out `issue-N-slug` or a
+request slug at the current commit. Use `/pr` on an attached non-default branch
+whose HEAD has recorded passing verification and an independent review for the
+scope being delivered. Both preserve staged, unstaged, and untracked changes.
+If the task leaves a genuine choice about using existing local edits, the
+workflow asks about the affected paths before acting on them.
+BRANCH, PR, and DEV's GitHub issue lookup and delivery require `gh`
+authenticated for the repository's GitHub remote.
+
 ## Headless
 
 `playbook run [input]` submits one exact Boss turn to the same Captain that
@@ -161,6 +188,7 @@ text remains a conversational Captain turn.
 cd ./my-repo
 playbook run "/review review the latest commit"
 playbook run "/code implement the approved specification"
+playbook run "/dev implement the approved specification locally"
 printf '%s\n' 'Summarize the current work and propose the next step.' | playbook run
 ```
 
@@ -380,19 +408,25 @@ converted: migrate them with an earlier Playbook version first.
 
 ### Reconciling possible repository effects
 
+Git entry works the same when these workflows run directly or as nested calls.
+At the first authorized CODE authoring step or DECIDE synthesis step, Playbook
+initializes Git if no enclosing worktree exists and creates an empty root commit
+if there is no HEAD commit. This uses your configured Git author and committer
+identity and preserves the files and index. Playbook reports that setup
+separately before the player starts. BRANCH, REVIEW, and PR require an existing
+commit. Planning, discussion, and inspection can run in a folder without commits.
+If Git entry fails, Playbook reports the phase and reason and parks at that step
+so it can retry after the prerequisite is restored. [DR-116](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/116-end-to-end-development.md)
+
 For each governed player call, Playbook records a Git baseline before the call
 and a durable receipt afterward. CODE and DECIDE commit arms, and REVIEW's
-Coder commit arm, accept a commit only when the receipt proves exactly one
-descendant commit with no residual repository change; REVIEW's Reviewer calls,
-DECIDE's proposal calls, every DEV Analyst planning call, BRANCH's Coder call,
-and PR's Coder call require the repository to remain exact — a new branch at
-the current commit, a push, and an opened pull request change neither HEAD's
-commit nor the working tree, and BRANCH takes its base revision from that
-receipt rather than from the Coder. PR's check waits, fix publication, merge,
-and fast-forward are agent-free script steps outside governance; the merge is
-the one step that moves HEAD, onto the default branch. The
-player's prose, including any `Commit:` line, is presentation rather than
-proof.
+Coder commit arm, take the last new commit in the receipt. CODE and DECIDE also accept the existing HEAD when the final text names it. These arms confirm that remaining local work matches the baseline. REVIEW's
+Reviewer calls, DECIDE's proposal calls, every DEV Analyst planning call,
+BRANCH's Coder call, and PR's opening and diagnosis calls require the current
+commit, index, and worktree contents to stay the same. BRANCH takes its base
+revision from the receipt. PR's check waits, fix publication, merge, and local
+checkout and update are script steps. After an interruption during a fix push
+or merge, PR checks GitHub before retrying the operation.
 
 If interruption, missing semantic evidence, concurrent work, or an ambiguous
 repository delta prevents those facts from agreeing, the workflow parks

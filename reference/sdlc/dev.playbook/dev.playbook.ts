@@ -122,7 +122,7 @@ const runtimeSpec = {
   "roleStates": {
     "planAnalysis": {
       "role": "analyst",
-      "label": "Analyst chooses the development path in a short planning note."
+      "label": "Analyst chooses the development path and delivery destination."
     }
   },
   "outcomeAuthority": {

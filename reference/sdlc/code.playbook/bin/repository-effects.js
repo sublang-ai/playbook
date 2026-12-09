@@ -18,8 +18,8 @@ import {
   rename,
   rm,
 } from 'node:fs/promises';
-import { hostname as systemHostname, tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { hostname as systemHostname, tmpdir, userInfo } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   assertPlaybookEffectLedger,
@@ -198,7 +198,7 @@ function assertAllowedDispositions(value) {
 
 function runCommand(command, args, options = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile(
+    const child = execFile(
       command,
       args,
       {
@@ -224,6 +224,7 @@ function runCommand(command, args, options = {}) {
         resolvePromise(Buffer.from(stdout));
       },
     );
+    if (options.input !== undefined) child.stdin.end(options.input);
   });
 }
 
@@ -255,6 +256,53 @@ async function syncDirectory(path) {
   } finally {
     await directory?.close();
   }
+}
+
+function containsPath(root, path) {
+  const suffix = relative(root, path);
+  return suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
+}
+
+// Use OS account directories: two launches can have unrelated HOME, TMPDIR
+// and XDG settings. Keep admission outside the prospective worktree.
+async function entryClaimDirectory(worktree) {
+  let parent;
+  if (process.platform === 'darwin') {
+    const temp = await runCommand('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']);
+    parent = await physicalDirectory(temp.toString().trimEnd());
+  } else if (process.platform === 'win32') {
+    parent = join(await physicalDirectory(userInfo().homedir), 'AppData', 'Local', 'Temp');
+  } else {
+    parent = `/run/user/${process.getuid()}`;
+    try { await assertPrivateDirectory(parent, 'user runtime directory'); }
+    catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
+      const temp = await realpath('/tmp');
+      for (let slot = 0; ; slot++) {
+        parent = join(temp, `playbook-entry-${process.getuid()}-${slot}`);
+        try {
+          await ensureClaimRoot(parent);
+          break;
+        } catch (error) {
+          // A different account may already own this name in the sticky directory.
+          const occupied = await lstat(parent);
+          if (occupied.uid === process.getuid()) throw error;
+        }
+      }
+    }
+  }
+  const root = join(parent, '.playbook-repository-entry');
+  if (containsPath(worktree, root)) throw new Error('no external repository entry location');
+  return root;
+}
+
+async function physicalDirectory(path) {
+  // getcwd resolves macOS firmlinks the same way Git does.
+  if (process.platform === 'darwin') {
+    const output = await runCommand('/bin/pwd', ['-P'], { cwd: path });
+    return output.toString().replace(/\n$/, '');
+  }
+  return realpath(path);
 }
 
 function pathInside(root, path) {
@@ -834,7 +882,7 @@ function assertIndexVisibility(raw) {
 // itself with the `.git` a later `git init` there creates (`repository:
 // false`). A prospective identity therefore equals the identity `git init`
 // binds, so a boundary that initializes its own directory keeps one identity.
-async function resolveGovernedWorktree(cwd) {
+async function resolveGovernedWorktree(cwd, env) {
   if (typeof cwd !== 'string' || cwd.length === 0) {
     throw new TypeError('repository working directory must be a nonempty string');
   }
@@ -845,7 +893,7 @@ async function resolveGovernedWorktree(cwd) {
       '--is-inside-work-tree',
       '--show-toplevel',
       '--absolute-git-dir',
-    ]);
+    ], { env });
   } catch (error) {
     if (gitFailureSays(error, 128, 'must be run in a work tree')) {
       throw new Error(`${JSON.stringify(cwd)} is not inside a Git worktree`, {
@@ -853,7 +901,7 @@ async function resolveGovernedWorktree(cwd) {
       });
     }
     if (!gitFailureSays(error, 128, 'not a git repository')) throw error;
-    const worktree = await realpath(cwd);
+    const worktree = await physicalDirectory(cwd);
     if (!(await lstat(worktree)).isDirectory()) {
       throw new Error(`${JSON.stringify(cwd)} is not a directory`);
     }
@@ -867,13 +915,181 @@ async function resolveGovernedWorktree(cwd) {
     throw new Error(`${JSON.stringify(cwd)} is not inside a Git worktree`);
   }
   const [worktree, gitDir] = await Promise.all([
-    realpath(reportedRoot),
+    physicalDirectory(reportedRoot),
     realpath(reportedGitDir),
   ]);
   return Object.freeze({
     identity: Object.freeze({ worktree, gitDir }),
     repository: true,
   });
+}
+
+async function resolveEntryWorktree(cwd) {
+  const result = await resolveGovernedWorktree(cwd);
+  // Discovery can skip an invalid .git directory and even find a valid
+  // ancestor. Neither result authorizes replacing that metadata.
+  const ceilings = (process.env.GIT_CEILING_DIRECTORIES ?? '').split(delimiter).filter(Boolean);
+  let path = cwd;
+  while (!result.repository || path !== result.identity.worktree) {
+    try {
+      await lstat(join(path, '.git'));
+      throw new Error(`broken Git metadata at ${join(path, '.git')}`);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    }
+    if (dirname(path) === path) {
+      if (result.repository) throw new Error('Git worktree does not enclose the working directory');
+      break;
+    }
+    if (!result.repository && ceilings.includes(dirname(path))) break;
+    path = dirname(path);
+  }
+  return result;
+}
+
+async function entryHead(worktree) {
+  const head = await resolveHead(worktree);
+  if (head !== NULL_GIT_OID) return { head };
+  // Force Git to read the real index before authorizing a root. The
+  // reserved path bounds the output even in a large pre-staged project.
+  await runGit(worktree, ['ls-files', '--', '.git']);
+  const branch = await runGitText(worktree, ['symbolic-ref', 'HEAD']);
+  if (!branch.startsWith('refs/heads/')) throw new Error('HEAD does not name an unborn branch');
+  await runGit(worktree, ['check-ref-format', branch]);
+  // A missing commit can also mean a broken loose ref, or an existing
+  // ref pointing at a missing/non-commit object. Neither is an unborn HEAD.
+  const refPath = await runGitText(worktree, ['rev-parse', '--git-path', branch]);
+  try {
+    await lstat(resolve(worktree, refPath));
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+    try {
+      await runGit(worktree, ['rev-parse', '--verify', '--quiet', branch]);
+    } catch (refError) {
+      if (errorCode(refError) === 1 && !refError.stderr?.length) return { branch };
+      throw refError;
+    }
+  }
+  throw new Error(`broken Git ref ${branch} does not name a commit`);
+}
+
+export async function prepareRepositoryEntry(options) {
+  if (!isPlainObject(options) || Reflect.ownKeys(options).some((key) => !['cwd', 'mode', 'signal'].includes(key))) {
+    throw new TypeError('repository entry requires only cwd, mode and optional signal');
+  }
+  const { cwd, mode, signal } = options;
+  if (typeof cwd !== 'string' || !cwd.trim()) throw new TypeError('repository entry cwd must be nonblank');
+  if (mode !== 'new-work' && mode !== 'existing-work') throw new TypeError('invalid repository entry mode');
+  assertSignal(signal);
+
+  const effects = { initialized: false };
+  const coordinator = createRepositoryEffectCoordinator();
+  let phase = 'resolve';
+  let scope;
+  let claim;
+  let result;
+  const failed = (error) => ({
+    status: 'failed',
+    cause: {
+      phase: signal?.aborted && Object.is(error, signal.reason) ? 'cancelled' : phase,
+      reason: String(error?.message || error || 'repository entry failed'),
+    },
+    effects,
+  });
+  try {
+    signal?.throwIfAborted();
+    const directory = await physicalDirectory(cwd);
+    if (!(await lstat(directory)).isDirectory()) throw new Error(`${cwd} is not a directory`);
+    phase = 'claim';
+    scope = await coordinator.acquireEntryScope(directory, signal);
+    phase = 'resolve';
+    signal?.throwIfAborted();
+    let resolved = await resolveEntryWorktree(directory);
+    const requireCommit = () => {
+      phase = 'target';
+      throw new Error('repository entry requires an existing worktree and HEAD commit');
+    };
+    if (!resolved.repository) {
+      if (mode === 'existing-work') requireCommit();
+      // An ordinary governed call may already hold a process-local claim
+      // and initialize this directory itself. Inspect again after it settles.
+      phase = 'claim';
+      claim = await coordinator.acquireResolved(resolved, signal);
+      phase = 'resolve';
+      resolved = await resolveEntryWorktree(directory);
+    }
+    if (!resolved.repository) {
+      phase = 'init';
+      signal?.throwIfAborted();
+      // Build metadata privately; a failed init may have written half a
+      // repository. Publish only the completed directory on the same volume.
+      const stage = await mkdtemp(join(directory, '.playbook-init-'));
+      try {
+        await runGit(stage, ['init', '--quiet', '--template=', '.']);
+        await rename(join(stage, '.git'), join(directory, '.git'));
+      } finally {
+        await rm(stage, { recursive: true, force: true });
+      }
+      Object.assign(effects, { initialized: true, worktree: directory });
+      resolved = await resolveEntryWorktree(directory);
+      if (!resolved.repository || resolved.identity.worktree !== directory) {
+        throw new Error('git init did not establish the requested worktree');
+      }
+    }
+    phase = 'claim';
+    await claim?.release();
+    claim = undefined;
+    signal?.throwIfAborted();
+    claim = await coordinator.acquireResolved(resolved, signal);
+
+    phase = 'resolve';
+    const { identity } = resolved;
+    const checkIdentity = async () => {
+      const current = await resolveEntryWorktree(directory);
+      if (!current.repository || !isDeepStrictEqual(identity, current.identity)) {
+        throw new Error('repository worktree changed during entry');
+      }
+    };
+    await checkIdentity();
+    let { head, branch } = await entryHead(identity.worktree);
+    if (!head) {
+      if (mode === 'existing-work') requireCommit();
+      phase = 'root';
+      const worktree = identity.worktree;
+      signal?.throwIfAborted();
+      const tree = await runGitText(worktree, ['mktree'], { input: '' });
+      assertOid(tree, 'empty tree');
+      signal?.throwIfAborted();
+      const root = await runGitText(worktree, ['-c', 'user.useConfigOnly=true', 'commit-tree', tree, '--no-gpg-sign', '-m', 'Initialize worktree']);
+      assertOid(root, 'empty root');
+      await checkIdentity();
+      if ((await entryHead(worktree)).branch !== branch) throw new Error('unborn branch changed during entry');
+      signal?.throwIfAborted();
+      await runGit(worktree, ['-c', 'core.hooksPath=/dev/null', 'update-ref', branch, root, '0'.repeat(root.length)]);
+      head = await resolveHead(worktree);
+      if (head !== root) throw new Error('installed empty root is no longer HEAD');
+      Object.assign(effects, { worktree, emptyRoot: head });
+    }
+    signal?.throwIfAborted();
+    result = { status: 'ready', identity, head, effects };
+  } catch (error) {
+    result = failed(error);
+  } finally {
+    phase = 'claim';
+    for (const held of [claim, scope]) {
+      try {
+        await held?.release();
+      } catch (error) {
+        if (result.status === 'failed') {
+          result.cause.reason += ` (claim release failed: ${error.message})`;
+        } else {
+          result = failed(error);
+        }
+      }
+    }
+  }
+  if (result.status === 'ready' && signal?.aborted) return failed(signal.reason);
+  return result;
 }
 
 export async function resolveCanonicalGitWorktree(cwd) {
@@ -1145,12 +1361,13 @@ function ownerPath(activePath) {
   return join(activePath, CLAIM_OWNER_FILE);
 }
 
-function assertOwnerShape(value) {
+function assertOwnerShape(value, scoped) {
   if (!isPlainObject(value)) {
     throw new Error('repository claim owner must be an object');
   }
   const keys = Object.keys(value).sort();
-  if (keys.join(',') !== 'hostname,ownerToken,pid,schema') {
+  const members = scoped ? 'hostname,ownerToken,pid,schema,worktree' : 'hostname,ownerToken,pid,schema';
+  if (keys.join(',') !== members || (scoped && (typeof value.worktree !== 'string' || !isAbsolute(value.worktree)))) {
     throw new Error('repository claim owner has malformed members');
   }
   if (value.schema !== CLAIM_SCHEMA) {
@@ -1170,7 +1387,8 @@ function assertOwnerShape(value) {
 
 async function assertPrivateDirectory(path, label) {
   const info = await lstat(path);
-  if (!info.isDirectory() || info.isSymbolicLink()) {
+  if (!info.isDirectory() || info.isSymbolicLink() ||
+      (process.getuid && info.uid !== process.getuid())) {
     throw new Error(`${label} is not a private directory`);
   }
   if (!privatePermissions(info, 0o700, path)) {
@@ -1194,7 +1412,7 @@ async function ensureClaimRoot(path) {
   await assertPrivateDirectory(path, 'repository claim root');
 }
 
-async function readClaimOwner(activePath) {
+async function readClaimOwner(activePath, scoped = false) {
   await assertPrivateDirectory(activePath, 'repository active claim');
   const names = await readdir(activePath);
   if (names.length !== 1 || names[0] !== CLAIM_OWNER_FILE) {
@@ -1235,7 +1453,7 @@ async function readClaimOwner(activePath) {
   } catch (error) {
     throw new Error('repository claim owner is malformed JSON', { cause: error });
   }
-  return assertOwnerShape(parsed);
+  return assertOwnerShape(parsed, scoped);
 }
 
 async function createClaimStage(root, owner) {
@@ -1300,10 +1518,10 @@ async function retireClaim(root, activePath, owner) {
   try {
     await rename(activePath, retiredPath);
   } catch (error) {
-    if (CLAIM_COLLISION_CODES.has(errorCode(error))) return false;
+    if (errorCode(error) === 'ENOENT' || CLAIM_COLLISION_CODES.has(errorCode(error))) return false;
     throw error;
   }
-  const retired = await readClaimOwner(retiredPath);
+  const retired = await readClaimOwner(retiredPath, owner.worktree !== undefined);
   if (retired.ownerToken !== owner.ownerToken) {
     throw new Error('repository retired claim owner token changed');
   }
@@ -1491,49 +1709,50 @@ export function createRepositoryEffectCoordinator(options = {}) {
     return claim;
   };
 
-  const acquire = async (cwd, claimOptions = {}) => {
-    assertSignal(claimOptions.signal);
-    const { identity, repository } = await resolveGovernedWorktree(cwd);
+  const newOwner = async (machineLocal = false) => {
     const ownerToken = createOwnerToken();
     if (typeof ownerToken !== 'string' || !UUID_PATTERN.test(ownerToken)) {
       throw new TypeError('repository coordinator owner-token generator returned an invalid token');
     }
-    const owner = Object.freeze({
+    return Object.freeze({
       schema: CLAIM_SCHEMA,
       ownerToken,
       pid: currentPid,
-      hostname: await currentIdentity(),
+      hostname: machineLocal ? 'machine-local' : await currentIdentity(),
     });
+  };
 
-    // A directory that is not a repository yet has no `.git` to publish a
-    // claim in, so its claim is process-local: every same-process acquisition
-    // of that identity waits for it, including the repository claim that
-    // follows a `git init` inside it. Repository claims exclude one another
-    // through the published owner below, as they always have.
-    const key = processClaimKey(identity);
-    while (true) {
-      if (claimOptions.signal?.aborted) throw claimOptions.signal.reason;
-      const entry = processClaims.get(key);
-      if (entry === undefined || (repository && !entry.local)) break;
-      await waitForRetry(pollIntervalMs, claimOptions.signal);
+  const ownerIsLive = async (activeOwner, owner) => {
+    const machine = classifyOwnerMachine(activeOwner.hostname, owner.hostname, legacyHostname);
+    if (machine === 'foreign') {
+      throw new Error(
+        `repository claim is owned by ${describeOwnerMachine(activeOwner.hostname)}`,
+      );
     }
-    if (!repository) {
-      return issueClaim(identity, ownerToken, {
-        local: true,
-        assertActive: (claim) => {
-          if (processClaims.get(key)?.claim !== claim) {
-            throw new Error('repository claim is owned by a different token');
-          }
-        },
-        retire: async () => {},
-      });
+    if (machine !== 'local') {
+      throw new Error(
+        `repository claim owner machine ${JSON.stringify(activeOwner.hostname)} cannot be verified`,
+      );
     }
+    return processIsLive(activeOwner);
+  };
 
-    const root = join(identity.gitDir, CLAIM_ROOT_NAME);
+  const processIsLive = async (activeOwner) => {
+    const state = await probeProcess(activeOwner.pid);
+    if (state === 'unknown') {
+      throw new Error('repository claim owner process cannot be ruled dead');
+    }
+    if (state !== 'live' && state !== 'dead') {
+      throw new Error('repository process probe returned an invalid state');
+    }
+    return state === 'live';
+  };
+
+  const acquireDisk = async (root, owner, signal, identity) => {
     await ensureClaimRoot(root);
     const activePath = join(root, 'active');
     while (true) {
-      if (claimOptions.signal?.aborted) throw claimOptions.signal.reason;
+      if (signal?.aborted) throw signal.reason;
       let activeOwner;
       try {
         activeOwner = await readClaimOwner(activePath);
@@ -1544,27 +1763,9 @@ export function createRepositoryEffectCoordinator(options = {}) {
         if (activeOwner.ownerToken === owner.ownerToken) {
           throw new Error('repository claim owner token was reused');
         }
-        const machine = classifyOwnerMachine(activeOwner.hostname, owner.hostname, legacyHostname);
-        if (machine === 'foreign') {
-          throw new Error(
-            `repository claim is owned by ${describeOwnerMachine(activeOwner.hostname)}`,
-          );
-        }
-        if (machine !== 'local') {
-          throw new Error(
-            `repository claim owner machine ${JSON.stringify(activeOwner.hostname)} cannot be verified`,
-          );
-        }
-        const state = await probeProcess(activeOwner.pid);
-        if (state === 'unknown') {
-          throw new Error('repository claim owner process cannot be ruled dead');
-        }
-        if (state === 'live') {
-          await waitForRetry(pollIntervalMs, claimOptions.signal);
+        if (identity ? await ownerIsLive(activeOwner, owner) : await processIsLive(activeOwner)) {
+          await waitForRetry(pollIntervalMs, signal);
           continue;
-        }
-        if (state !== 'dead') {
-          throw new Error('repository process probe returned an invalid state');
         }
         if (!(await retireClaim(root, activePath, activeOwner))) continue;
         continue;
@@ -1622,8 +1823,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
       break;
     }
 
-    return issueClaim(identity, owner.ownerToken, {
-      local: false,
+    return {
       assertActive: async () => {
         const activeOwner = await readClaimOwner(activePath);
         if (activeOwner.ownerToken !== owner.ownerToken) {
@@ -1635,7 +1835,123 @@ export function createRepositoryEffectCoordinator(options = {}) {
           throw new Error('repository claim retirement target is occupied');
         }
       },
-    });
+    };
+  };
+
+  const acquireResolved = async ({ identity, repository }, signal) => {
+    const owner = await newOwner();
+    // A directory that is not a repository yet has no `.git` to publish a
+    // claim in, so its claim is process-local: every same-process acquisition
+    // of that identity waits for it, including the repository claim that
+    // follows a `git init` inside it. Repository claims exclude one another
+    // through the published owner below, as they always have.
+    const key = processClaimKey(identity);
+    while (true) {
+      if (signal?.aborted) throw signal.reason;
+      const entry = processClaims.get(key);
+      if (entry === undefined || (repository && !entry.local)) break;
+      await waitForRetry(pollIntervalMs, signal);
+    }
+    if (!repository) {
+      return issueClaim(identity, owner.ownerToken, {
+        local: true,
+        assertActive: (claim) => {
+          if (processClaims.get(key)?.claim !== claim) {
+            throw new Error('repository claim is owned by a different token');
+          }
+        },
+        retire: async () => {},
+      });
+    }
+
+    const disk = await acquireDisk(join(identity.gitDir, CLAIM_ROOT_NAME), owner, signal, identity);
+    return issueClaim(identity, owner.ownerToken, { ...disk, local: false });
+  };
+
+  // A short admission lock protects the scan and publication of path claims.
+  // Git runs after admission, so unrelated directories can initialize in parallel.
+  const acquireEntryScope = async (worktree, signal) => {
+    // This namespace is machine-local. Each launcher may use a different
+    // state-directory identity for ordinary repository and session claims.
+    const localOwner = () => newOwner(true);
+    const owner = { ...(await localOwner()), worktree };
+    const root = await entryClaimDirectory(worktree);
+    await ensureClaimRoot(root);
+    const scopes = join(root, 'scopes');
+    await ensureClaimRoot(scopes);
+    const path = join(scopes, owner.ownerToken);
+
+    const retire = async () => {
+      if ((await readClaimOwner(path, true)).ownerToken !== owner.ownerToken) {
+        throw new Error('repository entry claim ownership changed');
+      }
+      if (!(await retireClaim(root, path, owner))) {
+        throw new Error('repository entry claim was already retired');
+      }
+    };
+    while (true) {
+      signal?.throwIfAborted();
+      const admission = await acquireDisk(root, await localOwner(), signal);
+      let blocker;
+      let published = false;
+      try {
+        for (const token of await readdir(scopes)) {
+          const activePath = join(scopes, token);
+          let active;
+          try {
+            active = await readClaimOwner(activePath, true);
+          } catch (error) {
+            if (errorCode(error) === 'ENOENT') continue;
+            throw error;
+          }
+          if (active.ownerToken !== token) throw new Error('repository entry claim token changed');
+          if (!containsPath(active.worktree, worktree) && !containsPath(worktree, active.worktree)) continue;
+          if (await processIsLive(active)) {
+            blocker = { path: activePath, owner: active };
+            break;
+          }
+          await retireClaim(root, activePath, active);
+        }
+        if (!blocker) {
+          signal?.throwIfAborted();
+          await assertOwnerTokenAvailable(root, owner.ownerToken);
+          const stage = await createClaimStage(root, owner);
+          try {
+            await rename(stage, path);
+            published = true;
+            await syncDirectory(scopes);
+          } catch (error) {
+            if (published) await retire();
+            else await rm(stage, { recursive: true, force: true });
+            published = false;
+            throw error;
+          }
+        }
+      } finally {
+        try {
+          await admission.retire();
+        } catch (error) {
+          if (published) await retire();
+          throw error;
+        }
+      }
+      if (published) return { release: retire };
+      // The token-specific path cannot be inherited by a successor.
+      while (await processIsLive(blocker.owner)) {
+        await waitForRetry(pollIntervalMs, signal);
+        try {
+          await lstat(blocker.path);
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT') break;
+          throw error;
+        }
+      }
+    }
+  };
+
+  const acquire = async (cwd, claimOptions = {}) => {
+    assertSignal(claimOptions.signal);
+    return acquireResolved(await resolveGovernedWorktree(cwd), claimOptions.signal);
   };
 
   const runExclusive = async (runOptions) => {
@@ -1736,7 +2052,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
     }
   };
 
-  return Object.freeze({ acquire, runExclusive, runCohort });
+  return Object.freeze({ acquire, acquireResolved, acquireEntryScope, runExclusive, runCohort });
 }
 
 function detachedSchema3CatalogEntries(catalog) {
@@ -3429,12 +3745,16 @@ export async function createRepositoryEffectCapabilities({
   const ledgerService = assertEffectLedgerService(createdWriteAhead);
   // The governed worktree is bound afresh from `cwd` at every governed call
   // and observation, so a working directory that is not a repository yet is
-  // governed from launch as its own prospective root and the `git init` a
-  // workflow's own setup step runs there keeps that one identity.
+  // governed from launch as its own prospective root. Initializing that
+  // root during repository entry preserves its identity.
   const resolveIdentity = async () => (await resolveGovernedWorktree(cwd)).identity;
   const identity = await resolveIdentity();
   await sessionLease.assertOwner();
   const coordinator = createRepositoryEffectCoordinator();
+  const prepareEntry = async (mode, signal) => {
+    await sessionLease.assertOwner();
+    return prepareRepositoryEntry({ cwd, mode, signal });
+  };
 
   const capabilities = schema3Entries.map(
     ({ playbookId, requiredRoleIds, concurrentRoleSets }) => {
@@ -3496,6 +3816,7 @@ export async function createRepositoryEffectCapabilities({
           authority,
           repository: {
             identity,
+            prepareEntry,
             observe,
             acquire,
             runExclusive,
@@ -3659,6 +3980,7 @@ export async function createWorktreeHostCapabilities(options = {}) {
   return deepFreeze({
     repository: {
       identity,
+      prepareEntry: (mode, signal) => prepareRepositoryEntry({ cwd, mode, signal }),
       observe: async (observationOptions = {}) => {
         rejectBoundRepositoryOverride(observationOptions, 'observe', ['cwd']);
         return observeGovernedWorktree(
@@ -3706,6 +4028,7 @@ export function createFailClosedHostCapabilities() {
     );
   return deepFreeze({
     repository: {
+      prepareEntry: rejectRepository,
       runExclusive: rejectRepository,
       runDeferred: rejectRepository,
     },

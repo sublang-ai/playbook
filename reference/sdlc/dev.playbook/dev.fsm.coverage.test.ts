@@ -68,6 +68,16 @@ const PR_COMPLETE = {
   localDefaultUpdated: true,
 } as const;
 
+const PR_NOT_MERGED = {
+  status: 'not-merged',
+  reason: 'checks-failed',
+  pullRequest: '34',
+  pullRequestUrl: 'https://github.com/example/repo/pull/34',
+} as const;
+
+const IMPLEMENTATION_REQUIREMENT =
+  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
+
 const CONTEXT: DevContext = {
   runResults: '',
   developmentRequest: 'Plan the request.',
@@ -356,6 +366,20 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
     'callCodeAfterDecide.invoke.onError',
     DECIDE_PULL_REQUEST_CONTEXT,
   ),
+  'openPullRequest.invoke.onDone': [
+    {
+      guard: 'prSucceeded',
+      target: 'done',
+      context: PULL_REQUEST_CONTEXT,
+      event: done(PR_COMPLETE),
+    },
+    {
+      guard: '<fallback>',
+      target: 'reportedChildFailure',
+      context: PULL_REQUEST_CONTEXT,
+      event: done(PR_NOT_MERGED),
+    },
+  ],
   'openPullRequest.invoke.onError': [
     {
       guard: 'authoredPrResult',
@@ -363,12 +387,7 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       context: PULL_REQUEST_CONTEXT,
       event: {
         type: 'xstate.error.actor.pr',
-        error: failureTerminal('pr', 'checksFailed', {
-          status: 'not-merged',
-          reason: 'checks-failed',
-          pullRequest: '34',
-          pullRequestUrl: 'https://github.com/example/repo/pull/34',
-        }),
+        error: failureTerminal('pr', 'checksFailed', PR_NOT_MERGED),
       },
     },
     {
@@ -524,21 +543,6 @@ describe('DEV FSM transition coverage', () => {
     }
   });
 
-  // DR-048 / DR-050: `pr` declares its terminal kinds, so its success is
-  // proven by `onDone` alone and DEV consumes none of its fields by name.
-  it('completes on pr success through one unguarded onDone arm', () => {
-    const states = (devMachine as unknown as {
-      config: { states: Record<string, RawState> };
-    }).config.states;
-    expect(states.openPullRequest?.invoke?.onDone).toEqual({
-      target: 'done',
-      actions: {
-        type: 'completeWithChildSuccess',
-        params: { childPlaybookId: 'pr' },
-      },
-    });
-  });
-
   // On a pull-request path the `pr` call consumes the exact final evaluated
   // revision, so a CODE success that omits it proves neither the plain nor
   // the pull-request completion: both success guards stay false. CODE's
@@ -651,282 +655,157 @@ describe('DEV FSM transition coverage', () => {
     }
   });
 
-  it('completes the code path with the successful CODE result', async () => {
-    const workflow = createWorkflow(
-      [{ guard: 'code', planningResult: 'Proceed under DR-044.' }],
-      [CODE_COMPLETE],
-    );
-    workflow.actor.send({
-      type: 'START_DEV',
-      developmentRequest: 'Add the new command.',
-    });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('done');
-    expect(snapshot.output).toEqual({
-      status: 'complete',
-      childPlaybookId: 'code',
-      childOutput: CODE_COMPLETE,
-    });
-    expect(workflow.childInputs).toEqual([
-      {
-        stateId: 'callCode',
-        sourceItem: 'DEV-2',
-        playbookId: 'code',
-        text: '> Original request: Add the new command.\n> Planning result: Proceed under DR-044.',
+  it.each([
+    {
+      name: 'code',
+      plainGuard: 'code',
+      deliveryGuard: 'codeViaPullRequest',
+      request: 'Add one retry for transport errors.',
+      planningLines: [
+        'Existing retry decisions settle this one-task change.',
+        'Deliver to github.com/example/repo with main as the default base.',
+      ],
+      implementationStates: ['callCode'],
+      implementationChildren: ['code'],
+      implementationResults: [CODE_COMPLETE],
+      prResult: PR_COMPLETE,
+      branchResult: {
+        status: 'branched',
+        branch: 'retry-closed-sockets',
+        baseRevision: 'base-zero',
+        issueSummary: 'One retry for closed sockets.',
       },
-    ]);
-  });
+    },
+    {
+      name: 'decide then code',
+      plainGuard: 'decideThenCode',
+      deliveryGuard: 'decideThenCodeViaPullRequest',
+      request: 'Resolve the retry policy in issue #12.',
+      planningLines: [
+        'DECIDE must settle whether the retry limit is per socket or per operation.',
+        'Deliver to github.com/example/repo with main as the default base.',
+        'The final issue comment excludes non-transient failures.',
+        'Tentative branch, base, and implementation IDs: retry-first, base-first, code-first.',
+        'Prior design and evaluated revision: decide-first, rev-first.',
+      ],
+      implementationStates: ['callDecide', 'callCodeAfterDecide'],
+      implementationChildren: ['decide', 'code'],
+      implementationResults: [DECIDE_COMPLETE, CODE_COMPLETE],
+      prResult: { ...PR_COMPLETE, localDefaultUpdated: false },
+      branchResult: BRANCH_COMPLETE,
+    },
+  ] as const)('shares the $name calls across plain and PR routes', async ({
+    plainGuard,
+    deliveryGuard,
+    request,
+    planningLines,
+    implementationStates,
+    implementationChildren,
+    implementationResults,
+    prResult,
+    branchResult,
+  }) => {
+    const question = 'Limit the work to closed sockets or include every transport error?';
+    const answer = 'Limit it to closed sockets.';
+    const planningResult = planningLines.join('\n');
+    // Keep the request, discussion, and note identical to isolate the edge
+    // from which each implementation state was entered.
+    const plain = createWorkflow(
+      [{ guard: 'needsBossReply', question }, { guard: plainGuard, planningResult }],
+      implementationResults,
+    );
+    const delivery = createWorkflow(
+      [{ guard: 'needsBossReply', question }, { guard: deliveryGuard, planningResult }],
+      [branchResult, ...implementationResults, prResult],
+    );
 
-  it('sequences decide then code and quotes the decide identities', async () => {
-    const workflow = createWorkflow(
-      [{ guard: 'decideThenCode', planningResult: 'A DR is required.' }],
-      [DECIDE_COMPLETE, CODE_COMPLETE],
-    );
-    workflow.actor.send({
-      type: 'START_DEV',
-      developmentRequest: 'Introduce a new workflow.',
-    });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(snapshot.value).toBe('done');
-    expect(snapshot.output).toEqual({
-      status: 'complete',
-      childPlaybookId: 'code',
-      childOutput: CODE_COMPLETE,
-    });
-    expect(workflow.childInputs.map(({ stateId }) => stateId)).toEqual([
-      'callDecide',
-      'callCodeAfterDecide',
-    ]);
-    expect(workflow.childInputs[0]?.playbookId).toBe('decide');
-    expect(workflow.childInputs[1]?.playbookId).toBe('code');
-    expect(workflow.childInputs[1]?.text).toBe(
-      [
-        '> Original request: Introduce a new workflow.',
-        '> Planning result: A DR is required.',
-        '> DECIDE commit: decide123',
-        '> Evaluated revision: rev456',
-      ].join('\n'),
-    );
-  });
+    for (const workflow of [plain, delivery]) {
+      workflow.actor.send({ type: 'START_DEV', developmentRequest: request });
+      await waitFor(workflow.actor, (value) => value.matches('awaitBossReply'));
+      expect(workflow.childInputs).toEqual([]);
+      workflow.actor.send({ type: 'BOSS_REPLY', questionId: 'planAnalysis', answer });
+      await waitFor(workflow.actor, (value) => value.status === 'done');
+    }
 
-  // DR-050 pins the plain paths: a plain request visits the same states over
-  // the same edges and composes the same child inputs as the pre-DR-050
-  // artifact did, with no `branch` or `pr` call. The literals below are that
-  // artifact's recorded behavior, not values derived from this machine.
-  it('keeps both plain paths byte-identical to the pre-DR-050 artifact', async () => {
-    const code = createWorkflow(
-      [{ guard: 'code', planningResult: 'Proceed under DR-044.' }],
-      [CODE_COMPLETE],
-    );
-    code.actor.send({
-      type: 'START_DEV',
-      developmentRequest: 'Add the new command.',
-    });
-    await waitFor(code.actor, (value) => value.status === 'done');
-    expect(code.visited).toEqual(['ready', 'planAnalysis', 'callCode', 'done']);
-    expect(code.childInputs).toEqual([
-      {
-        stateId: 'callCode',
-        sourceItem: 'DEV-2',
-        playbookId: 'code',
-        text: '> Original request: Add the new command.\n> Planning result: Proceed under DR-044.',
-      },
-    ]);
-    expect(code.actor.getSnapshot().output).toEqual({
-      status: 'complete',
-      childPlaybookId: 'code',
-      childOutput: CODE_COMPLETE,
-    });
-
-    const decide = createWorkflow(
-      [{ guard: 'decideThenCode', planningResult: 'A DR is required.' }],
-      [DECIDE_COMPLETE, CODE_COMPLETE],
-    );
-    decide.actor.send({
-      type: 'START_DEV',
-      developmentRequest: 'Introduce a new workflow.',
-    });
-    await waitFor(decide.actor, (value) => value.status === 'done');
-    expect(decide.visited).toEqual([
-      'ready',
-      'planAnalysis',
-      'callDecide',
-      'callCodeAfterDecide',
+    const planningStates = ['ready', 'planAnalysis', 'awaitBossReply', 'planAnalysis'];
+    expect(plain.visited).toEqual([...planningStates, ...implementationStates, 'done']);
+    expect(delivery.visited).toEqual([
+      ...planningStates,
+      'createBranch',
+      ...implementationStates,
+      'openPullRequest',
       'done',
     ]);
-    expect(decide.childInputs).toEqual([
-      {
+    expect(plain.actor.getSnapshot().output).toEqual({
+      status: 'complete',
+      childPlaybookId: 'code',
+      childOutput: CODE_COMPLETE,
+    });
+    expect(delivery.actor.getSnapshot().output).toEqual({
+      status: 'complete',
+      childPlaybookId: 'pr',
+      childOutput: prResult,
+    });
+    expect(plain.childInputs.map(({ playbookId }) => playbookId)).toEqual(
+      implementationChildren,
+    );
+    expect(delivery.childInputs.slice(1, -1)).toEqual(plain.childInputs);
+
+    const quotedPlanningResult = [
+      `> Planning result: ${planningLines[0]}`,
+      ...planningLines.slice(1).map((line) => `> ${line}`),
+    ];
+    const planningRelay = [
+      `> Original request: ${request}`,
+      `> Prior discussion: Analyst question: ${question}`,
+      `> Boss reply: ${answer}`,
+      ...quotedPlanningResult,
+    ];
+    expect(delivery.childInputs[0]).toEqual({
+      stateId: 'createBranch',
+      sourceItem: 'DEV-5',
+      playbookId: 'branch',
+      text: planningRelay.join('\n'),
+    });
+
+    const code = plain.childInputs.at(-1);
+    const needsDecision = plainGuard === 'decideThenCode';
+    if (needsDecision) {
+      expect(plain.childInputs[0]).toEqual({
         stateId: 'callDecide',
         sourceItem: 'DEV-3',
         playbookId: 'decide',
-        text: '> Original request: Introduce a new workflow.\n> Planning result: A DR is required.',
-      },
-      {
-        stateId: 'callCodeAfterDecide',
-        sourceItem: 'DEV-4',
-        playbookId: 'code',
-        text: [
-          '> Original request: Introduce a new workflow.',
-          '> Planning result: A DR is required.',
-          '> DECIDE commit: decide123',
-          '> Evaluated revision: rev456',
-        ].join('\n'),
-      },
-    ]);
-    expect(decide.actor.getSnapshot().output).toEqual({
-      status: 'complete',
-      childPlaybookId: 'code',
-      childOutput: CODE_COMPLETE,
-    });
-    for (const workflow of [code, decide]) {
-      expect(
-        workflow.childInputs.map(({ playbookId }) => playbookId),
-      ).not.toContain('branch');
-      expect(
-        workflow.childInputs.map(({ playbookId }) => playbookId),
-      ).not.toContain('pr');
+        text: planningRelay.join('\n'),
+      });
     }
-  });
-
-  it('delivers code via pull request through branch, code, and pr', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'codeViaPullRequest',
-          planningResult: 'Fix issue #12 through a pull request.',
-        },
-      ],
-      [BRANCH_COMPLETE, CODE_COMPLETE, PR_COMPLETE],
-    );
-    workflow.actor.send({
-      type: 'START_DEV',
-      developmentRequest: 'Fix #12.',
-    });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(workflow.visited).toEqual([
-      'ready',
-      'planAnalysis',
-      'createBranch',
-      'callCode',
-      'openPullRequest',
-      'done',
-    ]);
-    expect(snapshot.output).toEqual({
-      status: 'complete',
-      childPlaybookId: 'pr',
-      childOutput: PR_COMPLETE,
-    });
-    const planningRelay =
-      '> Original request: Fix #12.\n> Planning result: Fix issue #12 through a pull request.';
-    expect(workflow.childInputs).toEqual([
-      {
-        stateId: 'createBranch',
-        sourceItem: 'DEV-5',
-        playbookId: 'branch',
-        text: planningRelay,
-      },
-      {
-        stateId: 'callCode',
-        sourceItem: 'DEV-2',
-        playbookId: 'code',
-        text: planningRelay,
-      },
-      {
-        stateId: 'openPullRequest',
-        sourceItem: 'DEV-6',
-        playbookId: 'pr',
-        text: [
-          '> Original request: Fix #12.',
-          '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
-          '> Branch: issue-12-flaky-retry',
-          '> Base revision: base789',
-          '> CODE commit: code123',
-          '> Evaluated revision: code-rev',
-        ].join('\n'),
-      },
-    ]);
-    // Every pull-request identity came from a child's canonical result.
-    expect(snapshot.context).toMatchObject({
-      pullRequestPath: 'code',
-      branch: BRANCH_COMPLETE.branch,
-      baseRevision: BRANCH_COMPLETE.baseRevision,
-      issueSummary: BRANCH_COMPLETE.issueSummary,
-      lastCodeCommit: CODE_COMPLETE.lastCodeCommit,
-      finalEvaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
-    });
-  });
-
-  it('delivers decide then code via pull request through branch, decide, code, and pr', async () => {
-    const workflow = createWorkflow(
-      [
-        {
-          guard: 'decideThenCodeViaPullRequest',
-          planningResult: 'A DR is required before issue #12 is delivered.',
-        },
-      ],
-      [BRANCH_COMPLETE, DECIDE_COMPLETE, CODE_COMPLETE, PR_COMPLETE],
-    );
-    workflow.actor.send({
-      type: 'START_DEV',
-      developmentRequest: 'Resolve #12 with a new decision.',
-    });
-    const snapshot = await waitFor(
-      workflow.actor,
-      (value) => value.status === 'done',
-    );
-    expect(workflow.visited).toEqual([
-      'ready',
-      'planAnalysis',
-      'createBranch',
-      'callDecide',
-      'callCodeAfterDecide',
-      'openPullRequest',
-      'done',
-    ]);
-    expect(snapshot.output).toEqual({
-      status: 'complete',
-      childPlaybookId: 'pr',
-      childOutput: PR_COMPLETE,
-    });
-    expect(
-      workflow.childInputs.map(({ stateId, sourceItem, playbookId }) => ({
-        stateId,
-        sourceItem,
-        playbookId,
-      })),
-    ).toEqual([
-      { stateId: 'createBranch', sourceItem: 'DEV-5', playbookId: 'branch' },
-      { stateId: 'callDecide', sourceItem: 'DEV-3', playbookId: 'decide' },
-      { stateId: 'callCodeAfterDecide', sourceItem: 'DEV-4', playbookId: 'code' },
-      { stateId: 'openPullRequest', sourceItem: 'DEV-6', playbookId: 'pr' },
-    ]);
-    expect(workflow.childInputs[2]?.text).toBe(
-      [
-        '> Original request: Resolve #12 with a new decision.',
-        '> Planning result: A DR is required before issue #12 is delivered.',
-        '> DECIDE commit: decide123',
-        '> Evaluated revision: rev456',
+    expect(code).toEqual({
+      stateId: needsDecision ? 'callCodeAfterDecide' : 'callCode',
+      sourceItem: needsDecision ? 'DEV-4' : 'DEV-2',
+      playbookId: 'code',
+      text: [
+        ...planningRelay,
+        ...(needsDecision
+          ? ['> DECIDE commit: decide123', '> Evaluated revision: rev456']
+          : []),
+        IMPLEMENTATION_REQUIREMENT,
       ].join('\n'),
-    );
-    expect(workflow.childInputs[3]?.text).toBe(
-      [
-        '> Original request: Resolve #12 with a new decision.',
-        '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
-        '> Branch: issue-12-flaky-retry',
-        '> Base revision: base789',
+    });
+
+    expect(delivery.childInputs.at(-1)).toEqual({
+      stateId: 'openPullRequest',
+      sourceItem: 'DEV-6',
+      playbookId: 'pr',
+      text: [
+        ...planningRelay,
+        `> Issue summary: ${branchResult.issueSummary}`,
+        `> Branch: ${branchResult.branch}`,
+        `> Base revision: ${branchResult.baseRevision}`,
         '> CODE commit: code123',
+        '> CODE review: passed',
+        ...(needsDecision ? ['> DECIDE review: passed for decide123 at rev456'] : []),
         '> Evaluated revision: code-rev',
       ].join('\n'),
-    );
+    });
   });
 
   it('relays an authored BRANCH failure and starts no later child', async () => {
@@ -978,7 +857,7 @@ describe('DEV FSM transition coverage', () => {
   it('relays a BRANCH refusal terminal with its output', async () => {
     const refused = {
       status: 'refused',
-      coderOutput: 'The working tree is not clean; nothing was created.',
+      coderOutput: 'The delivery remote points to a different GitHub repository. No branch was created.',
     };
     const workflow = createWorkflow(
       [
@@ -1034,12 +913,6 @@ describe('DEV FSM transition coverage', () => {
   });
 
   it('relays a PR failure terminal after branch and code succeeded', async () => {
-    const stillFailing = {
-      status: 'not-merged',
-      reason: 'checks-failed',
-      pullRequest: '34',
-      pullRequestUrl: 'https://github.com/example/repo/pull/34',
-    };
     const workflow = createWorkflow(
       [
         {
@@ -1050,7 +923,7 @@ describe('DEV FSM transition coverage', () => {
       [
         BRANCH_COMPLETE,
         CODE_COMPLETE,
-        failureTerminal('pr', 'checksFailed', stillFailing),
+        failureTerminal('pr', 'checksFailed', PR_NOT_MERGED),
       ],
     );
     workflow.actor.send({ type: 'START_DEV', developmentRequest: 'Fix #12.' });
@@ -1061,7 +934,34 @@ describe('DEV FSM transition coverage', () => {
     expect(snapshot.value).toBe('reportedChildFailure');
     expect(snapshot.output).toEqual({
       status: 'child-failed',
-      childResult: { playbookId: 'pr', status: 'ok', output: stillFailing },
+      childResult: { playbookId: 'pr', status: 'ok', output: PR_NOT_MERGED },
+    });
+    expect(workflow.childInputs.map(({ playbookId }) => playbookId)).toEqual([
+      'branch',
+      'code',
+      'pr',
+    ]);
+  });
+
+  it.each([
+    ['an unmerged PR', PR_NOT_MERGED],
+    ['a merge without a PR number', { ...PR_COMPLETE, pullRequest: '' }],
+    ['a merge without a URL', { ...PR_COMPLETE, pullRequestUrl: '' }],
+    [
+      'a merge without a local update result',
+      { status: 'merged', pullRequest: '34', pullRequestUrl: PR_COMPLETE.pullRequestUrl },
+    ],
+  ] as const)('relays a resolved PR result reporting %s', async (_, insufficient) => {
+    const workflow = createWorkflow(
+      [{ guard: 'codeViaPullRequest', planningResult: 'Deliver to github.com/example/repo on main.' }],
+      [BRANCH_COMPLETE, CODE_COMPLETE, insufficient],
+    );
+    workflow.actor.send({ type: 'START_DEV', developmentRequest: 'Fix the retry.' });
+    const snapshot = await waitFor(workflow.actor, (value) => value.status === 'done');
+    expect(snapshot.value).toBe('reportedChildFailure');
+    expect(snapshot.output).toEqual({
+      status: 'child-failed',
+      childResult: { playbookId: 'pr', status: 'ok', output: insufficient },
     });
     expect(workflow.childInputs.map(({ playbookId }) => playbookId)).toEqual([
       'branch',
@@ -1177,6 +1077,7 @@ describe('DEV FSM transition coverage', () => {
         '> Prior discussion: Analyst question: Narrow or broad?',
         '> Boss reply: Narrow.',
         '> Planning result: Implement the narrow fix.',
+        IMPLEMENTATION_REQUIREMENT,
       ].join('\n'),
     );
   });
@@ -1210,10 +1111,14 @@ describe('DEV FSM transition coverage', () => {
     expect(workflow.childInputs[2]?.text).toBe(
       [
         '> Original request: Fix the retry issue.',
+        '> Prior discussion: Analyst question: Which issue?',
+        '> Boss reply: Issue #12.',
+        '> Planning result: Deliver issue #12 through a pull request.',
         '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
         '> Branch: issue-12-flaky-retry',
         '> Base revision: base789',
         '> CODE commit: code123',
+        '> CODE review: passed',
         '> Evaluated revision: code-rev',
       ].join('\n'),
     );
