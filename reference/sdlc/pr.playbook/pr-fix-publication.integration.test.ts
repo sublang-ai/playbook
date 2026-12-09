@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { prMachine, type PrContext } from './pr.fsm.js';
+import { runScript } from './fixtures/run-script.js';
 import { enumerateScriptStates } from './pr.fsm.introspect.js';
 
 const publication = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === 'PR-4')!;
@@ -83,8 +84,8 @@ function fixture() {
     '#!/bin/sh',
     '[ "$1" = git@github.com ] || exit 82',
     'case "$2" in',
-    `  "git-upload-pack 'acme/widgets.git'") exec "$PR_FIX_GIT" upload-pack "$PR_FIX_ORIGIN" ;;`,
-    `  "git-receive-pack 'acme/widgets.git'") exec "$PR_FIX_GIT" receive-pack "$PR_FIX_ORIGIN" ;;`,
+    `  "git-upload-pack 'acme/widgets.git'"|"git-upload-pack 'Acme/Widgets.git'") exec "$PR_FIX_GIT" upload-pack "$PR_FIX_ORIGIN" ;;`,
+    `  "git-receive-pack 'acme/widgets.git'"|"git-receive-pack 'Acme/Widgets.git'") exec "$PR_FIX_GIT" receive-pack "$PR_FIX_ORIGIN" ;;`,
     '  *) exit 83 ;;',
     'esac',
   ].join('\n'), { mode: 0o755 });
@@ -151,19 +152,14 @@ function fixture() {
     return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
   };
   const run = (pins: Partial<PrContext> = {}, extraEnv: NodeJS.ProcessEnv = {}) =>
-    spawnSync('sh', ['-c', publication.getInput({ ...context, ...pins }).command], {
-      cwd: worktree,
-      env: { ...env, ...extraEnv },
-      encoding: 'utf8',
-      timeout: 15_000,
-    });
+    runScript(publication.getInput({ ...context, ...pins }).command, worktree, { ...env, ...extraEnv });
   const remoteHead = () => git(origin, 'rev-parse', ref);
   const remoteBranches = () => git(origin, 'for-each-ref', '--format=%(refname)', 'refs');
   return { worktree, origin, local, baseCommit, prior, candidate, log, replies, run, remoteHead, remoteBranches };
 }
 
 describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
-  it('pushes one explicit ref despite upstream mirror, refspec, and follow-tag settings', () => {
+  it('pushes one explicit ref despite upstream mirror, refspec, and follow-tag settings', async () => {
     const f = fixture();
     f.local('config', 'remote.origin.mirror', 'true');
     f.local('config', 'remote.origin.push', '+refs/heads/*:refs/heads/*');
@@ -180,7 +176,7 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
     const index = readFileSync(join(f.worktree, '.git', 'index'));
     f.replies({}, {}, { headRefOid: f.candidate });
 
-    const run = f.run();
+    const run = await f.run();
     expect(run.status, run.stderr).toBe(0);
     expect(f.remoteHead()).toBe(f.candidate);
     expect(f.remoteBranches()).toBe(refs);
@@ -201,40 +197,49 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
     expect(readFileSync(join(f.worktree, 'ide.txt'), 'utf8')).toBe('untracked\n');
   });
 
-  it('observes the real remote after a lost push acknowledgement', () => {
+  it('publishes to a URL-valued tracking remote with GitHub repository casing', async () => {
+    const f = fixture();
+    f.local('config', `branch.${branch}.remote`, 'git@github.com:Acme/Widgets.git');
+    f.replies({}, { headRefOid: f.candidate });
+    const run = await f.run();
+    expect(run.status, run.stderr).toBe(0);
+    expect(f.remoteHead()).toBe(f.candidate);
+  });
+
+  it('observes the real remote after a lost push acknowledgement', async () => {
     const f = fixture();
     f.replies({}, { headRefOid: f.candidate });
-    const run = f.run({}, { PR_FIX_LOSE_ACK: '1' });
+    const run = await f.run({}, { PR_FIX_LOSE_ACK: '1' });
     expect(run.status, run.stderr).toBe(0);
     expect(f.remoteHead()).toBe(f.candidate);
     expect(f.log('push')).toHaveLength(1);
   });
 
-  it('resumes an interrupted publication while GitHub lags and when both heads already match', () => {
+  it('resumes an interrupted publication while GitHub lags and when both heads already match', async () => {
     const f = fixture();
     f.replies({});
-    const interrupted = f.run({}, { PR_FIX_INTERRUPT: '1' });
+    const interrupted = await f.run({}, { PR_FIX_INTERRUPT: '1' });
     expect(interrupted.status).not.toBe(0);
     expect(f.remoteHead()).toBe(f.candidate);
 
     f.replies({}, { headRefOid: f.candidate });
-    const lagging = f.run();
+    const lagging = await f.run();
     expect(lagging.status, lagging.stderr).toBe(0);
     expect(f.log('gh')).toHaveLength(2);
     expect(f.log('push')).toHaveLength(1);
 
     f.local('switch', '-q', 'main');
     f.replies({ headRefOid: f.candidate });
-    const confirmed = f.run();
+    const confirmed = await f.run();
     expect(confirmed.status, confirmed.stderr).toBe(0);
     expect(f.log('gh')).toHaveLength(1);
     expect(f.log('push')).toHaveLength(1);
   });
 
-  it('requires confirmation within twelve observations five seconds apart', () => {
+  it('requires confirmation within twelve observations five seconds apart', async () => {
     const f = fixture();
     f.replies({});
-    const run = f.run();
+    const run = await f.run();
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('GitHub did not confirm the reviewed revision');
     expect(f.remoteHead()).toBe(f.candidate);
@@ -251,33 +256,33 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
     { headRefName: 'other-branch' },
     { headRepository: { url: 'https://github.com/other/widgets' } },
     { headRefOid: 'a'.repeat(40) },
-  ])('refuses a changed GitHub identity or head (%j)', observation => {
+  ])('refuses a changed GitHub identity or head (%j)', async observation => {
     const f = fixture();
     f.replies(observation);
-    const run = f.run();
+    const run = await f.run();
     expect(run.status).toBe(1);
     expect(f.remoteHead()).toBe(f.prior);
     expect(f.log('push')).toEqual([]);
   });
 
-  it('refuses an unreviewed checkout, a non-descendant candidate, and a missing or hostile pin', () => {
+  it('refuses an unreviewed checkout, a non-descendant candidate, and a missing or hostile pin', async () => {
     const f = fixture();
     f.replies({});
     f.local('switch', '-q', 'main');
-    expect(f.run().status).toBe(1);
-    expect(f.run({ reviewedFixHead: f.baseCommit }).status).toBe(1);
-    expect(f.run({ reviewedFixHead: undefined }).status).toBe(1);
-    expect(f.run({ deliveryBranch: branch + '\0' }).status).toBe(1);
-    expect(f.run({ pullRequestUrl: pullRequestUrl + "'; touch injected; :'" }).status).toBe(1);
+    expect((await f.run()).status).toBe(1);
+    expect((await f.run({ reviewedFixHead: f.baseCommit })).status).toBe(1);
+    expect((await f.run({ reviewedFixHead: undefined })).status).toBe(1);
+    expect((await f.run({ deliveryBranch: branch + '\0' })).status).toBe(1);
+    expect((await f.run({ pullRequestUrl: pullRequestUrl + "'; touch injected; :'" })).status).toBe(1);
     expect(existsSync(join(f.worktree, 'injected'))).toBe(false);
     expect(f.remoteHead()).toBe(f.prior);
     expect(f.log('push')).toEqual([]);
   });
 
-  it('refuses a divergent remote head and a GitHub candidate absent from the remote ref', () => {
+  it('refuses a divergent remote head and a GitHub candidate absent from the remote ref', async () => {
     const f = fixture();
     f.replies({ headRefOid: f.candidate });
-    expect(f.run().status).toBe(1);
+    expect((await f.run()).status).toBe(1);
 
     f.local('switch', '-qc', 'concurrent', f.prior);
     f.local('commit', '--allow-empty', '-qm', 'An independent remote change');
@@ -285,47 +290,47 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
     f.local('push', '-q', f.origin, concurrent + ':' + ref);
     f.local('switch', '-q', branch);
     f.replies({});
-    expect(f.run().status).toBe(1);
+    expect((await f.run()).status).toBe(1);
     expect(f.remoteHead()).toBe(concurrent);
     expect(f.log('push')).toEqual([]);
   });
 
-  it('refuses multiple push URLs and a Git URL rewrite on the confirmed destination', () => {
+  it('refuses multiple push URLs and a Git URL rewrite on the confirmed destination', async () => {
     const f = fixture();
     f.replies({});
     f.local('config', '--add', 'remote.origin.pushurl', 'https://github.com/other/widgets.git');
-    expect(f.run().status).toBe(1);
+    expect((await f.run()).status).toBe(1);
     f.local('config', '--unset-all', 'remote.origin.pushurl');
     f.local('config', 'remote.origin.pushurl', repoUrl + '.git');
     f.local('config', `url.${pushUrl}.insteadOf`, repoUrl + '.git');
     f.local('config', `url.${f.origin}.insteadOf`, pushUrl);
-    const run = f.run();
+    const run = await f.run();
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('Git rewrites the confirmed repository URL');
     expect(f.remoteHead()).toBe(f.prior);
     expect(f.log('push')).toEqual([]);
   });
 
-  it('validates pushInsteadOf when resolving the pinned GitHub URL without an upstream', () => {
+  it('validates pushInsteadOf when resolving the pinned GitHub URL without an upstream', async () => {
     const f = fixture();
     f.replies({});
     f.local('config', '--unset', `branch.${branch}.remote`);
     f.local('config', 'url.git@github.com:other/widgets.git.pushInsteadOf', repoUrl + '.git');
-    expect(f.run().status).toBe(1);
+    expect((await f.run()).status).toBe(1);
     expect(f.log('push')).toEqual([]);
     f.local('config', '--unset', 'url.git@github.com:other/widgets.git.pushInsteadOf');
     f.local('config', `url.${pushUrl}.pushInsteadOf`, repoUrl + '.git');
     f.replies({}, { headRefOid: f.candidate });
-    const run = f.run();
+    const run = await f.run();
     expect(run.status, run.stderr).toBe(0);
     expect(f.remoteHead()).toBe(f.candidate);
   });
 
-  it('reports a real receive-hook rejection with the original remote ref intact', () => {
+  it('reports a real receive-hook rejection with the original remote ref intact', async () => {
     const f = fixture();
     writeFileSync(join(f.origin, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     f.replies({});
-    const run = f.run();
+    const run = await f.run();
     expect(run.status).toBe(1);
     expect(run.stdout).toContain('[remote rejected]');
     expect(f.remoteHead()).toBe(f.prior);

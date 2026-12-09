@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-12-08).
-Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
+Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-036](036-coherent-abort-settlement.md), [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
 
 ## Context
 
@@ -50,7 +50,7 @@ Planning, discussion and inspection need no commit.
 Host entry for BRANCH, REVIEW and PR requires an existing committed HEAD.
 REVIEW resolves the requested scope and PR confirms the reviewed branch and revision against delivery evidence.
 An operational entry failure parks the frame at its saved step with the phase and reason under [DR-063](063-failures-explain-themselves.md).
-Cancellation uses the existing aborted cause.
+A distinct entry failure takes precedence over a coincident cancellation. Rejection with the active abort reason uses the existing aborted cause.
 Before the first exchange starts, retry re-enters just that step with its original prompt and a fresh call under [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 It can finish partial setup before the player takes its baseline.
 

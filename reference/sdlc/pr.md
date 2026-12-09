@@ -36,8 +36,8 @@ Resolve the merge policy before pushing or opening anything. Use `merge`, `squas
 Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
 Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
 Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.
-Push the full candidate OID to the delivery branch ref on the confirmed remote, set the branch's upstream, and never force-push.
-Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line when the request names issue N.
+Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.
+Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.
 Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
 Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.
 If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
@@ -75,7 +75,7 @@ When the pull request opens or a diagnosis permits another wait, Captain shall w
 >       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
 >         totalCount pageInfo { hasNextPage endCursor } nodes {
 >           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
->           ... on StatusContext { context isRequired(pullRequestNumber:$number) }
+>           ... on StatusContext { context creator { __typename login } isRequired(pullRequestNumber:$number) }
 >         }
 >       } } } } }
 >     }
@@ -122,10 +122,18 @@ When the pull request opens or a diagnosis permits another wait, Captain shall w
 >   if (!required.length) return true;
 >   if (!rollup || !rollup.contexts.totalCount) return false;
 >   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
+>   function appId(check) {
+>     if (check.checkSuite) return check.checkSuite.app?.databaseId;
+>     const login = check.creator?.login;
+>     if (check.creator?.__typename !== "Bot" || !/^[a-z0-9-]+\[bot\]$/i.test(login)) return undefined;
+>     const slug = login.slice(0, -5);
+>     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
+>     return app.slug === slug ? app.id : undefined;
+>   }
 >   for (const check of reported) {
 >     if (!check.isRequired) continue;
 >     required = required.filter(({ context, integrationId }) =>
->       context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));
+>       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >     if (!required.length) return true;
 >   }
 >   return false;
@@ -138,8 +146,9 @@ When the pull request opens or a diagnosis permits another wait, Captain shall w
 >   } else {
 >     empty = 0;
 >     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
->     if (rollup.state === "SUCCESS") process.exit(pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);
->     if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>     if (rollup.state === "SUCCESS") {
+>       if (pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup)) process.exit(0);
+>     } else if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
 >   }
 >   execFileSync("sleep", ["10"]);
 > }
@@ -207,7 +216,7 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 >     !oid.test(prior) || !oid.test(candidate) || prior.length !== candidate.length || prior === candidate) {
 >   refuse("invalid delivery pins or reviewed revision");
 > }
-> const gitOptions = { encoding: "utf8", env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } };
+> const gitOptions = { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } };
 > const git = args => execFileSync("git", args, gitOptions);
 > const ref = "refs/heads/" + branch;
 > for (const branchRef of ["refs/heads/" + base, ref]) git(["check-ref-format", branchRef]);
@@ -256,12 +265,14 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 > const remote = "playbook-fix-" + process.pid;
 > if (config(["--get-regexp", "^remote\\." + remote + "\\."]).length) refuse("temporary remote name is already configured");
 > const fallback = ["-c", "remote." + remote + ".url=" + repoUrl + ".git"];
-> const targets = upstream && upstream !== "." ? pushUrls([], upstream) : pushUrls(fallback, remote);
+> const named = git(["remote"]).trimEnd().split("\n");
+> const targets = upstream && !named.includes(upstream) ? [upstream] :
+>   upstream ? pushUrls([], upstream) : pushUrls(fallback, remote);
 > const sshPath = host + "/" + owner + "/" + name;
 > const scpPath = "git@" + host + ":" + owner + "/" + name;
 > const target = targets[0];
 > if (targets.length !== 1 ||
->     ![repoUrl, "ssh://git@" + sshPath, scpPath].some(path => target === path || target === path + ".git")) {
+>     ![repoUrl, "ssh://git@" + sshPath, scpPath].some(path => target.toLowerCase() === path.toLowerCase() || target.toLowerCase() === path.toLowerCase() + ".git")) {
 >   refuse("Git push does not resolve to exactly one URL for the pinned repository");
 > }
 >
@@ -337,7 +348,7 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
 >         totalCount pageInfo { hasNextPage endCursor } nodes {
 >           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
->           ... on StatusContext { context isRequired(pullRequestNumber:$number) }
+>           ... on StatusContext { context creator { __typename login } isRequired(pullRequestNumber:$number) }
 >         }
 >       } } } } }
 >     }
@@ -384,10 +395,18 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >   if (!required.length) return true;
 >   if (!rollup || !rollup.contexts.totalCount) return false;
 >   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
+>   function appId(check) {
+>     if (check.checkSuite) return check.checkSuite.app?.databaseId;
+>     const login = check.creator?.login;
+>     if (check.creator?.__typename !== "Bot" || !/^[a-z0-9-]+\[bot\]$/i.test(login)) return undefined;
+>     const slug = login.slice(0, -5);
+>     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
+>     return app.slug === slug ? app.id : undefined;
+>   }
 >   for (const check of reported) {
 >     if (!check.isRequired) continue;
 >     required = required.filter(({ context, integrationId }) =>
->       context !== (check.name ?? check.context) || (integrationId != null && check.checkSuite?.app?.databaseId !== integrationId));
+>       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >     if (!required.length) return true;
 >   }
 >   return false;
@@ -400,8 +419,9 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >   } else {
 >     empty = 0;
 >     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
->     if (rollup.state === "SUCCESS") process.exit(pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup) ? 0 : 1);
->     if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>     if (rollup.state === "SUCCESS") {
+>       if (pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup)) process.exit(0);
+>     } else if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
 >   }
 >   execFileSync("sleep", ["10"]);
 > }
@@ -525,6 +545,7 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 > }`;
 > let submitted = false;
 > let sawAcceptance = false;
+> let unknown = 0;
 > for (;;) {
 >   const observed = observe();
 >   if (observed.merged) process.exit(0);
@@ -535,6 +556,10 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 >     continue;
 >   }
 >   if (sawAcceptance || submitted) refuse("merge acceptance lost or submission unconfirmed");
+>   if (pr.mergeStateStatus === "UNKNOWN" && ++unknown < 6) {
+>     execFileSync("sleep", ["5"]);
+>     continue;
+>   }
 >   const eligible = ["CLEAN", "HAS_HOOKS"].includes(pr.mergeStateStatus) ||
 >     (pr.isMergeQueueEnabled && ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus));
 >   if (!eligible) refuse("merge requirements are outstanding");
@@ -605,10 +630,11 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 > }
 > function transportForDefault() {
 >   const tracking = config("branch." + base + ".remote") ?? config("branch." + branch + ".remote");
->   const target = tracking && tracking !== "." ? git(["remote", "get-url", "--all", "--", tracking]).slice(0, -1)
+>   const named = git(["remote"]).trimEnd().split("\n");
+>   const target = tracking && !named.includes(tracking) ? tracking : tracking ? git(["remote", "get-url", "--all", "--", tracking]).slice(0, -1)
 >     : repoUrl + ".git";
 >   const paths = [repoUrl, "ssh://git@" + repository, "git@" + host + ":" + owner + "/" + name];
->   if (!paths.some(path => target === path || target === path + ".git")) fail("Git fetch does not resolve to the pinned repository");
+>   if (!paths.some(path => target.toLowerCase() === path.toLowerCase() || target.toLowerCase() === path.toLowerCase() + ".git")) fail("Git fetch does not resolve to the pinned repository");
 >   const transport = ["-c", "remote." + remote + ".url=" + target];
 >   if (target.startsWith("https://")) transport.push("-c", "http." + target + ".followRedirects=false");
 >   if (git([...transport, "ls-remote", "--get-url", "--", remote]) !== target + "\n") {
@@ -628,7 +654,7 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 > const worktrees = () => git(["worktree", "list", "--porcelain", "-z"]).split("\0");
 > function operationInProgress() {
 >   return ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"]
->     .some(marker => existsSync(git(["rev-parse", "--git-path", marker]).slice(0, -1)));
+>     .some(marker => existsSync(git(["rev-parse", "--path-format=absolute", "--git-path", marker]).slice(0, -1)));
 > }
 > function pathAndParents(path) {
 >   const parts = path.replace(/\/$/, "").normalize("NFC").toLowerCase().split("/");
@@ -710,6 +736,11 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 >     "commit",
 >     "",
 >   ].join("\n"));
+>   // Only remove configuration for a branch that is still absent.
+>   if (!directCommit(branchRef, true)) {
+>     const removed = gitResult(["config", "--local", "--remove-section", "branch." + branch]);
+>     if (removed.status !== 0 && !removed.stderr.includes("no such section")) fail("branch configuration cleanup failed");
+>   }
 > }
 > if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
 >     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||

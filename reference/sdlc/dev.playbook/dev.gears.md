@@ -134,6 +134,7 @@ When Analyst chooses the code via pull request path or the decide then code via 
 While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:
 
 > > Original request: <development-request>
+> > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
 > > Issue summary: <issue-summary>
 > > Branch: <branch>
