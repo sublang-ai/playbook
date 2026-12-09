@@ -24,7 +24,7 @@ const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
   (await exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
 type Scenario = 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
-  | 'standalone-verification' | 'dev-verification' | 'design-handoff';
+  | 'standalone-verification' | 'dev-verification' | 'design-handoff' | 'standalone-follow-up';
 const COMPLETED_IR = 'specs/intents/001-completed.md';
 const COMPLETED_IR_TEXT = `# IR-001: Completed Work
 
@@ -185,7 +185,7 @@ const NEW_DESIGN_IR_TEXT = DESIGN_IR_TEXT.replace(
 
 interface DesignCase {
   path: 'new-ir' | 'direct' | 'existing-ir';
-  review: 'clean' | 'conditional' | 'reversed' | 'missing-witness';
+  review: 'clean' | 'conditional' | 'reversed' | 'missing-witness' | 'mismatched-witness';
   restore?: true;
 }
 
@@ -219,6 +219,17 @@ function codeTrace(evidence: Evidence, type: string) {
 
 function codeTerminal(evidence: Evidence) {
   return codeTrace(evidence, 'boss.input.settled').find(r => r.outcome === 'terminal');
+}
+
+function lastBossReply(evidence: Evidence): string {
+  return evidence.records.filter(({ type }) => type === 'captain_reply').at(-1)?.text;
+}
+
+function reviewQuotes(reply: string): string[] {
+  return reply.split('\n').flatMap((line) => {
+    const quoted = /^Reviewer \(exchange [\da-f-]+\) reported (".*")$/u.exec(line);
+    return quoted === null ? [] : [JSON.parse(quoted[1])];
+  });
 }
 
 async function commitTask(evidence: Evidence, files: Record<string, string>, message: string) {
@@ -450,6 +461,7 @@ async function scriptDesignHandoff(evidence: Evidence, design: DesignEvidence, b
 function adapterFor(evidence: Evidence) {
   const useDevIr = evidence.scenario === 'dev-verification';
   const verifyReview = evidence.scenario === 'pass';
+  const localFollowUp = evidence.scenario === 'standalone-follow-up';
   const irText = verifyReview ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT;
   return class DeterministicAdapter implements AgentAdapter {
     readonly agent = 'claude-code';
@@ -502,7 +514,8 @@ function adapterFor(evidence: Evidence) {
         evidence.reviewerPrompts.push(prompt);
         if (evidence.reviewers === 1) {
           // DR-102: the one REVIEW starts only after every phase commit exists.
-          const phases = evidence.scenario === 'record-maintenance' || evidence.scenario === 'standalone-verification' ? 1 : 2;
+          const phases = evidence.scenario === 'record-maintenance' || evidence.scenario === 'standalone-verification'
+            || localFollowUp ? 1 : 2;
           expect(evidence.taskCommits).toHaveLength(phases);
           expect(Number(await git(evidence.cwd, 'rev-list', '--count', 'HEAD'))).toBe(evidence.baselineCount + phases);
           expect(await git(evidence.cwd, 'rev-parse', 'HEAD')).toBe(evidence.taskCommits.at(-1));
@@ -518,31 +531,41 @@ function adapterFor(evidence: Evidence) {
           expect(feature).toBe(findings ? 'Draft: feature' : 'Ready: feature');
           expect(prompt).toContain("Carry forward a passing result only when the check's definition and repository inputs match the revision under review.");
         }
-        evidence.marker = findings ? 'FINDINGS' : 'CLEAN';
-        if (findings) {
+        if (localFollowUp) {
+          expect(await runCheck(await stagedSnapshot(evidence.cwd), 'check-greeting.cjs')).toBe(0);
+          expect(await git(evidence.cwd, 'show', 'HEAD:delivery.md')).toBe('See [policy](old-policy.md).');
+          evidence.marker = evidence.reviewers === 3 ? 'READY' : 'FINDINGS';
+          result = `Observed the committed greeting and its passing verification.\n${IMPLEMENTATION_FOLLOW_UP}`;
+        } else if (findings) {
+          evidence.marker = 'FINDINGS';
           result = verifyReview ? FEATURE_FINDING : 'One material finding: the committed feature says broken; fix it.';
         } else {
+          evidence.marker = 'CLEAN';
           result = 'Review complete. No unsettled findings remain for the exact supplied committed scope.';
           evidence.reviewRevision = await git(evidence.cwd, 'rev-parse', 'HEAD');
         }
       } else if (body.startsWith('For each review item')) {
-        if (verifyReview) {
+        if (localFollowUp) {
+          evidence.marker = 'REJECTED';
+          result = 'Leave the stale citation for delivery as the greeting and its verification pass. No change was made.';
+        } else if (verifyReview) {
           expect(prompt).toContain(FEATURE_FINDING);
           expect(prompt).toContain('For a CODE implementation fix, rerun each required check whose definition or inputs changed');
           expect(prompt).toContain('Run it on inputs matching the review-fix commit, isolating unrelated local edits.');
           expect(prompt).toContain('Record the commands or procedures and their results in both the review-fix commit message and your disposition.');
           result = await verifyReviewFix(evidence);
+          evidence.marker = 'FIXED';
         } else {
           await writeFile(join(evidence.cwd, 'feature.txt'), 'fixed\n');
           await git(evidence.cwd, 'add', 'feature.txt');
           await git(evidence.cwd, 'commit', '-qm', 'fix: answer the bound review');
           result = 'Accepted and fixed the material finding in one review-fix commit.';
+          evidence.marker = 'FIXED';
         }
-        evidence.marker = 'FIXED';
       } else if (body.startsWith('First determine whether')) {
         evidence.coderPrompts.push(prompt);
         expect(evidence.reviewers).toBe(0);
-        if (useDevIr || evidence.scenario === 'standalone-verification') {
+        if (useDevIr || evidence.scenario === 'standalone-verification' || localFollowUp) {
           expect(prompt).toContain('When the caller requires an IR for this change, as DEV does, create one even for a single task.');
           expect(prompt).toContain('Without that requirement, implement a one-commit change directly');
           expect(prompt).toContain(GREETING_REQUEST);
@@ -699,7 +722,7 @@ async function fixture(scenario: Scenario, run: (f: {
   await git(cwd, 'config', 'user.name', 'Fixture');
   await git(cwd, 'config', 'user.email', 'fixture@example.invalid');
   await writeFile(join(cwd, 'base.txt'), 'baseline\n');
-  const verifyGreeting = scenario === 'standalone-verification' || scenario === 'dev-verification';
+  const verifyGreeting = scenario === 'standalone-verification' || scenario === 'dev-verification' || scenario === 'standalone-follow-up';
   if (scenario !== 'standalone-verification') await mkdir(join(cwd, 'specs', 'intents'), { recursive: true });
   if (design !== undefined) {
     await writeFile(join(cwd, 'design.md'), DESIGN_DRAFT);
@@ -712,6 +735,10 @@ async function fixture(scenario: Scenario, run: (f: {
     await writeFile(join(cwd, 'prefix.txt'), 'Hello\n');
     await writeFile(join(cwd, 'recipient.txt'), 'everyone\n');
     await writeFile(join(cwd, 'check-greeting.cjs'), GREETING_CHECK_SCRIPT);
+    if (scenario === 'standalone-follow-up') {
+      await writeFile(join(cwd, 'delivery.md'), 'See [policy](old-policy.md).\n');
+      await writeFile(join(cwd, 'display-policy.md'), 'The approved greeting policy.\n');
+    }
   } else {
     await writeFile(join(cwd, EXISTING_IR), scenario === 'pass' ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT);
     if (scenario === 'pass') {
@@ -736,7 +763,8 @@ async function fixture(scenario: Scenario, run: (f: {
   const loadModule = async (specifier: string) => {
     if (specifier === 'mod://design-caller' && caller !== undefined) return { default: caller };
     const entry = specifier.includes('/code/') ? codeEntry : reviewEntry;
-    if (entry.id !== 'review' || (scenario !== 'malformed-child' && design?.review !== 'missing-witness')) return { default: entry };
+    if (entry.id !== 'review' || (scenario !== 'malformed-child' && design?.review !== 'missing-witness'
+      && design?.review !== 'mismatched-witness')) return { default: entry };
     return { default: { ...entry, createRuntime: (...args: any[]) => {
       const runtime = (entry.createRuntime as any)(...args);
       return { ...runtime, async handleBossInput(input: any) {
@@ -746,6 +774,9 @@ async function fixture(scenario: Scenario, run: (f: {
         if (evidence.design?.report === undefined) return result;
         const { verifiedDesign, ...output } = result.output;
         expect(verifiedDesign).toBeDefined();
+        if (design?.review === 'mismatched-witness') {
+          return { ...result, output: { ...output, verifiedDesign: { ...verifiedDesign, designRevision: 'd'.repeat(40) } } };
+        }
         return { ...result, output };
       } };
     } } };
@@ -1016,6 +1047,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
     { path: 'existing-ir', review: 'clean', restore: true },
     { path: 'existing-ir', review: 'reversed' },
     { path: 'direct', review: 'missing-witness' },
+    { path: 'direct', review: 'mismatched-witness' },
   ] as const)('settles the inherited design on the $path path with $review REVIEW', async (design: DesignCase) => {
     await fixture('design-handoff', async ({ controller, evidence, reopen }) => {
       const { cwd } = evidence;
@@ -1041,6 +1073,11 @@ describe('model-free intent review through real CODE and REVIEW', () => {
         terminal: { kind: 'success', stateId: 'passedWithFindings' },
         output: { status: 'ready-with-findings', reviewKind: 'design', ...report },
       });
+      const designOpen = { kind: 'design-open', producerId: producingReview.boundaryId, ...report };
+      expect(designRun.snapshot.reviewEvents).toEqual([designOpen]);
+      expect(reviewQuotes(lastBossReply(evidence))).toEqual([DESIGN_REPORT]);
+      expect(lastBossReply(evidence)).toContain(`design review at ${designRevision}`);
+      expect(lastBossReply(evidence)).toContain("CODE's first implementation task");
       evidence.design!.report = report;
 
       const request = design.path === 'new-ir'
@@ -1097,15 +1134,25 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       const verifiedDesign = { sourceReviewId: producingReview.boundaryId, designRevision, firstImplementationCommit };
       const reviewResult = codeTrace(evidence, 'playbook.call.finished')[0]?.result;
       const terminal = codeTerminal(evidence);
-      if (design.review === 'reversed' || design.review === 'missing-witness') {
+      const reviewEvents = result.snapshot.reviewEvents;
+      const reply = lastBossReply(evidence);
+      if (design.review === 'reversed' || design.review === 'missing-witness' || design.review === 'mismatched-witness') {
         expect(reviewResult).toMatchObject({
           terminal: design.review === 'reversed' ? { stateId: 'unsettled', kind: 'failure' } : { stateId: 'done', kind: 'success' },
           output: { evaluatedRevision: head },
         });
-        expect(reviewResult.output).not.toHaveProperty('verifiedDesign');
+        if (design.review === 'mismatched-witness') {
+          expect(reviewResult.output).toHaveProperty('verifiedDesign.designRevision', 'd'.repeat(40));
+        } else {
+          expect(reviewResult.output).not.toHaveProperty('verifiedDesign');
+        }
         expect(terminal).toMatchObject({ state: { stateId: 'reviewFailed' }, output: { status: 'review-failed', lastCodeCommit } });
         expect(evidence.reviewers).toBe(design.review === 'reversed' ? 3 : 1);
         expect(head).toBe(lastCodeCommit);
+        expect(reviewEvents?.[0]).toEqual(designOpen);
+        expect(reviewEvents?.some((event: { kind: string }) => event.kind === 'design-verified')).toBe(false);
+        expect(reply).not.toContain('CODE verified the corrections');
+        expect(reviewQuotes(reply)).not.toContain(DESIGN_REPORT);
       } else if (design.review === 'conditional') {
         expect(evidence.reviewers).toBe(3);
         expect(await git(cwd, 'rev-parse', 'HEAD^')).toBe(lastCodeCommit);
@@ -1120,6 +1167,11 @@ describe('model-free intent review through real CODE and REVIEW', () => {
         expect(terminal.output).toEqual({
           status: 'ready-with-findings', lastCodeCommit, finalEvaluatedRevision: head, sourceReviewId, reviewerOutput, verifiedDesign,
         });
+        expect(reviewEvents?.map((event: { kind: string }) => event.kind)).toEqual(['design-open', 'implementation-open', 'design-verified']);
+        expect(reviewQuotes(reply)).toEqual([reviewerOutput, DESIGN_REPORT]);
+        expect(reply).toContain(`implementation review at ${head}`);
+        expect(reply).toContain('left an open follow-up for delivery to record');
+        expect(reply).not.toMatch(/This Boss reply records|The PR description at/);
       } else {
         expect(evidence.reviewers).toBe(1);
         expect(reviewResult.output).toEqual({ noUnsettledFindings: true, evaluatedRevision: head, verifiedDesign });
@@ -1127,7 +1179,54 @@ describe('model-free intent review through real CODE and REVIEW', () => {
         expect(terminal.output).toEqual({
           status: 'complete', lastCodeCommit, finalEvaluatedRevision: head, allReviewsPassed: true, verifiedDesign,
         });
+        expect(reviewEvents?.map((event: { kind: string }) => event.kind)).toEqual(['design-open', 'design-verified']);
+        expect(reviewQuotes(reply)).toEqual([DESIGN_REPORT]);
+      }
+      if (design.review === 'clean' || design.review === 'conditional') {
+        const producerId = codeBoundaries[0].runtimeSessionId;
+        expect(reviewEvents?.at(-1)).toEqual({
+          kind: 'design-verified', sourceReviewId: producingReview.boundaryId, producerId,
+          firstImplementationCommit, finalEvaluatedRevision: head,
+        });
+        expect(reply).toContain(`design review at ${designRevision}`);
+        expect(reply).toContain(`first implementation commit ${firstImplementationCommit}`);
+        expect(reply).toContain(`independent review checked revision ${head}`);
       }
     }, design);
+  }, 45_000);
+
+  it('records the complete implementation follow-up in the single standalone CODE reply', async () => {
+    await fixture('standalone-follow-up', async ({ controller, evidence }) => {
+      const result = await controller.handleBossTurn(`/code ${GREETING_REQUEST}`);
+      const firstCommit = evidence.taskCommits[0];
+      const review = result.effectLedger.boundaries.at(-1)!;
+      expect(evidence.taskCommits).toHaveLength(1);
+      expect(evidence.reviewers).toBe(3);
+      expect(review).toMatchObject({
+        playbookId: 'review', roleId: 'reviewer', sourceStateId: 'reviewAfterRejection',
+        physicalReceipt: { classification: 'unchanged', after: { head: firstCommit } },
+        semanticCandidate: { guard: 'readyWithFindings' },
+      });
+      const followUp = {
+        sourceReviewId: review.boundaryId, producerId: result.effectLedger.boundaries[0].runtimeSessionId,
+        evaluatedRevision: firstCommit,
+      };
+      const reviewerOutput = review.finalText;
+      expect(reviewerOutput).toContain(IMPLEMENTATION_FOLLOW_UP);
+      expect(result.snapshot.reviewEvents).toEqual([
+        { ...followUp, producerId: review.boundaryId, kind: 'implementation-open', reviewerOutput },
+        { ...followUp, kind: 'local-due' },
+        { ...followUp, kind: 'local-recorded' },
+      ]);
+      expect(result.snapshot.reportedReviewEvents?.map((event: { kind: string }) => event.kind))
+        .toEqual(['implementation-open', 'local-recorded']);
+      const reply = lastBossReply(evidence);
+      expect(evidence.records.filter(({ type }) => type === 'captain_reply')).toHaveLength(1);
+      expect(reviewQuotes(reply)).toEqual([reviewerOutput]);
+      expect(reply).toContain('This Boss reply records the local follow-up');
+      expect(reply).toContain('The implementation corrections remain open.');
+      expect(reply).not.toContain('The PR description at');
+      expect(await git(evidence.cwd, 'show', `${firstCommit}:delivery.md`)).toBe('See [policy](old-policy.md).');
+    });
   }, 45_000);
 });
