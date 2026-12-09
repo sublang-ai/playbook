@@ -750,6 +750,8 @@ The host shall derive `promptIdentity` from the current effective model when pre
 ```typescript
 interface PlaybookPorts {
   recordStep?(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>;
+  recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>;
+  recordUnavailablePosition?(): Promise<void>;
   callPlayer(
     roleId: string,
     prompt: string,
@@ -2572,6 +2574,8 @@ Recorded control receipts are process-local. Invocation checkpoints retain the o
 
 The optional `PlaybookPorts.recordStep(step, position?)` lets a durable host save ordinary work without understanding machine internals.
 The shared runtime records player, direct-Captain and script starts before execution and their actor results before advancing.
+Before admitting the effect boundary of a governed player exchange, including one that consumes a bound deferred answer, the shared runtime awaits the supplied `recordPosition(position)` for an exportable full position or `recordUnavailablePosition()` for an unavailable position.
+Neither callback starts a step, and a rejected save stops admission.
 The runtime owns the complete stopped position, including accepted Boss input; the host joins nested frames and atomically stores starts and results; retention changes wait for settlement.
 An invocation inside a parallel region records its start and result without a single-invocation recovery position, including when only its last region is resuming.
 Sequential invocations after the join use ordinary checkpoints.

@@ -93,10 +93,13 @@ same union without a resume token, `CaptainCallOptions` shall require
 expose optional `allowedTools?: readonly string[]` so an explicit empty list
 requests tool isolation while omission preserves the host Captain's configured
 tools. `PlaybookRuntime.init` shall
-accept a `PlaybookSession` whose optional `roleBindings` maps each local role to exact `playerId` and `promptIdentity` strings and whose optional `playerSessions` implements the exact synchronous store contract in [[playbook-runtime-58](#playbook-runtime-58)], and `PlaybookPorts` shall declare exactly
+accept a `PlaybookSession` whose optional `roleBindings` maps each local role to exact `playerId` and `promptIdentity` strings and whose optional `playerSessions` implements the exact synchronous store contract in [[playbook-runtime-58](#playbook-runtime-58)], and `PlaybookPorts` shall require
 the members `callPlayer`,
 `callCaptain`, `callJudge`, `callPlaybook`, `emitStatus`, and
-`emitTelemetry`, and optional `recordStep(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>` and `recordPosition(position: PlaybookRuntimeSnapshot): Promise<void>` for durable invocation progress [[recovery-1](recovery.md#recovery-1)], the second saving a position that starts no step [[call-continuation-16](call-continuation.md#call-continuation-16)].
+`emitTelemetry`.
+`PlaybookPorts` shall expose optional `recordStep?(step: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot): Promise<void>`, `recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>`, and `recordUnavailablePosition?(): Promise<void>` for durable invocation progress [[recovery-18](recovery.md#recovery-18)].
+Where supplied, the shared runtime shall validate and capture both position ports as own function-valued data properties at session binding.
+When the shared runtime records a governed player exchange's position before effect admission, including before the boundary that consumes a bound deferred answer, it shall await `recordPosition` where supplied and a full position can be exported, or `recordUnavailablePosition` where supplied and no full position can be exported, starting no step and stopping admission if the callback fails [[call-continuation-16](call-continuation.md#call-continuation-16)] [[recovery-18](recovery.md#recovery-18)].
 `PlaybookRuntime.handleBossInput` shall accept exactly `{ text, signal, onAccepted? }`, calling the optional `onAccepted` synchronously immediately before sending the accepted event, or, for words the next exchange of a parked call carries, where that exchange is admitted [[call-continuation-16](call-continuation.md#call-continuation-16)], at most once and never on refused input:
 no FSM event, parsed decision, or other host-decided input shall enter a
 runtime through it, so a host's per-turn resolution of a Boss turn reaches a
@@ -1707,6 +1710,7 @@ Where the integration suite drives the shared factory over a synthetic two-regio
 - one member's correction spend rewrites both members' boundaries in one acknowledged batch the ledger validation accepts (verifying [[playbook-runtime-90](#playbook-runtime-90)]);
 - a member's rejected call or non-`ok` result cancels its sibling, whose finish records `aborted`, and the turn fails with that member's cause on the run result and control view and that member's state on the failure's trace (verifying [[playbook-runtime-90](#playbook-runtime-90)] and [[playbook-runtime-91](#playbook-runtime-91)]);
 - two branch questions pend together in state telemetry, the exported snapshot, and the control view, a classifier reply naming no question moves nothing, and a reply naming one resumes only its region through the exclusive transaction (verifying [[playbook-runtime-88](#playbook-runtime-88)] and [[playbook-runtime-90](#playbook-runtime-90)]);
+- an unsupported invocation position awaits the unavailable-position callback before cohort admission, without saving a step or invoking the full-position callback, a rejection admits no boundary, and a supported sequential position after the join invokes only the full-position callback (verifying [[playbook-runtime-34](#playbook-runtime-34)]);
 - a parked parallel state exports and restores with every pending question (verifying [[playbook-runtime-88](#playbook-runtime-88)]); and
 - a Boss interrupt restarts both regions as a new cohort (verifying [[playbook-runtime-90](#playbook-runtime-90)]).
 

@@ -7,6 +7,8 @@
 // presenter; it does not construct a registry runtime or PlaybookPorts itself.
 
 import { randomUUID } from "node:crypto";
+import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
+import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
 import { createSessionMediaProjector } from "./session-media.js";
 import { attachSessionHints, validateSessionContext } from "./portable-codec.js";
@@ -996,6 +998,34 @@ function isActorResult(result) {
   return result !== null && typeof result === 'object' && !Array.isArray(result) && typeof result.guard === 'string';
 }
 
+// A null position cannot be rehydrated. Use the saved scope identities
+// to fold only the matching prefix of the pre-turn stack, against its own
+// ledger. A step result or a later receipt cannot establish a new milestone.
+function lostDelivery(record, changedBoundaries, changedOperations) {
+  const { priorDelivery, steps } = record.uncertain.progress ?? {};
+  if (!priorDelivery) return undefined;
+  const frames = record.snapshot.frames;
+  const { ownerSessionId, path } = priorDelivery;
+  const owner = frames.find(frame => frame.sessionId === ownerSessionId);
+  const stepOwns = steps.some(step => step.kind !== 'investigation' &&
+    step.runtimeSessionId === ownerSessionId && (!owner || step.playbookId === owner.playbookId));
+  const effectSessionId = owner?.runtime.retainedEffectSourceSessionId ?? ownerSessionId;
+  const effectOwns = [...changedBoundaries, ...changedOperations].some(effect =>
+    effect.runtimeSessionId === effectSessionId &&
+    (!owner || effect.playbookId === undefined || effect.playbookId === owner.playbookId));
+  if (!stepOwns && !effectOwns) return undefined;
+
+  let folded;
+  for (let index = path.length - 1; index >= 0; index--) {
+    const { scopeId, relay } = path[index];
+    const saved = frames[index].runtime.delivery ?? { scopeId, milestones: [], boundaryIds: [] };
+    folded = folded ? mergeDeliveryRecords(saved, folded, relay === true) : saved;
+  }
+  const root = frames[0];
+  const command = '/' + record.structuralProjection.catalog[root.playbookId].command;
+  return projectDelivery(root.sessionId, command, folded, record.snapshot.effectLedger);
+}
+
 export function restoreInterruptedProgress(record, ledger) {
   const base = record.snapshot;
   const progress = record.uncertain.progress;
@@ -1071,7 +1101,7 @@ export function restoreInterruptedProgress(record, ledger) {
         ? completion && !saved.frames?.length
           ? 'The completed run is restored; no work was repeated.'
           : 'The run stopped. Its saved position is restored; no work was repeated. Choose how to continue. Before repeating unfinished work, confirm that the earlier worker has stopped and check any outside actions it may have taken.'
-        : 'The exact stopping point was not saved. Files and repository evidence are preserved; no work was repeated. Check the saved work and stop any earlier worker before starting another attempt.', ...facts, ...(workerReports.length ? [workerRecoveryReportBlock(workerReports)] : [])].join('\n\n'),
+        : 'The exact stopping point was not saved. Delivery evidence extends only to the pre-turn snapshot. Later delivery is unknown. Files and repository evidence are preserved; no work was repeated. Check the saved work and stop any earlier worker before starting another attempt.', ...facts, ...(workerReports.length ? [workerRecoveryReportBlock(workerReports)] : [])].join('\n\n'),
   };
   if (noWork) return { snapshot: base, report };
   if (saved) {
@@ -1099,10 +1129,11 @@ export function restoreInterruptedProgress(record, ledger) {
   const clears = Object.entries(record.retainedGenerations ?? {})
     .filter(([, generation]) => generation.frames.some((frame) => owners.has(frame.sessionId) || owners.has(frame.runtime.retainedEffectSourceSessionId)))
     .map(([rootPlaybookId]) => ({ kind: 'clear', rootPlaybookId }));
+  const delivery = lostDelivery(record, changedBoundaries, changedOperations);
   const { frames, pendingBossQuestions, lastError, retainedEffectReconciliation, ...chat } = base;
   return {
     snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current }),
-    report: { ...report, retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
+    report: { ...report, ...(delivery && { delivery }), retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
   };
 }
 

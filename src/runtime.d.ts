@@ -209,6 +209,8 @@ export interface PlaybookPorts {
      * exchange's step being recorded only once admitted (call-continuation-16).
      */
     recordPosition?(position: PlaybookRuntimeSnapshot): Promise<void>;
+    /** Acknowledge an unavailable position before effect admission, with no step started. */
+    recordUnavailablePosition?(): Promise<void>;
     callPlayer(roleId: string, prompt: string, signal: AbortSignal, options: PlayerCallOptions): Promise<PlayerResult>;
     callCaptain(prompt: string, signal: AbortSignal, options: CaptainCallOptions): Promise<CaptainResult>;
     callJudge(prompt: string, signal: AbortSignal): Promise<string>;
