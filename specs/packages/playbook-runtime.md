@@ -68,6 +68,7 @@ The package shall provide a module resolvable as
 runtime contract types `PlaybookFailureCode`, `PlaybookFailureCause`,
 `PlaybookFailureEvidence`, `PlaybookFailurePaths`, `PlaybookRecoveryCheckpoint`, `PlaybookRecoveryOffer`,
 `PlaybookFailureErrorEvidence`, `PlaybookControlStanding`,
+`PlaybookDeliveryIdentifier`, `PlaybookDeliveryMilestone`, `PlaybookDeliveryRecord`, `PlaybookDeliveryView`, `PlaybookChildDelivery`,
 `PlaybookControlActionReason`, `PlayerResult`, `PlayerCallOptions`,
 `PlaybookRoleBinding`, `PlayerSessionStore`, `CaptainResult`, `CaptainCallOptions`,
 `JsonValue`, `NormalizedError`,
@@ -121,7 +122,7 @@ Promise<PlaybookControlReceipt>` — implemented both or neither
 runtime-published `stateDescription` naming what that state means
 ([[playbook-runtime-52](#playbook-runtime-52)]), the optional JSON-safe
 `context` projection its runtime authors ([[playbook-runtime-52](#playbook-runtime-52)]),
-`pendingQuestions`, optional `lastError`, the optional preparation offer [[recovery-5](recovery.md#recovery-5)], and `actions` of
+`pendingQuestions`, optional `lastError`, the optional delivery view `delivery` [[playbook-runtime-113](#playbook-runtime-113)] [[playbook-runtime-114](#playbook-runtime-114)], the optional preparation offer [[recovery-5](recovery.md#recovery-5)], and `actions` of
 `PlaybookControlAction` (`id`, `label`, optional `standing` and `reason`
 [[playbook-runtime-97](#playbook-runtime-97)]), and `PlaybookControlReceipt`
 shall discriminate exactly `rejected` (with `reason`, before any
@@ -847,6 +848,7 @@ distinct rejection remains, it shall emit the paired error finish and reject
 parent disposal with the original distinct cleanup error, or the aggregate of
 multiple distinct failures, rather than swallowing it as an ordinary
 nested-call rejection.
+The delivery handoff has its own validation and precedes this result's routing [[playbook-runtime-114](#playbook-runtime-114)].
 
 #### playbook-runtime-83
 
@@ -861,6 +863,40 @@ Where a linked runtime settles a public boundary at a final state whose `meta.pl
 Where a compiled FSM recovers from a nested call rather than parking, its `invoke.onError` first arm shall accept exactly an `Error` carrying a validated public child result that is `status: 'aborted' | 'error'` or `status: 'ok'` whose terminal kind is `failure` [[playbook-runtime-42](#playbook-runtime-42)], and shall record the child's own evidence — the compact error for the first two shapes and the child's output for the third — while a later fallback arm retains the control-plane error and routes to the recoverable failure state.
 `invoke.onDone` shall prove only successful bridge delivery without a declared child failure and shall deliver the child's output for the caller's explicit source-authored acceptance or relay predicates, which the caller shall enforce before continuing.
 A caller shall neither invent predicates from a callee's implementation nor use output fields to override the child's compiled terminal kind.
+
+### Delivery evidence
+
+#### playbook-runtime-112
+
+Where an artifact with schema `3` declares delivery proof points, the runtime shall record milestones only from the declared, executed completion arms, with identities captured at acceptance [[delivered-runs-1](delivered-runs.md#delivered-runs-1)]:
+
+- The declaration is an action on a specific invoked actor's `onDone` arm, `{ type: 'playbook.deliveryMilestone', params: { key, meaning, complete, identifiers, scriptExit? } }`. The local `key` matches `[a-z][a-z0-9-]*`, `meaning` is nonblank authored text, and `complete` is a boolean. The ordered `identifiers` list contains at least one exact `{ name, from, path }` selector, with distinct nonblank string names, `from` equal to `'context'` or `'result'`, and a nonempty list of nonblank string path segments. Each segment selects an own data property of a plain object.
+- A governed player arm qualifies only when its `playbook.acceptedOutcome` is confirmed on that same arm [[playbook-runtime-81](#playbook-runtime-81)]. A `result` selector there may read only the reconciled non-presentation fields [[playbook-runtime-77](#playbook-runtime-77)] or their members. Context identities on that arm shall come from those fields or previously validated pins.
+- A script arm qualifies only when it is guarded on a declared script result and receives that result for a successful exit. Its declaration requires `scriptExit: 0`, a member forbidden on other arms. Its identifiers shall read pinned context rather than command text, stdout or stderr [[playbook-runtime-108](#playbook-runtime-108)].
+- A nested playbook arm qualifies only after the bridge accepts its result [[playbook-runtime-42](#playbook-runtime-42)] and the arm's guard validates the caller's declared success and result contract [[playbook-runtime-84](#playbook-runtime-84)]. A `result` selector reads the child's validated output, including nested fields. Relaying the child's existing milestones is a separate declaration [[playbook-runtime-114](#playbook-runtime-114)].
+- Apply the selectors upon confirmation of the declared transition, after its context assignments and before downstream work can lose or change the values. A missing, non-string, blank or unvalidated identity prevents the entire milestone. Record earlier established evidence independently of later failure, including a failure during publication. State entry, a rejected guard, a reopened snapshot or a return from an undeclared call proves no milestone by itself.
+- The shared factory shall validate and detach the exact plain-data declarations before interpreting the machine and reject a malformed declaration, an unsupported actor or an action outside its permitted arm. These declarations, a path reset [[playbook-runtime-113](#playbook-runtime-113)] and a call relay [[playbook-runtime-114](#playbook-runtime-114)] are optional artifact metadata under schema `3`, ABI `1` [[playbook-runtime-50](#playbook-runtime-50)]. They create no Source or GEARS syntax or requirement, and absence in an artifact asserts no milestone.
+
+#### playbook-runtime-113
+
+Where a linked runtime exposes delivery evidence, it shall keep the current run and delivery path's detached, recursively frozen `PlaybookDeliveryRecord` with exactly `{ scopeId, milestones, boundaryIds }`, and shall make it available independently of terminal results [[delivered-runs-2](delivered-runs.md#delivered-runs-2)]:
+
+- `scopeId` is an opaque UUID, fresh on each admitted new run [[playbook-runtime-104](#playbook-runtime-104)], including an admitted `START_DEV` from failure, and on a selected transition carrying the exact action `{ type: 'playbook.resetDelivery' }`. An artifact shall put that action on an in-run transition that selects a different delivery path or destination. Install that fresh scope with both lists empty before the new path proves anything or starts work. Retry, a refused entry, and a Boss reply do not reset the record unless the accepted transition explicitly replaces the path.
+- `milestones` is a list of exact `{ key, meaning, complete, identifiers }` records. The published `key` is the URI-component-encoded playbook id followed by `/` and the local key of [[playbook-runtime-112](#playbook-runtime-112)]. Each identifier has exactly `{ name, value }`, both nonblank strings, in declared order with unique names. In one scope the latest accepted milestone per key replaces the prior entry and moves to the end of the list. Once that key is complete, an incomplete occurrence cannot replace it, and a conflicting complete identity has no standing without a path reset. Any complete milestone proves completion for that scope.
+- `boundaryIds` is the ordered, deduplicated list of UUIDs of this scope's acknowledged effect-ledger boundaries [[playbook-runtime-69](#playbook-runtime-69)], including ids handed off from its child calls [[playbook-runtime-114](#playbook-runtime-114)]. Record each id once, at acknowledged admission or handoff. A receipt derived from more than one boundary is attributable only when every contributing boundary is in scope, under the ledger's existing commit-proof rules [[playbook-captain-83](playbook-captain.md#playbook-captain-83)]. The boundary ids alone establish no milestone completeness.
+- Export the record as the optional `delivery` member of the schema-version-`4` runtime snapshot, including recovery positions that export it [[playbook-runtime-45](#playbook-runtime-45)]. Restore and retained adoption [[playbook-runtime-65](#playbook-runtime-65)] shall keep the captured scope and evidence exactly, validating the record's closed shape, unique keys and ids, and the ids' membership in the snapshot ledger before binding. An older snapshot without the member begins with no evidence in a fresh scope. Actor reconstruction and retry of the same path shall neither recompute accepted milestones from live context nor discard them by restoring an invocation checkpoint.
+- The optional host-only `describeDelivery(): PlaybookDeliveryView` returns exactly `{ record, relay? }`, with `relay` as specified in [[playbook-runtime-114](#playbook-runtime-114)]. It reads the last committed evidence without side effects while initialized, including during an active boundary and after its rejection, until disposal begins. When the runtime implements `describe()` [[playbook-runtime-52](#playbook-runtime-52)], its view shall include that same projection as `delivery` at the same position. The shared factory shall provide both the delivery view and the handoff where its artifact declares milestones or can invoke a governed player or nested playbook, so even an undeclared path can carry its receipts. Other runtimes may omit both and publish no delivery member when they do.
+
+#### playbook-runtime-114
+
+Where the shell owns a child frame under a runtime call [[playbook-captain-29](playbook-captain.md#playbook-captain-29)], the runtime and shell shall project and hand off its delivery record through that call before any return routing or frame disposal can lose it [[delivered-runs-2](delivered-runs.md#delivered-runs-2)]:
+
+- An invoked `playbook` state may declare the exact metadata `meta.playbook.delivery: { relay: true }` where the child's delivery is the caller's; otherwise the call credits only its attributable boundary ids. The shared factory shall reject any other relay shape or a declaration on a state without the nested invocation.
+- While a child remains on the stack, it owns its current record. The parent's delivery view publishes `relay` only for a declared relay with a suspended edge, as `{ callId, playbookId, childSessionId }` with the bridge-owned identities. The shell folds the exact active frame links from leaf to root, appending the child's boundary ids after the parent's across each edge and appending its milestones unchanged only across declared relay edges. The same fold and key rules apply on handoff [[playbook-runtime-113](#playbook-runtime-113)].
+- The optional host-only `acceptChildDelivery(input: PlaybookChildDelivery): void` accepts exactly `{ callId, playbookId, childSessionId, delivery }`. While the caller remains engaged, the shell shall capture and hand off the departing child's current record without an intervening child drive or restart, before it releases the frame or routes a result or error. This includes completion in the opening drive, a resumed call, an abort and a control-plane rejection. A return with no valid child record contributes none. When disposing the whole root, capture the live fold once before teardown; no caller handoff or resumption is needed.
+- The handoff shall match the bridge-owned call and caller scope, using the shell's actual child frame for the opening call and requiring the exact bound child session for a suspended call. Validate the shape and the boundary ids against the current ledger, and detach the supplied record before merging. Repeating the identical handoff on the same live edge is idempotent. A stale, mismatched or conflicting handoff shall leave the record untouched and reject as a control-plane error. A subsequent malformed child result does not undo proof already handed off by the matching owned frame.
+- Restore or adoption carries the captured evidence with its owning frame and uses the reconstructed call and child identities [[playbook-runtime-42](#playbook-runtime-42)] [[playbook-runtime-65](#playbook-runtime-65)]. A new run admitted inside the same still-engaged child replaces its scope without changing the call identity [[playbook-runtime-113](#playbook-runtime-113)]. Only its new record is projected or handed off after that restart. Another call starts a distinct child frame and cannot accept a handoff under the earlier call's identity.
+- Delivery handoff and live projection shall neither populate a `PlaybookCallResult` or `PlaybookRunResult` from proof nor alter whether a result resolves, rejects, suspends or resumes the actor [[playbook-runtime-41](#playbook-runtime-41)] [[playbook-runtime-42](#playbook-runtime-42)] [[playbook-runtime-83](#playbook-runtime-83)].
 
 ### Parked-session snapshot
 
@@ -887,6 +923,7 @@ Public `exportSnapshot({child})` shall capture an exact bridge-owned child call 
 A direct-Captain-capable runtime shall persist the `captainCall` member of `sequences` in every exported schema-version-4 snapshot.
 The public `PlaybookRuntimeSnapshot` contract shall admit only schema version `4`, shall require `effectLedger`, shall name its token member `roleResumeTokens`, shall permit `failedEffectAttempt` only on the failed state as an exact `{ boundaryPrefix, attemptId }` object whose nonnegative prefix does not exceed the ledger and whose suffix is either nonempty and wholly owned by its canonical UUID attempt id or empty for an explicit `null`, shall permit `retainedEffectSourceSessionId` only as the canonical UUID of the original adopted source runtime, shall permit `retainedEffectReconciliation` only as an exact `{ sourceSessionId, checkpoint }` object whose source identity equals that separately retained lineage and whose valid checkpoint is a monotonic baseline of `effectLedger`, shall permit the optional invocation checkpoint [[recovery-1](recovery.md#recovery-1)] validated before restoration [[recovery-2](recovery.md#recovery-2)], shall permit the optional `bossExchanges` of [[playbook-runtime-104](#playbook-runtime-104)], and shall permit an optional `suspendedCall` descriptor carrying `callId`, `stateId`, `playbookId`, exact `text`, `childSessionId`, optional positive `turnId`, and optional nonnegative-or-null `effectBoundaryPrefixSequence` that does not exceed the ledger; schemas `1` and `2` shall reject before binding because their token and pending-question identities are ambiguous under [DR-032](../decisions/032-explicit-roles-session-players.md), while schema `3` shall reject because it cannot prove effect-ledger authority.
 The shared snapshot validator shall capture the complete supplied value once as detached frozen JSON and reject accessors and undeclared snapshot, sequence, pending-question, asker, exchange, or suspended-call fields.
+The optional `delivery` member shall be captured and validated with that same snapshot [[playbook-runtime-113](#playbook-runtime-113)].
 The validator shall apply [[playbook-runtime-69](#playbook-runtime-69)] to the ledger and shall reject a schema-version-4 suspended call unless its caller explicitly opts into handling it, its playbook-call counter is positive, its optional turn id does not exceed the turn counter, and its normalized state is active, quiescent, tagged `playbook.suspended`, and contains the descriptor's source state among its active state ids.
 Conversely, the validator shall reject any snapshot whose normalized state is tagged `playbook.suspended` without a schema-version-4 suspended-call descriptor.
 When `restore` is called on an unused runtime instance with the same
@@ -1159,6 +1196,19 @@ Each action a control view advertises shall read as one standing — `ready`, `n
 
 
 ## Verification
+
+### playbook-runtime-115
+
+When an integration suite drives schema-`3` linked machines through the shared runtime and nested bridge, it shall verify this delivery evidence matrix:
+
+| Scenario | Required observation |
+| --- | --- |
+| Accepted governed arm, zero-exit script arm with an assignment to a context pin, and a validated child success arm going directly to final | Each authored milestone captures only its selected identities after assignment or from validated output, before later work or public settlement [[playbook-runtime-112](#playbook-runtime-112)] [[playbook-runtime-113](#playbook-runtime-113)]. |
+| Undeclared or rejected arm leading to the same state, missing pin, forged text or stdout, script exit failing or aborted, invalid child output, and malformed artifact declaration | No unproved milestone is recorded and malformed declarations are rejected before execution [[playbook-runtime-112](#playbook-runtime-112)]. |
+| Partial publication followed by repair and confirmed delivery, then a fixture step parked by a no-outcome failure or a control-plane rejection | The view and exported snapshot at a safe position retain the scoped, immutable record, updated identities and sticky completion, with receipts indexed by their owned boundary ids and no synthetic terminal evidence [[playbook-runtime-113](#playbook-runtime-113)] [[playbook-runtime-114](#playbook-runtime-114)]. |
+| Child on the stack, returned in the opening drive, or resumed later, including a child that proved delivery but whose subsequent boundary or bridge result is rejected | A live relay and its matching handoff project the same evidence before routing on each path, carry boundary ids independently of relay, and leave unchanged the original result or control-plane rejection [[playbook-runtime-114](#playbook-runtime-114)]. |
+| Restore and adopt an owned suspended edge, restart the child within that call, retry in the same scope, then admit `START_DEV` or an explicit path reset | Only the captured position carries over on restore and adoption, a restarted child and a stale handoff cannot confer prior-scope proof, same-scope retry keeps evidence, and a new path invalidates the previous scope's proof [[playbook-runtime-113](#playbook-runtime-113)] [[playbook-runtime-114](#playbook-runtime-114)]. |
+| Older snapshot without the record, malformed snapshot record, or a runtime without the optional capability | A missing record restores no evidence, invalid shape or unowned ledger ids are refused before state binding, and an absent capability contributes no delivery proof [[playbook-runtime-113](#playbook-runtime-113)]. |
 
 ### playbook-runtime-93
 

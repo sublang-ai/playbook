@@ -97,8 +97,8 @@ the shell shall emit Boss-visible Captain status lines
 `◇ /<command> resumed` when it adopts a retained generation,
 `◇ /<command> stopped` when the engagement is dismissed, and
 `◇ /<command> finished` when it disposes the playbook after final
-completion, and the delivered status on successful `close-delivered`
-settlement [[delivered-runs-5](delivered-runs.md#delivered-runs-5)],
+completion, and `◇ /<command> delivered` when it closes the root as
+delivered [[delivered-runs-5](delivered-runs.md#delivered-runs-5)],
 using the registered slash command such as `/code`
 rather than the internal playbook id, without changing or reusing
 the engaged runtime's glyph vocabulary.
@@ -125,7 +125,8 @@ tagged `playbook.parked` or its run result is suspended, the shell shall
 keep that engagement available for the next Boss turn.
 Where the Playbook Captain shell is running under tmux-play, while a
 root playbook is engaged, when the root run result is terminal or a
-validated `dismiss` or `switch` dismisses the root engagement, the
+validated `dismiss` or `switch` dismisses the root engagement, or
+`close-delivered` closes it [[playbook-captain-99](#playbook-captain-99)], the
 shell shall dispose that engagement and return to its idle state;
 for a validated `switch`, that idle state lasts only until the same
 turn starts the target playbook ([[playbook-captain-2](#playbook-captain-2)]).
@@ -331,8 +332,8 @@ shall model durable modes `chat`, `engaged.driving`, and
 `engaged.parked`.
 When the shell emits its own FSM telemetry, it shall use topic
 `playbook.captain.fsm.state`, not `playbook.fsm.state`.
-The shell FSM telemetry payload shall carry `from`, `to`, `event`,
-and a snapshot of the bounded control ledger.
+The shell FSM telemetry payload shall carry exactly `from`, `to`, `event`,
+`ledger`, a snapshot of the bounded control ledger [[playbook-captain-5](#playbook-captain-5)], and `delivery` where specified below.
 That ledger snapshot shall identify the durable conversation and
 recovery history by presence only and shall carry no resume-token
 value.
@@ -342,9 +343,10 @@ shall pop the broken frame and emit a best-effort recovery transition back to
 The shell shall put Boss-visible shell state in human-readable
 status message text and shall not attach structured data to
 shell-owned status emissions; structured shell state shall be
-carried through shell FSM telemetry instead, including parked delivery
-proof [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and the
-`delivered` event on successful close [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+carried through shell FSM telemetry instead.
+When a turn reports a stop with a delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], the shell shall publish that projection on the state telemetry for that root's stop as the optional payload member `delivery`, a sibling of `ledger`, matching that root's journal outcome [[playbook-captain-41](#playbook-captain-41)] even when the shell mode stays the same.
+When a switch reports stops for both the replaced root and its target [[playbook-captain-7](#playbook-captain-7)], their telemetry shall follow stop order, so the last stop identifies the latest affected root.
+When a close settles successfully [[playbook-captain-99](#playbook-captain-99)], the shell shall produce the `delivered` event to `chat` with `delivery` equal to the journal ending's projection [[playbook-captain-41](#playbook-captain-41)] and the ledger reflecting the cleared stack.
 The shell shall reserve `playbook.fsm.state` for sub-runtime
 telemetry that it passes through.
 
@@ -366,7 +368,7 @@ parsing the command:
 | bare `/<command>`, enabled command | any | `respond` only — status or clarification, never a restart |
 | the text a host selection of an advertised runtime action returned, on the turn carrying it [[playbook-captain-60](#playbook-captain-60)] | engaged | `runtime` that selected action id |
 | the text a host selection of the shell's give-up control returned, on the turn carrying it [[playbook-captain-62](#playbook-captain-62)] | engaged | `dismiss` |
-| the text a host selection of `close-delivered` returned, on the turn carrying it [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] | eligible stopped root | `runtime` the shell control's id |
+| the text a host selection of `close-delivered` returned, on the turn carrying it [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] | any, subject to revalidation | `runtime` the shell control's id |
 | the text a host selection of the shell's investigation returned, on the turn carrying it [[troubleshooting-7](troubleshooting.md#troubleshooting-7)] | any | `runtime` that investigation's id |
 | exact input armed by `selectInterruptedReport(text, report)` [[recovery-27](recovery.md#recovery-27)] | any | reporting only, without calling the Captain runtime |
 | empty or whitespace-only text with attachment references | any | the shell-owned clarification `respond`, with no model call [[playbook-captain-78](#playbook-captain-78)] |
@@ -383,6 +385,8 @@ A host selection of the shell's own give-up control
 ([DR-052](../decisions/052-host-selected-give-up.md)) shall obey those same
 rules against the control the shell currently advertises
 [[playbook-captain-62](#playbook-captain-62)].
+A host selection of `close-delivered` shall obey those same rules, bind to the advertised root session, current request incarnation and exact delivery projection, and revalidate that binding and eligibility immediately before disposal [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] [[playbook-captain-62](#playbook-captain-62)].
+On its matching turn a stale or ineligible selection shall settle through the shell's `close-delivered` rejection path [[playbook-captain-99](#playbook-captain-99)].
 A selection of the shell's own investigation, the Captain's or a host's, shall obey them against the investigation the shell currently advertises for the run within reach [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
 A parse-resolved turn shall bypass only the decision model call: the
 shell shall inject the parsed resolution into the session Captain's
@@ -422,7 +426,8 @@ an idle shell; `resume` shall require an idle shell and an installed retained ge
 an active root and a target absent from the active path; `dismiss`,
 `deliver`, ordinary `recover`, and a `runtime` selection of a leaf action shall require an active leaf; a host-selected interrupted report may run in chat [[recovery-27](recovery.md#recovery-27)]; `recover` shall require an advertised recovery offer and execute bounded preparation followed by the same leaf continuation [[recovery-7](recovery.md#recovery-7)] [[recovery-8](recovery.md#recovery-8)]; and `runtime`
 shall require the active leaf's current `describe()` to advertise
-the selected action id, or the shell to advertise it as its own investigation [[troubleshooting-7](troubleshooting.md#troubleshooting-7)] or to have a valid host preselection of its `close-delivered` control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)].
+the selected action id, or the shell to advertise it as its own investigation [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
+The id `close-delivered` shall be reserved to the shell and accepted only through its valid host preselection [[delivered-runs-4](delivered-runs.md#delivered-runs-4)].
 An invalid selection shall settle `rejected` with a reason and no
 effect; that result shall follow the closing-reply path applicable to
 that selection [[playbook-captain-20](#playbook-captain-20)].
@@ -443,7 +448,7 @@ A missing, empty, or non-string `input` shall settle `rejected` with a
 reason and no effect at the controller port, and shall be a malformed
 required payload field for decision validation and its corrective
 re-ask ([[captain-playbook-18](captain-playbook.md#captain-playbook-18)]).
-The shell shall execute at most one validated controller selection per Boss turn, allow bounded automatic prerequisite recovery [[recovery-14](recovery.md#recovery-14)] except for `close-delivered` [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], and settle
+The shell shall execute at most one validated controller selection per Boss turn, allow bounded automatic prerequisite recovery [[recovery-14](recovery.md#recovery-14)] except on a host-selected `close-delivered` turn [[playbook-captain-99](#playbook-captain-99)], and settle
 the selection with `status`, outcome-report facts, the required exact `unresolvedEffects` list of [[playbook-captain-58](#playbook-captain-58)], an optional rejection
 reason, the receipt where a `runtime` action executed, and the resulting
 `leafStateSummary` ([[playbook-captain-20](#playbook-captain-20)]); settlements shall carry no
@@ -476,7 +481,7 @@ shall be the shell-authoritative Boss text of
 payload, and any text carried on one shall be ignored and never
 delivered.
 Where the validated selection is the shell's own investigation, the shell shall run it through no leaf [[troubleshooting-9](troubleshooting.md#troubleshooting-9)].
-Where the validated selection is the shell's own `close-delivered`, the shell shall settle it as a shell control [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+Where the validated selection is the shell's own `close-delivered`, the shell shall settle it as a shell control [[playbook-captain-99](#playbook-captain-99)].
 Where the validated selection is any other `runtime` action, the shell shall
 execute it only through the active leaf's
 `apply({ actionId, key, signal, followUp?, automatic? })` with the advertised action id and
@@ -496,7 +501,7 @@ While no Boss turn is active, when its embedding host asks which runtime actions
 | idle, or a leaf whose runtime declares no `describe` | nothing |
 | a leaf whose `describe` throws | nothing |
 | a leaf under the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)] | only that fence's two controls, and nothing at all unless the leaf also declares `apply` |
-| any other engaged leaf | every pair its control view advertises, in its order |
+| any other engaged leaf | every pair its control view advertises, in its order, excluding the shell-reserved `close-delivered` id [[playbook-captain-7](#playbook-captain-7)] |
 
 - while a Boss turn is active the shell shall advertise nothing and read no leaf's control view for this answer, because that view is then the turn's decision grounding [[playbook-captain-9](#playbook-captain-9)];
 - the answer shall be read from the leaf when asked and shall enter no shell snapshot or settlement, so nothing durable claims an action a leaf no longer offers [[playbook-captain-41](#playbook-captain-41)].
@@ -507,10 +512,11 @@ While no Boss turn is active, when its embedding host asks which controls the sh
 
 | Shell state | Answer |
 | --- | --- |
-| idle | an investigation of the run that last ended short of success, where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `close-delivered` where eligible [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] |
-| an engaged root, whether or not its leaf stands behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)] | one `ready` give-up control, its Boss-facing label naming the root's registered command, an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `close-delivered` where eligible [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] |
+| idle | an investigation of the run that last ended short of success, where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] |
+| an engaged root | one `ready` give-up control, its Boss-facing label naming the root's registered command, an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `{ id: 'close-delivered', label: 'Close /<command> as delivered', standing: 'ready' }` exactly for an eligible failure-parked root [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] |
 
 - while a Boss turn is active the shell shall advertise nothing here, as it advertises no runtime action then [[playbook-captain-60](#playbook-captain-60)];
+- for close eligibility, the shell shall require an engaged root with a leaf parked in its failure state, complete current delivery proof for that root [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], no retained-effect fence [[playbook-captain-54](#playbook-captain-54)], and no outstanding unresolved-effect envelope on any live frame, using the all-frame evidence validation of [[playbook-captain-58](#playbook-captain-58)] and failing closed if the evidence is unreadable, invalid, or contradictory;
 - the answer shall enter no shell snapshot or settlement, so nothing durable claims a control the shell no longer offers [[playbook-captain-41](#playbook-captain-41)].
 
 #### playbook-captain-63
@@ -522,6 +528,16 @@ Where a Boss turn's decision came from a give-up selection [[playbook-captain-62
 - the durable conversation shall learn of the turn through the catch-up suffix of [[playbook-captain-35](#playbook-captain-35)] rather than through a call of its own.
 - the give-up shall pass the retained-effect fence without reconciling or executing a leaf action, freeze unresolved evidence before removing any frame, and, where that evidence is nonempty, use the durable root-abandonment transaction of [[playbook-captain-58](#playbook-captain-58)]; any failure shall preserve that transaction's unsafe settlement boundary, and the closing reply shall claim a successful stop only after an `ok` settlement.
 
+#### playbook-captain-99
+
+When a Boss turn carries the exact text of a host-selected `close-delivered` [[playbook-captain-7](#playbook-captain-7)], the shell shall settle it through the existing turn and presentation seams without any model call:
+
+- revalidate before any disposal, then freeze the selected root's projection and empty unresolved-effect list while the full stack is present [[playbook-captain-62](#playbook-captain-62)] [[playbook-captain-58](#playbook-captain-58)];
+- on a valid close, dispose the stack leaf to root without a leaf action or parent continuation [[delivered-runs-5](delivered-runs.md#delivered-runs-5)] and export its ending and root clear together [[playbook-captain-41](#playbook-captain-41)] [[playbook-captain-44](#playbook-captain-44)];
+- compose one closing reply from the authoritative settlement facts through [[playbook-captain-19](#playbook-captain-19)] and [[playbook-captain-69](#playbook-captain-69)], stating the proved delivery and distinguishing the later stop on success [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], the refusal reason on rejection, or the recorded failure if disposal fails;
+- send the successful close's telemetry [[playbook-captain-6](#playbook-captain-6)] and status [[playbook-captain-3](#playbook-captain-3)] before its reply [[playbook-captain-19](#playbook-captain-19)] to the ordinary host settlement gate [[playbook-cli-114](playbook-cli.md#playbook-cli-114)] for release after the durable write;
+- on rejection, keep the engagement and its retention decision intact and produce no success ending, status or event; on disposal failure, also leave no exportable settlement and let the prior durable stop follow the ordinary interrupted-turn recovery path [[recovery-27](recovery.md#recovery-27)].
+
 ### Captain calls and ports
 
 #### playbook-captain-9
@@ -531,6 +547,7 @@ the shell shall use one Captain agent configuration and shall
 serialize durable session-Captain calls and hidden sub-runtime judge
 calls through one abort-aware concurrency-one queue.
 The ControlView digest shall state whether recovery preparation is available and its published description, shall direct `recover` only at a prerequisite that must be repaired or checked before the task continues while a retry needing none keeps the advertised runtime action and an answer keeps delivery [[recovery-6](recovery.md#recovery-6)], and shall reserve the full context for preparation [[recovery-5](recovery.md#recovery-5)].
+For a stopped root, the digest shall give the Captain the delivery facts [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] and whether the host-only close would be available between turns at this position [[playbook-captain-62](#playbook-captain-62)], as grounds for an explanation, never as a model-selectable action [[captain-playbook-1](captain-playbook.md#captain-playbook-1)].
 Every session-Captain call and sub-runtime judge call shall pass
 `{ visibility: 'hidden' }` to `callCaptain`; no visible Captain call
 shall exist.
@@ -859,8 +876,9 @@ When the Boss turn settles as `respond`, the shell shall supply no
 result-phase outcome report and no result-phase call shall occur
 ([[captain-playbook-6](captain-playbook.md#captain-playbook-6)]).
 When the Boss turn was decided by a give-up selection or a `close-delivered`
-selection, the shell shall compose the closing reply without a result-phase
-call under the respective settlement rules [[playbook-captain-63](#playbook-captain-63)] [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+selection, the shell shall supply the compiled Captain's requested closing reply
+without a result-phase provider call under the respective settlement rules [[playbook-captain-63](#playbook-captain-63)] [[playbook-captain-99](#playbook-captain-99)].
+Where the turn reports a stop with proved delivery [[delivered-runs-3](delivered-runs.md#delivered-runs-3)], the shell shall lead the result-phase settlement facts with the delivery summary's established facts and instruct the call to distinguish delivery from the later stop and make no contradictory delivery claim.
 The result-phase prompt shall instruct Captain not to include counts
 for state ids the `summaryPolicy` does not label and not to repeat
 the exact summary-visible progress round count outside the
@@ -893,7 +911,8 @@ normalized state is quiescent and tagged `playbook.parked` or its run
 result is suspended, the shell shall park the root engagement in
 `engaged.parked`.
 Where the active root runtime returns terminal or a validated
-`dismiss` or `switch` dismisses the root, the shell shall dispose the
+`dismiss` or `switch` dismisses the root or `close-delivered` closes
+it [[playbook-captain-99](#playbook-captain-99)], the shell shall dispose the
 complete stack and return to its idle `chat` mode — for a `switch`,
 idle only until the same turn's start phase engages the target
 ([[playbook-captain-7](#playbook-captain-7)]); where a child
@@ -917,7 +936,7 @@ The session Captain shall never be constructed as an engagement: its
 runtime exists from `init` ([[playbook-captain-16](#playbook-captain-16)]), holds no
 stack frame, and `callPlaybook` shall not be reachable from it.
 Where the Playbook Captain shell has disposed an active root stack
-because it reached its final state or was dismissed, when a later
+because it reached its final state, was dismissed, or was closed as delivered [[playbook-captain-99](#playbook-captain-99)], when a later
 validated `start` engages the same playbook id, the shell shall
 construct a replacement sub-runtime.
 
@@ -1003,7 +1022,7 @@ exclusion rule, pass sub-runtime
 player `resume` selection to cligent's `context.callPlayer`, and
 return the authoritative host `resumeToken` unchanged.
 The logical Captain session shall own one player ledger keyed by explicit player id, initialized for every referenced player with immutable adapter, instruction, and permissions plus an optional resume token, and the shell shall initialize every frame runtime with a `PlayerSessionStore` view that resolves local roles through that common ledger per [[playbook-runtime-55](playbook-runtime.md#playbook-runtime-55)] and [[playbook-runtime-58](playbook-runtime.md#playbook-runtime-58)].
-Child return, frame disposal, root completion or dismissal, return to chat, later root engagement, process hand-off, and front-end changes shall retain that ledger; only final disposal of the logical Captain session may end its in-memory ownership after durable hand-off.
+Child return, frame disposal, root completion, dismissal or close as delivered [[playbook-captain-99](#playbook-captain-99)], return to chat, later root engagement, process hand-off, and front-end changes shall retain that ledger; only final disposal of the logical Captain session may end its in-memory ownership after durable hand-off.
 The shell shall put neither resume tokens nor trace payloads in model
 prompts, visible status messages, or turn summaries.
 If engagement initialization rejects, the shell shall clear the broken
@@ -1120,7 +1139,7 @@ Every non-`respond` action result shall reach the healthy durable
 conversation through the result-phase call of the same turn
 ([[playbook-captain-20](#playbook-captain-20)]), except a turn the shell settled
 itself as give-up [[playbook-captain-63](#playbook-captain-63)] or
-`close-delivered` [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], whose result shall
+`close-delivered` [[playbook-captain-99](#playbook-captain-99)], whose result shall
 reach that same conversation as the catch-up suffix this item already defines:
 the shell shall record the latest journal sequence represented to it and carry
 the later records on the next durable call.
@@ -1176,13 +1195,18 @@ The module's default shell factory `createPlaybookCaptainShell(options, deps?)` 
 | --- | --- |
 | Common | `schemaVersion: 4`; required `effectLedger: PlaybookEffectLedger`; `captain: { sessionId: UUID, runtime: PlaybookRuntimeSnapshot, agent: { adapter, instruction?, permissions? }, conversation }`; `playerSessions: Readonly<Record<playerId, { adapter, instruction?, permissions?, resumeToken? }>>`; `issuedSessionIds: readonly UUID[]`; nonnegative-integer `sequences: { turn, journal }`; `journal: readonly JournalRecord[]`; optional `pendingAttachments: readonly SessionAssetRef[]` of closed asset references [[session-assets-1](session-assets.md#session-assets-1)]; optional `lastAction: 'respond' \| 'resume' \| 'start' \| 'switch' \| 'dismiss' \| 'deliver' \| 'runtime' \| 'recover'`; optional `lastSettlementStatus: 'ok' \| 'rejected' \| 'failed'`; `reportedEvidence: { boundaries: readonly UUID[], operations: readonly UUID[], named: readonly UUID[] }`, which the shell always exports, each list empty where nothing of its kind is reported, and which only a snapshot from a release before it lacks, each list of unique identities and each kind kept apart, so a boundary and a logical operation that share one UUID are reported separately: `boundaries` the `boundaryId` of boundaries of `effectLedger` with a complete receipt, `operations` the `operationId` of its logical operations with a complete `logicalReceipt`, and `named` the `boundaryId` of its boundaries that record `namedCommit` [[playbook-captain-97](#playbook-captain-97)]; optional nonnegative-integer `presentedEffectPrefix` no greater than `effectLedger.boundaries.length`, which a release before `reportedEvidence` wrote, accepted only where `reportedEvidence` is absent, never exported, and read, its own omission meaning that length, against that ledger as the snapshot's writer left it and before any recovery completes or extends it [[playbook-cli-51](playbook-cli.md#playbook-cli-51)], as a `reportedEvidence` whose `named` is empty and whose other lists name each such operation whose last boundary lies before it and each such boundary before it that belongs to no logical operation or to one so named |
 | Captain conversation | Exactly `{ kind: 'unopened' }`, `{ kind: 'pinned', token: nonempty string }`, `{ kind: 'needsCatchUp', resume: nonempty string \| false, afterJournalSeq: nonnegative integer }`, or `{ kind: 'needsSeeding' }` |
-| Journal record | `{ seq, turnId, kind, payload }`, where `kind` is `boss`, `reply`, `handoff`, `action`, or `outcome`, and `payload` is JSON-safe, a `boss` payload being `string \| { text: string, attachments: readonly SessionAssetRef[] }`; a root's `outcome` payload carries its stopped delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] or durable delivered ending [[delivered-runs-5](delivered-runs.md#delivered-runs-5)] where applicable |
+| Journal record | `{ seq, turnId, kind, payload }`, where `kind` is `boss`, `reply`, `handoff`, `action`, or `outcome`, and `payload` is JSON-safe, a `boss` payload being `string \| { text: string, attachments: readonly SessionAssetRef[] }` |
 | `mode: 'chat'` | No frame, pending-question, last-error, or separately derived control-ledger member |
 | `mode: 'engaged.parked'` | Nonempty ordered `frames`; optional JSON-safe `pendingBossQuestions` whose entries use the runtime snapshot's discriminated Captain-or-role asker; optional mirrored `lastError: { name: string, message: string, cause?: PlaybookFailureCause }`, preserving the cause when the runtime's normalized error carries one, with `cause` validated under [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)]; optional exact `retainedEffectReconciliation: { sourceGenerationId: UUID, checkpoint: PlaybookEffectLedger }`; and no separately derived control-ledger member |
 | Frame | Exactly `playbookId: string`, `sessionId: UUID`, `rootSessionId: UUID`, nonnegative-integer `depth`, optional `parentSessionId: UUID`, optional nonempty `parentCallId: string`, optional nonempty root-only `request: string` and optional root-only `inputs: readonly string[]` of nonempty delivered text [[recovery-14](recovery.md#recovery-14)], optional `attachments: readonly SessionAssetRef[]`, JSON-safe `options`, exact `roleBindings: Readonly<Record<roleId, playerId>>`, and `runtime: PlaybookRuntimeSnapshot` |
 
 The Captain and frame `runtime` members shall be complete `PlaybookRuntimeSnapshot` values exported under [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)].
 The shell `effectLedger` shall be the complete detached current-host mirror of [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)]; the internal Captain runtime snapshot shall carry the canonical empty ledger, while every workflow-frame runtime snapshot shall carry a ledger exactly equal to the shell member.
+For each root whose stop a turn reports with proved delivery [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], the shell shall record exactly one `outcome` with the projection at `payload.delivery`, identified by that projection's `rootSessionId`, including when that root was disposed or replaced that turn.
+When a switch reports both the replaced root and its target, the shell shall record their projections in stop order in separate outcome payloads, using the controller outcome for the target where it already records that stop and adding the earlier stop's outcome without a new controller action [[playbook-captain-7](#playbook-captain-7)].
+For a successful close, the shell shall record exactly one `outcome` with `payload.ending` equal to `{ kind: 'delivered', delivery }` using the frozen projection of the closed root [[playbook-captain-99](#playbook-captain-99)] and export `lastAction: 'runtime'` and `lastSettlementStatus: 'ok'` with it.
+When the shell adds either member to an existing outcome payload, it shall preserve that payload's other members or represent its bare facts array as `{ facts }`.
+Snapshot validation shall check each delivery projection against [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], accept a stop projection at most once per root and turn, accept at most one `ending` per turn with exactly the specified kind and a complete projection, reject a stop projection on a turn that records such an ending, and accept earlier journals without these members.
 `issuedSessionIds` shall contain every UUID the logical shell session has issued, including the Captain identity, live frame identities, and identities of removed frames, so restoration cannot make a historical identity reusable ([[playbook-captain-26](#playbook-captain-26)]).
 `sequences` and the full ordered journal shall preserve the shell's turn and recovery-history ownership: an empty journal shall coincide exactly with turn zero; each contiguous turn from one through the saved turn sequence shall begin with exactly one `boss` record before any other record for that turn; journal record sequence numbers shall be contiguous from one; and the journal sequence shall equal the record count ([[playbook-captain-35](#playbook-captain-35)]).
 Empty history shall coincide exactly with an unopened Captain conversation.
@@ -1239,6 +1263,7 @@ Failure or absence of that matching published description shall omit the member 
 A frame shall participate only when its runtime exposes the parked-session `exportSnapshot`/`restore` pair, the adoption capability, and valid `retainedGenerationMetadata` classification from [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)], [[playbook-runtime-45](playbook-runtime.md#playbook-runtime-45)], and [[playbook-runtime-61](playbook-runtime.md#playbook-runtime-61)]; a root lacking any member shall emit `clear`; and, for an outcome that would otherwise `retain`, when the root stack selected by that outcome contains such a capability-less descendant, the shell shall retain the last complete turn-start candidate or, when the turn began with such a descendant already live or the root began during the turn, emit no update for that root, and shall never retain a partial stack.
 Before controller work can dismiss or complete an existing root, the shell shall capture the latest eligible generation from a live root that has previously settled active and quiescent, without moving a runtime or emitting a host record.
 When the root remains parked, the generation selected for `retain` shall be its current complete generation; when dismissal removes the root, the selected generation shall be the captured turn-start candidate, except that a dismissal decided by a give-up selection [[playbook-captain-62](#playbook-captain-62)] shall emit `clear` for that root instead, so a run the Boss gave up on is not offered back; and when a terminal result removes the root with a stable id that belongs to the root runtime's immutable `unfinishedFinalStateIds` ([[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)]), the selected generation shall be the captured turn-start candidate; a terminal result with a stable id outside that set shall emit `clear` regardless of capability gaps.
+For a successful `close-delivered`, the shell shall export exactly one `{ kind: 'clear', rootPlaybookId }` for the closed root, using its registry id even where its leaf parked in failure, together with the idle snapshot and the frozen empty unresolved-effect list [[playbook-captain-99](#playbook-captain-99)] and the recorded ending [[playbook-captain-41](#playbook-captain-41)] in the ordinary settlement.
 An initialized root that has not yet reached a post-input quiescent settlement shall not count as carrying unfinished work; if it reaches a declared unfinished terminal first, the shell shall settle without a retention update for that root rather than retain its initial state or emit `clear`.
 Whenever the preceding rules require a capability-bearing frame to supply a complete candidate, failure to capture it shall fail the settlement boundary; a runtime claiming the marker but unable to supply a stable terminal state id shall likewise fail rather than classify the terminal as clean.
 Child return or dismissal shall produce no independent retained root: the resulting live root stack, or the eventual root terminal decision, shall remain authoritative.
@@ -1324,7 +1349,7 @@ For empty evidence after that abandonment result, the shell shall dispose the co
 
 #### playbook-captain-97
 
-When the shell presents a Boss turn's reply through the presentation seam of [[playbook-captain-58](#playbook-captain-58)] — every reply it presents, closing, question-relaying, direct, command, failure, fallback, give-up and interrupted-report alike — it shall carry in that reply every fact that the effect ledger proves and no settled reply has reported, reading the facts from the ledger alone and recording one as reported only in the settlement of the turn that reply closes ([DR-115](../decisions/115-boss-is-told-what-the-ledger-proves.md)):
+When the shell presents a Boss turn's reply through the presentation seam of [[playbook-captain-58](#playbook-captain-58)] — every reply it presents, closing, question-relaying, direct, command, failure, fallback, give-up, close-delivered and interrupted-report alike — it shall carry in that reply every fact that the effect ledger proves and no settled reply has reported, reading the facts from the ledger alone and recording one as reported only in the settlement of the turn that reply closes ([DR-115](../decisions/115-boss-is-told-what-the-ledger-proves.md)):
 
 - evidence is of three kinds, each named under its own kind: a physical boundary's complete receipts, by its `boundaryId`, a logical operation's complete `logicalReceipt`, by its `operationId`, and a boundary's `namedCommit`, by its `boundaryId` [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)], each written whole in one update and never changed after it, so what an identity proves is the same before and after it is reported, and a fact is what one piece of evidence proves, a commit fact [[playbook-captain-83](#playbook-captain-83)] or a carried-change fact [[playbook-captain-65](#playbook-captain-65)];
 - the facts are a pure reading of the ledger, so the same ledger yields the same facts under the same identities in the process that wrote it, after a restore, and once recovery has completed a boundary in place, and the shell stores nothing of a fact but `reportedEvidence` [[playbook-captain-41](#playbook-captain-41)];
@@ -1336,7 +1361,7 @@ When the shell presents a Boss turn's reply through the presentation seam of [[p
 - a fact is thus reported exactly when a record that names its evidence survives;
 - installation [[playbook-captain-46](#playbook-captain-46)] and restore apart, the shell's `reportedEvidence` changes at no other point, so a snapshot exported or a progress write made before a turn's settlement export adds nothing;
 - a fact that a surviving settled record names is carried by no later reply, although the reply was never displayed, as where a process ends once that settlement is durable, a signal arrives once it was exported, or a write that reported failure left the settled record [[playbook-cli-23](playbook-cli.md#playbook-cli-23)], and no host acknowledges a display;
-- the unresolved-effect report [[playbook-captain-58](#playbook-captain-58)] and the failure line with its controls [[playbook-captain-67](#playbook-captain-67)] are state, stated as those items require and as they then stand and never recorded as reported, and a fact is reported once whatever of them names the same commit;
+- the leading delivery summary [[delivered-runs-3](delivered-runs.md#delivered-runs-3)], the unresolved-effect report [[playbook-captain-58](#playbook-captain-58)] and the failure line with its controls [[playbook-captain-67](#playbook-captain-67)] are state, stated as those items require and as they then stand and never recorded as reported, and a fact is reported once whatever of them names the same commit;
 - the facts name no content or internal identity and enter no run result or unresolved-effect list.
 
 #### playbook-captain-65
@@ -1375,7 +1400,7 @@ When a Boss turn settles with the active leaf parked in its failure state or beh
 
 - the cause is the leaf's published one, or, behind the fence where the leaf publishes none, `receipt-missing` read from the first incomplete entry of that turn's frozen unresolved-effect evidence [[playbook-captain-58](#playbook-captain-58)]; behind the fence where the leaf publishes none and no entry is incomplete, the report holds no failure line and still lists every control, the unresolved-effect report stating what was observed; a parked failure whose error publishes no cause is reported as a runtime defect naming that error, so no failure is reported without one;
 - `<mark>` is the cause's code followed, each after ` · `, by its role, its nested playbook's command, for `attribution-ambiguous` its `<required> ⟶ <observed>`, its `<baselineHead>` or `<baselineHead> ⟶ <afterHead>`, a commit OID other than its after HEAD, its paths joined by `, ` — at most 24 and then `+<n>`, the evidence's `truncated` count included — and a nested cause's mark; it holds no recorded reason or message, and where its words fail the reply validation of [[playbook-captain-9](#playbook-captain-9)] or hold a word of the shell's control vocabulary [[playbook-captain-69](#playbook-captain-69)] it is the code alone;
-- the controls are the leaf's advertised actions under the fence rule of [[playbook-captain-60](#playbook-captain-60)], each read at the standing of [[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)], followed by the shell's own [[playbook-captain-62](#playbook-captain-62)], and a nested playbook is named by its registered command;
+- the controls are the leaf's advertised actions under the fence rule of [[playbook-captain-60](#playbook-captain-60)], each read at the standing of [[playbook-runtime-97](playbook-runtime.md#playbook-runtime-97)], followed by the shell's own for the engagement left by the turn [[playbook-captain-62](#playbook-captain-62)], and a nested playbook is named by its registered command;
 - the cause joins that turn's settlement facts once, so its result-phase prompt reads one statement for one failure: where a fact that turn already stated the leaf's parked failure — the leaf's failed run result, or a runtime action's failed receipt or a thrown first turn, delivery, or runtime action whose error message equals the leaf's recorded error message once each has its control characters spaced, its ends trimmed, and its length bounded as [[playbook-captain-74](#playbook-captain-74)] states — that fact is restated in its place with the cause as its reason, and otherwise the cause joins as the leaf's own failure statement `/<command> failed: <reason>.` [[playbook-captain-71](#playbook-captain-71)];
 - the report supplements the unresolved-effect report and the facts carried [[playbook-captain-97](#playbook-captain-97)], exposes no file content, player output, or internal identity, and enters no run result or unresolved-effect list.
 
@@ -1388,8 +1413,9 @@ When a Boss turn settles with the active leaf parked in its failure state [[play
 
 #### playbook-captain-69
 
-When the shell presents Boss-facing text it composed itself — the settlement facts a fallback or give-up reply lists [[playbook-captain-34](#playbook-captain-34)] [[playbook-captain-63](#playbook-captain-63)] and the resumption-warning, unresolved-effect, and failure reports and the facts' marked lines it appends to any reply [[playbook-captain-47](#playbook-captain-47)] [[playbook-captain-58](#playbook-captain-58)] [[playbook-captain-67](#playbook-captain-67)] [[playbook-captain-97](#playbook-captain-97)] — it shall assemble them as one report, with any delivery summary prepended [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] and the following rules for listed facts, numbered unresolved-effect entries, and the failure line, leaving the words a model composed unchanged:
+When the shell presents Boss-facing text it composed itself — the settlement facts a fallback, give-up or close-delivered reply lists [[playbook-captain-34](#playbook-captain-34)] [[playbook-captain-63](#playbook-captain-63)] [[playbook-captain-99](#playbook-captain-99)] and the resumption-warning, unresolved-effect, and failure reports and the facts' marked lines it appends to any reply [[playbook-captain-47](#playbook-captain-47)] [[playbook-captain-58](#playbook-captain-58)] [[playbook-captain-67](#playbook-captain-67)] [[playbook-captain-97](#playbook-captain-97)] — it shall assemble them as one report under the following rules, leaving the words a model composed unchanged:
 
+- prepend the delivery summary where required [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] before any prose, facts, effects, diagnostic or controls, using its own template and leaving the remaining report order and de-duplication unchanged;
 - each statement but the marked failure line ends in exactly one terminal mark: a run of marks at its very end collapses to its first and a statement ending in none gains a period, while punctuation inside it, such as `main..HEAD` or `../config.yaml`, stays;
 - a statement carries a reason where it holds that reason as a whole phrase — case and terminal mark aside, and not inside a longer word or command — in its Boss-facing words, a runtime action's id renamed to its label outside code spans only;
 - the failure line's reason is the reason of its cause's failure statement [[playbook-captain-67](#playbook-captain-67)], and a listed fact's reasons are those the renderer gave that turn's failure statements [[playbook-captain-71](#playbook-captain-71)] — each a phrase, or a recorded reason in its code span — that the fact holds, or, where it holds none, the whole fact;
@@ -1594,6 +1620,26 @@ Where the test suite drives the Playbook Captain shell with an engaged leaf whos
 - over the session host, the selection settles one durable turn leaving the shell idle with that root's retained generation cleared, so the settled session offers no resumption of it [[playbook-captain-44](#playbook-captain-44)];
 - a leaf publishing no control surface, one whose control view throws, and one standing behind the retained-effect fence each publish the shell's control all the same, the surfaces staying disjoint in both directions [[playbook-captain-62](#playbook-captain-62)].
 - selecting give-up over a real unresolved CODE run and a retained nested stack shall dispose the entire root without a leaf action or parent resumption, preserve the exact evidence through durable abandonment and presentation, and clear retention; absent settlement capability or failure at begin, disposal, or completion shall leave settlement unexportable and present no successful-stop claim [[playbook-captain-63](#playbook-captain-63)].
+
+#### playbook-captain-100
+
+When integration tests drive the public shell with a linked fixture that records complete delivery before a root or nested leaf parks in failure, the suite shall verify host-selected close:
+
+- the advertised control has the exact ready record and registered root command, even when the leaf has a different command, and the failure report shows its control line after the diagnostic [[playbook-captain-62](#playbook-captain-62)] [[playbook-captain-67](#playbook-captain-67)];
+- no close is advertised during driving, for a pending question alone, for incomplete or unreadable proof, after the root ends or is replaced with an ineligible root, under the retained-effect fence, or with an unresolved envelope on any frame, including the parent of a failed leaf, or unreadable, invalid or contradictory effect evidence [[playbook-captain-62](#playbook-captain-62)];
+- a shell-id collision in the leaf cannot advertise or route the close as a leaf action [[playbook-captain-60](#playbook-captain-60)] [[playbook-captain-7](#playbook-captain-7)]; a stale preselection whose root, proof or eligibility changed is rejected before disposal and yields one shell reply with its reason and no model call or success emission [[playbook-captain-7](#playbook-captain-7)] [[playbook-captain-99](#playbook-captain-99)];
+- a valid matching turn invokes no model, player, script, leaf action or parent continuation and disposes leaf to root into chat [[playbook-captain-8](#playbook-captain-8)] [[playbook-captain-4](#playbook-captain-4)] [[playbook-captain-11](#playbook-captain-11)] [[playbook-captain-99](#playbook-captain-99)]; it hands the host one `delivered` event with the frozen proof beside `ledger`, then the plain `◇ /<command> delivered` status, then one shell reply naming the proved delivery and later stop [[playbook-captain-6](#playbook-captain-6)] [[playbook-captain-3](#playbook-captain-3)] [[playbook-captain-99](#playbook-captain-99)];
+- the same ordinary settlement exports `lastAction: 'runtime'`, `lastSettlementStatus: 'ok'`, one outcome with the exact `ending` and no new stop projection, an empty unresolved-effect list and the closed root's clear, with other roots' retention preserved [[playbook-captain-41](#playbook-captain-41)] [[playbook-captain-44](#playbook-captain-44)]; restoring it yields no engaged root or close offer, and a later fresh start of the same command constructs a replacement runtime [[playbook-captain-62](#playbook-captain-62)] [[playbook-captain-11](#playbook-captain-11)];
+- disposal failure produces no successful closing reply, delivered status, delivered event or exportable settlement [[playbook-captain-99](#playbook-captain-99)].
+
+#### playbook-captain-101
+
+When integration tests park a linked delivery fixture in failure and drive ordinary, fallback, and switch turns through the public shell, the suite shall verify the stop report and its record:
+
+- both closing-reply paths start with the same deterministic proof summary before any prose, effect evidence, diagnostic or controls, with partial delivery reported as partial, and the result-phase prompt leads with the same established facts and instructs the call to distinguish delivery from the stop [[playbook-captain-69](#playbook-captain-69)] [[playbook-captain-20](#playbook-captain-20)];
+- for a commit already reported, a later stop repeats its delivery status without repeating the ledger event or changing `reportedEvidence` for that status [[playbook-captain-97](#playbook-captain-97)];
+- a same-mode stop puts the projection beside the closed telemetry ledger and in exactly one journal outcome for its root, and switching between two roots with proved stops preserves both projections in stop order, each attributed to its own root, with the latest proof in the last stop's telemetry and only one switch selection in history [[playbook-captain-6](#playbook-captain-6)] [[playbook-captain-41](#playbook-captain-41)];
+- reopening the two-stop snapshot preserves both distinct root projections, a snapshot with neither journal member still restores, and ambiguous duplicate or malformed delivery members reject before runtime construction [[playbook-captain-41](#playbook-captain-41)].
 
 ### Lifecycle and telemetry
 

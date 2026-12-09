@@ -19,6 +19,7 @@ Boss and Captain shall remain fixed actors outside `Roles:`, and the source and 
 The registry manifest's `requiredRoleIds` under [[playbook-captain-5](playbook-captain.md#playbook-captain-5)] shall equal the canonical lowercase local ids derived from that exact `Roles:` list, and source roles that collide after canonicalization shall reject.
 The FSM artifact shall export and the registry manifest's `concurrentRoleSets` under [[playbook-captain-5](playbook-captain.md#playbook-captain-5)] shall declare the same canonical role-id arrays derived in source order from the GEARS parallel groups: CODE, REVIEW, DEV, BRANCH, PR, and INSPECT shall declare none, and DECIDE shall declare exactly `[['coder', 'reviewer']]`.
 Each maintained registry's repository entry declaration shall agree with the packaged state and mode table [[playbook-cli-109](playbook-cli.md#playbook-cli-109)] and name only sequential governed player states in its own FSM.
+The shipped PR and DEV artifacts shall carry the delivery annotations on their specified existing arms and call sites [[delivered-runs-6](delivered-runs.md#delivered-runs-6)], including after regeneration; these annotations add no Source or GEARS action.
 Each maintained artifact, registry, and authored or generated runtime sibling shall declare artifact schema `3` and keep its compatibility declaration, delegated-player state/result topology, and authority metadata mutually exact by declaring every delegated-player state, outcome payload field, and repository disposition under [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)].
 
 #### playbook-2
@@ -434,6 +435,8 @@ When integration tests run compiled INSPECT through its real registry and shared
 ### Source and artifact coverage
 
 #### playbook-7
+
+When the conformance suite loads the shipped PR and DEV artifacts, it shall compare their delivery declarations, relay sites, selectors and exit guards with the maintained artifact contract and fail on a missing, moved or altered proof point [[playbook-1](#playbook-1)].
 
 When the workflow conformance suites run, they shall fail unless source and GEARS carry the same exact `Roles:` declaration with no Boss, Captain, alias, exact duplicate, or canonical-lowercase collision; the registry manifest declares exactly their canonical local ids; the FSM export and manifest agree on the ordered concurrent role sets derived from every GEARS parallel group; every protected source instruction and acting-result contract appears in at least one corresponding GEARS action item of the required ordered set and every workflow outcome in at least one GEARS requirement item; every FSM state that invokes an actor cites an existing GEARS action item through `sourceItem`, matched without regard to ASCII letter case; no compiled item lacks source authority; and every GEARS-preserved workflow outcome is pinned at the compiled FSM and runtime boundary (verifying [[playbook-1](#playbook-1)]).
 For each maintained workflow, the suite shall compare the actual registry's exact entry declarations, including omission, against the required rows and resolve every declared state to a sequential governed player invocation in the compiled FSM [[playbook-1](#playbook-1)].
