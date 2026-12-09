@@ -5,9 +5,9 @@
 // Optional cross-package integration check: pass an installed/built SLC root.
 // Real discovery, closure, hashing, and build-history selection run unchanged;
 // only the model-backed file transformation is a deterministic fixture.
-// The fixture reuses the maintained Captain's GEARS/FSM/runtime, rebases its
-// imports, and explicitly declares its empty cohort list. Current SLC's real
-// source, FSM, and linked-module gates all remain enabled.
+// The fixture reuses the maintained Captain's GEARS/FSM/runtime and rebases its
+// imports. Current SLC's real source, FSM, and linked-module gates all remain
+// enabled.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -29,7 +29,7 @@ const source = join(scratch, 'case.text.md');
 const contract = join(scratch, 'fixture-contract.ts');
 const fixtureDir = join(packageRoot, 'reference/sdlc/captain.playbook');
 const sourceText = await readFile(join(fixtureDir, 'captain.gears.md'), 'utf8');
-const fsmText = `${await readFile(join(fixtureDir, 'captain.fsm.ts'), 'utf8')}\nexport const concurrentRoleSets: readonly (readonly string[])[] = [];\n`;
+const fsmText = await readFile(join(fixtureDir, 'captain.fsm.ts'), 'utf8');
 const linkedText = (await readFile(join(fixtureDir, 'captain.playbook.ts'), 'utf8'))
   .replaceAll('./captain.fsm.js', './case.fsm.ts')
   .replaceAll('../../../src/xstate-runtime.js', '@sublang/playbook/xstate-runtime');

@@ -64,7 +64,7 @@ Where Source requires a delegated-player result field to carry the UUID of its a
 | Phase | Required behavior |
 | --- | --- |
 | text2gears | Use the authored field name in the form `fieldName: <accepted physical boundary ID>` within a complete backticked field declaration [[compiler-results-7](#compiler-results-7)]. |
-| gears2fsm | Preserve the annotation in the corresponding result description and declare the field as a string in that arm's actor output type. |
+| gears2fsm | Preserve the annotation in the corresponding result description and declare the field as a string in that arm's actor output type. For an annotated player whose invocation computes its input, use the same constant result map for the input and the state's `meta.playbook.result` so the factory can check the declaration before execution. |
 | [link](../../slc/link.md) | Direct the linker to emit `fields[fieldName] = 'runtime'` and `runtimeFieldSources[fieldName] = 'acceptedPhysicalBoundaryId'` on exactly the annotated state and outcome, independently of the field name [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)] [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)]. Require link conformance to compare the field authorities and source maps to the exact compiled result annotations, rejecting missing or additional mappings, unknown sources, and maps on fields of another authority before artifact acceptance. Omit the map for unannotated outcomes and keep their existing runtime field sources [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
 
 ## Verification

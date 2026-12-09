@@ -5,7 +5,7 @@
 
 ## Status
 
-Task 1 is complete, and Tasks 2 through 11 remain open.
+Tasks 1 and 2 are complete, and Tasks 3 through 11 remain open.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
 One independent REVIEW will cover the implementation commits together.
 Boss retains acceptance and manual publication.
@@ -35,7 +35,7 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
    - **11.** In [[playbook-cli-109](../packages/playbook-cli.md#playbook-cli-109)], register both `firstReview` and `firstReviewUnclassified` as `existing-work`. Add the verification assertion that direct REVIEW on an unborn HEAD stops before its first Reviewer call.
    - **6.** Define the confirmation phase by phase in [[compiler-optimization-4](../packages/compiler-optimization.md#compiler-optimization-4)]. Source names the pending report and publication pins confirmed by a zero exit. text2gears preserves the requirement. The optimizer annotates the zero-exit `Results:` bullet within the two-bullet script contract. gears2fsm binds the closed `confirmOnZero` shape from the command’s raw values, and link emits and checks it. Widen the package Intent and its map summary.
    - **9.** Limit the recording assertion in [[playbook-51](../packages/playbook.md#playbook-51)] to the declared confirmation, consuming the pending report once, and skipping the invocation on a clean route. Leave durability with its existing Captain, recovery and runtime tests. Remove the unsupported merge body-read assertion. Extend the compiler-results Intent to cover gears2fsm and link.
-2. [ ] **Bind the producing Reviewer exchange.** Implement the named physical-boundary source through the SLC definitions, materializer and shared runtime. Exercise live and restored exchanges, renamed fields, false or missing evidence, and existing artifacts without the annotation. [[compiler-results-22](../packages/compiler-results.md#compiler-results-22)]
+2. [x] **Bind the producing Reviewer exchange.** Implement the named physical-boundary source through the SLC definitions, materializer and shared runtime. Exercise live and restored exchanges, renamed fields, false or missing evidence, and existing artifacts without the annotation. [[compiler-results-22](../packages/compiler-results.md#compiler-results-22)]
 3. [ ] **Compile nested review handoffs.** Implement the caller’s framed text and the child’s one-time typed entry. Test direct requests, literal escaping, malformed nested input, continuation and restore through the real call bridge. [[compiler-nested-calls-5](../packages/compiler-nested-calls.md#compiler-nested-calls-5)]
 4. [ ] **Persist review evidence.** Extend progress, session snapshots, interrupted reports and CLI/SDK transfer for immutable source events, dispositions and reported identities. Test old records, atomic saves, retries, withheld replies and recovery without a saved position. [[recovery-18](../packages/recovery.md#recovery-18)]
 5. [ ] **Confirm script publication.** Carry Task 1’s zero-exit declaration through optimization, compilation, linking and the step-record port. Test that only the acknowledged matching result and event can advance a restored recording step. [[playbook-runtime-112](../packages/playbook-runtime.md#playbook-runtime-112)]

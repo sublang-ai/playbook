@@ -201,13 +201,28 @@ function validateDescriptor(value, engine) {
     record(outcomes, `outcomeAuthority.${state}`);
     for (const [outcome, declaration] of Object.entries(outcomes)) {
       nonempty(outcome, 'outcome');
-      record(declaration, `outcomeAuthority.${state}.${outcome}`, ['fields', 'repositoryDisposition'], ['fields', 'repositoryDisposition']);
-      record(declaration.fields, `outcomeAuthority.${state}.${outcome}.fields`);
+      const path = `outcomeAuthority.${state}.${outcome}`;
+      const required = ['fields', 'repositoryDisposition'];
+      record(declaration, path, [...required, 'runtimeFieldSources'], required);
+      record(declaration.fields, `${path}.fields`);
       for (const authority of Object.values(declaration.fields)) {
-        if (!['presentation', 'semantic', 'effect', 'runtime'].includes(authority)) throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown field authority`);
+        if (!['presentation', 'semantic', 'effect', 'runtime'].includes(authority)) throw new TypeError(`${path} has an unknown field authority`);
       }
       if (!['unchanged', 'one-descendant-commit', 'deferred'].includes(declaration.repositoryDisposition)) {
-        throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown repository disposition`);
+        throw new TypeError(`${path} has an unknown repository disposition`);
+      }
+      if (Object.hasOwn(declaration, 'runtimeFieldSources')) {
+        const sourcesPath = `${path}.runtimeFieldSources`;
+        const sources = Object.entries(record(declaration.runtimeFieldSources, sourcesPath));
+        if (!sources.length) throw new TypeError(`${sourcesPath} must not be empty`);
+        for (const [field, source] of sources) {
+          if (!IDENTIFIER.test(field) || field === 'guard' || !Object.hasOwn(declaration.fields, field) || declaration.fields[field] !== 'runtime') {
+            throw new TypeError(`${sourcesPath}.${field} must name a declared runtime-owned payload field`);
+          }
+          if (source !== 'acceptedPhysicalBoundaryId') {
+            throw new TypeError(`${sourcesPath}.${field} must equal acceptedPhysicalBoundaryId`);
+          }
+        }
       }
     }
   }

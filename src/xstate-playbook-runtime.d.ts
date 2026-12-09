@@ -1,5 +1,5 @@
 import type { AnyStateMachine, EventObject, PromiseActorLogic } from 'xstate';
-import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
+import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticOutcomeSpec, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
 import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
 export interface PlaybookPendingBossQuestionContext {
     questionId: string;
@@ -453,6 +453,7 @@ export type XStateRepositoryDisposition = 'unchanged' | 'one-descendant-commit' 
 export interface XStateGovernedOutcomeSpec {
     readonly fields: Readonly<Record<string, XStateOutcomeFieldAuthority>>;
     readonly repositoryDisposition: XStateRepositoryDisposition;
+    readonly runtimeFieldSources?: PlaybookSemanticOutcomeSpec['runtimeFieldSources'];
 }
 /**
  * Schema-3 authority metadata, keyed first by player state and then by its
