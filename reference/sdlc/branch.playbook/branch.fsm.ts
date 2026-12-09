@@ -107,13 +107,14 @@ export const concurrentRoleSets: readonly (readonly string[])[] = [];
 
 const CREATE_BRANCH_PROMPT = [
   'Prepare a new branch for this work without changing any file or making any commit.',
-  'Identify the GitHub issue the request names, if any, and read it with its comments (`gh issue view --comments` with the issue number).',
-  'If the request could refer to more than one issue, or does not say which work to branch for, ask Boss before creating anything.',
-  "Confirm that the working tree is clean and that `gh` is authenticated for the repository's GitHub remote.",
+  "Record the starting HEAD commit. Identify the GitHub repository from the delivery remote's push URL and confirm that `gh` is authenticated for its host.",
+  'Query that repository with `gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef`. Confirm that the repository and default branch match any destination in the request or planning result.',
+  'If the destination, issue, or work is ambiguous, ask Boss one specific question before creating anything.',
+  'If an issue is named, read it with `gh issue view --comments --json title,body,comments`. Use the issue URL as given, or resolve a bare issue number in the confirmed repository with `--repo`.',
   'Name the branch `issue-N-short-kebab-slug` for issue number N, otherwise a short kebab-case slug of the request.',
-  'Create the branch from the current commit and check it out; do not pull, reset, stash, or move HEAD to another commit.',
+  'Check that the name is free both locally and on the delivery remote. If a check fails, the repository or default branch differs from the intended destination, or the name is taken, create nothing and report the reason.',
+  'Create and check out the new branch at the starting HEAD commit. Preserve all staged, unstaged, and untracked changes exactly as found. Do not pull, reset, stash, or move HEAD to another commit.',
   'Report the exact branch name, the commit it was created from, and a concise summary of the issue and its comments, or of the request when no issue is named.',
-  'If the working tree is not clean, `gh` is not authenticated, the named issue does not exist or cannot be read, or a branch with that name already exists locally or on the remote, create nothing and report the failure with its reason.',
   '',
   '> Original request: <caller-input>',
 ].join('\n');
@@ -125,14 +126,14 @@ const CREATE_BRANCH_RESULTS = {
   branched:
     "Coder affirmatively reported that it created the new branch from the current commit and checked it out, with the exact branch name and a concise summary of the issue and its comments, or of the request when no issue is named; the absence of a reported obstacle is not support. The branch workflow is then complete and returns the exact branch name, the exact base revision taken from repository authority, and the issue summary to its caller. Output shall include `branch: <exact branch name>`, `baseRevision: <exact base revision from repository authority, not from Coder's prose>`, and `issueSummary: <concise summary of the issue and its comments, or of the request when no issue is named>`.",
   refused:
-    "Coder affirmatively reported that it created no branch and gave the failure with its reason, such as a working tree that is not clean, gh not being authenticated, a named issue that does not exist or cannot be read, or a branch with that name already existing locally or on the remote. The branch workflow then fails and reports Coder's complete result with its reason to its caller; no branch was created. Output shall include `coderOutput: <verbatim final text>`.",
+    "Coder affirmatively reported that it created no branch and gave the failure with its reason, such as missing GitHub authentication, a repository or default branch that conflicts with the intended destination, an unreadable issue, or a branch name already taken locally or on the delivery remote. The branch workflow then fails and reports Coder's complete result with its reason to its caller; no branch was created. Output shall include `coderOutput: <verbatim final text>`.",
   needsBossReply: NEEDS_BOSS_REPLY_RESULT,
 } as const;
 
 const STATE_DESCRIPTIONS = {
   ready: 'Waiting for the caller to give a development request to branch for.',
   createBranch:
-    'Coder is identifying the request\'s issue and creating and checking out a new branch at the current commit.',
+    'Coder is confirming the delivery destination and preparing a branch at the starting commit.',
   awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
   failed:
     'The branch workflow failed and is waiting for the caller to give the request again.',

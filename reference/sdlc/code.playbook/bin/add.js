@@ -214,9 +214,10 @@ export async function runPlaybookAdd({ argv, cwd, configPath, env, homeDir, stdo
     const from = pathToFileURL(entryPath).href;
     const prepare = prepareConfiguredRegistries({ stderr, commandName: 'playbook add' });
     const prepared = await prepare({ from });
-    const entry = snapshotRegistryEntry((await import(prepared)).default);
+    const entryLabel = `invalid entry ${entryPath}`;
+    const entry = snapshotRegistryEntry((await import(prepared)).default, entryLabel);
     const problem = invalidRegistryEntryReason(entry);
-    if (problem !== undefined) throw new Error(`invalid entry ${entryPath}: ${problem}`);
+    if (problem !== undefined) throw new Error(`${entryLabel}: ${problem}`);
     if (parseRegisteredCommand(`/${entry.command}`)?.command !== entry.command) {
       throw new Error(`invalid entry command ${JSON.stringify(entry.command)}: expected a routable slash command name without '/'`);
     }

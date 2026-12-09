@@ -42,16 +42,43 @@ interface TransitionFixture {
 
 const PULL_REQUEST_URL = 'https://github.com/acme/widgets/pull/12';
 
-const OPENED: PlayerOutput = {
-  guard: 'opened',
+const DELIVERY = {
   pullRequest: '12',
   pullRequestUrl: PULL_REQUEST_URL,
-};
+  pullRequestRepository: 'github.com/acme/widgets',
+  pullRequestBase: 'main',
+  deliveryBranch: 'issue-12-fix-retry',
+  mergePolicy: 'repository',
+  publishedHead: '0123456789abcdef0123456789abcdef01234567',
+} as const;
+
+const OPENED = {
+  guard: 'opened',
+  ...DELIVERY,
+  coderOutput: 'Independent review and verification passed at the evaluated revision.',
+} as const satisfies PlayerOutput;
+
+const ACTIONABLE = {
+  guard: 'actionable',
+  coderOutput: 'The retry test fails because it expects a fixed delay. Correct the delay calculation.\nKeep <published-head> literal.',
+} as const;
+
+const BLOCKED = {
+  guard: 'blocked',
+  coderOutput: 'The retry check failed again. The same cause remains and there is no new remedy.\nLeave the pull request open.',
+} as const;
+
+const WAIT_AGAIN = {
+  guard: 'waitAgain',
+  coderOutput: 'GitHub confirms the same-head check is pending.',
+} as const;
+
+const DIAGNOSIS_QUESTION = 'Which failing check belongs to the integration service?';
 
 const CODE_COMPLETE = {
   status: 'complete',
-  lastCodeCommit: 'fix123',
-  finalEvaluatedRevision: 'fix-rev',
+  lastCodeCommit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  finalEvaluatedRevision: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   allReviewsPassed: true,
 } as const;
 
@@ -63,9 +90,15 @@ const INSUFFICIENT_CODE = {
 
 const CONTEXT: PrContext = {
   callerInput: 'Deliver the reviewed branch for issue #12.',
-  pullRequest: '12',
-  pullRequestUrl: PULL_REQUEST_URL,
+  ...DELIVERY,
 };
+
+function deliveryArgumentLine(head: string): string {
+  const {
+    pullRequest, pullRequestUrl, pullRequestRepository, pullRequestBase, deliveryBranch,
+  } = DELIVERY;
+  return `' -- '${pullRequest}' '${pullRequestUrl}' '${pullRequestRepository}' '${pullRequestBase}' '${deliveryBranch}' '${head}'`;
+}
 
 const done = (output: unknown) => ({
   type: 'xstate.done.actor.worker',
@@ -139,7 +172,7 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       context: CONTEXT,
       event: done({
         guard: 'notPublished',
-        coderOutput: 'The working tree is not clean; nothing was pushed.',
+        coderOutput: 'There is no passing verification for this HEAD. Nothing was pushed.',
       }),
     },
     {
@@ -178,6 +211,21 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
         answer: 'Use origin.',
       },
     },
+    {
+      guard: '<inline>',
+      target: '#diagnoseChecks',
+      context: {
+        ...CONTEXT,
+        pendingBossQuestion: {
+          questionId: 'diagnoseChecks',
+          resumeStateId: 'diagnoseChecks',
+          sourceItem: 'PR-40',
+          asker: { kind: 'role', roleId: 'coder' },
+          question: DIAGNOSIS_QUESTION,
+        },
+      },
+      event: { type: 'BOSS_REPLY', questionId: 'diagnoseChecks', answer: 'The integration test.' },
+    },
   ],
   ...scriptFixtures(
     'waitForChecks.invoke.onDone',
@@ -186,8 +234,34 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
     'mergePullRequest',
     'waitForChecksFailed',
     'checksFailed',
-    'fixChecks',
+    'diagnoseChecks',
   ),
+  'diagnoseChecks.invoke.onDone': [
+    {
+      guard: 'isActionable', target: 'fixChecks', context: CONTEXT, event: done(ACTIONABLE),
+    },
+    {
+      guard: 'canWaitAgain', target: 'waitForChecks', context: CONTEXT, event: done(WAIT_AGAIN),
+    },
+    {
+      guard: 'isWaitAgain',
+      target: 'checksFailed',
+      context: { ...CONTEXT, waitedHead: DELIVERY.publishedHead },
+      event: done(WAIT_AGAIN),
+    },
+    {
+      guard: 'isBlocked', target: 'checksFailed', context: CONTEXT, event: done(BLOCKED),
+    },
+    {
+      guard: 'needsBossReply',
+      target: 'awaitBossReply',
+      context: CONTEXT,
+      event: done({ guard: 'needsBossReply', question: DIAGNOSIS_QUESTION }),
+    },
+    {
+      guard: '<fallback>', target: 'failed', context: CONTEXT, event: done({ guard: 'actionable' }),
+    },
+  ],
   'fixChecks.invoke.onDone': [
     {
       guard: 'isCodeSuccess',
@@ -238,12 +312,12 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
   ),
   ...scriptFixtures(
     'waitForFixChecks.invoke.onDone',
-    'waitForFixChecksPassed',
+    'waitForChecksPassed',
     'checksPassed',
     'mergePullRequest',
-    'checksStillFailing',
-    'checksStillFailing',
+    'waitForChecksFailed',
     'checksFailed',
+    'diagnoseChecks',
   ),
   ...scriptFixtures(
     'mergePullRequest.invoke.onDone',
@@ -371,7 +445,7 @@ function createWorkflow(
   return { actor, playerInputs, childInputs, scriptInputs };
 }
 
-const scriptSequence = (inputs: readonly ScriptInput[]) =>
+const invokedStates = (inputs: readonly (ScriptInput | PlayerInput)[]) =>
   inputs.map(({ stateId, sourceItem }) => ({ stateId, sourceItem }));
 
 const MERGED_OUTPUT = {
@@ -387,7 +461,7 @@ describe('PR FSM transition coverage', () => {
       config: { states: Record<string, RawState> };
     }).config.states;
     const actual = orderedTransitions(states);
-    expect([...actual.keys()]).toEqual(Object.keys(transitionFixtures));
+    expect([...actual.keys()].sort()).toEqual(Object.keys(transitionFixtures).sort());
 
     const guards = prMachine.implementations.guards as unknown as Record<
       string,
@@ -426,34 +500,32 @@ describe('PR FSM transition coverage', () => {
     }
   });
 
-  it('marks exactly the three accepted governed outcomes with stable identities', () => {
+  it('marks accepted publication and diagnosis arms with their precise identities', () => {
     const states = (prMachine as unknown as {
       config: { states: Record<string, RawState> };
     }).config.states;
-    const onDone = states.openPullRequest?.invoke?.onDone;
-    expect(Array.isArray(onDone)).toBe(true);
-    const arms = onDone as readonly RawTransition[];
-    expect(arms).toHaveLength(4);
-    expect(arms.slice(0, -1).map((arm) => acceptedOutcomeMarkers(arm))).toEqual(
-      [
-        {
-          source: 'openPullRequest',
-          target: 'waitForChecks',
-          acceptedOutcome: 'opened',
-        },
-        {
-          source: 'openPullRequest',
-          target: 'notPublished',
-          acceptedOutcome: 'notPublished',
-        },
-        {
-          source: 'openPullRequest',
-          target: 'awaitBossReply',
-          acceptedOutcome: 'needsBossReply',
-        },
-      ].map((marker) => [marker]),
-    );
-    expect(acceptedOutcomeMarkers(arms.at(-1)!)).toEqual([]);
+    const accepted = {
+      openPullRequest: [
+        ['opened', 'waitForChecks'],
+        ['notPublished', 'notPublished'],
+        ['needsBossReply', 'awaitBossReply'],
+      ],
+      diagnoseChecks: [
+        ['actionable', 'fixChecks'],
+        ['waitAgain', 'waitForChecks'],
+        ['waitAgain', 'checksFailed'],
+        ['blocked', 'checksFailed'],
+        ['needsBossReply', 'awaitBossReply'],
+      ],
+    } as const;
+    for (const [source, outcomes] of Object.entries(accepted)) {
+      const arms = armList(states[source]?.invoke?.onDone);
+      expect(arms.map(acceptedOutcomeMarkers)).toEqual([
+        ...outcomes.map(([acceptedOutcome, target]) => [{ source, target, acceptedOutcome }]),
+        [],
+      ]);
+      expect(armList(states[source]?.invoke?.onError).flatMap(acceptedOutcomeMarkers)).toEqual([]);
+    }
     // Script states are not player calls and hold no governance boundary;
     // the nested call's outcome is the child's own.
     for (const stateId of [
@@ -473,9 +545,10 @@ describe('PR FSM transition coverage', () => {
     }
   });
 
-  it('merges when the checks pass and fast-forwards the local default branch', async () => {
+  it('passes the accepted delivery pins from the check wait to merge and local update', async () => {
+    const opened = { ...OPENED, mergePolicy: 'rebase' } as const;
     const workflow = createWorkflow(
-      [OPENED],
+      [opened],
       [],
       [
         script('checksPassed', 0),
@@ -492,7 +565,13 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
-    expect(snapshot.output).toEqual(MERGED_OUTPUT);
+    expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
+    expect(snapshot.context).toMatchObject({
+      ...DELIVERY,
+      mergePolicy: opened.mergePolicy,
+      originalEvaluatedRevision: DELIVERY.publishedHead,
+      openingReport: OPENED.coderOutput,
+    });
     expect(workflow.playerInputs).toHaveLength(1);
     expect(workflow.playerInputs[0]).toMatchObject({
       stateId: 'openPullRequest',
@@ -501,23 +580,17 @@ describe('PR FSM transition coverage', () => {
       callerInput: 'Deliver the reviewed branch for issue #12.',
     });
     expect(workflow.childInputs).toEqual([]);
-    expect(scriptSequence(workflow.scriptInputs)).toEqual([
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2' },
       { stateId: 'mergePullRequest', sourceItem: 'PR-6' },
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7' },
     ]);
-    expect(workflow.scriptInputs.map(({ command }) => command)).toEqual([
-      [
-        'n=0',
-        "while gh pr checks 2>&1 | grep -q 'no checks reported'; do",
-        'n=$((n + 1))',
-        '[ "$n" -ge 6 ] && exit 0',
-        'sleep 10',
-        'done',
-        'gh pr checks --watch --fail-fast >/dev/null 2>&1',
-      ].join('\n'),
-      "pr=$(gh pr view --json url --jq .url) || exit 1\n[ \"$pr\" = 'https://github.com/acme/widgets/pull/12' ] || exit 1\nbase=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1\n[ -n \"$base\" ] || exit 1\n[ \"$(gh pr view \"$pr\" --json baseRefName --jq .baseRefName)\" = \"$base\" ] || exit 1\ngh pr merge --merge --delete-branch --match-head-commit \"$(git rev-parse HEAD)\" || exit 1\n[ \"$(gh pr view \"$pr\" --json state --jq .state)\" = MERGED ] || exit 1\n[ \"$(git branch --show-current)\" = \"$base\" ]",
-      'git pull --ff-only',
+    expect(workflow.scriptInputs[0]?.command.split('\n').at(-1)).toBe(
+      deliveryArgumentLine(DELIVERY.publishedHead),
+    );
+    expect(workflow.scriptInputs.slice(1).map(({ command }) => command.split('\n').at(-1))).toEqual([
+      `${deliveryArgumentLine(DELIVERY.publishedHead)} '${opened.mergePolicy}'`,
+      deliveryArgumentLine(DELIVERY.publishedHead),
     ]);
   });
 
@@ -537,7 +610,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalNotUpdated');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       ...MERGED_OUTPUT,
       localDefaultUpdated: false,
     });
@@ -560,7 +633,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('notPublished');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'not-published',
       coderOutput: 'The push was rejected: the remote branch has newer commits.',
@@ -571,7 +644,7 @@ describe('PR FSM transition coverage', () => {
 
   it('fixes red checks once through CODE, republishes, waits again, and merges', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE],
       [CODE_COMPLETE],
       [
         script('checksFailed', 1),
@@ -590,40 +663,51 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
-    expect(snapshot.output).toEqual(MERGED_OUTPUT);
-    expect(workflow.childInputs).toEqual([
-      {
-        stateId: 'fixChecks',
-        sourceItem: 'PR-3',
-        playbookId: 'code',
-        text: [
-          '> Original request: Deliver the reviewed branch for issue #12.',
-          '> Branch: issue-12-fix-retry',
-          `> Pull request: ${PULL_REQUEST_URL}`,
-          "> Coding request: The pull request's checks are red on the checked-out branch. Inspect the failing checks with `gh pr checks` and `gh run view --log-failed`, fix their cause on this branch with a minimal change, and make the checks pass.",
-        ].join('\n'),
-      },
-    ]);
-    expect(scriptSequence(workflow.scriptInputs)).toEqual([
+    expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
+    expect(workflow.childInputs).toHaveLength(1);
+    expect(workflow.childInputs[0]).toMatchObject({ stateId: 'fixChecks', sourceItem: 'PR-3', playbookId: 'code' });
+    for (const relayed of [
+      'Deliver the reviewed branch for issue #12.', DELIVERY.deliveryBranch,
+      PULL_REQUEST_URL, DELIVERY.publishedHead, ...ACTIONABLE.coderOutput.split('\n'),
+    ]) {
+      expect(workflow.childInputs[0]?.text).toContain(relayed);
+    }
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2' },
       { stateId: 'publishFix', sourceItem: 'PR-4' },
       { stateId: 'waitForFixChecks', sourceItem: 'PR-5' },
       { stateId: 'mergePullRequest', sourceItem: 'PR-6' },
       { stateId: 'updateLocalDefault', sourceItem: 'PR-7' },
     ]);
-    // The two waits run one and the same command; only their guards differ.
-    expect(workflow.scriptInputs[0]?.command).toBe(
-      workflow.scriptInputs[2]?.command,
+    expect(snapshot.context).toMatchObject({
+      ...DELIVERY,
+      publishedHead: CODE_COMPLETE.finalEvaluatedRevision,
+      originalEvaluatedRevision: DELIVERY.publishedHead,
+      openingReport: OPENED.coderOutput,
+      repairHistory: [{
+        publishedHead: DELIVERY.publishedHead,
+        diagnosis: ACTIONABLE.coderOutput,
+        finalEvaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
+      }],
+    });
+    expect(snapshot.context.reviewedFixHead).toBeUndefined();
+    const firstWait = workflow.scriptInputs[0]!.command.split('\n');
+    const secondWait = workflow.scriptInputs[2]!.command.split('\n');
+    expect(firstWait.at(-1)).toBe(deliveryArgumentLine(DELIVERY.publishedHead));
+    expect(secondWait.at(-1)).toBe(deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision));
+    expect(firstWait.slice(0, -1)).toEqual(
+      secondWait.slice(0, -1),
     );
-    expect(Object.keys(workflow.scriptInputs[2]!.result)).toEqual([
-      'checksPassed',
-      'checksStillFailing',
+    expect(workflow.scriptInputs[2]?.result).toEqual(workflow.scriptInputs[0]?.result);
+    expect(workflow.scriptInputs.slice(3).map(({ command }) => command.split('\n').at(-1))).toEqual([
+      `${deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision)} '${DELIVERY.mergePolicy}'`,
+      deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision),
     ]);
   });
 
   it('relays an authored CODE failure and leaves the pull request open', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE],
       [
         Object.assign(new Error('CODE failed.'), {
           result: {
@@ -641,7 +725,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-failed',
       pullRequest: '12',
@@ -652,7 +736,7 @@ describe('PR FSM transition coverage', () => {
         error: { name: 'CodeError', message: 'review rejected the fix' },
       },
     });
-    expect(scriptSequence(workflow.scriptInputs)).toEqual([
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2' },
     ]);
   });
@@ -663,7 +747,7 @@ describe('PR FSM transition coverage', () => {
   // output fields — and still relays the child's output.
   it('relays a CODE failure terminal delivered through the error path', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE],
       [
         Object.assign(
           new Error(
@@ -692,7 +776,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-failed',
       pullRequest: '12',
@@ -706,7 +790,7 @@ describe('PR FSM transition coverage', () => {
   // relayed rather than published as a fix.
   it('relays a resolved CODE result that does not prove success', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE],
       [INSUFFICIENT_CODE],
       [script('checksFailed', 1)],
     );
@@ -716,7 +800,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-failed',
       pullRequest: '12',
@@ -728,7 +812,7 @@ describe('PR FSM transition coverage', () => {
 
   it('reports a fix that could not be published', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE],
       [CODE_COMPLETE],
       [script('checksFailed', 1), script('fixNotPublished', 1)],
     );
@@ -738,7 +822,9 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('fixNotPublished');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.context.publishedHead).toBe(DELIVERY.publishedHead);
+    expect(workflow.scriptInputs.some(({ stateId }) => stateId === 'waitForFixChecks')).toBe(false);
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'fix-not-published',
       pullRequest: '12',
@@ -746,14 +832,14 @@ describe('PR FSM transition coverage', () => {
     });
   });
 
-  it('reports checks still failing after the one fix attempt without a second CODE call', async () => {
+  it('diagnoses the newly published head and reports a blocked repair verbatim', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE, BLOCKED],
       [CODE_COMPLETE],
       [
         script('checksFailed', 1),
         script('fixPublished', 0),
-        script('checksStillFailing', 1),
+        script('checksFailed', 1),
       ],
     );
     workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
@@ -762,18 +848,79 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('checksFailed');
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'not-merged',
       reason: 'checks-failed',
       pullRequest: '12',
       pullRequestUrl: PULL_REQUEST_URL,
+      coderOutput: BLOCKED.coderOutput,
     });
+    expect(snapshot.context.publishedHead).toBe(CODE_COMPLETE.finalEvaluatedRevision);
+    expect(snapshot.context.repairHistory).toEqual([{
+      publishedHead: DELIVERY.publishedHead,
+      diagnosis: ACTIONABLE.coderOutput,
+      finalEvaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
+    }]);
+    expect(invokedStates(workflow.playerInputs)).toEqual([
+      { stateId: 'openPullRequest', sourceItem: 'PR-1' },
+      { stateId: 'diagnoseChecks', sourceItem: 'PR-40' },
+      { stateId: 'diagnoseChecks', sourceItem: 'PR-40' },
+    ]);
     expect(workflow.childInputs).toHaveLength(1);
-    expect(scriptSequence(workflow.scriptInputs)).toEqual([
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2' },
       { stateId: 'publishFix', sourceItem: 'PR-4' },
       { stateId: 'waitForFixChecks', sourceItem: 'PR-5' },
     ]);
+  });
+
+  it('exhausts the wait-again allowance after one repeat on the same published head', async () => {
+    const secondReport = `${WAIT_AGAIN.coderOutput}\nThe check is still pending after a repeat.`;
+    const workflow = createWorkflow(
+      [OPENED, WAIT_AGAIN, { ...WAIT_AGAIN, coderOutput: secondReport }],
+      [],
+      [script('checksFailed', 1), script('checksFailed', 1)],
+    );
+    workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
+    const snapshot = await waitFor(workflow.actor, (value) => value.status === 'done');
+    expect(snapshot.value).toBe('checksFailed');
+    expect(snapshot.context.waitedHead).toBe(DELIVERY.publishedHead);
+    expect(snapshot.output).toStrictEqual({
+      status: 'not-merged', reason: 'checks-failed', pullRequest: '12',
+      pullRequestUrl: PULL_REQUEST_URL, coderOutput: secondReport,
+    });
+    expect(workflow.childInputs).toEqual([]);
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
+      { stateId: 'waitForChecks', sourceItem: 'PR-2' },
+      { stateId: 'waitForChecks', sourceItem: 'PR-2' },
+    ]);
+    expect(workflow.scriptInputs[1]).toEqual(workflow.scriptInputs[0]);
+  });
+
+  it('returns the Boss answer to the same diagnosis without an intervening check wait', async () => {
+    const workflow = createWorkflow(
+      [OPENED, { guard: 'needsBossReply', question: DIAGNOSIS_QUESTION }, BLOCKED],
+      [],
+      [script('checksFailed', 1)],
+    );
+    workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
+    const parked = await waitFor(workflow.actor, (value) => value.matches('awaitBossReply'));
+    expect(parked.context.pendingBossQuestion).toMatchObject({
+      questionId: 'diagnoseChecks', resumeStateId: 'diagnoseChecks', sourceItem: 'PR-40',
+      asker: { kind: 'role', roleId: 'coder' }, question: DIAGNOSIS_QUESTION,
+    });
+    workflow.actor.send({ type: 'BOSS_REPLY', questionId: 'diagnoseChecks', answer: 'The integration test.' });
+    const snapshot = await waitFor(workflow.actor, (value) => value.status === 'done');
+    expect(snapshot.value).toBe('checksFailed');
+    expect(snapshot.output).toMatchObject({ coderOutput: BLOCKED.coderOutput });
+    expect(snapshot.context.pendingBossQuestion).toBeUndefined();
+    expect(snapshot.context.bossReply).toBeUndefined();
+    expect(workflow.playerInputs[2]).toMatchObject({
+      stateId: 'diagnoseChecks', sourceItem: 'PR-40', bossReply: 'The integration test.',
+      pendingBossQuestion: { question: DIAGNOSIS_QUESTION },
+    });
+    expect(workflow.childInputs).toEqual([]);
+    expect(invokedStates(workflow.scriptInputs)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2' }]);
   });
 
   it('reports a refused merge', async () => {
@@ -789,12 +936,12 @@ describe('PR FSM transition coverage', () => {
     );
     expect(snapshot.value).toBe('mergeUnconfirmed');
     // The command ran, so the machine claims neither a merge nor its absence.
-    expect(snapshot.output).toEqual({
+    expect(snapshot.output).toStrictEqual({
       status: 'merge-unconfirmed',
       pullRequest: '12',
       pullRequestUrl: PULL_REQUEST_URL,
     });
-    expect(scriptSequence(workflow.scriptInputs)).toEqual([
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2' },
       { stateId: 'mergePullRequest', sourceItem: 'PR-6' },
     ]);
@@ -834,7 +981,7 @@ describe('PR FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
-    expect(snapshot.output).toEqual(MERGED_OUTPUT);
+    expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
     expect(workflow.playerInputs).toHaveLength(2);
     expect(workflow.playerInputs[1]?.pendingBossQuestion?.question).toBe(
       'Which remote is the GitHub remote?',
@@ -847,7 +994,7 @@ describe('PR FSM transition coverage', () => {
 
   it('parks recoverably on a nested-call control-plane failure', async () => {
     const workflow = createWorkflow(
-      [OPENED],
+      [OPENED, ACTIONABLE],
       [new Error('bridge failure')],
       [script('checksFailed', 1)],
     );

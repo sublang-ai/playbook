@@ -46,7 +46,7 @@ export function validateCodeOptions(optionSlice) {
 export const codePlaybookRegistryEntry = {
     id: 'code',
     command: 'code',
-    intent: 'implement a coding intent in reviewed, one-commit phases, using an intent record when needed',
+    intent: 'implement a coding change directly or task by task through an intent record, verify it and review all implementation commits once',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
@@ -54,6 +54,7 @@ export const codePlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder'],
     concurrentRoleSets: [],
+    repositoryEntry: Object.freeze({ firstPhase: 'new-work' }),
     summaryPolicy: codeSummaryPolicy,
     validateOptions: validateCodeOptions,
     createRuntime(options, hostCapabilities) {

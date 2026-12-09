@@ -158,7 +158,7 @@ When a call's allowance is spent, when no declared outcome can fit, when its exc
 
 ### call-continuation-15
 
-When a retry of a player step is applied, the runtime shall return the machine to that step from its invocation checkpoint and continue the step's open call there, subject to [[call-continuation-2](#call-continuation-2)], never starting the step over:
+When a retry of a player step whose open call has started an exchange is applied, the runtime shall return the machine to that step from its invocation checkpoint and continue the call there, subject to [[call-continuation-2](#call-continuation-2)], never starting the step over:
 
 | Case | The next exchange |
 | --- | --- |

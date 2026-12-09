@@ -47,7 +47,7 @@ export function validateReviewOptions(optionSlice) {
 export const reviewPlaybookRegistryEntry = {
     id: 'review',
     command: 'review',
-    intent: 'review a supplied scope of committed work until no unsettled findings remain',
+    intent: 'review committed changes against their intent, verify implementation checks and resolve findings',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
@@ -55,6 +55,7 @@ export const reviewPlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [],
+    repositoryEntry: Object.freeze({ firstReview: 'existing-work' }),
     summaryPolicy: reviewSummaryPolicy,
     validateOptions: validateReviewOptions,
     createRuntime(options, hostCapabilities) {

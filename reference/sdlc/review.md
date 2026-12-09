@@ -24,7 +24,7 @@ At the first review round, Captain shall give Reviewer the following instruction
 ```markdown
 A new review begins for the review scope.
 Keep to the original intent and follow what it asks.
-When the scope names commits, read each commit message for its context and rationale; otherwise use repository history and commit messages wherever they help establish that context.
+Read the commit messages in scope for context and rationale.
 ```
 
 Captain shall append the caller’s input in quotes (`>`):
@@ -63,6 +63,14 @@ At the start of *every* review round, Captain shall append the following instruc
 
 ```markdown
 Understand the full picture and think systematically about the underlying design.
+Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.
+Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.
+For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.
+
+For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.
+Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.
+Report a clean implementation review only when every required check has passing evidence for the evaluated revision.
+
 Continue to identify issues or improvements, if any, without duplication.
 Number the findings consistently across rounds.
 Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.
@@ -71,7 +79,7 @@ Avoid unnecessary complexity in code or tests, but flag any fundamental design f
 
 If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.
 For any rebuttal, accept or challenge it.
-Treat as settled, and do not raise again, any finding in this review rejected twice with reasoning.
+Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.
 
 Do not re-run tests or builds whose inputs have not changed since any previous reported run.
 Do not edit files or commit; report findings only.
@@ -95,7 +103,11 @@ Keep to the original intent and follow what it asks.
 Reject anything that is not essential or is not worth fixing now.
 If you accept an item, fix its root cause, including any fundamental design flaw — do not patch around it; if it represents a class of defect, find every instance within the review scope worth fixing rather than addressing one or two per round, which drags out the review.
 If you reject an item, give the reasoning and cite code or test output that supports it.
-Do not re-run tests or builds whose inputs have not changed since any previous reported run.
+Reuse previously reported passing tests or builds when their definitions and inputs are unchanged.
+
+Keep the resolved review scope in your disposition. If a fix needs a choice about Boss's existing changes, ask one question naming the affected paths and alternatives before acting on them.
+For a CODE implementation fix, rerun each required check whose definition or inputs changed and obtain a passing result for any check with missing, failed or stale evidence. Run it on inputs matching the review-fix commit, isolating unrelated local edits. Fix failures before committing.
+Record the commands or procedures and their results in both the review-fix commit message and your disposition. Identify the earlier passes carried forward on unchanged inputs and retain any original IR reference.
 
 If you accept any item, make minimal changes and add one new review-fix commit; never rewrite any existing commit.
 Follow @specs/packages/git.md.
@@ -112,6 +124,7 @@ Captain shall use the repository-effect receipt as the authoritative identity of
 When Coder makes a new commit or decides to reject all findings, Captain shall relay the round's context above to Reviewer and begin the next review round.
 Reviewer shall read the context information and follow the corresponding instructions.
 Rounds continue until Reviewer affirmatively reports that the requested review is complete and no unsettled findings remain, through at most three review rounds: the first review and one further round after each of at most two Coder dispositions.
+Findings and clean completion both require a resolved committed scope. In CODE's review, missing, failed or stale required evidence supports a finding. A clean result requires passing evidence for every required check on the evaluated revision. An accepted implementation fix must account for refreshed and carried results in its commit and disposition.
 A progress report, status update, or promise of a later result supports no review outcome.
 `review` then returns the exact repository revision at which the review scope was evaluated and the fact that no unsettled findings remain within that scope.
 When Reviewer raises or keeps any finding at the third round, `review` ends with those findings unsettled: Coder makes no further disposition, and `review` returns Reviewer's findings and the fact that unsettled findings remain within that scope.

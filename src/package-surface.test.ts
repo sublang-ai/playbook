@@ -1441,6 +1441,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "createFailClosedHostCapabilities",
       "createWorktreeHostCapabilities",
       "observeGitRepository",
+      "prepareRepositoryEntry",
     ],
     // DR-087 / playbook-cli-98: the machine-identity facade.
     "./machine-identity": [
@@ -1925,6 +1926,9 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "REPOSITORY_RECEIPT_CLASSIFICATIONS",
       "RepositoryCapability",
       "RepositoryCompletionEvidence",
+      "RepositoryEntryEffects",
+      "RepositoryEntryOptions",
+      "RepositoryEntryResult",
       "RepositoryExclusiveCompletion",
       "RepositoryExclusiveResult",
       "RepositoryIdentity",
@@ -1938,6 +1942,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "createFailClosedHostCapabilities",
       "createWorktreeHostCapabilities",
       "observeGitRepository",
+      "prepareRepositoryEntry",
     ],
     "./review/playbook": [
       "CaptainCallOptions",
@@ -2515,12 +2520,16 @@ import hostCapabilitiesDefault, {
   createFailClosedHostCapabilities,
   createWorktreeHostCapabilities,
   observeGitRepository,
+  prepareRepositoryEntry,
   type EffectBoundarySeed,
   type HostCapabilities,
   type PlaybookEffectLedger,
   type PlaybookRepositoryObservation,
   type PlaybookRepositoryReceipt,
   type RepositoryCompletionEvidence,
+  type RepositoryEntryEffects,
+  type RepositoryEntryOptions,
+  type RepositoryEntryResult,
   type RepositoryExclusiveCompletion,
   type WorktreeHostCapabilities,
 } from '@sublang/playbook/host-capabilities';
@@ -2538,6 +2547,19 @@ const closed: HostCapabilities = createFailClosedHostCapabilities();
 // @ts-expect-error a fail-closed capability observes no worktree
 closed.repository.observe;
 
+function describeEntry(result: RepositoryEntryResult): string {
+  const effects: RepositoryEntryEffects = result.effects;
+  const initialized: boolean = effects.initialized;
+  const worktree: string | undefined = effects.worktree;
+  const emptyRoot: string | undefined = effects.emptyRoot;
+  void [initialized, worktree, emptyRoot];
+  if (result.status === 'ready') {
+    return result.identity.worktree + result.identity.gitDir + result.head;
+  }
+  const phase: 'resolve' | 'claim' | 'init' | 'root' | 'target' | 'cancelled' = result.cause.phase;
+  return phase + result.cause.reason;
+}
+
 async function consume(): Promise<void> {
   const capabilities: WorktreeHostCapabilities =
     await createWorktreeHostCapabilities({
@@ -2552,6 +2574,13 @@ async function consume(): Promise<void> {
         logicalOperations: [],
       },
     });
+  const entryOptions: RepositoryEntryOptions = { cwd: '/repo', mode: 'new-work', signal };
+  describeEntry(await prepareRepositoryEntry(entryOptions));
+  describeEntry(await capabilities.repository.prepareEntry('existing-work', signal));
+  // @ts-expect-error a standalone entry requires a declared mode
+  await prepareRepositoryEntry({ cwd: '/repo', mode: 'repair' });
+  // @ts-expect-error a bound entry requires the active signal
+  await capabilities.repository.prepareEntry('new-work');
   const worktree: string = capabilities.repository.identity.worktree;
   const observation: PlaybookRepositoryObservation =
     await capabilities.repository.observe();
@@ -2587,6 +2616,7 @@ async function consume(): Promise<void> {
   const parkedStatus: 'parked' | 'restored' | 'checkpoint-mismatch' | 'ineligible' =
     parked.status;
   const widened: HostCapabilities = capabilities;
+  await widened.repository.prepareEntry?.('new-work', signal);
   const captured: PlaybookRepositoryReceipt = await captureRepositoryReceipt(
     observation,
     { allowedDispositions: ['unchanged'] },
@@ -2759,6 +2789,7 @@ if (snapshot.mode === 'engaged.parked') {
 import { isUltracodeSupported } from '@sublang/playbook/playbook-captain';
 const supportsUltracode: boolean = isUltracodeSupported('claude');
 import type {
+  PlaybookCaptainDeps,
   PlaybookCaptainRegistryEntryV3,
   PlaybookCaptainRuntimeProfile,
   PlaybookHostConstructionCapabilities,
@@ -2873,6 +2904,13 @@ declare const inspectHostCapabilities: PlaybookHostConstructionCapabilities &
   InspectPlaybookHostCapabilities;
 declare const ports: PlaybookPorts;
 declare const v3Entry: PlaybookCaptainRegistryEntryV3;
+declare const deps: PlaybookCaptainDeps;
+const hostRepository = deps.hostCapabilities!.code!.repository;
+void hostRepository.prepareEntry?.('new-work', new AbortController().signal);
+// @ts-expect-error the shell binds this adapter when constructing the frame
+deps.hostCapabilities!.code!.preparePlayerEntry;
+void hostCapabilities.preparePlayerEntry?.({ sourceStateId: 'firstPhase', signal: new AbortController().signal });
+const codeEntryMode: 'new-work' = codePlaybookRegistryEntry.repositoryEntry.firstPhase;
 // @ts-expect-error live construction capabilities are not runtime ports
 ports.hostCapabilities;
 const v3Profile: PlaybookCaptainRuntimeProfile = v3Entry.runtimeProfile;
@@ -3193,6 +3231,9 @@ void inspectCapabilities;
         `${CODE_BASE}bin/provision.js`,
         `${CODE_BASE}bin/adapter-sdk.js`,
         `${CODE_BASE}bin/repository-effects.js`,
+        `${CODE_BASE}registry-repository-entry.ts`,
+        `${CODE_BASE}registry-repository-entry.js`,
+        `${CODE_BASE}registry-repository-entry.d.ts`,
         `${CODE_BASE}session-store.js`,
         `${CODE_BASE}session-store.d.ts`,
         `${CODE_BASE}session-assets.js`,

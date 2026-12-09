@@ -23,6 +23,9 @@ export interface CodePlaybookRegistryEntry {
     };
     requiredRoleIds: readonly ['coder'];
     concurrentRoleSets: readonly [];
+    readonly repositoryEntry: Readonly<{
+        firstPhase: 'new-work';
+    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): CodeOptions;
     createRuntime(options: CodeOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;

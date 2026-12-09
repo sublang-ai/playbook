@@ -8,7 +8,7 @@ Roles:
 
 - Coder
 
-The caller supplies a development request that names a GitHub issue (number or URL) or, when no issue is named, describes the work, together with any relevant context.
+The caller supplies a development request that names a GitHub issue (number or URL) or, when no issue is named, describes the work, together with any intended delivery repository and base from the request or planning result and any other relevant context.
 
 `branch` prepares pull-request delivery of one development request: it creates and checks out a new branch at the current commit.
 It changes no files and owns no repository commit.
@@ -19,18 +19,19 @@ When the caller gives the request, Captain shall relay the complete caller input
 
 ```markdown
 Prepare a new branch for this work without changing any file or making any commit.
-Identify the GitHub issue the request names, if any, and read it with its comments (`gh issue view --comments` with the issue number).
-If the request could refer to more than one issue, or does not say which work to branch for, ask Boss before creating anything.
-Confirm that the working tree is clean and that `gh` is authenticated for the repository's GitHub remote.
+Record the starting HEAD commit. Identify the GitHub repository from the delivery remote's push URL and confirm that `gh` is authenticated for its host.
+Query that repository with `gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef`. Confirm that the repository and default branch match any destination in the request or planning result.
+If the destination, issue, or work is ambiguous, ask Boss one specific question before creating anything.
+If an issue is named, read it with `gh issue view --comments --json title,body,comments`. Use the issue URL as given, or resolve a bare issue number in the confirmed repository with `--repo`.
 Name the branch `issue-N-short-kebab-slug` for issue number N, otherwise a short kebab-case slug of the request.
-Create the branch from the current commit and check it out; do not pull, reset, stash, or move HEAD to another commit.
+Check that the name is free both locally and on the delivery remote. If a check fails, the repository or default branch differs from the intended destination, or the name is taken, create nothing and report the reason.
+Create and check out the new branch at the starting HEAD commit. Preserve all staged, unstaged, and untracked changes exactly as found. Do not pull, reset, stash, or move HEAD to another commit.
 Report the exact branch name, the commit it was created from, and a concise summary of the issue and its comments, or of the request when no issue is named.
-If the working tree is not clean, `gh` is not authenticated, the named issue does not exist or cannot be read, or a branch with that name already exists locally or on the remote, create nothing and report the failure with its reason.
 ```
 
-The result has two semantic outcomes: branched and refused, plus the Boss question when the request is ambiguous about the issue or work it means.
+The result has two semantic outcomes, branched and refused, plus a Boss question when the destination, issue, or work is ambiguous.
 Each outcome requires affirmative support in Coder's result; the absence of a reported obstacle is not support for branched, and no outcome depends on a fixed presentation format of Coder's reply.
-Every outcome keeps the repository exact: a new branch at the current commit changes neither HEAD's commit nor the working tree.
+Every outcome preserves the starting HEAD commit, the index, and all staged, unstaged, and untracked content.
 Captain shall take the base revision from repository authority, not from Coder's prose.
 
 For branched, `branch` is complete and returns the exact branch name, the exact base revision, and the issue summary to its caller.

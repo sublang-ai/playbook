@@ -47,18 +47,22 @@ function branchInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
 }
 
 describe('BRANCH player prompt composition', () => {
-  it('forbids file changes and commits in the authored branching prompt', () => {
-    for (const state of enumeratePlayerStates(branchMachine)) {
-      const input = state.getInput(ACTUAL_CONTEXT);
-      for (const line of [
-        'Prepare a new branch for this work without changing any file or making any commit.',
-        'Create the branch from the current commit and check it out; do not pull, reset, stash, or move HEAD to another commit.',
-        'If the request could refer to more than one issue, or does not say which work to branch for, ask Boss before creating anything.',
-      ]) {
-        expect(input.prompt).toContain(line);
-        expect(composePlayerPrompt(input)).toContain(line);
-      }
+  it('asks Coder to verify the destination and keep local work intact when branching', () => {
+    const state = enumeratePlayerStates(branchMachine)[0]!;
+    const prompt = composePlayerPrompt(state.getInput(ACTUAL_CONTEXT));
+    for (const clause of [
+      "delivery remote's push URL",
+      'gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef',
+      'gh issue view --comments --json title,body,comments',
+      'ask Boss one specific question before creating anything',
+      'free both locally and on the delivery remote',
+      'Create and check out the new branch at the starting HEAD commit.',
+      'Preserve all staged, unstaged, and untracked changes exactly as found.',
+      'Do not pull, reset, stash, or move HEAD to another commit.',
+    ]) {
+      expect(prompt).toContain(clause);
     }
+    expect(prompt).not.toMatch(/working tree is (?:not )?clean/i);
   });
 
   it('keeps every line of the relayed caller input inside Markdown quotes', () => {

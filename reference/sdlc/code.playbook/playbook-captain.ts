@@ -19,6 +19,14 @@ import {
 import { getNativeSkillSupport } from '@sublang/cligent';
 import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
+import {
+  captureRegistryRepositoryEntry,
+  type RepositoryEntryMap,
+} from './registry-repository-entry.js';
+import type {
+  RepositoryCapability,
+  RepositoryEntryOptions,
+} from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
 import type { Effort, PermissionPolicy } from '@sublang/cligent';
 import type {
@@ -49,6 +57,7 @@ import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
 import {
   assertPlaybookRuntimeSnapshot,
   assertPlaybookEffectLedger,
+  attachPlaybookFailureCause,
   emptyPlaybookEffectLedger,
   hiddenControlEnvelope,
   isPlaybookEffectLedgerMonotonicExtension,
@@ -204,7 +213,7 @@ export interface PlaybookCaptainDeps {
   loadModule?: (specifier: string) => Promise<unknown>;
   createSessionId?: () => string;
   hostCapabilities?: Readonly<
-    Record<string, PlaybookHostConstructionCapabilities>
+    Record<string, Omit<PlaybookHostConstructionCapabilities, 'preparePlayerEntry'>>
   >;
   createCaptainRuntime?: (options: {
     readonly enabledPlaybooks: readonly {
@@ -240,6 +249,7 @@ export interface PlaybookHostConstructionCapabilities {
       readonly worktree: string;
       readonly gitDir: string;
     };
+    readonly prepareEntry?: RepositoryCapability['prepareEntry'];
     readonly observe: (options?: unknown) => Promise<unknown>;
     readonly acquire: (options?: unknown) => Promise<unknown>;
     readonly runExclusive: (options: unknown) => Promise<unknown>;
@@ -252,6 +262,10 @@ export interface PlaybookHostConstructionCapabilities {
       commands: PlaybookEffectLedgerCommandBatch,
     ) => Promise<PlaybookEffectLedger>;
   };
+  readonly preparePlayerEntry?: (entry: {
+    readonly sourceStateId: string;
+    readonly signal: AbortSignal;
+  }) => Promise<void>;
 }
 
 export type PlaybookCaptainRuntimeProfile =
@@ -274,6 +288,7 @@ interface PlaybookCaptainRegistryEntryBase {
   runtimeProfile: PlaybookCaptainRuntimeProfile;
   requiredRoleIds: readonly string[];
   concurrentRoleSets: readonly (readonly string[])[];
+  repositoryEntry?: RepositoryEntryMap;
   summaryPolicy?: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): unknown;
 }
@@ -522,20 +537,48 @@ function missingPackagedReview(
   return `/${selected.command} requires enabled playbook "review"; enable REVIEW before starting this packaged workflow`;
 }
 
-function createRuntimeForEnablement(
-  enablement: Enablement,
-  hostCapabilitiesById: ReadonlyMap<
-    string,
-    PlaybookHostConstructionCapabilities
-  >,
-): PlaybookRuntime {
-  const hostCapabilities = hostCapabilitiesById.get(enablement.entry.id);
-  if (hostCapabilities === undefined) {
-    throw new Error(
-      `/${enablement.command} schema-3 runtime requires current-host construction capabilities`,
+function repositoryEntryFailure(
+  phase: NonNullable<PlaybookFailureEvidence['phase']>,
+  reason: string,
+): Error {
+  return attachPlaybookFailureCause(new Error(reason), {
+    code: 'repository-entry-failed',
+    evidence: { phase, reason },
+  });
+}
+
+async function prepareRepositoryForPlayer(
+  repository: PlaybookHostConstructionCapabilities['repository'],
+  mode: RepositoryEntryOptions['mode'],
+  signal: AbortSignal,
+  emitStatus: CaptainSession['emitStatus'],
+): Promise<void> {
+  const prepareEntry: RepositoryCapability['prepareEntry'] =
+    Object.getOwnPropertyDescriptor(repository, 'prepareEntry')?.value;
+  if (typeof prepareEntry !== 'function') {
+    throw repositoryEntryFailure(
+      'resolve',
+      'The host does not provide repository.prepareEntry',
     );
   }
-  return enablement.entry.createRuntime(enablement.options, hostCapabilities);
+  const result = await prepareEntry.call(repository, mode, signal);
+  const effects = result.effects;
+  const messages: string[] = [];
+  if (effects.initialized) messages.push(`Initialized Git in ${effects.worktree}`);
+  if (effects.emptyRoot !== undefined) {
+    messages.push(`The host created empty baseline commit ${effects.emptyRoot}`);
+  }
+  if (messages.length > 0) {
+    await emitStatus(`◇ ${messages.join('. ')}.`, { repositoryEntry: effects });
+  }
+  if (result.status === 'failed') {
+    const { phase, reason } = result.cause;
+    if (phase === 'cancelled') {
+      signal.throwIfAborted();
+      throw new Error(reason);
+    }
+    throw repositoryEntryFailure(phase, reason);
+  }
 }
 
 interface EffectivePlayerBinding {
@@ -2140,6 +2183,19 @@ function recordedReason(
     : { kind: 'code', text: reason };
 }
 
+/** Append a cause's recorded evidence as a second sentence (CAPTAIN-71). */
+function appendRecordedEvidence(
+  sentence: string,
+  text: string | undefined,
+  speakable: Speakable,
+): string {
+  const evidence = compactEvidence(text ?? '');
+  if (evidence.length === 0) return sentence;
+  return readsAsProse(evidence) && speakable(evidence)
+    ? `${sentence} ${sentenceCase(oneTerminalMark(evidence))}`
+    : `${sentence} ${codeSpan(evidence)}.`;
+}
+
 /**
  * `<subject> <outcome>: <reason>` for words the Boss reads as they are,
  * `<subject> <outcome> with the <noun> `<reason>`.` for a reason kept as
@@ -2255,21 +2311,27 @@ function causeReason(
       return phrase(
         `the step's effect on the repository was not fully recorded; the repository stood at ${evidence.baselineHead} before it.`,
       );
+    case 'repository-entry-failed':
+      return phrase(
+        appendRecordedEvidence(
+          'the repository could not be prepared for this step.',
+          evidence.reason,
+          speakable,
+        ),
+      );
     case 'judge-failed':
       // The runtime's own closed reasons stay in the cause's data.
       return phrase(UNDECIDED_OUTCOME_SENTENCE);
-    case 'no-outcome': {
+    case 'no-outcome':
       // The reply's kind says why; the reading's account, where there is one,
       // follows as any recorded reason does (CAPTAIN-71 rules 3 and 4).
-      const sentence = NO_OUTCOME_SENTENCES[evidence.reply ?? 'none-can-fit'];
-      const account = compactEvidence(evidence.account ?? '');
-      if (account.length === 0) return phrase(sentence);
       return phrase(
-        readsAsProse(account) && speakable(account)
-          ? `${sentence} ${sentenceCase(oneTerminalMark(account))}`
-          : `${sentence} ${codeSpan(account)}.`,
+        appendRecordedEvidence(
+          NO_OUTCOME_SENTENCES[evidence.reply ?? 'none-can-fit'],
+          evidence.account,
+          speakable,
+        ),
       );
-    }
     case 'player-failed':
       // The player's message says why, as any recorded message does: by the
       // runtime's phrase where it minted the message, else as prose or code.
@@ -2855,7 +2917,7 @@ interface ValidatedRuntimeProfile {
   readonly artifactSchema: 3;
 }
 
-function captureRegistryEntry(value: unknown): unknown {
+function captureRegistryEntry(value: unknown, label: string): unknown {
   if (value === null || typeof value !== 'object') return value;
   const source = value as Record<string, unknown>;
   return {
@@ -2866,6 +2928,7 @@ function captureRegistryEntry(value: unknown): unknown {
     runtimeProfile: source.runtimeProfile,
     requiredRoleIds: source.requiredRoleIds,
     concurrentRoleSets: source.concurrentRoleSets,
+    repositoryEntry: captureRegistryRepositoryEntry(source, label),
     summaryPolicy: source.summaryPolicy,
     validateOptions: source.validateOptions,
     createRuntime: source.createRuntime,
@@ -2946,13 +3009,17 @@ function validateHostCapabilities(
     authority?.canonicalWorktree,
     ['worktree', 'gitDir'],
   );
-  const repository = exactOwnDataRecord(capability?.repository, [
+  const repositoryValue = capability?.repository;
+  const hasPrepareEntry = repositoryValue !== null &&
+    typeof repositoryValue === 'object' && 'prepareEntry' in repositoryValue;
+  const repository = exactOwnDataRecord(repositoryValue, [
     'identity',
     'observe',
     'acquire',
     'runExclusive',
     'runCohort',
     'runDeferred',
+    ...(hasPrepareEntry ? ['prepareEntry'] : []),
   ]);
   const identity = exactOwnDataRecord(repository?.identity, [
     'worktree',
@@ -2988,6 +3055,7 @@ function validateHostCapabilities(
     typeof repository.runExclusive !== 'function' ||
     typeof repository.runCohort !== 'function' ||
     typeof repository.runDeferred !== 'function' ||
+    (hasPrepareEntry && typeof repository.prepareEntry !== 'function') ||
     typeof effectLedger?.snapshot !== 'function' ||
     typeof effectLedger.writeAhead !== 'function'
   ) {
@@ -4564,6 +4632,7 @@ async function buildEnablements(
     }
     const capturedEntry = captureRegistryEntry(
       (mod as { default?: unknown })?.default,
+      `captain.options.playbooks.${id}.from "${from}"`,
     );
     const artifactSchema = (
       capturedEntry as { artifactSchema?: unknown } | null
@@ -5868,9 +5937,7 @@ export function createPlaybookCaptainShell(
       try {
         for (const sourceFrame of generation.frames) {
           const enablement = enablementById.get(sourceFrame.playbookId)!;
-          runtimes.push(
-            createRuntimeForEnablement(enablement, hostCapabilitiesById),
-          );
+          runtimes.push(createRuntimeForEnablement(enablement));
         }
         if (runtimes.some((runtime) => !runtimeRetainsGenerations(runtime))) {
           const rootRetainsGenerations = runtimeRetainsGenerations(runtimes[0]!);
@@ -5966,6 +6033,38 @@ export function createPlaybookCaptainShell(
       throw new Error('init must be called first');
     }
     return session;
+  };
+
+  const createRuntimeForEnablement = (enablement: Enablement): PlaybookRuntime => {
+    const capability = hostCapabilitiesById.get(enablement.entry.id);
+    if (capability === undefined) {
+      throw new Error(
+        `/${enablement.command} schema-3 runtime requires current-host construction capabilities`,
+      );
+    }
+    const { repositoryEntry } = enablement.entry;
+    if (repositoryEntry === undefined || Object.keys(repositoryEntry).length === 0) {
+      return enablement.entry.createRuntime(enablement.options, capability);
+    }
+    const boundCapability: PlaybookHostConstructionCapabilities = {
+      authority: capability.authority,
+      repository: capability.repository,
+      effectLedger: capability.effectLedger,
+      preparePlayerEntry: async ({ sourceStateId, signal }) => {
+        if (!Object.hasOwn(repositoryEntry, sourceStateId)) return;
+        admitHostBoundary();
+        if (activeTurn === undefined) {
+          throw new Error('Repository entry requires an active Captain turn');
+        }
+        await trackTurnCall(prepareRepositoryForPlayer(
+          capability.repository,
+          repositoryEntry[sourceStateId],
+          signal,
+          requireSession().emitStatus,
+        ));
+      },
+    };
+    return enablement.entry.createRuntime(enablement.options, Object.freeze(boundCapability));
   };
 
   const ledgerSnapshot = (
@@ -6068,10 +6167,10 @@ export function createPlaybookCaptainShell(
   };
 
   /**
-   * CAPTAIN-71: what the shell recorded of a thrown value — its message, and
+   * CAPTAIN-71: what the shell recorded of a failure — its message, and
    * the cause the runtime decided where the value carries one (DR-063 §2).
    */
-  const failureOf = (error: unknown): RecordedFailure => {
+  const failureOf = (error: unknown): Omit<NormalizedError, 'stack'> => {
     const normalized = normalizeErrorCompact(error) ?? {
       name: 'Error',
       message: String(error),
@@ -6226,7 +6325,7 @@ export function createPlaybookCaptainShell(
       pendingBossQuestions = mirroredBossQuestions(
         record.pendingBossQuestions ?? record.pendingBossQuestion,
       );
-      lastError = normalizeErrorCompact(record.lastError);
+      lastError = record.lastError == null ? undefined : failureOf(record.lastError);
       if (state.quiescent && state.tags.includes('playbook.parked')) {
         await setMode(
           'engaged.parked',
@@ -6743,10 +6842,7 @@ export function createPlaybookCaptainShell(
     const entry = enablement.entry;
     const sessionId = allocateSessionId();
     const playerBindings = makePlayerBindings(enablement);
-    const runtime = createRuntimeForEnablement(
-      enablement,
-      hostCapabilitiesById,
-    );
+    const runtime = createRuntimeForEnablement(enablement);
     // A nested child inherits only its parent's selection, never the turn's
     // unselected references; only a root reads the turn's selection.
     const inherited = parent ? parent.frame.attachments : (activeTurn?.selectedAttachments ?? activeTurn?.attachments);
@@ -6771,10 +6867,7 @@ export function createPlaybookCaptainShell(
   ): EngagementFrame => {
     const entry = enablement.entry;
     const playerBindings = makePlayerBindings(enablement);
-    const runtime = createRuntimeForEnablement(
-      enablement,
-      hostCapabilitiesById,
-    );
+    const runtime = createRuntimeForEnablement(enablement);
     return {
       entry,
       enablement,

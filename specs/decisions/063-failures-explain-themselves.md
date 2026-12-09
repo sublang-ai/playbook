@@ -7,7 +7,7 @@
 
 Accepted (2026-09-17); revised (2026-11-08).
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md).
-Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-113](113-the-captain-converses-freely.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
+Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-113](113-the-captain-converses-freely.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -37,6 +37,7 @@ Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-113](113-the-captain-
    | `observation-unstable` | the observation itself failed closed | `required`, `observed`, `baselineHead` |
    | `attribution-ambiguous` | any other ambiguous receipt | `required`, `observed`, `baselineHead`, `afterHead?` |
    | `receipt-missing` | a boundary holds no complete receipt | `baselineHead` |
+   | `repository-entry-failed` | repository entry failed before a player exchange started | `phase` of `resolve`, `claim`, `init`, `root`, or `target`, and nonblank `reason` |
    | `judge-failed` | adjudication transport failed or its candidate stayed invalid | `reason`, `error?` |
    | `no-outcome` | a player's call stopped or parked after an empty reply, a reply read as not yet an outcome, or one no outcome can fit ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)) | `reply`, `account?` |
    | `player-failed` | a player call errored or reported an `error` result | `roleId`, `playerId?`, `error`, `errorCode?` |
@@ -50,6 +51,7 @@ Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-113](113-the-captain-
 2. **Attached where the failure is decided.**
    The runtime attaches the cause to the error it marks as the FSM failure, so it reaches the artifact's `lastError`, the failed-state status line's data, the transition and settled-input telemetry, and the control view; a normalized error carries `cause` exactly when the underlying error carries a valid one.
    A nested call's failure carries the child's cause inside `child-failed`.
+   A repository-entry failure carries its phase and reason from the host's entry operation, and a rejection matching the active invocation's abort reason carries `aborted`.
 3. **Every advertised action carries its standing.**
    A control action is `{ id, label, standing, reason? }` with `standing` `ready`, `no-op`, or `blocked` and `reason` a code from a closed list.
    Reconciliation is `no-op` with reason `receipt-complete` when re-reading the host's ledger, which the control view has just done, leaves reconciliation unresolved and no checkpoint restoration is eligible; abandonment, the shell's give-up, a jump, and a retry of a failed call are `ready`, since the runtime cannot see whether the Boss changed the outside world.

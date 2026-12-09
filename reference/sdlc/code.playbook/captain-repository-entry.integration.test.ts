@@ -1,0 +1,948 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createEvent, type AgentOptions } from '@sublang/cligent';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import branch from '../branch.playbook/branch.registry.js';
+import decide from '../decide.playbook/decide.registry.js';
+import dev from '../dev.playbook/dev.registry.js';
+import inspect from '../inspect.playbook/inspect.registry.js';
+import pr from '../pr.playbook/pr.registry.js';
+import review from '../review.playbook/review.registry.js';
+import {
+  createManagedInteractiveLifecycle,
+  MANAGED_INTERACTIVE_PAYLOAD_KIND,
+  MANAGED_INTERACTIVE_PAYLOAD_SCHEMA_VERSION,
+} from './bin/interactive-session.js';
+import {
+  loadLaunchPlan,
+  loadSelectedLaunchPlanDataOnly,
+  PLAYBOOK_CAPTAIN_MODULE,
+  projectHostAgent,
+} from './bin/launch-config.js';
+import { runPlaybookCli } from './bin/playbook.js';
+import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
+import code from './code.registry.js';
+import { setupDeliveryRemote } from './fixtures/dev-delivery-github.mjs';
+import { openSessionHost } from './session-host.js';
+import { createSessionStore } from './session-store.js';
+import type { PlaybookHostConstructionCapabilities } from './playbook-captain.js';
+
+const registries = { branch, code, decide, dev, inspect, pr, review };
+type Id = keyof typeof registries;
+type Registry = (typeof registries)[Id];
+const frontEnds = ['headless', 'managed'] as const;
+const unpreparedKinds = ['plain', 'unborn'] as const;
+const fixtures = frontEnds.flatMap((frontEnd) => unpreparedKinds.map((kind) => [frontEnd, kind] as const));
+const dirs: string[] = [];
+const caller = 'Exercise the test workflow on local material.';
+
+const markers = {
+  analyst: 'Plan which playbooks run for this request',
+  inspect: 'Inspect the requested material',
+  branch: 'Prepare a new branch for this work',
+  code: 'First determine whether',
+  task: 'Read the identified IR and implement exactly its next unfinished task',
+  diagnosis: 'Diagnose the check wait on the pinned pull request',
+  proposals: 'Propose your design.',
+  synthesis: 'Synthesize your independent proposal',
+  review: 'A new review begins for the review scope.',
+  pr: 'Publish the branch and open its pull request',
+} as const;
+type Step = keyof typeof markers;
+type PlayerReply = { text: string; outcome: object };
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function repositoryEntryFixture(
+  frontEnd: (typeof frontEnds)[number] | 'embedded',
+  repoKind: (typeof unpreparedKinds)[number] | 'committed',
+  ids: readonly Id[],
+  hooks: {
+    configuredModules?: boolean;
+    wrapRegistry?: (entry: Registry) => Registry;
+  } = {},
+) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'captain-repository-entry-')));
+  dirs.push(root);
+  const cwd = join(root, 'worktree');
+  const workDir = join(root, 'managed');
+  const templates = join(root, 'templates');
+  const gitConfig = join(root, 'gitconfig');
+  await Promise.all([cwd, workDir, templates].map((path) => mkdir(path)));
+  await writeFile(gitConfig, [
+    '[user]',
+    '\tname = Entry Fixture',
+    '\temail = entry@example.test',
+    '\tuseConfigOnly = true',
+    '[init]',
+    '\tdefaultBranch = main',
+    '',
+  ].join('\n'));
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+  }
+  vi.stubEnv('GIT_CONFIG_GLOBAL', gitConfig);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('GIT_TEMPLATE_DIR', templates);
+  vi.stubEnv('GIT_CEILING_DIRECTORIES', root);
+  vi.stubEnv('XDG_STATE_HOME', join(root, 'state'));
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const head = () => {
+    const result = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+      cwd, encoding: 'utf8',
+    });
+    return result.status === 0 ? result.stdout.trim() : undefined;
+  };
+  if (repoKind !== 'plain') git('init', '-q');
+  if (repoKind === 'committed') git('commit', '--allow-empty', '-qm', 'Existing fixture commit');
+  function expectUnprepared() {
+    expect(existsSync(join(cwd, '.git'))).toBe(repoKind !== 'plain');
+    expect(head()).toBeUndefined();
+  }
+
+  const modules = hooks.configuredModules ? {} : Object.fromEntries(ids.map((id) => [
+    id, fileURLToPath(new URL(`../${id}.playbook/${id}.registry.js`, import.meta.url)),
+  ]));
+  const imports = new Map(ids.map((id) => [
+    hooks.configuredModules
+      ? `@sublang/playbook/${id}/registry`
+      : new URL(`../${id}.playbook/${id}.registry.js`, import.meta.url).href,
+    id,
+  ]));
+  const loaded: string[] = [];
+  const loadModule = async (specifier: string) => {
+    if (!imports.has(specifier)) throw new Error(`Unexpected registry import ${specifier}`);
+    const { default: entry } = await import(specifier) as { default: Registry };
+    loaded.push(specifier);
+    return { default: hooks.wrapRegistry?.(entry) ?? entry };
+  };
+  const userConfigPath = join(root, 'playbook.config.yaml');
+  const roles = new Set(ids.flatMap((id) => [...registries[id].requiredRoleIds]));
+  const configText = [
+    'captain: { adapter: claude, model: captain }',
+    'players:',
+    ...[...roles].map((role) => `  ${role}: { adapter: claude, model: ${role} }`),
+    'playbooks:',
+    ...ids.flatMap((id) => [
+      `  ${id}:`,
+      ...(hooks.configuredModules ? [`    from: "@sublang/playbook/${id}/registry"`] : []),
+      `    roles: { ${registries[id].requiredRoleIds.map((role) => `${role}: ${role}`).join(', ')} }`,
+    ]),
+    '',
+  ].join('\n');
+  await writeFile(userConfigPath, configText);
+  const store = createSessionStore({ sessionsDir: join(root, 'sessions') });
+  const calls: { step: Step; role: string | undefined; head: string | undefined }[] = [];
+  const proposalJudgments: string[] = [];
+  const judgments = new Map<string, object>();
+  let analystRoute: 'code' | 'discussion' = 'code';
+  let discussionAnswered = false;
+  let chatAction: { action: 'respond'; text: string } | { action: 'deliver' } = {
+    action: 'respond', text: 'We can discuss the workflow.',
+  };
+  const capture = {
+    onPlayer: undefined as ((step: Step, role: string | undefined) => void | Promise<void>) | undefined,
+    replyForPlayer: undefined as ((step: Step, prompt: string) => PlayerReply | undefined | Promise<PlayerReply | undefined>) | undefined,
+  };
+  let writeNumber = 0;
+  class EntryAdapter {
+    readonly agent = 'claude-code';
+    async *run(prompt: string, options?: AgentOptions) {
+      let result: string;
+      if (prompt.includes('An action just settled for the current Boss turn')) {
+        result = 'The fixture workflow settled.';
+      } else if (prompt.includes('Select exactly one action from the closed set')) {
+        result = JSON.stringify(chatAction);
+      } else if (prompt.includes('Check whether existing instructions already answer')) {
+        result = '{"instructionIndex":null}';
+      } else if (prompt.includes('Classify the following Boss message')) {
+        result = '{"type":"BOSS_REPLY"}';
+      } else if (prompt.includes('This is hidden control work.')) {
+        const judgment = [...judgments].reverse().find(([text]) => prompt.includes(text));
+        if (judgment === undefined) throw new Error(`Unexpected judge call: ${prompt}`);
+        if (judgment[0].startsWith('Proposal from ')) {
+          expectUnprepared();
+          proposalJudgments.push(judgment[0]);
+        }
+        result = JSON.stringify(judgment[1]);
+      } else if (prompt.startsWith('You are Captain preparing an interrupted playbook')) {
+        result = JSON.stringify({ status: 'blocked', summary: 'The step needs a repository commit.' });
+      } else {
+        const step = (Object.keys(markers) as Step[]).find((name) => prompt.includes(markers[name]));
+        if (step === undefined || options?.model === 'captain') throw new Error(`Unexpected provider call: ${prompt}`);
+        const role = options?.model;
+        calls.push({ step, role, head: head() });
+        await capture.onPlayer?.(step, role);
+        const player = await capture.replyForPlayer?.(step, prompt) ?? await playerReply(step, role);
+        judgments.set(player.text, player.outcome);
+        result = player.text;
+      }
+      yield createEvent('done', this.agent, {
+        status: 'success', result, resumeToken: options?.resume ?? randomUUID(),
+        usage: { toolUses: 0 }, durationMs: 1,
+      });
+    }
+  }
+
+  async function playerReply(step: Step, role: string | undefined): Promise<PlayerReply> {
+    switch (step) {
+      case 'analyst':
+        if (analystRoute === 'code') {
+          const text = 'code: Existing requirements settle this local work.';
+          return { text, outcome: { guard: 'code' } };
+        }
+        if (discussionAnswered) return { text: 'discussion complete', outcome: { guard: 'discussionComplete' } };
+        discussionAnswered = true;
+        const question = 'Should we discuss the change or implement it?';
+        return { text: question, outcome: { guard: 'needsBossReply' } };
+      case 'inspect':
+        return { text: 'The inspected material is local.', outcome: { guard: 'completed', status: 'complete' } };
+      case 'branch': {
+        const branchName = 'fixture-delivery';
+        git('switch', '-qc', branchName);
+        const issueSummary = 'Prepare the local fixture delivery.';
+        return {
+          text: `Created and checked out ${branchName} at ${head()}. ${issueSummary}`,
+          outcome: { guard: 'branched', branch: branchName, issueSummary },
+        };
+      }
+      case 'pr': {
+        const text = 'Publication stopped because the fixture has no configured remote.';
+        return { text, outcome: { guard: 'notPublished' } };
+      }
+      case 'review':
+        return {
+          text: 'The review is complete and there are no unsettled findings.',
+          outcome: { guard: 'noFindings' },
+        };
+      case 'proposals': {
+        const text = `Proposal from ${role}: Keep the fixture data local.`;
+        return { text, outcome: { guard: 'proposed' } };
+      }
+      case 'task':
+      case 'diagnosis':
+        throw new Error(`Missing fixture response for ${step}`);
+      case 'code':
+      case 'synthesis': {
+        const file = `player-${++writeNumber}.txt`;
+        await writeFile(join(cwd, file), 'Player-authored content.\n');
+        git('add', '--all');
+        git('commit', '-qm', `Player wrote ${file}`);
+        const text = `Committed ${file} at ${head()}`;
+        return {
+          text,
+          outcome: {
+            guard: step === 'code' ? 'directCommit' : 'committed',
+          },
+        };
+      }
+    }
+  }
+
+  const adapterImports = { claude: async () => EntryAdapter };
+  async function turn(input: string, selected?: string, runtimeAction?: string) {
+    const importsBefore = loaded.length;
+    let sessionId: string;
+    let stderr = '';
+    const records: any[] = [];
+    if (frontEnd === 'headless') {
+      const args = selected
+        ? ['--session', selected]
+        : Object.entries(modules).map(([id, path]) => `--module=${id}=${path}`);
+      const result = await runPlaybookCli({
+        argv: ['run', '--no-provision', ...args, input],
+        cwd, userConfigPath, sessionStore: store, loadModule, adapterImports,
+        env: { ANTHROPIC_API_KEY: 'fixture-only' },
+        probeAdapterSdk: async () => true,
+        stdout: { write() { return true; } },
+        stderr: { write(text: string) { stderr += text; return true; } },
+      });
+      expect(result.code, stderr).toBe(0);
+      sessionId = result.sessionId;
+    } else if (frontEnd === 'embedded') {
+      const host = await openSessionHost({
+        store, cwd, loadModule, adapterImports,
+        ...(selected
+          ? { mode: 'continue', sessionId: selected }
+          : { mode: 'new', plan: await loadLaunchPlan({ userConfigPath, modules, loadModule }) }),
+        observers: [{ onRecord(record: unknown) { records.push(record); } }],
+      });
+      sessionId = host.sessionId;
+      try {
+        if (runtimeAction === undefined) {
+          await host.handleBossTurn(input);
+        } else {
+          expect(host.listRuntimeActions()).toContainEqual(expect.objectContaining({
+            id: runtimeAction, standing: 'ready',
+          }));
+          await host.submitRuntimeAction(runtimeAction);
+        }
+      } finally {
+        await host.dispose();
+      }
+    } else {
+      sessionId = selected ?? randomUUID();
+      const plan = selected
+        ? await loadSelectedLaunchPlanDataOnly({
+            userConfigPath, structuralProjection: (await store.read(selected))!.structuralProjection,
+          })
+        : await loadLaunchPlan({ userConfigPath, modules, loadModule });
+      const config = executionConfigFromPlan(plan);
+      const lifecycle = createManagedInteractiveLifecycle({
+        schemaVersion: MANAGED_INTERACTIVE_PAYLOAD_SCHEMA_VERSION,
+        kind: MANAGED_INTERACTIVE_PAYLOAD_KIND,
+        mode: selected ? 'selected' : 'fresh',
+        sessionId, cwd, sessionsDir: store.sessionsDir, noProvision: true,
+        executionProjection: config, workDir, workDirOwnedByLauncher: false,
+        readinessPath: join(workDir, 'ready'),
+        inputGatePath: join(workDir, 'input-gate'),
+        inputActivePath: join(workDir, 'input-active'),
+        shutdownRequestPath: join(workDir, 'shutdown-request'),
+        shutdownCompletePath: join(workDir, 'shutdown-complete'),
+      }, { sessionStore: store, loadModule, adapterImports });
+      const runtime = await lifecycle.initializeRuntime({
+        sessionId, cwd,
+        config: {
+          captain: {
+            ...projectHostAgent(config.captain), from: PLAYBOOK_CAPTAIN_MODULE,
+            options: captainOptionsFromConfig(config),
+          },
+          players: config.players.map(({ id, ...agent }) => ({ id, ...projectHostAgent(agent) })),
+        },
+        observers: [{ onRecord(record: unknown) { records.push(record); } }],
+      });
+      try {
+        await lifecycle.beforeNonEmptyTurn({ sessionId, prompt: input });
+        await runtime.runBossTurn(input);
+        const replies = records.filter(({ type }) => type === 'captain_reply');
+        const terminal = records.find(({ type }) => type === 'turn_finished' || type === 'turn_aborted');
+        await lifecycle.afterTurn({ sessionId, prompt: input, replies, terminal });
+      } finally {
+        await runtime.dispose();
+        await lifecycle.shutdown();
+      }
+    }
+    const saved = await store.read(sessionId);
+    expect(saved?.state).toBe('settled');
+    const stream = await store.readStream(sessionId);
+    const replay = stream.entries.map(({ record }) => record);
+    const status = (record: any) => record.type === 'captain_status' && record.data?.repositoryEntry;
+    const start = replay.findLastIndex((record) => record.type === 'turn_started');
+    const currentReplay = replay.slice(start < 0 ? 0 : start);
+    const setup = currentReplay.filter(status);
+    if (frontEnd !== 'headless') {
+      expect(records.filter(status).map(({ turnId, message, data }) => ({ turnId, message, data })))
+        .toEqual(setup.map(({ turnId, message, data }) => ({ turnId, message, data })));
+    }
+    else for (const record of setup) expect(stderr).toContain(record.message);
+    const recorded = saved!.structuralProjection.catalog;
+    for (const [url, id] of imports) {
+      expect(recorded[id].from).toBe(url);
+      expect(loaded.slice(importsBefore)).toContain(url);
+    }
+    expect(await readFile(userConfigPath, 'utf8')).toBe(configText);
+    return { sessionId, saved: saved!, setup, replay: currentReplay, records };
+  }
+  return {
+    cwd, gitConfig, store, calls, turn, git, head, expectUnprepared, capture, proposalJudgments,
+    discuss() { analystRoute = 'discussion'; },
+    deliver() { chatAction = { action: 'deliver' }; },
+  };
+}
+
+it('retries partial Git setup after reopening an embedded session from its recorded modules', async () => {
+  const f = await repositoryEntryFixture('embedded', 'plain', ['code', 'review']);
+  const gitConfig = await readFile(f.gitConfig);
+  await writeFile(f.gitConfig, '[user]\n\tuseConfigOnly = true\n[init]\n\tdefaultBranch = main\n');
+
+  const failed = await f.turn(`/code ${caller}`);
+  expect(existsSync(join(f.cwd, '.git'))).toBe(true);
+  expect(f.head()).toBeUndefined();
+  expect(f.calls).toEqual([]);
+  expect(failed.saved.effectLedger.boundaries).toEqual([]);
+  expect(failed.saved.snapshot).toMatchObject({
+    mode: 'engaged.parked',
+    lastError: {
+      cause: {
+        code: 'repository-entry-failed',
+        evidence: { phase: 'root', reason: expect.stringMatching(/identity|email/i) },
+      },
+    },
+  });
+  expect(failed.saved.snapshot.frames?.at(-1)?.runtime).toMatchObject({
+    state: { stateId: 'failed' },
+    recoveryCheckpoint: { stateId: 'firstPhase', call: { exchanges: 0 } },
+  });
+  expect(failed.setup).toEqual([expect.objectContaining({
+    message: expect.stringContaining('Initialized Git'),
+    data: { repositoryEntry: { initialized: true, worktree: f.cwd } },
+  })]);
+  const setupIndex = failed.replay.indexOf(failed.setup[0]);
+  const replyIndex = failed.replay.findIndex((record) =>
+    record.type === 'captain_reply' && record.text.includes('✕ repository-entry-failed'));
+  expect(setupIndex).toBeGreaterThanOrEqual(0);
+  expect(replyIndex).toBeGreaterThan(setupIndex);
+
+  await writeFile(f.gitConfig, gitConfig);
+  const recovered = await f.turn('', failed.sessionId, 'retry:START_CODE');
+  const baseline = f.git('rev-list', '--max-parents=0', 'HEAD');
+  expect(f.git('rev-list', '--parents', baseline)).toBe(baseline);
+  expect(f.git('ls-tree', '-r', baseline)).toBe('');
+  expect(f.git('rev-parse', 'HEAD^')).toBe(baseline);
+  expect(recovered.setup).toEqual([expect.objectContaining({
+    message: expect.stringContaining(baseline),
+    data: { repositoryEntry: { initialized: false, worktree: f.cwd, emptyRoot: baseline } },
+  })]);
+  expect(f.calls.map(({ step }) => step)).toEqual(['code', 'review']);
+  expect(f.calls[0]?.head).toBe(baseline);
+  expect(recovered.saved.effectLedger.boundaries[0]).toMatchObject({
+    sourceStateId: 'firstPhase', baseline: { head: baseline },
+  });
+});
+
+describe('repository entry through both Captain hosts (playbook-cli-113)', () => {
+  it.each(fixtures)('%s leaves %s worktrees untouched during chat, inspection and DEV discussion', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['dev', 'inspect']);
+    f.capture.onPlayer = () => f.expectUnprepared();
+    const chat = await f.turn('Explain how the local workflow works.');
+    f.expectUnprepared();
+    const inspection = await f.turn(`/inspect ${caller}`, chat.sessionId);
+    f.expectUnprepared();
+    f.discuss();
+    const planning = await f.turn('/dev Help me decide whether I want implementation.');
+    f.expectUnprepared();
+    f.deliver();
+    const discussed = await f.turn('Discussion only, please.', planning.sessionId);
+    f.expectUnprepared();
+    expect(f.calls.map(({ step }) => step)).toEqual(['inspect', 'analyst', 'analyst']);
+    expect(planning.saved.snapshot.mode).toBe('engaged.parked');
+    expect(discussed.saved.snapshot.mode).toBe('chat');
+    for (const turn of [chat, inspection, planning, discussed]) expect(turn.setup).toEqual([]);
+  });
+
+  it.each(fixtures)('%s refuses CODE and DECIDE before entering %s worktrees when REVIEW is absent', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['code', 'decide'], { configuredModules: true });
+    for (const id of ['code', 'decide']) {
+      const turn = await f.turn(`/${id} ${caller}`);
+      expect(turn.saved.snapshot.lastSettlementStatus).toBe('rejected');
+      expect(turn.saved.effectLedger.boundaries).toEqual([]);
+      expect(turn.setup).toEqual([]);
+      f.expectUnprepared();
+    }
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each(fixtures)('%s requires an existing commit for direct BRANCH, REVIEW and PR in %s worktrees', async (frontEnd, kind) => {
+    const ids = ['branch', 'review', 'pr'] as const;
+    const f = await repositoryEntryFixture(frontEnd, kind, ids);
+    const chat = await f.turn('Explain branch delivery.');
+    for (const id of ids) {
+      const turn = await f.turn(`/${id} ${caller}`, id === 'branch' ? chat.sessionId : undefined);
+      expect(turn.saved.snapshot.mode).toBe('engaged.parked');
+      expect(turn.saved.snapshot.lastError).toMatchObject({
+        cause: {
+          code: 'repository-entry-failed',
+          evidence: { phase: 'target', reason: expect.stringMatching(/requires.*commit/i) },
+        },
+      });
+      expect(turn.saved.effectLedger.boundaries).toEqual([]);
+      expect(turn.setup).toEqual([]);
+      f.expectUnprepared();
+    }
+    expect(f.calls).toEqual([]);
+    if (kind === 'plain') f.git('init', '-q');
+    f.git('commit', '--allow-empty', '-qm', 'Existing committed work');
+    const head = f.head();
+    for (const id of ids) {
+      const turn = await f.turn(`/${id} ${caller}`);
+      expect(f.head()).toBe(head);
+      expect(turn.setup).toEqual([]);
+      const stateId = { branch: 'createBranch', review: 'firstReview', pr: 'openPullRequest' }[id];
+      expect(turn.saved.effectLedger.boundaries.findLast(({ playbookId }) => playbookId === id))
+        .toMatchObject({ sourceStateId: stateId, baseline: { head } });
+    }
+    expect(f.calls).toEqual([
+      { step: 'branch', role: 'coder', head },
+      { step: 'review', role: 'reviewer', head },
+      { step: 'pr', role: 'coder', head },
+    ]);
+  });
+
+  it.each(fixtures)('%s attributes the first CODE baseline and following commit separately in %s worktrees', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['code', 'dev', 'review']);
+    const chat = await f.turn('Explain local changes.');
+    f.expectUnprepared();
+    await writeFile(join(f.cwd, 'pre-existing.txt'), 'Boss content.\n');
+    const request = kind === 'plain' ? `/code ${caller}` : `/dev ${caller}`;
+    const entry = await f.turn(request, chat.sessionId);
+    const head = f.head()!;
+    const baseline = f.git('rev-list', '--max-parents=0', 'HEAD');
+    expect(f.git('ls-tree', '-r', baseline)).toBe('');
+    expect(f.git('rev-list', '--parents', baseline)).toBe(baseline);
+    expect(f.git('rev-parse', 'HEAD^')).toBe(baseline);
+    expect(entry.setup).toEqual([
+      expect.objectContaining({
+        turnId: expect.any(Number),
+        message: expect.stringContaining(baseline),
+        data: { repositoryEntry: { initialized: kind === 'plain', worktree: f.cwd, emptyRoot: baseline } },
+      }),
+    ]);
+    expect(String(entry.setup[0]?.message).includes('Initialized Git')).toBe(kind === 'plain');
+    const codeDispatch = entry.replay.findIndex(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.code));
+    expect(codeDispatch).toBeGreaterThan(entry.replay.indexOf(entry.setup[0]!));
+    expect(f.calls.map(({ step }) => step)).toEqual(kind === 'plain' ? ['code', 'review'] : ['analyst', 'code', 'review']);
+    expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(baseline);
+    const authoringBoundaries = entry.saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId !== 'dev');
+    expect(authoringBoundaries.map(({ playbookId, sourceStateId }) => [playbookId, sourceStateId]))
+      .toEqual([['code', 'firstPhase'], ['review', 'firstReview']]);
+    expect(authoringBoundaries[0]).toMatchObject({
+      baseline: { head: baseline },
+      physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, preExisting: { absorbed: ['pre-existing.txt'] } },
+    });
+    const repeated = await f.turn(`/code ${caller}`, entry.sessionId);
+    expect(repeated.setup).toEqual([]);
+    expect(f.git('rev-list', '--max-parents=0', 'HEAD')).toBe(baseline);
+  });
+
+  it.each(fixtures)('%s defers DECIDE entry until both proposals finish in %s worktrees', async (frontEnd, kind) => {
+    const f = await repositoryEntryFixture(frontEnd, kind, ['decide', 'review']);
+    const chat = await f.turn('Explain the design discussion.');
+    f.capture.onPlayer = (step) => {
+      if (step === 'proposals') f.expectUnprepared();
+      if (step === 'synthesis') {
+        expect(f.proposalJudgments.slice().sort()).toEqual([
+          'Proposal from coder: Keep the fixture data local.',
+          'Proposal from reviewer: Keep the fixture data local.',
+        ]);
+        expect(f.git('rev-list', '--count', 'HEAD')).toBe('1');
+        expect(f.git('ls-tree', '-r', 'HEAD')).toBe('');
+      }
+    };
+    const turn = await f.turn(`/decide ${caller}`, chat.sessionId);
+    const baseline = f.git('rev-parse', 'HEAD^');
+    expect(turn.setup).toHaveLength(1);
+    expect(turn.setup[0]?.data).toEqual({ repositoryEntry: {
+      initialized: kind === 'plain', worktree: f.cwd, emptyRoot: baseline,
+    } });
+    const setupIndex = turn.replay.indexOf(turn.setup[0]!);
+    const proposalDispatches = turn.replay.slice(0, setupIndex).filter(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.proposals));
+    expect(proposalDispatches).toHaveLength(2);
+    expect(turn.replay.findIndex(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.synthesis)))
+      .toBeGreaterThan(setupIndex);
+    expect(f.calls.map(({ step }) => step)).toEqual(['proposals', 'proposals', 'synthesis', 'review']);
+    expect(turn.saved.effectLedger.boundaries.find(({ sourceStateId }) => sourceStateId === 'synthesizeCommit'))
+      .toMatchObject({ baseline: { head: baseline }, physicalReceipt: { commitOid: f.head() } });
+  });
+});
+
+describe('repository entry belongs to the current session lease', () => {
+  it.each(fixtures)('%s refuses a retired lease before preparing a %s worktree', async (frontEnd, kind) => {
+    let previous: PlaybookHostConstructionCapabilities | undefined;
+    const f = await repositoryEntryFixture(frontEnd, kind, ['inspect', 'code', 'review'], {
+      wrapRegistry(entry) {
+        if (entry.id !== 'inspect') return entry;
+        return {
+          ...entry,
+          createRuntime(options, capability) {
+            previous = capability;
+            return entry.createRuntime(options, capability);
+          },
+        };
+      },
+    });
+    const first = await f.turn(`/inspect ${caller}`);
+    f.expectUnprepared();
+    const replacement = await f.store.acquire(first.sessionId);
+    try {
+      expect(replacement.ownerToken).not.toBe(previous!.authority.leaseOwnerToken);
+      await expect(previous!.repository.prepareEntry!('new-work', new AbortController().signal))
+        .rejects.toThrow(/lease.*(?:released|different token)/i);
+      f.expectUnprepared();
+      expect(f.calls.map(({ step }) => step)).toEqual(['inspect']);
+    } finally {
+      await replacement.release();
+    }
+    const current = await f.turn(`/code ${caller}`, first.sessionId);
+    const root = f.git('rev-list', '--max-parents=0', 'HEAD');
+    expect(current.setup).toHaveLength(1);
+    expect(current.setup[0].data.repositoryEntry.emptyRoot).toBe(root);
+    expect(f.calls.find(({ step }) => step === 'code')?.head).toBe(root);
+  });
+});
+
+describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () => {
+  const request = 'Finish IR-012 for issue #12 and deliver it through a pull request.';
+  const deliveryBranch = 'issue-12-fix-retry';
+  const issueSummary = 'Issue #12 and its comments request one retry after a transient failure.';
+  const upstreamUrl = 'https://github.com/project/retry.git';
+  const mirrorUrl = 'https://github.com/project/retry-mirror.git';
+  const question = 'Upstream fetches from project/retry but pushes to project/retry-mirror. Should we restore the upstream push URL or deliver to the mirror?';
+  const answer = 'I restored the upstream push URL to project/retry. Use main as the base.';
+  const irPath = 'specs/intents/012-retry.md';
+  const verification = 'Read implementation.txt and confirm its entire contents are the line `retry=1`.';
+  const passingResult = `Verification passed. ${verification}`;
+
+  async function nestedBranchFixture(scenario: 'success' | 'question' | 'mismatch' | 'collision') {
+    const f = await repositoryEntryFixture('embedded', 'committed', ['dev', 'branch', 'code', 'review', 'pr']);
+    const modified = join(f.cwd, 'tracked.txt');
+    const untracked = join(f.cwd, 'untracked.txt');
+    await mkdir(join(f.cwd, 'specs', 'intents'), { recursive: true });
+    await writeFile(join(f.cwd, irPath), [
+      '# IR-012: Retry after a transient failure',
+      '',
+      '## Tasks',
+      '',
+      '1. [ ] Configure one retry in implementation.txt.',
+      '',
+      '## Verification',
+      '',
+      `- ${verification}`,
+      '',
+    ].join('\n'));
+    await writeFile(modified, 'Committed content.\n');
+    f.git('add', 'tracked.txt', irPath);
+    f.git('commit', '-qm', 'Track the Boss file and the unfinished IR');
+    const base = f.head()!;
+    await writeFile(modified, 'Staged content.\n');
+    f.git('add', 'tracked.txt');
+    await writeFile(modified, 'Staged content.\nUnstaged content.\n');
+    await writeFile(untracked, 'Untracked Boss content.\n');
+    f.git('remote', 'add', 'origin', mirrorUrl);
+    if (scenario !== 'mismatch') f.git('remote', 'add', 'upstream', upstreamUrl);
+    if (scenario === 'question') f.git('remote', 'set-url', '--push', 'upstream', mirrorUrl);
+    if (scenario === 'collision') f.git('branch', deliveryBranch);
+    const localWork = async () => ({
+      status: f.git('status', '--porcelain=v1', '--untracked-files=all'),
+      stagedBlob: f.git('rev-parse', ':tracked.txt'),
+      tracked: await readFile(modified),
+      untracked: await readFile(untracked),
+    });
+    const originalWork = await localWork();
+    expect(originalWork.status).toBe('MM tracked.txt\n?? untracked.txt');
+    const refs = () => f.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+    const originalRefs = refs();
+    const refused = scenario === 'collision'
+      ? `The local branch ${deliveryBranch} already exists for issue #12.\nNo branch was created.`
+      : 'The configured origin is project/retry-mirror, but the approved destination is project/retry.\nNo branch was created.';
+    const planningResult = 'Code via pull request for issue #12 to project/retry on main. IR-012 specifies the remaining task.';
+    const branchPrompts: string[] = [];
+    f.capture.replyForPlayer = async (step, prompt) => {
+      switch (step) {
+        case 'analyst':
+          if (scenario !== 'mismatch') expect(f.git('remote', 'get-url', 'upstream')).toBe(upstreamUrl);
+          return { text: planningResult, outcome: { guard: 'codeViaPullRequest' } };
+        case 'branch':
+          branchPrompts.push(prompt);
+          if (scenario === 'question' && f.git('remote', 'get-url', '--push', 'upstream') === mirrorUrl) {
+            return { text: question, outcome: { guard: 'needsBossReply' } };
+          }
+          if (scenario === 'mismatch' || scenario === 'collision') {
+            return { text: refused, outcome: { guard: 'refused' } };
+          }
+          f.git('switch', '-qc', deliveryBranch);
+          return {
+            text: `Created ${deliveryBranch}. ${issueSummary}`,
+            outcome: { guard: 'branched', branch: deliveryBranch, issueSummary },
+          };
+        case 'code': {
+          expect(prompt).toContain('IR-012');
+          const ir = await readFile(join(f.cwd, irPath), 'utf8');
+          expect(ir).toContain('1. [ ] Configure one retry');
+          await writeFile(join(f.cwd, 'implementation.txt'), 'retry=1\n');
+          await writeFile(join(f.cwd, irPath), ir.replace('1. [ ]', '1. [x]'));
+          expect(await readFile(join(f.cwd, 'implementation.txt'), 'utf8')).toBe('retry=1\n');
+          f.git('add', 'implementation.txt', irPath);
+          f.git('commit', '-qm', 'Implement IR-012 task 1', '-m', passingResult, '--only', '--', 'implementation.txt', irPath);
+          return {
+            text: `Finished the final task of IR-012 at ${f.head()}. ${passingResult} Independent review is pending.`,
+            outcome: { guard: 'finalTask', irNumber: '012', irTask: '1' },
+          };
+        }
+        case 'review':
+          expect(prompt).toContain(passingResult);
+          expect(f.git('show', 'HEAD:implementation.txt')).toBe('retry=1');
+          return undefined;
+        case 'pr':
+          return { text: 'Publication is unavailable in this fixture.', outcome: { guard: 'notPublished' } };
+        default:
+          return undefined;
+      }
+    };
+    return { ...f, base, refs, originalRefs, localWork, originalWork, refused, planningResult, branchPrompts };
+  }
+
+  type Fixture = Awaited<ReturnType<typeof nestedBranchFixture>>;
+  type Turn = Awaited<ReturnType<Fixture['turn']>>;
+  const branchBoundaries = (turn: Turn) => turn.saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'branch');
+  const devTrace = (turn: Turn, traceType: string) => turn.records
+    .filter(({ type, topic, payload }) => type === 'captain_telemetry' && topic === 'playbook.trace' &&
+      payload.playbookId === 'dev' && payload.type === traceType)
+    .map(({ payload }) => payload.payload);
+
+  it.each(['success', 'question'] as const)('hands off a branch at the original dirty HEAD (%s)', async (scenario) => {
+    const f = await nestedBranchFixture(scenario);
+    f.capture.onPlayer = async (step) => {
+      if (step !== 'code') return;
+      expect(f.git('branch', '--show-current')).toBe(deliveryBranch);
+      expect(f.head()).toBe(f.base);
+      expect(await f.localWork()).toEqual(f.originalWork);
+    };
+    const started = await f.turn(`/dev ${request}`);
+    expect(f.branchPrompts[0]).toContain(request);
+    expect(f.branchPrompts[0]).toContain(f.planningResult);
+    if (scenario === 'question') {
+      expect(started.saved.snapshot).toMatchObject({ mode: 'engaged.parked' });
+      expect(started.saved.snapshot.frames?.map(({ playbookId, runtime }) => [playbookId, runtime.state.stateId]))
+        .toEqual([['dev', 'createBranch'], ['branch', 'awaitBossReply']]);
+      expect(started.saved.snapshot.pendingBossQuestions).toEqual([expect.objectContaining({ question })]);
+      expect(f.calls.map(({ step }) => step)).toEqual(['analyst', 'branch']);
+      expect(devTrace(started, 'playbook.call.started').map(({ playbookId }) => playbookId)).toEqual(['branch']);
+      expect(branchBoundaries(started)).toEqual([expect.objectContaining({
+        physicalReceipt: expect.objectContaining({ classification: 'unchanged', after: expect.objectContaining({ head: f.base }) }),
+      })]);
+      expect(f.git('branch', '--show-current')).toBe('main');
+      expect(f.refs()).toBe(f.originalRefs);
+      expect(await f.localWork()).toEqual(f.originalWork);
+      f.git('remote', 'set-url', '--push', 'upstream', upstreamUrl);
+      f.deliver();
+    }
+    const completed = scenario === 'question' ? await f.turn(answer, started.sessionId) : started;
+    if (scenario === 'question') expect(f.branchPrompts[1]).toContain(answer);
+    expect(f.calls.map(({ step }) => step)).toEqual([
+      'analyst', 'branch', ...(scenario === 'question' ? ['branch'] : []), 'code', 'review', 'pr',
+    ]);
+    expect(branchBoundaries(completed)).toHaveLength(scenario === 'question' ? 2 : 1);
+    expect(branchBoundaries(completed).at(-1)).toMatchObject({
+      sourceStateId: 'createBranch',
+      physicalReceipt: { classification: 'unchanged', baseline: { head: f.base }, after: { head: f.base } },
+    });
+    expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+      playbookId: 'branch',
+      result: expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'success', stateId: 'branched' }),
+        output: { status: 'branched', branch: deliveryBranch, baseRevision: f.base, issueSummary },
+      }),
+    }));
+    expect(devTrace(completed, 'playbook.call.started')).toContainEqual(expect.objectContaining({
+      playbookId: 'pr',
+      text: expect.stringContaining(`> Issue summary: ${issueSummary}\n> Branch: ${deliveryBranch}\n> Base revision: ${f.base}`),
+    }));
+    const reviewedHead = f.head();
+    expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+      playbookId: 'code',
+      result: expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'success', stateId: 'done' }),
+        output: { status: 'complete', lastCodeCommit: reviewedHead, finalEvaluatedRevision: reviewedHead, allReviewsPassed: true },
+      }),
+    }));
+    expect(f.git('rev-parse', 'HEAD^')).toBe(f.base);
+    expect(f.git('show', `HEAD:${irPath}`)).toContain('1. [x] Configure one retry');
+    expect(f.git('log', '-1', '--format=%B')).toContain(passingResult);
+    expect(await f.localWork()).toEqual(f.originalWork);
+  });
+
+  it.each(['mismatch', 'collision'] as const)('relays a BRANCH refusal (%s) and starts no later child', async (scenario) => {
+    const f = await nestedBranchFixture(scenario);
+    const turn = await f.turn(`/dev ${request}`);
+    expect(f.calls.map(({ step }) => step)).toEqual(['analyst', 'branch']);
+    expect(devTrace(turn, 'playbook.call.started').map(({ playbookId }) => playbookId)).toEqual(['branch']);
+    const refused = { status: 'refused', coderOutput: f.refused };
+    expect(devTrace(turn, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+      playbookId: 'branch',
+      result: expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'failure', stateId: 'refused' }),
+        output: refused,
+      }),
+    }));
+    expect(devTrace(turn, 'boss.input.settled')).toContainEqual(expect.objectContaining({
+      terminal: expect.objectContaining({ kind: 'failure', stateId: 'reportedChildFailure' }),
+      output: { status: 'child-failed', childResult: { playbookId: 'branch', status: 'ok', output: refused } },
+    }));
+    expect(branchBoundaries(turn)).toEqual([expect.objectContaining({
+      physicalReceipt: expect.objectContaining({ classification: 'unchanged', after: expect.objectContaining({ head: f.base }) }),
+    })]);
+    expect(f.git('branch', '--show-current')).toBe('main');
+    expect(f.refs()).toBe(f.originalRefs);
+    expect(await f.localWork()).toEqual(f.originalWork);
+  });
+});
+
+it('delivers an issue-less /dev change through a failed check and a reviewed repair (playbook-40)', async () => {
+  const f = await repositoryEntryFixture('embedded', 'committed', ['dev', 'branch', 'code', 'review', 'pr']);
+  const check = 'node check-status.cjs';
+  await writeFile(join(f.cwd, 'check-status.cjs'), [
+    "const status = require('node:fs').readFileSync('retry-status.txt', 'utf8');",
+    "require('node:assert/strict').equal(status.toLowerCase(), 'ready\\n');",
+  ].join('\n'));
+  f.git('add', 'check-status.cjs');
+  f.git('commit', '-qm', 'Specify the retry status check');
+  const base = f.head()!;
+  const github = setupDeliveryRemote({
+    cwd: f.cwd, root: await mkdtemp(join(dirname(f.cwd), 'github-')), env: process.env,
+  });
+  for (const [key, value] of Object.entries(github.env)) {
+    if (value !== process.env[key]) vi.stubEnv(key, value as string);
+  }
+
+  const idePath = '.spex/ide.json';
+  const ideContents = '{"project":"local fixture"}\n';
+  await mkdir(join(f.cwd, '.spex'));
+  await writeFile(join(f.cwd, idePath), ideContents);
+  const irPath = 'specs/intents/001-retry-status.md';
+  const request = 'Report ready in the retry status file.';
+  const diagnosis = `The published retry status is lowercase. The ${github.checkName} check requires uppercase READY.`;
+  const passing = `IR-001 Verification: ${check} passed (exit 0).`;
+  let irCommit = '';
+  let initial = '';
+  let repaired = '';
+
+  function checkStatus() {
+    execFileSync(process.execPath, ['check-status.cjs'], { cwd: f.cwd, stdio: 'pipe' });
+  }
+  function commit(subject: string, evidence: string, ...paths: string[]) {
+    f.git('add', '--', ...paths);
+    f.git('commit', '-qm', subject, '-m', evidence, '--only', '--', ...paths);
+    return f.head()!;
+  }
+  f.capture.replyForPlayer = async (step, prompt) => {
+    switch (step) {
+      case 'analyst':
+        expect(prompt).toContain(request);
+        expect(f.git('remote', 'get-url', '--push', 'origin')).toContain('github.com');
+        const destination = JSON.parse(github.runGh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'));
+        expect(destination).toEqual({ nameWithOwner: 'acme/widgets', defaultBranchRef: { name: 'main' } });
+        expect(github.remote('rev-parse', 'main')).toBe(base);
+        return {
+          text: `Code via pull request. The specified retry status needs no design decision. Deliver to ${github.repository} on main.`,
+          outcome: { guard: 'codeViaPullRequest' },
+        };
+      case 'branch':
+        expect(prompt).toContain(github.repository);
+        github.runGh('auth', 'status', '--hostname', 'github.com');
+        expect(f.head()).toBe(base);
+        f.git('switch', '-qc', github.branch);
+        return {
+          text: `Created ${github.branch} at ${base} for the retry status.`,
+          outcome: { guard: 'branched', branch: github.branch, issueSummary: request },
+        };
+      case 'code':
+        if (initial === '') {
+          expect(prompt).toContain('Create or continue an IR for this change');
+          await mkdir(join(f.cwd, 'specs/intents'), { recursive: true });
+          await writeFile(join(f.cwd, irPath), [
+            '# IR-001: Retry status', '## Intent', request, '## Tasks',
+            '1. [ ] Write the retry status.', '## Verification', `- ${check}`, '',
+          ].join('\n'));
+          irCommit = commit('Record IR-001', 'Plan the retry status change.', irPath);
+          return { text: `Created IR-001 at ${irCommit} with one unfinished task.`, outcome: { guard: 'irCommit', irNumber: '001' } };
+        }
+        expect(prompt).toContain(diagnosis);
+        expect(prompt).toContain(passing);
+        expect(prompt).toContain(`Published head: ${initial}`);
+        expect(f.head()).toBe(initial);
+        expect(github.remote('rev-parse', github.branch)).toBe(initial);
+        await writeFile(join(f.cwd, 'retry-status.txt'), 'READY\n');
+        checkStatus();
+        repaired = commit('Fix the retry status check', passing, 'retry-status.txt');
+        return { text: `Repaired ${github.checkName} at ${repaired}. ${passing}`, outcome: { guard: 'directCommit' } };
+      case 'task': {
+        expect(f.head()).toBe(irCommit);
+        expect(prompt).toContain('IR number: 001');
+        const ir = await readFile(join(f.cwd, irPath), 'utf8');
+        expect(ir).toContain(check);
+        await writeFile(join(f.cwd, irPath), ir.replace('[ ]', '[x]'));
+        await writeFile(join(f.cwd, 'retry-status.txt'), 'ready\n');
+        checkStatus();
+        initial = commit('Implement the retry status', passing, irPath, 'retry-status.txt');
+        return { text: `Finished task 1 of IR-001 at ${initial}. ${passing}`, outcome: { guard: 'finalTask', irNumber: '001', irTask: '1' } };
+      }
+      case 'review': {
+        const head = f.head()!;
+        expect(prompt).toContain(repaired === '' ? `${irCommit}, ${initial}` : repaired);
+        expect(prompt).toContain(passing);
+        expect(f.git('show', '-s', '--format=%B', head)).toContain(passing);
+        return { text: `Review complete at ${head} with passing IR-001 evidence and no findings.`, outcome: { guard: 'noFindings' } };
+      }
+      case 'pr': {
+        expect(prompt).toContain(`Evaluated revision: ${initial}`);
+        expect(prompt).toContain(`Base revision: ${base}`);
+        github.local('push', '--quiet', '-u', 'origin', github.branch);
+        expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', 'main',
+          '--head', github.branch, '--title', 'Report retry status', '--body', passing)).toBe(github.pullRequestUrl);
+        const published = JSON.parse(github.runGh('pr', 'view', github.pullRequest, '--repo', github.repository,
+          '--json', 'state,headRefName,headRefOid,baseRefName'));
+        expect(published).toEqual({ state: 'OPEN', headRefName: github.branch, headRefOid: initial, baseRefName: 'main' });
+        return {
+          text: `Opened ${github.pullRequestUrl} for ${github.branch} at reviewed ${initial} against main. ${passing}`,
+          outcome: { guard: 'opened', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl,
+            pullRequestRepository: github.repository, pullRequestBase: 'main', deliveryBranch: github.branch, mergePolicy: 'repository' },
+        };
+      }
+      case 'diagnosis': {
+        expect(f.head()).toBe(initial);
+        expect(prompt).toContain(initial);
+        const checks = spawnSync('gh', ['pr', 'checks', github.pullRequest, '--repo', github.repository, '--json', 'name,state'], {
+          cwd: f.cwd, env: github.env, encoding: 'utf8',
+        });
+        expect(checks.status).toBe(1);
+        expect(JSON.parse(checks.stdout)).toEqual([{ name: github.checkName, state: 'FAILURE' }]);
+        expect(github.remote('show', `${initial}:retry-status.txt`)).toBe('ready');
+        return { text: diagnosis, outcome: { guard: 'actionable' } };
+      }
+      default:
+        throw new Error(`Unexpected player step during delivery: ${step}`);
+    }
+  };
+
+  const { records, saved } = await f.turn(`/dev ${request}`);
+  expect(f.calls.map(({ step }) => step)).toEqual([
+    'analyst', 'branch', 'code', 'task', 'review', 'pr', 'diagnosis', 'code', 'review',
+  ]);
+  expect(f.calls.filter(({ step }) => step === 'review').map(({ head }) => head)).toEqual([initial, repaired]);
+  const scripts = records.filter(({ type, topic }) => type === 'captain_telemetry' && topic === 'playbook.script');
+  expect(scripts.map(({ payload }) => [payload.stateId, payload.exitStatus])).toEqual([
+    ['waitForChecks', 1], ['publishFix', 0], ['waitForFixChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', 0],
+  ]);
+  expect(saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'code')
+    .map(({ physicalReceipt }) => physicalReceipt?.commitOid)).toEqual([irCommit, initial, repaired]);
+  const result = records.find(({ topic, payload }) => topic === 'playbook.trace' &&
+    payload.playbookId === 'dev' && payload.type === 'boss.input.settled');
+  expect(result?.payload.payload).toMatchObject({
+    terminal: { kind: 'success' },
+    output: { status: 'complete', childPlaybookId: 'pr', childOutput: {
+      status: 'merged', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl, localDefaultUpdated: true,
+    } },
+  });
+  const observations = github.events();
+  expect(observations.filter(({ operation, ref }) => operation === 'push' && ref === `refs/heads/${github.branch}`)
+    .map(({ head }) => head).filter((head) => !/^0+$/.test(head))).toEqual([initial, repaired]);
+  expect(observations.filter(({ operation }) => operation === 'check').map(({ head, conclusion }) => [head, conclusion]))
+    .toEqual([[initial, 'FAILURE'], [repaired, 'SUCCESS']]);
+  const merged = github.remote('rev-parse', 'main');
+  expect(observations.filter(({ operation }) => operation === 'merge'))
+    .toEqual([expect.objectContaining({ head: repaired, mergeCommit: merged })]);
+  expect(observations).toContainEqual({ operation: 'observe-merge', state: 'MERGED', head: repaired, mergeCommit: merged });
+  expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${base} ${repaired}`);
+  expect(github.remote('ls-tree', '-r', '--name-only', merged).split('\n').sort())
+    .toEqual(['check-status.cjs', 'retry-status.txt', irPath].sort());
+  expect(f.git('branch', '--show-current')).toBe('main');
+  expect(f.head()).toBe(merged);
+  expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe(`?? ${idePath}`);
+  expect(await readFile(join(f.cwd, idePath), 'utf8')).toBe(ideContents);
+}, 90_000);

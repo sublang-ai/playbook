@@ -70,18 +70,19 @@ const NESTED_CHILD: Readonly<Record<NestedItemId, string>> = {
   'dev-6': 'pr',
 };
 
-// The DEV-2, DEV-3, and DEV-4 blockquotes as the pre-DR-050 artifact
-// compiled them: DR-050 keeps the plain paths' prompts and templates
-// byte-identical, so these literals are pinned rather than derived.
 const PLANNING_RELAY_TEMPLATE = [
   '> Original request: <development-request>',
   '> Prior discussion: <discussion-context>',
   '> Planning result: <planning-result>',
 ];
+const IMPLEMENTATION_REQUIREMENT =
+  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
+const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, IMPLEMENTATION_REQUIREMENT];
 const CODE_AFTER_DECIDE_TEMPLATE = [
   ...PLANNING_RELAY_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
+  IMPLEMENTATION_REQUIREMENT,
 ];
 
 // One GEARS item's own text, up to the next item or section heading.
@@ -245,17 +246,25 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       'codeViaPullRequest',
       'decideThenCodeViaPullRequest',
     ]);
-    // DR-050: the pull-request planning choice reaches the Analyst verbatim,
-    // in the DR-061 wording that bounds the reading it asks for.
-    expect(item?.prompt).toContain(
-      '- `code via pull request` or `decide then code via pull request`, in place of the two above, when the request names a GitHub issue (number or URL) or explicitly asks for pull-request delivery; read the issue and its comments (`gh issue view --comments` with the issue number) while choosing.',
-    );
+    expect(item?.results.map(({ description }) => description)).toEqual([
+      'After a Boss reply that settles that no repository work should follow, Analyst concluded the discussion; dev completes without a child call or repository change.',
+      'Analyst chose local CODE for a settled design because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
+      'Analyst chose local DECIDE then CODE for an open or contradicted design decision because Boss requested local work or the repository has no remote. Output shall include `planningResult: <verbatim final text>`.',
+      'Analyst chose CODE for a settled design and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
+      'Analyst chose DECIDE then CODE for an open or contradicted design decision and identified the GitHub repository and default base for authorized PR delivery. Output shall include `planningResult: <verbatim final text>`.',
+    ]);
     expect(devRegistry.summaryPolicy.copyPasteGuardNames).toEqual([
       'code',
       'decideThenCode',
       'codeViaPullRequest',
       'decideThenCodeViaPullRequest',
     ]);
+  });
+
+  it('advertises default PR delivery and both local exceptions to the Captain', () => {
+    expect(devRegistry.intent).toContain(
+      'merge through a pull request by default unless Boss asks for local work or the repository has no remote',
+    );
   });
 
   it('compiles nested items as literal code, decide, branch, and pr calls, never player calls', () => {
@@ -287,19 +296,21 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     ).toBe(false);
   });
 
-  it('keeps the plain paths byte-identical to the pre-DR-050 artifact', () => {
-    expect(byId.get('dev-2')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
+  it('compiles the planning relays and the IR requirement on both CODE calls', () => {
+    expect(byId.get('dev-2')?.prompt).toEqual(CODE_TEMPLATE);
     expect(byId.get('dev-3')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
     expect(byId.get('dev-4')?.prompt).toEqual(CODE_AFTER_DECIDE_TEMPLATE);
-    // The `branch` call reuses the plain planning relay; the `pr` call is
-    // the one template whose every placeholder is a typed child-owned field.
     expect(byId.get('dev-5')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
     expect(byId.get('dev-6')?.prompt).toEqual([
       '> Original request: <development-request>',
+      '> Prior discussion: <discussion-context>',
+      '> Planning result: <planning-result>',
       '> Issue summary: <issue-summary>',
       '> Branch: <branch>',
       '> Base revision: <base-revision>',
       '> CODE commit: <last-code-commit>',
+      '> CODE review: passed',
+      '> DECIDE review: <design-review>',
       '> Evaluated revision: <final-evaluated-revision>',
     ]);
 
@@ -315,7 +326,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       stateId: 'callCode',
       sourceItem: 'DEV-2',
       playbookId: 'code',
-      text: planningRelay,
+      text: `${planningRelay}\n${IMPLEMENTATION_REQUIREMENT}`,
     });
     expect(nested.get('callDecide')).toEqual({
       stateId: 'callDecide',
@@ -327,7 +338,12 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       stateId: 'callCodeAfterDecide',
       sourceItem: 'DEV-4',
       playbookId: 'code',
-      text: `${planningRelay}\n> DECIDE commit: abc123\n> Evaluated revision: def456`,
+      text: [
+        planningRelay,
+        '> DECIDE commit: abc123',
+        '> Evaluated revision: def456',
+        IMPLEMENTATION_REQUIREMENT,
+      ].join('\n'),
     });
 
     // The plain edges: planning → callCode → done and planning → callDecide →
@@ -383,7 +399,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       'Only after `branch` succeeds shall `dev` continue with the `code` call for code via pull request, or the `decide` call and then the `code` call for decide then code via pull request, each with the same input as its plain path above.',
       'On a plain path, `code` success completes `dev`.',
       'On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr`',
-      'A plain request calls neither `branch` nor `pr`.',
+      'A plain path calls neither `branch` nor `pr`.',
     ]) {
       expect(source).toContain(clause);
     }
@@ -439,7 +455,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     );
     // The `pr` call's identities come from the `branch` and `code` results.
     expect(gearsSection('dev-26')).toContain(
-      '- the issue summary, branch and base revision passed to `pr` [[dev-6](#dev-6)], from the result of `branch` [[dev-5](#dev-5)];\n- the last `code`-owned commit and exact final evaluated repository revision passed to `pr` [[dev-6](#dev-6)], from the result of `code` [[dev-2](#dev-2)] [[dev-4](#dev-4)].',
+      '- the issue or request summary, branch and base revision passed to `pr` [[dev-6](#dev-6)], from the result of `branch` [[dev-5](#dev-5)];\n- the last `code`-owned commit and exact final evaluated repository revision passed to `pr` [[dev-6](#dev-6)], from the result of `code` [[dev-2](#dev-2)] [[dev-4](#dev-4)].',
     );
 
     const states = (devMachine as unknown as {
@@ -471,6 +487,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       finalAuthoredFailure: route(arms(callCodeAfterDecide?.onError)[0]),
       finalControlFailure: route(arms(callCodeAfterDecide?.onError)[1]),
       prSuccess: route(arms(openPullRequest?.onDone)[0]),
+      prInsufficient: route(arms(openPullRequest?.onDone)[1]),
       prAuthoredFailure: route(arms(openPullRequest?.onError)[0]),
       prControlFailure: route(arms(openPullRequest?.onError)[1]),
     }).toEqual({
@@ -600,11 +617,19 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
         actions: 'rememberActorError',
       },
       prSuccess: {
-        guard: undefined,
+        guard: 'prSucceeded',
         target: 'done',
         actions: {
           type: 'completeWithChildSuccess',
           params: { childPlaybookId: 'pr' },
+        },
+      },
+      prInsufficient: {
+        guard: undefined,
+        target: 'reportedChildFailure',
+        actions: {
+          type: 'completeWithInsufficientResult',
+          params: { playbookId: 'pr' },
         },
       },
       prAuthoredFailure: {
@@ -683,6 +708,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       'completeWithInsufficientResult(code)',
       'completeWithInsufficientResult(code)',
       'completeWithInsufficientResult(decide)',
+      'completeWithInsufficientResult(pr)',
     ]);
     expect(states.discussionComplete?.description).toContain(
       'no child call or repository change',

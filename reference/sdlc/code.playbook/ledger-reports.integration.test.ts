@@ -872,10 +872,11 @@ describe('unresolved settlements of a call that asked before any change (playboo
 
   it('settles nonempty an answered exchange whose receipt is observation-ambiguous with no after observation', async () => {
     await withLedgerReports({ steps: [{ id: 'work', question: 'deferred' }] }, async (h) => {
-      h.players.push(() => QUESTION, async ({ cwd }) => {
-        // A path Git cannot report losslessly: the after observation fails.
-        await writeFile(Buffer.concat([Buffer.from(`${cwd}/b`), Buffer.from([0xff]), Buffer.from('.txt')]), 'b\n');
-        return 'Committed the change.';
+      h.players.push(() => QUESTION, async ({ git, file }) => {
+        // The after observer must reject an index flag that hides tracked changes.
+        git('update-index', '--assume-unchanged', '--', 'file.txt');
+        await file('file.txt', 'b\n');
+        return 'Updated the file.';
       });
       h.judges.push(guard('needsBossReply'));
       await h.turn('/flow make the file');

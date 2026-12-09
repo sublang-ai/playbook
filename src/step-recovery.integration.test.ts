@@ -8,12 +8,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assign, createMachine } from 'xstate';
 import { describe, expect, it } from 'vitest';
-import { assertPlaybookEffectLedger, createXStatePlaybookRuntime, isPlaybookEffectLedgerMonotonicExtension, RUNTIME_ABI } from './xstate-runtime.js';
+import { assertPlaybookEffectLedger, attachPlaybookFailureCause, createXStatePlaybookRuntime, isPlaybookEffectLedgerMonotonicExtension, RUNTIME_ABI } from './xstate-runtime.js';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import type {
+  PlaybookFailureCause,
   PlaybookPorts,
   PlaybookRuntimeSnapshot,
   PlaybookSession,
+  PlaybookStepRecord,
+  PlaybookTraceEvent,
 } from './runtime.js';
 
 const metadata = (stateId: string, description: string, role?: string) => ({
@@ -125,6 +128,19 @@ const createRuntime = createXStatePlaybookRuntime(machine, {
   },
 });
 
+async function initializeWorktree(cwd: string) {
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'user.name', 'Recovery Test');
+  git('config', 'user.email', 'test@example.invalid');
+  await writeFile(join(cwd, 'file.txt'), 'initial\n');
+  git('add', '.');
+  git('commit', '-qm', 'initial');
+  return git;
+}
+
 describe('interrupted-step recovery with real Git', () => {
   for (const restored of [false, true])
     for (const failureKind of ['player', 'judge', 'blocked-judge', 'files', 'moved-head', 'missing-transition']) {
@@ -133,17 +149,9 @@ describe('interrupted-step recovery with real Git', () => {
       const missingTransition = failureKind === 'missing-transition';
       it(`preserves the commit after ${failureKind} failure (${restored ? 'restored' : 'live'})`, async () => {
         const cwd = await mkdtemp(join(tmpdir(), 'playbook-step-recovery-'));
-        const git = (...args: string[]) =>
-          execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
         let runtime: ReturnType<typeof createRuntime> | undefined;
         try {
-          git('init', '-q');
-          git('config', 'commit.gpgsign', 'false');
-          git('config', 'user.name', 'Recovery Test');
-          git('config', 'user.email', 'test@example.invalid');
-          await writeFile(join(cwd, 'file.txt'), 'initial\n');
-          git('add', '.');
-          git('commit', '-qm', 'initial');
+          const git = await initializeWorktree(cwd);
           const baseCapabilities = await createWorktreeHostCapabilities({
             cwd,
             playbookId: 'recovery-flow',
@@ -152,8 +160,14 @@ describe('interrupted-step recovery with real Git', () => {
           let loseAcknowledgement = false;
           let judgeCalls = 0;
           let injectDrift = false;
+          const entries: string[] = [];
           const hostCapabilities = {
             ...baseCapabilities,
+            ...(failureKind === 'player' ? {
+              async preparePlayerEntry({ sourceStateId }: { sourceStateId: string }) {
+                entries.push(sourceStateId);
+              },
+            } : {}),
             repository: {
               ...baseCapabilities.repository,
               async acquire(options: { signal: AbortSignal }) {
@@ -465,6 +479,7 @@ describe('interrupted-step recovery with real Git', () => {
             expect(calls.at(-1)).toBe(
               `${calls[1]}\n\nThis step's call already ran 1 exchange(s) with you in an earlier session. The repository shows it made no new commit and left no work uncommitted. What the step does outside the repository may already have been done; do not repeat it.\n\nCaptain ⟶\nGo on with the step and reply with its result.`,
             );
+            expect(entries).toEqual(['first', 'second']);
           } else if (unwantedFiles) {
             // recovery-12 / call-continuation-3: the restoration continues
             // the held call as its next exchange, whose message tells the
@@ -500,6 +515,220 @@ describe('interrupted-step recovery with real Git', () => {
         }
       });
     }
+});
+
+// playbook-runtime-98 and recovery-4: bind entry preparation to the admitted
+// invocation, its durable position, and the first exchange of a fresh call.
+describe('repository entry at a player step', () => {
+  it.each(['live retry', 'restored retry', 'exact abort', 'coincident failure', 'saved result'] as const)(
+    'settles and preserves predecessor work through %s',
+    async (scenario) => {
+      const cwd = await mkdtemp(join(tmpdir(), 'playbook-entry-checkpoint-'));
+      let runtime: ReturnType<typeof createRuntime> | undefined;
+      try {
+        const git = await initializeWorktree(cwd);
+        const controller = new AbortController();
+        const stop = Object.assign(new Error('Repository entry stopped.'), { name: 'AbortError' });
+        const entryCause = {
+          code: 'repository-entry-failed',
+          evidence: { phase: 'target', reason: stop.message },
+        } as const satisfies PlaybookFailureCause;
+        const abortCause = { code: 'aborted', evidence: {} };
+        const positions: PlaybookRuntimeSnapshot[] = [];
+        const steps: PlaybookStepRecord[] = [];
+        const traces: PlaybookTraceEvent[] = [];
+        const statuses: Array<{ message: string; data: unknown }> = [];
+        const calls: Array<{ prompt: string; signal: AbortSignal }> = [];
+        const entries: Array<{ stateId: string; signal: AbortSignal }> = [];
+        const admissions: string[] = [];
+        let retrying = false;
+        const base = await createWorktreeHostCapabilities({
+          cwd,
+          playbookId: 'recovery-flow',
+          requiredRoleIds: ['worker'],
+        });
+        const playerTraces = () => traces.filter(({ type }) => type.startsWith('player.call.'));
+        const repository: typeof base.repository = {
+          ...base.repository,
+          runExclusive(options) {
+            admissions.push(options.effectBoundary.sourceStateId);
+            return base.repository.runExclusive(options);
+          },
+        };
+        const hostCapabilities = {
+          ...base,
+          repository,
+          async preparePlayerEntry(request: { sourceStateId: string; signal: AbortSignal }) {
+            expect(Object.keys(request).sort()).toEqual(['signal', 'sourceStateId']);
+            const { sourceStateId: stateId, signal } = request;
+            expect(signal).toBeInstanceOf(AbortSignal);
+            expect(signal.aborted).toBe(false);
+            entries.push({ stateId, signal });
+            const earlierStates = stateId === 'first' ? [] : ['first'];
+            const position = positions.at(-1)!;
+            expect(position.recoveryCheckpoint).toMatchObject({
+              stateId,
+              boundaryPrefix: earlierStates.length,
+              call: { operationId: expect.any(String), exchanges: 0 },
+            });
+            expect(position.effectLedger?.boundaries.map((boundary) => boundary.sourceStateId))
+              .toEqual(earlierStates);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(admissions).toEqual(earlierStates);
+            expect(playerTraces()).toHaveLength(earlierStates.length * 2);
+            expect(calls).toHaveLength(earlierStates.length);
+            expect(new Set(steps.map((step) => step.stateId))).toEqual(new Set(earlierStates));
+            if (stateId !== 'second' || retrying || scenario === 'saved result') return;
+            if (scenario === 'exact abort') {
+              controller.abort(Object.freeze(stop));
+              expect(signal.reason).toBe(stop);
+              throw signal.reason;
+            }
+            if (scenario === 'coincident failure') {
+              controller.abort(stop);
+              expect(signal.reason).toBe(stop);
+            }
+            // Match the abort's name and message while throwing a distinct error.
+            throw attachPlaybookFailureCause(
+              Object.assign(new Error(stop.message), { name: stop.name }),
+              entryCause,
+            );
+          },
+        };
+        const id = randomUUID();
+        const session: PlaybookSession = {
+          sessionId: id,
+          rootSessionId: id,
+          playbookId: 'recovery-flow',
+          depth: 0,
+          ports: {
+            recordPosition: async (position) => {
+              // Keep only acknowledged positions in the host's journal.
+              await Promise.resolve();
+              positions.push(position);
+            },
+            recordStep: async (step) => {
+              steps.push(step);
+              if (scenario === 'saved result' && step.stateId === 'second' && step.result !== undefined) {
+                throw new Error('Lost acknowledgement of the saved player result.');
+              }
+            },
+            callPlayer: async (_role, prompt, signal) => {
+              calls.push({ prompt, signal });
+              if (calls.length === 1) {
+                await writeFile(join(cwd, 'file.txt'), 'completed\n');
+                git('add', 'file.txt');
+                git('commit', '-qm', 'first step');
+              }
+              return { status: 'ok', finalText: 'Step done.' };
+            },
+            callJudge: async () => '{"guard":"done"}',
+            callCaptain: async () => { throw Error('unexpected Captain call'); },
+            callPlaybook: async () => { throw Error('unexpected child'); },
+            emitStatus: async (message, data) => { statuses.push({ message, data }); },
+            emitTelemetry: async ({ topic, payload }) => {
+              if (topic === 'playbook.trace') traces.push(payload as PlaybookTraceEvent);
+            },
+          },
+        };
+        runtime = createRuntime({ configuredOptions: {}, hostCapabilities });
+        await runtime.init(session);
+        const result = await runtime.handleBossInput({
+          text: 'original task',
+          signal: controller.signal,
+        });
+        const hasSavedResult = scenario === 'saved result';
+        const expectedCause = scenario === 'exact abort' ? abortCause : entryCause;
+        const expectedStates = hasSavedResult ? ['first', 'second'] : ['first'];
+        const ledger = base.effectLedger.snapshot();
+        expect(entries.map(({ stateId }) => stateId)).toEqual(['first', 'second']);
+        expect(admissions).toEqual(expectedStates);
+        expect(calls).toHaveLength(expectedStates.length);
+        expect(calls[0]!.signal).toBe(entries[0]!.signal);
+        expect(playerTraces().map(({ type }) => type)).toEqual(
+          expectedStates.flatMap(() => ['player.call.started', 'player.call.finished']),
+        );
+        expect(ledger.boundaries.map((boundary) => boundary.sourceStateId)).toEqual(expectedStates);
+        const predecessor = ledger.boundaries[0]!;
+        const predecessorHead = git('rev-parse', 'HEAD');
+        expect(predecessor.physicalReceipt?.after?.head).toBe(predecessorHead);
+        expect(git('rev-list', '--count', 'HEAD')).toBe('2');
+
+        const snapshot = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
+        const checkpoint = snapshot.recoveryCheckpoint!;
+        const originalStepPrompt = 'Second: original task; first-completed';
+        expect(checkpoint.prompt).toContain(originalStepPrompt);
+        expect(checkpoint).toMatchObject({ stateId: 'second', boundaryPrefix: 1 });
+        if (hasSavedResult) {
+          expect(checkpoint).toMatchObject({ result: { guard: 'done' }, call: { exchanges: 1 } });
+        } else {
+          expect(checkpoint.call).toEqual(positions.at(-1)!.recoveryCheckpoint!.call);
+          expect(checkpoint.call?.exchanges).toBe(0);
+          expect(checkpoint).not.toHaveProperty('result');
+          expect(ledger.boundaries).toEqual(positions.at(-1)!.effectLedger?.boundaries);
+          expect(result).toMatchObject({
+            outcome: scenario === 'exact abort' ? 'aborted' : 'failed',
+            state: { stateId: 'failed' },
+            error: { cause: expectedCause },
+          });
+          expect(runtime.describe!().lastError?.cause).toEqual(expectedCause);
+          expect(snapshot.machine).toMatchObject({ context: { lastError: { cause: expectedCause } } });
+          expect(statuses.findLast(({ message }) => message.startsWith('◆ workflow failed'))?.data)
+            .toMatchObject({ lastError: { cause: expectedCause } });
+          expect(traces.filter(({ type }) => type === 'fsm.transition')).toContainEqual(
+            expect.objectContaining({ payload: expect.objectContaining({ lastError: expect.objectContaining({ cause: expectedCause }) }) }),
+          );
+          expect(traces.findLast(({ type }) => type === 'boss.input.settled')?.payload)
+            .toMatchObject({ error: { cause: expectedCause } });
+        }
+        if (scenario === 'exact abort' || scenario === 'coincident failure') return;
+
+        if (scenario === 'restored retry' || hasSavedResult) {
+          await runtime.dispose();
+          runtime = createRuntime({ configuredOptions: {}, hostCapabilities });
+          await runtime.restore!(session, snapshot);
+          expect(entries.map(({ stateId }) => stateId)).toEqual(['first', 'second']);
+          expect(calls).toHaveLength(expectedStates.length);
+          expect(base.effectLedger.snapshot()).toEqual(ledger);
+          expect(runtime.exportSnapshot!()?.recoveryCheckpoint?.call).toEqual(checkpoint.call);
+          if (!hasSavedResult) expect(runtime.describe!().lastError?.cause).toEqual(entryCause);
+        }
+        expect(runtime.describe!().actions).toContainEqual({
+          id: 'retry:step',
+          label: `${hasSavedResult ? 'Continue from saved result' : 'Retry'}: Check the completed commit`,
+          standing: 'ready',
+        });
+        retrying = true;
+        expect(await runtime.apply!({
+          actionId: 'retry:step',
+          key: 'resume second step',
+          signal: new AbortController().signal,
+        })).toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+
+        expect(git('rev-parse', 'HEAD')).toBe(predecessorHead);
+        expect(admissions).toEqual(['first', 'second']);
+        expect(calls).toHaveLength(2);
+        expect(base.effectLedger.snapshot().boundaries[0]).toEqual(predecessor);
+        if (hasSavedResult) {
+          expect(entries.map(({ stateId }) => stateId)).toEqual(['first', 'second']);
+          expect(base.effectLedger.snapshot().boundaries).toEqual(ledger.boundaries);
+        } else {
+          expect(entries.map(({ stateId }) => stateId)).toEqual(['first', 'second', 'second']);
+          expect(calls[1]).toEqual({ prompt: checkpoint.prompt, signal: entries[2]!.signal });
+          const started = steps.find((step) => step.stateId === 'second' && step.result === undefined);
+          expect(started?.exchange).toMatchObject({
+            operationId: positions.at(-1)!.recoveryCheckpoint!.call!.operationId,
+            ordinal: 1,
+          });
+          expect(started?.exchange?.operationId).not.toBe(checkpoint.call?.operationId);
+          expect(base.effectLedger.snapshot().boundaries[1]?.baseline.head).toBe(predecessorHead);
+        }
+      } finally {
+        await runtime?.dispose();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 // recovery-3: a completed earlier commit does not block the retry of an

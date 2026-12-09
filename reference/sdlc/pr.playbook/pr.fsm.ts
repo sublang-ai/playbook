@@ -18,6 +18,7 @@ export type JsonValue =
 export type PrStateId =
   | 'openPullRequest'
   | 'waitForChecks'
+  | 'diagnoseChecks'
   | 'fixChecks'
   | 'publishFix'
   | 'waitForFixChecks'
@@ -27,6 +28,7 @@ export type PrStateId =
 export type PrSourceItem =
   | 'PR-1'
   | 'PR-2'
+  | 'PR-40'
   | 'PR-3'
   | 'PR-4'
   | 'PR-5'
@@ -34,38 +36,55 @@ export type PrSourceItem =
   | 'PR-7';
 
 /** Working leaves a Boss reply may resume (scalar Boss-reply form). */
-export type ResumableStateId = 'openPullRequest';
+export type ResumableStateId = 'openPullRequest' | 'diagnoseChecks';
 
 /** No parallel group: the playbook runs one delegated role at a time. */
 export const concurrentRoleSets: readonly (readonly string[])[] = [];
 
 export type PendingBossQuestion = {
-  readonly questionId: 'openPullRequest';
-  readonly resumeStateId: 'openPullRequest';
-  readonly sourceItem: 'PR-1';
+  readonly questionId: ResumableStateId;
+  readonly resumeStateId: ResumableStateId;
+  readonly sourceItem: 'PR-1' | 'PR-40';
   readonly asker: { readonly kind: 'role'; readonly roleId: 'coder' };
   readonly question: string;
 };
 
 export type PlayerInput = {
-  readonly stateId: 'openPullRequest';
+  readonly stateId: ResumableStateId;
   readonly role: 'coder';
-  readonly sourceItem: 'PR-1';
+  readonly sourceItem: 'PR-1' | 'PR-40';
   readonly prompt: string;
   readonly result: Readonly<Record<string, string>>;
   /** `<caller-input>`: the complete caller input, relayed in quotes. */
   readonly callerInput: string;
+  readonly openingReport?: string;
+  readonly originalEvaluatedRevision?: string;
+  readonly pullRequest?: string;
+  readonly pullRequestUrl?: string;
+  readonly pullRequestRepository?: string;
+  readonly pullRequestBase?: string;
+  readonly deliveryBranch?: string;
+  readonly publishedHead?: string;
+  readonly repairHistory?: string;
   readonly pendingBossQuestion?: PendingBossQuestion;
   readonly bossReply?: string;
 };
 
+export type PrMergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
+
+type PrDeliveryPins = {
+  readonly pullRequest: string;
+  readonly pullRequestUrl: string;
+  readonly pullRequestRepository: string;
+  readonly pullRequestBase: string;
+  readonly deliveryBranch: string;
+  readonly mergePolicy: PrMergePolicy;
+  readonly publishedHead: string;
+};
+
 export type PlayerOutput =
-  | {
-      readonly guard: 'opened';
-      readonly pullRequest: string;
-      readonly pullRequestUrl: string;
-    }
-  | { readonly guard: 'notPublished'; readonly coderOutput: string }
+  | ({ readonly guard: 'opened'; readonly coderOutput: string } & PrDeliveryPins)
+  | { readonly guard: 'notPublished' | 'actionable' | 'blocked' | 'waitAgain'; readonly coderOutput: string }
   | { readonly guard: 'needsBossReply'; readonly question: string };
 
 export type ScriptStateId =
@@ -89,7 +108,6 @@ export type ScriptOutput =
   | { readonly guard: 'checksFailed'; readonly exitStatus: number }
   | { readonly guard: 'fixPublished'; readonly exitStatus: number }
   | { readonly guard: 'fixNotPublished'; readonly exitStatus: number }
-  | { readonly guard: 'checksStillFailing'; readonly exitStatus: number }
   | { readonly guard: 'merged'; readonly exitStatus: number }
   | { readonly guard: 'mergeRefused'; readonly exitStatus: number }
   | { readonly guard: 'localDefaultUpdated'; readonly exitStatus: number }
@@ -153,7 +171,15 @@ export type PrPlaybookOutput =
     }
   | {
       readonly status: 'not-merged';
-      readonly reason: 'fix-not-published' | 'checks-failed';
+      readonly reason: 'fix-not-published';
+      readonly pullRequest: string;
+      readonly pullRequestUrl: string;
+    }
+  | {
+      readonly status: 'not-merged';
+      readonly reason: 'checks-failed';
+      /** Historical results can predate governed diagnosis. */
+      readonly coderOutput?: string;
       readonly pullRequest: string;
       readonly pullRequestUrl: string;
     }
@@ -173,10 +199,18 @@ export type PrCompletion =
   | 'checks-failed'
   | 'merge-unconfirmed';
 
-export type PrContext = {
+export type PrContext = Partial<PrDeliveryPins> & {
   readonly callerInput?: string;
-  readonly pullRequest?: string;
-  readonly pullRequestUrl?: string;
+  readonly openingReport?: string;
+  readonly originalEvaluatedRevision?: string;
+  readonly diagnosis?: string;
+  readonly waitedHead?: string;
+  readonly repairHistory?: readonly {
+    readonly publishedHead: string;
+    readonly diagnosis: string;
+    readonly finalEvaluatedRevision: string;
+  }[];
+  readonly reviewedFixHead?: string;
   readonly coderOutput?: string;
   readonly childResult?: CompletedCodeResult;
   readonly localDefaultUpdated?: boolean;
@@ -191,7 +225,7 @@ export type PrEvent =
   | {
       readonly type: 'BOSS_REPLY';
       readonly answer: string;
-      readonly questionId?: 'openPullRequest';
+      readonly questionId?: ResumableStateId;
     };
 
 const CALLER_INPUT_PLACEHOLDER = '<caller-input>';
@@ -202,127 +236,693 @@ const CODE_PLAYBOOK_ID = 'code' as const satisfies PrChildPlaybookId;
 
 const OPEN_PULL_REQUEST_PROMPT = [
   'Publish the branch and open its pull request without changing any file or making any commit.',
-  'Confirm that the working tree is clean and that the checked-out branch is the branch to deliver, not the repository default branch.',
-  "Push the branch to the repository's GitHub remote with its upstream set; never force-push.",
-  'If an open pull request for this branch already exists, use it; otherwise open one against the repository default branch with `gh pr create`.',
-  'Give the pull request a title naming the change and a body with a summary of what changed and why from the base revision to the last commit, the verification the commits report, and a `Closes #N` line for issue number N when the request names one.',
-  'Report the pull request number and URL exactly.',
-  'If the working tree is not clean, the checked-out branch is wrong, the push is rejected, or the pull request cannot be opened, open nothing further and report the failure with its reason.',
+  'Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.',
+  'Identify the attached non-default branch and its full HEAD OID. On direct entry use them as the candidate branch and revision. Refuse a detached or default-branch checkout.',
+  "Resolve the intended GitHub remote repository and its default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Resolve any supplied base revision and last CODE-owned commit and confirm they occur in that order in the candidate's ancestry. If no base revision was supplied, use the merge base with the intended default branch to identify the proposed changes.",
+  'Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.',
+  'Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.',
+  'Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.',
+  'Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Accept canonical review results relayed by DEV as evidence of the corresponding reviews. Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.',
+  'Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.',
+  "Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.",
+  'Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.',
+  'Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.',
+  'Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.',
+  'If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.',
   '',
   '> Original request: <caller-input>',
 ].join('\n');
 
 const OPEN_PULL_REQUEST_RESULTS = {
   opened:
-    "Coder's result affirmatively supports that the pull request is open. Output shall include `pullRequest: <exact pull request number as reported>` and `pullRequestUrl: <exact pull request URL as reported>`.",
+    "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <exact pull request number>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.",
   notPublished:
-    "Coder's result affirmatively supports that the branch or its pull request was not published; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
+    "Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
   needsBossReply:
     "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
 } as const;
 
 const CHECK_WAIT_COMMAND = [
-  `n=0`,
-  `while gh pr checks 2>&1 | grep -q 'no checks reported'; do`,
-  `n=$((n + 1))`,
-  `[ "$n" -ge 6 ] && exit 0`,
-  `sleep 10`,
-  `done`,
-  `gh pr checks --watch --fail-fast >/dev/null 2>&1`,
+  "node -e '",
+  "const { execFileSync } = require(\"node:child_process\");",
+  "const [number, url, repository, base, branch, head] = process.argv.slice(1);",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\\/[\\w.-]+\\/[\\w.-]+$/i.test(repository) ||",
+  "    url !== \"https://\" + repository + \"/pull/\" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||",
+  "    !base || !branch || base === branch) process.exit(1);",
+  "for (const ref of [base, branch]) execFileSync(\"git\", [\"check-ref-format\", \"refs/heads/\" + ref]);",
+  "const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {",
+  "  repository(owner:$owner, name:$name) {",
+  "    url",
+  "    pullRequest(number:$number) {",
+  "      number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus",
+  "      baseRef {",
+  "        refUpdateRule { requiredStatusCheckContexts }",
+  "        rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {",
+  "          ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }",
+  "        } } }",
+  "      }",
+  "      commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {",
+  "        totalCount pageInfo { hasNextPage endCursor } nodes {",
+  "          ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }",
+  "          ... on StatusContext { context creator { __typename login } isRequired(pullRequestNumber:$number) }",
+  "        }",
+  "      } } } } }",
+  "    }",
+  "  }",
+  "}`;",
+  "function observe(cursorField, cursor) {",
+  "  const args = [\"api\", \"graphql\", \"--hostname\", host, \"-f\", \"owner=\" + owner, \"-f\", \"name=\" + name,",
+  "    \"-F\", \"number=\" + number, \"-f\", \"query=\" + query];",
+  "  if (cursorField) args.push(\"-f\", cursorField + \"=\" + cursor);",
+  "  const response = JSON.parse(execFileSync(\"gh\", args, { encoding: \"utf8\" }));",
+  "  if (response.errors?.length) process.exit(1);",
+  "  const repo = response.data.repository;",
+  "  const pr = repo.pullRequest;",
+  "  const commit = pr.commits.nodes[0].commit;",
+  "  if (repo.url !== \"https://\" + repository || pr.number !== Number(number) || pr.url !== url ||",
+  "      pr.state !== \"OPEN\" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||",
+  "      pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);",
+  "  const rollup = commit.statusCheckRollup;",
+  "  return { pr, rollup };",
+  "}",
+  "function* nodes(connection, nextPage) {",
+  "  const seen = new Set();",
+  "  for (;;) {",
+  "    yield* connection.nodes;",
+  "    if (connection.pageInfo.hasNextPage === false) return;",
+  "    const cursor = connection.pageInfo.endCursor;",
+  "    if (!cursor || seen.has(cursor)) process.exit(1);",
+  "    seen.add(cursor);",
+  "    connection = nextPage(cursor);",
+  "  }",
+  "}",
+  "function requiredChecksSatisfied(pr, rollup) {",
+  "  function page(field, cursor) {",
+  "    const next = observe(field, cursor);",
+  "    if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);",
+  "    return next;",
+  "  }",
+  "  const { refUpdateRule, rules } = pr.baseRef;",
+  "  let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));",
+  "  for (const rule of nodes(rules, cursor => page(\"rulesAfter\", cursor).pr.baseRef.rules)) {",
+  "    if (rule.type === \"REQUIRED_STATUS_CHECKS\") required.push(...rule.parameters.requiredStatusChecks);",
+  "    if ([\"WORKFLOWS\", \"REQUIRED_WORKFLOW_STATUS_CHECKS\", \"CODE_SCANNING\"].includes(rule.type)) return false;",
+  "  }",
+  "  if (!required.length) return true;",
+  "  if (!rollup || !rollup.contexts.totalCount) return false;",
+  "  const reported = nodes(rollup.contexts, cursor => page(\"checksAfter\", cursor).rollup.contexts);",
+  "  function appId(check) {",
+  "    if (check.checkSuite) return check.checkSuite.app?.databaseId;",
+  "    const login = check.creator?.login;",
+  "    if (check.creator?.__typename !== \"Bot\" || typeof login !== \"string\" || !/^[a-z0-9-]+(?:\\[bot\\])?$/i.test(login)) return undefined;",
+  "    const slug = login.replace(/\\[bot\\]$/i, \"\");",
+  "    const app = JSON.parse(execFileSync(\"gh\", [\"api\", \"--hostname\", host, \"apps/\" + slug], { encoding: \"utf8\" }));",
+  "    return app.slug === slug ? app.id : undefined;",
+  "  }",
+  "  for (const check of reported) {",
+  "    if (!check.isRequired) continue;",
+  "    required = required.filter(({ context, integrationId }) =>",
+  "      context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));",
+  "    if (!required.length) return true;",
+  "  }",
+  "  return false;",
+  "}",
+  "let empty = 0;",
+  "let unsatisfied = 0;",
+  "for (;;) {",
+  "  const { pr, rollup } = observe();",
+  "  if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === \"SUCCESS\")) {",
+  "    unsatisfied = 0;",
+  "    if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);",
+  "  } else {",
+  "    empty = 0;",
+  "    if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);",
+  "    if (rollup.state === \"SUCCESS\") {",
+  "      if (pr.mergeStateStatus === \"CLEAN\" || requiredChecksSatisfied(pr, rollup)) process.exit(0);",
+  "      if (++unsatisfied === 6) process.exit(1);",
+  "    } else {",
+  "      unsatisfied = 0;",
+  "      if (rollup.state !== \"PENDING\" && rollup.state !== \"EXPECTED\") process.exit(1);",
+  "    }",
+  "  }",
+  "  execFileSync(\"sleep\", [\"10\"]);",
+  "}",
+  "' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'",
 ].join('\n');
 
 const WAIT_FOR_CHECKS_RESULTS = {
   checksPassed:
-    'The command exited with status zero: the checks passed; a pull request whose repository still reports no checks after a brief wait for them to register counts as passed.',
+    'The command exited with status zero: the exact published head passed its checks, or six observations ten seconds apart confirmed no checks and no outstanding requirement.',
   checksFailed:
     'The command exited with a nonzero status: the checks failed.',
 } as const;
 
 const PUBLISH_FIX_COMMAND_TEMPLATE = [
-  `[ "$(gh pr view --json url --jq .url)" = '<pull-request-url>' ] || exit 1`,
-  `git push || exit 1`,
-  `n=0`,
-  `until [ "$(gh pr view --json headRefOid --jq .headRefOid 2>/dev/null)" = "$(git rev-parse HEAD)" ]; do`,
-  `n=$((n + 1))`,
-  `[ "$n" -ge 12 ] && exit 1`,
-  `sleep 5`,
-  `done`,
+  "node -e '",
+  "const { execFileSync, spawnSync } = require(\"node:child_process\");",
+  "const [number, url, repository, base, branch, prior, candidate] = process.argv.slice(1);",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const repoUrl = \"https://\" + repository;",
+  "const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;",
+  "function refuse(message) {",
+  "  console.error(\"PR fix publication: \" + message);",
+  "  process.exit(1);",
+  "}",
+  "if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||",
+  "    !/^[a-z0-9.-]+\\/[\\w.-]+\\/[\\w.-]+$/i.test(repository) ||",
+  "    url !== repoUrl + \"/pull/\" + number || !base || !branch || base === branch ||",
+  "    !oid.test(prior) || !oid.test(candidate) || prior.length !== candidate.length || prior === candidate) {",
+  "  refuse(\"invalid delivery pins or reviewed revision\");",
+  "}",
+  "const gitOptions = { encoding: \"utf8\", env: { ...process.env, GIT_TERMINAL_PROMPT: \"0\", GIT_NO_REPLACE_OBJECTS: \"1\", GIT_GRAFT_FILE: \"/dev/null\" } };",
+  "const git = args => execFileSync(\"git\", args, gitOptions);",
+  "const ref = \"refs/heads/\" + branch;",
+  "for (const branchRef of [\"refs/heads/\" + base, ref]) git([\"check-ref-format\", branchRef]);",
+  "for (const commit of [prior, candidate]) {",
+  "  if (git([\"rev-parse\", \"--verify\", commit + \"^{commit}\"]) !== commit + \"\\n\") refuse(\"revision is not an exact commit\");",
+  "}",
+  "git([\"merge-base\", \"--is-ancestor\", prior, candidate]);",
+  "",
+  "const query = `query($owner:String!, $name:String!, $number:Int!) {",
+  "  repository(owner:$owner, name:$name) {",
+  "    url",
+  "    pullRequest(number:$number) {",
+  "      number url state baseRefName headRefName headRefOid headRepository { url }",
+  "    }",
+  "  }",
+  "}`;",
+  "function pullRequestHead() {",
+  "  const args = [\"api\", \"graphql\", \"--hostname\", host, \"-f\", \"owner=\" + owner, \"-f\", \"name=\" + name,",
+  "    \"-F\", \"number=\" + number, \"-f\", \"query=\" + query];",
+  "  const response = JSON.parse(execFileSync(\"gh\", args, { encoding: \"utf8\" }));",
+  "  const repo = response.data?.repository;",
+  "  const pr = repo?.pullRequest;",
+  "  if (response.errors?.length || repo?.url !== repoUrl || pr?.number !== Number(number) || pr.url !== url ||",
+  "      pr.state !== \"OPEN\" || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl || pr.headRefName !== branch ||",
+  "      (pr.headRefOid !== prior && pr.headRefOid !== candidate)) refuse(\"the pull request no longer matches the delivery pins\");",
+  "  return pr.headRefOid;",
+  "}",
+  "const initialHead = pullRequestHead();",
+  "",
+  "function config(args) {",
+  "  const result = spawnSync(\"git\", [\"config\", \"--null\", ...args], gitOptions);",
+  "  if (result.status === 1 && result.stdout === \"\" && result.stderr === \"\") return [];",
+  "  if (result.status !== 0 || !result.stdout.endsWith(\"\\0\")) refuse(\"could not read Git configuration\");",
+  "  return result.stdout.slice(0, -1).split(\"\\0\");",
+  "}",
+  "function pushUrls(args, remote) {",
+  "  const prefix = remote + \"\\t\";",
+  "  const suffix = \" (push)\";",
+  "  return git([...args, \"remote\", \"-v\"]).split(\"\\n\")",
+  "    .filter(line => line.startsWith(prefix) && line.endsWith(suffix))",
+  "    .map(line => line.slice(prefix.length, -suffix.length));",
+  "}",
+  "const upstreams = config([\"--get-all\", \"branch.\" + branch + \".remote\"]);",
+  "if (upstreams.length > 1 || upstreams[0] === \"\") refuse(\"ambiguous delivery branch remote\");",
+  "const upstream = upstreams[0];",
+  "const remote = \"playbook-fix-\" + process.pid;",
+  "if (config([\"--get-regexp\", \"^remote\\\\.\" + remote + \"\\\\.\"]).length) refuse(\"temporary remote name is already configured\");",
+  "const fallback = [\"-c\", \"remote.\" + remote + \".url=\" + repoUrl + \".git\"];",
+  "const named = git([\"remote\"]).trimEnd().split(\"\\n\");",
+  "const targets = upstream && !named.includes(upstream) ? [upstream] :",
+  "  upstream ? pushUrls([], upstream) : pushUrls(fallback, remote);",
+  "const sshPath = host + \"/\" + owner + \"/\" + name;",
+  "const scpPath = \"git@\" + host + \":\" + owner + \"/\" + name;",
+  "const target = targets[0];",
+  "if (targets.length !== 1 ||",
+  "    ![repoUrl, \"ssh://git@\" + sshPath, scpPath].some(path => target.toLowerCase() === path.toLowerCase() || target.toLowerCase() === path.toLowerCase() + \".git\")) {",
+  "  refuse(\"Git push does not resolve to exactly one URL for the pinned repository\");",
+  "}",
+  "",
+  "const transport = [\"-c\", \"remote.\" + remote + \".url=\" + target, \"-c\", \"remote.\" + remote + \".pushurl=\" + target];",
+  "if (target.startsWith(\"https://\")) transport.push(\"-c\", \"http.\" + target + \".followRedirects=false\");",
+  "const effective = pushUrls(transport, remote);",
+  "if (effective.length !== 1 || effective[0] !== target ||",
+  "    git([...transport, \"ls-remote\", \"--get-url\", \"--\", remote]) !== target + \"\\n\") {",
+  "  refuse(\"Git rewrites the confirmed repository URL\");",
+  "}",
+  "function remoteHead() {",
+  "  const row = git([...transport, \"ls-remote\", \"--exit-code\", \"--refs\", \"--\", remote, ref]);",
+  "  if (row === prior + \"\\t\" + ref + \"\\n\") return prior;",
+  "  if (row === candidate + \"\\t\" + ref + \"\\n\") return candidate;",
+  "  refuse(\"the remote head ref is ambiguous or has moved\");",
+  "}",
+  "const initialRemoteHead = remoteHead();",
+  "if (initialHead === candidate) {",
+  "  if (initialRemoteHead !== candidate) refuse(\"the pull request and remote head ref disagree\");",
+  "  process.exit(0);",
+  "}",
+  "if (initialRemoteHead === prior) {",
+  "  if (git([\"symbolic-ref\", \"--quiet\", \"HEAD\"]) !== ref + \"\\n\" ||",
+  "      git([\"rev-parse\", \"--verify\", \"HEAD\"]) !== candidate + \"\\n\") refuse(\"checkout does not match the reviewed branch and revision\");",
+  "  const args = [...transport, \"-c\", \"push.pushOption=\", \"push\", \"--porcelain\", \"--no-follow-tags\",",
+  "    \"--recurse-submodules=no\", \"--\", remote, candidate + \":\" + ref];",
+  "  const pushed = spawnSync(\"git\", args, { ...gitOptions, stdio: [\"ignore\", \"pipe\", \"inherit\"] });",
+  "  if (pushed.stdout) process.stdout.write(pushed.stdout);",
+  "  if (pushed.status !== 0) {",
+  "    const observed = remoteHead();",
+  "    if (/^!\\t[^\\t]+\\t\\[(?:remote )?rejected\\]/m.test(pushed.stdout ?? \"\") || observed !== candidate) {",
+  "      refuse(\"Git push was refused or its result could not be established\");",
+  "    }",
+  "  }",
+  "}",
+  "for (let poll = 0; poll < 12; poll++) {",
+  "  if (poll) execFileSync(\"sleep\", [\"5\"]);",
+  "  const head = pullRequestHead();",
+  "  const remote = remoteHead();",
+  "  if (remote !== candidate) refuse(\"the remote no longer shows the reviewed revision\");",
+  "  if (head === candidate) process.exit(0);",
+  "}",
+  "refuse(\"GitHub did not confirm the reviewed revision\");",
+  "' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<reviewed-fix-head>'",
 ].join('\n');
 
 const PUBLISH_FIX_RESULTS = {
   fixPublished:
-    "The command exited with status zero, once the pull request's head is the pushed commit: the fix is published.",
+    'The command exited with status zero: GitHub and the pinned remote head ref both confirm the exact reviewed revision.',
   fixNotPublished:
     'The command exited with a nonzero status: the fix is not published, an authored failure of the workflow that leaves the pull request open.',
 } as const;
 
-const WAIT_FOR_FIX_CHECKS_RESULTS = {
-  checksPassed: 'The command exited with status zero: the checks passed.',
-  checksStillFailing:
-    'The command exited with a nonzero status: the checks are still failing, an authored failure of the workflow that leaves the pull request open; there is no second fix attempt.',
-} as const;
-
 const MERGE_COMMAND_TEMPLATE = [
-  `pr=$(gh pr view --json url --jq .url) || exit 1`,
-  `[ "$pr" = '<pull-request-url>' ] || exit 1`,
-  `base=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || exit 1`,
-  `[ -n "$base" ] || exit 1`,
-  `[ "$(gh pr view "$pr" --json baseRefName --jq .baseRefName)" = "$base" ] || exit 1`,
-  `gh pr merge --merge --delete-branch --match-head-commit "$(git rev-parse HEAD)" || exit 1`,
-  `[ "$(gh pr view "$pr" --json state --jq .state)" = MERGED ] || exit 1`,
-  `[ "$(git branch --show-current)" = "$base" ]`,
+  "node -e '",
+  "const { execFileSync, spawnSync } = require(\"node:child_process\");",
+  "const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const repoUrl = \"https://\" + repository;",
+  "const methods = [\"MERGE\", \"SQUASH\", \"REBASE\"];",
+  "function refuse(reason) {",
+  "  console.error(\"PR merge unconfirmed: \" + reason);",
+  "  process.exit(1);",
+  "}",
+  "if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||",
+  "    !/^[a-z0-9.-]+\\/[\\w.-]+\\/[\\w.-]+$/i.test(repository) ||",
+  "    url !== repoUrl + \"/pull/\" + number || !base || !branch || base === branch ||",
+  "    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||",
+  "    ![\"repository\", \"merge\", \"squash\", \"rebase\"].includes(policy)) refuse(\"invalid delivery pins\");",
+  "const query = `query ObserveMerge($owner:String!, $name:String!, $number:Int!, $rulesAfter:String) {",
+  "  repository(owner:$owner, name:$name) {",
+  "    url defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed",
+  "    pullRequest(number:$number) {",
+  "      id number url state baseRefName headRefName headRefOid headRepository { url }",
+  "      isDraft mergeStateStatus reviewDecision isMergeQueueEnabled",
+  "      mergeQueue { configuration { mergeMethod } }",
+  "      mergeQueueEntry { state pullRequest { id headRefOid } }",
+  "      autoMergeRequest { mergeMethod }",
+  "      timelineItems(last:1, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {",
+  "        nodes { __typename ... on RemovedFromMergeQueueEvent { beforeCommit { oid } } }",
+  "      }",
+  "      baseRef {",
+  "        refUpdateRule { requiresLinearHistory }",
+  "        rules(first:100, after:$rulesAfter) {",
+  "          pageInfo { hasNextPage endCursor }",
+  "          nodes { type parameters {",
+  "            ... on PullRequestParameters { allowedMergeMethods }",
+  "            ... on MergeQueueParameters { mergeMethod }",
+  "          } }",
+  "        }",
+  "      }",
+  "    }",
+  "  }",
+  "}`;",
+  "const api = [\"api\", \"graphql\", \"--hostname\", host];",
+  "function observe() {",
+  "  let allowed = methods.slice();",
+  "  let requiredQueue = false;",
+  "  const cursors = new Set();",
+  "  let cursor;",
+  "  for (;;) {",
+  "    const args = [...api, \"-f\", \"owner=\" + owner, \"-f\", \"name=\" + name, \"-F\", \"number=\" + number, \"-f\", \"query=\" + query];",
+  "    if (cursor) args.push(\"-f\", \"rulesAfter=\" + cursor);",
+  "    const result = JSON.parse(execFileSync(\"gh\", args, { encoding: \"utf8\" }));",
+  "    const repo = result.data?.repository;",
+  "    const pr = repo?.pullRequest;",
+  "    if (result.errors?.length || !pr || typeof pr.id !== \"string\" || !pr.id || repo.url !== repoUrl || pr.number !== Number(number) ||",
+  "        pr.url !== url || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl ||",
+  "        pr.headRefName !== branch || pr.headRefOid !== head) refuse(\"delivery identity changed\");",
+  "    if (pr.state === \"MERGED\") return { merged: true };",
+  "    if (pr.state !== \"OPEN\" || repo.defaultBranchRef?.name !== base || pr.isDraft !== false ||",
+  "        ![null, \"APPROVED\"].includes(pr.reviewDecision) || pr.mergeStateStatus === \"DIRTY\") refuse(\"pull request cannot merge\");",
+  "    const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];",
+  "    if (!flags.every(flag => typeof flag === \"boolean\") || typeof pr.isMergeQueueEnabled !== \"boolean\" ||",
+  "        !pr.baseRef || !Object.hasOwn(pr.baseRef, \"refUpdateRule\")) refuse(\"base policy unavailable\");",
+  "    allowed = allowed.filter(method => flags[methods.indexOf(method)]);",
+  "    const linear = pr.baseRef.refUpdateRule?.requiresLinearHistory;",
+  "    if (pr.baseRef.refUpdateRule !== null && typeof linear !== \"boolean\") refuse(\"branch protection unavailable\");",
+  "    if (linear) allowed = allowed.filter(method => method !== \"MERGE\");",
+  "    const rules = pr.baseRef.rules;",
+  "    if (!Array.isArray(rules?.nodes) || typeof rules.pageInfo?.hasNextPage !== \"boolean\") refuse(\"incomplete base rules\");",
+  "    for (const rule of rules.nodes) {",
+  "      if (!rule || typeof rule.type !== \"string\") refuse(\"unreadable base rule\");",
+  "      if (rule.type === \"REQUIRED_LINEAR_HISTORY\") allowed = allowed.filter(method => method !== \"MERGE\");",
+  "      if (rule.type === \"PULL_REQUEST\") {",
+  "        const permitted = rule.parameters?.allowedMergeMethods;",
+  "        if (!Array.isArray(permitted)) refuse(\"missing pull request merge methods\");",
+  "        allowed = allowed.filter(method => permitted.includes(method));",
+  "      }",
+  "      if (rule.type === \"MERGE_QUEUE\") {",
+  "        requiredQueue = true;",
+  "        allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);",
+  "      }",
+  "    }",
+  "    if (rules.pageInfo.hasNextPage) {",
+  "      cursor = rules.pageInfo.endCursor;",
+  "      if (!cursor || cursors.has(cursor)) refuse(\"incomplete base rules\");",
+  "      cursors.add(cursor);",
+  "      continue;",
+  "    }",
+  "    if (policy !== \"repository\") allowed = allowed.filter(method => method === policy.toUpperCase());",
+  "    if (requiredQueue && !pr.isMergeQueueEnabled) refuse(\"required queue unavailable\");",
+  "    if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);",
+  "    if (!allowed.length) refuse(\"merge policy is incompatible with the current base\");",
+  "    if (!Object.hasOwn(pr, \"autoMergeRequest\") || !Object.hasOwn(pr, \"mergeQueueEntry\")) refuse(\"acceptance unavailable\");",
+  "    const entry = pr.mergeQueueEntry;",
+  "    const auto = pr.autoMergeRequest;",
+  "    if (entry !== null && (!pr.isMergeQueueEnabled || entry.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||",
+  "        ![\"QUEUED\", \"AWAITING_CHECKS\", \"MERGEABLE\", \"LOCKED\"].includes(entry.state))) refuse(\"incompatible queue entry\");",
+  "    if (auto !== null && !pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)) refuse(\"incompatible auto-merge method\");",
+  "    const events = pr.timelineItems?.nodes;",
+  "    if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse(\"acceptance history unavailable\");",
+  "    const latest = events[0];",
+  "    const lost = latest?.__typename === \"AutoMergeDisabledEvent\" ||",
+  "      (latest?.__typename === \"RemovedFromMergeQueueEvent\" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head));",
+  "    if (lost) refuse(\"GitHub reports loss of merge acceptance\");",
+  "    return { pr, method: allowed[0], pending: entry !== null || auto !== null };",
+  "  }",
+  "}",
+  "const enqueue = `mutation EnqueueChecked($pr:ID!, $head:GitObjectID!) {",
+  "  enqueuePullRequest(input:{pullRequestId:$pr, expectedHeadOid: $head}) { mergeQueueEntry { id } }",
+  "}`;",
+  "const merge = `mutation MergeChecked($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {",
+  "  mergePullRequest(input:{pullRequestId:$pr, expectedHeadOid: $head, mergeMethod:$method}) { pullRequest { id } }",
+  "}`;",
+  "let submitted = false;",
+  "let sawAcceptance = false;",
+  "let unknown = 0;",
+  "for (;;) {",
+  "  const observed = observe();",
+  "  if (observed.merged) process.exit(0);",
+  "  const { pr, pending, method } = observed;",
+  "  if (pending) {",
+  "    sawAcceptance = true;",
+  "    execFileSync(\"sleep\", [\"5\"]);",
+  "    continue;",
+  "  }",
+  "  if (sawAcceptance || submitted) refuse(\"merge acceptance lost or submission unconfirmed\");",
+  "  if (pr.mergeStateStatus === \"UNKNOWN\" && ++unknown < 6) {",
+  "    execFileSync(\"sleep\", [\"5\"]);",
+  "    continue;",
+  "  }",
+  "  const eligible = [\"CLEAN\", \"HAS_HOOKS\"].includes(pr.mergeStateStatus) ||",
+  "    (pr.isMergeQueueEnabled && [\"BLOCKED\", \"BEHIND\"].includes(pr.mergeStateStatus));",
+  "  if (!eligible) refuse(\"merge requirements are outstanding\");",
+  "  const args = [...api, \"-f\", \"pr=\" + pr.id, \"-f\", \"head=\" + head, \"-f\", \"query=\" + (pr.isMergeQueueEnabled ? enqueue : merge)];",
+  "  if (!pr.isMergeQueueEnabled) args.push(\"-f\", \"method=\" + method);",
+  "  submitted = true;",
+  "  // Even a transport failure can follow a successful mutation. Observe before settling.",
+  "  spawnSync(\"gh\", args, { stdio: [\"ignore\", \"ignore\", \"inherit\"] });",
+  "}",
+  "' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'",
 ].join('\n');
 
 const MERGE_RESULTS = {
-  merged: 'The command exited with status zero: the pull request is merged.',
-  mergeRefused:
-    'The command exited with a nonzero status: the merge is refused, an authored failure of the workflow that leaves the pull request in the state GitHub reports, because the checkout no longer infers the published pull request, the pull request targets another branch, GitHub refused the merge for a conflict, a branch protection, a forbidden merge method, or a head that moved, or the merge may have landed while its confirmation, the local switch to the default branch, or the branch deletion failed; a refused merge does not establish that the pull request is unmerged, so the workflow reports it as an unconfirmed merge rather than as not merged.',
+  merged: "The command exited with status zero: GitHub confirmed the pinned pull request merged at the checked revision.",
+  mergeRefused: "The command exited with a nonzero status: GitHub could not confirm the exact merge, so PR reports merge unconfirmed and skips local update.",
 } as const;
 
-const LOCAL_UPDATE_COMMAND = `git pull --ff-only`;
+const LOCAL_UPDATE_COMMAND = [
+  "node -e '",
+  "const { execFileSync, spawnSync } = require(\"node:child_process\");",
+  "const { randomUUID } = require(\"node:crypto\");",
+  "const { existsSync } = require(\"node:fs\");",
+  "const [number, url, repository, base, branch, head] = process.argv.slice(1);",
+  "const [host, owner, name] = repository.split(\"/\");",
+  "const repoUrl = \"https://\" + repository;",
+  "const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;",
+  "const baseRef = \"refs/heads/\" + base;",
+  "const branchRef = \"refs/heads/\" + branch;",
+  "const remote = \"playbook-local-update-\" + randomUUID();",
+  "const gitOptions = { encoding: \"utf8\", maxBuffer: 32 * 1024 * 1024,",
+  "  env: { ...process.env, GIT_OPTIONAL_LOCKS: \"0\", GIT_NO_REPLACE_OBJECTS: \"1\", GIT_GRAFT_FILE: \"/dev/null\" } };",
+  "const gitArgs = args => [\"-c\", \"core.hooksPath=/dev/null\", ...args];",
+  "const git = (args, input) => execFileSync(\"git\", gitArgs(args), { ...gitOptions, input });",
+  "const gitResult = args => spawnSync(\"git\", gitArgs(args), gitOptions);",
+  "const fail = message => { throw new Error(message); };",
+  "const ancestor = (older, newer) => gitResult([\"merge-base\", \"--is-ancestor\", older, newer]).status === 0;",
+  "function github(query, ...fields) {",
+  "  const out = execFileSync(\"gh\", [\"api\", \"graphql\", \"--hostname\", host, \"-f\", \"owner=\" + owner,",
+  "    \"-f\", \"name=\" + name, ...fields, \"-f\", \"query=\" + query], { encoding: \"utf8\" });",
+  "  const response = JSON.parse(out);",
+  "  const repo = response.data?.repository;",
+  "  if (response.errors?.length || repo?.url !== repoUrl) fail(\"GitHub repository could not be verified\");",
+  "  return repo;",
+  "}",
+  "function mergedCommit() {",
+  "  const repo = github(`query($owner:String!, $name:String!, $number:Int!) {",
+  "    repository(owner:$owner, name:$name) {",
+  "      url defaultBranchRef { name }",
+  "      pullRequest(number:$number) {",
+  "        number url state baseRefName headRefName headRefOid headRepository { url } mergeCommit { oid }",
+  "      }",
+  "    }",
+  "  }`, \"-F\", \"number=\" + number);",
+  "  const pr = repo.pullRequest;",
+  "  const merge = pr?.mergeCommit?.oid;",
+  "  if (repo.defaultBranchRef?.name !== base || pr?.number !== Number(number) || pr.url !== url ||",
+  "      pr.state !== \"MERGED\" || pr.baseRefName !== base || pr.headRefName !== branch ||",
+  "      pr.headRepository?.url !== repoUrl || pr.headRefOid !== head || !oid.test(merge) || merge.length !== head.length) {",
+  "    fail(\"GitHub did not confirm the same merged delivery and current default branch\");",
+  "  }",
+  "  return merge;",
+  "}",
+  "function config(key) {",
+  "  const result = gitResult([\"config\", \"--null\", \"--get-all\", key]);",
+  "  if (result.status === 1 && result.stdout === \"\" && result.stderr === \"\") return undefined;",
+  "  if (result.status !== 0 || !/^[^\\0]+\\0$/.test(result.stdout)) fail(\"ambiguous Git configuration for \" + key);",
+  "  return result.stdout.slice(0, -1);",
+  "}",
+  "function transportForDefault() {",
+  "  const tracking = config(\"branch.\" + base + \".remote\") ?? config(\"branch.\" + branch + \".remote\");",
+  "  const named = git([\"remote\"]).trimEnd().split(\"\\n\");",
+  "  const target = tracking && !named.includes(tracking) ? tracking : tracking ? git([\"remote\", \"get-url\", \"--all\", \"--\", tracking]).slice(0, -1)",
+  "    : repoUrl + \".git\";",
+  "  const paths = [repoUrl, \"ssh://git@\" + repository, \"git@\" + host + \":\" + owner + \"/\" + name];",
+  "  if (!paths.some(path => target.toLowerCase() === path.toLowerCase() || target.toLowerCase() === path.toLowerCase() + \".git\")) fail(\"Git fetch does not resolve to the pinned repository\");",
+  "  const transport = [\"-c\", \"remote.\" + remote + \".url=\" + target];",
+  "  if (target.startsWith(\"https://\")) transport.push(\"-c\", \"http.\" + target + \".followRedirects=false\");",
+  "  if (git([...transport, \"ls-remote\", \"--get-url\", \"--\", remote]) !== target + \"\\n\") {",
+  "    fail(\"Git rewrites the confirmed repository URL\");",
+  "  }",
+  "  return transport;",
+  "}",
+  "function directCommit(ref, allowMissing = false) {",
+  "  if (gitResult([\"symbolic-ref\", \"--quiet\", ref]).status !== 1) fail(\"expected a direct branch ref\");",
+  "  if (allowMissing && gitResult([\"show-ref\", \"--verify\", \"--quiet\", \"--\", ref]).status === 1) return undefined;",
+  "  const commit = git([\"show-ref\", \"--verify\", \"--hash\", \"--\", ref]).trim();",
+  "  if (!oid.test(commit) || git([\"rev-parse\", \"--verify\", commit + \"^{commit}\"]) !== commit + \"\\n\") {",
+  "    fail(\"could not verify a branch commit\");",
+  "  }",
+  "  return commit;",
+  "}",
+  "const worktrees = () => git([\"worktree\", \"list\", \"--porcelain\", \"-z\"]).split(\"\\0\");",
+  "function operationInProgress() {",
+  "  return [\"MERGE_HEAD\", \"CHERRY_PICK_HEAD\", \"REVERT_HEAD\", \"rebase-apply\", \"rebase-merge\", \"sequencer\", \"BISECT_START\"]",
+  "    .some(marker => existsSync(git([\"rev-parse\", \"--path-format=absolute\", \"--git-path\", marker]).slice(0, -1)));",
+  "}",
+  "function pathAndParents(path) {",
+  "  const parts = path.replace(/\\/$/, \"\").normalize(\"NFC\").toLowerCase().split(\"/\");",
+  "  return parts.map((_, index) => parts.slice(0, index + 1).join(\"/\"));",
+  "}",
+  "function checkWork(from, localBase, target) {",
+  "  const status = git([\"status\", \"--porcelain=v1\", \"-z\", \"--no-renames\", \"--untracked-files=all\", \"--ignored=matching\",",
+  "    \"--ignore-submodules=none\"]).split(\"\\0\").filter(Boolean);",
+  "  const hidden = git([\"ls-files\", \"-v\", \"-z\"]).split(\"\\0\").filter(line => /^[a-zS] /.test(line));",
+  "  const protectedPaths = [...status.map(row => pathAndParents(row.slice(3))),",
+  "    ...hidden.map(row => pathAndParents(row.slice(2)))];",
+  "  const protectedExact = new Set(protectedPaths.map(paths => paths.at(-1)));",
+  "  const protectedPrefixes = new Set(protectedPaths.flat());",
+  "  for (const [before, after] of [[from, localBase], [localBase, target]]) {",
+  "    if (before === after) continue;",
+  "    const changed = git([\"diff-tree\", \"-r\", \"--name-only\", \"--no-renames\", \"--no-relative\", \"-z\", before, after, \"--\"]);",
+  "    for (const path of changed.split(\"\\0\").filter(Boolean)) {",
+  "      const parents = pathAndParents(path);",
+  "      if (protectedPrefixes.has(parents.at(-1)) || parents.some(parent => protectedExact.has(parent))) {",
+  "        fail(\"a checkout or fast-forward would affect a path with local work\");",
+  "      }",
+  "    }",
+  "  }",
+  "}",
+  "function update(target) {",
+  "  const checkout = git([\"symbolic-ref\", \"--quiet\", \"HEAD\"]).trim();",
+  "  if (checkout !== baseRef && checkout !== branchRef) fail(\"the active checkout is unrelated to the delivery\");",
+  "  const baseUses = worktrees().filter(row => row === \"branch \" + baseRef).length;",
+  "  if (baseUses !== Number(checkout === baseRef)) fail(\"the default branch is in use by another worktree\");",
+  "  if (operationInProgress()) fail(\"a Git operation is already in progress\");",
+  "  const from = directCommit(checkout);",
+  "  const localBase = checkout === baseRef ? from : directCommit(baseRef, true);",
+  "  const switchTip = localBase ?? target;",
+  "  let finalTip = target;",
+  "  if (localBase && !ancestor(localBase, target)) {",
+  "    if (!ancestor(target, localBase)) fail(\"the local default branch cannot fast-forward to the fetched tip\");",
+  "    finalTip = localBase;",
+  "  }",
+  "  checkWork(from, switchTip, finalTip);",
+  "  if (checkout !== baseRef) {",
+  "    const args = [\"switch\", \"--no-guess\", \"--no-overwrite-ignore\", \"--no-recurse-submodules\"];",
+  "    if (localBase) git([...args, \"--\", base]);",
+  "    else git([...args, \"--no-track\", \"--create\", base, \"--\", target]);",
+  "  }",
+  "  if (git([\"symbolic-ref\", \"--quiet\", \"HEAD\"]) !== baseRef + \"\\n\" || directCommit(baseRef) !== switchTip) {",
+  "    fail(\"the default checkout changed during the update\");",
+  "  }",
+  "  if (finalTip !== switchTip) {",
+  "    git([\"-c\", \"submodule.recurse=false\", \"-c\", \"branch.\" + base + \".mergeOptions=\",",
+  "      \"merge\", \"--ff-only\", \"--no-overwrite-ignore\", \"--no-autostash\", \"--no-edit\", finalTip]);",
+  "  }",
+  "  if (git([\"symbolic-ref\", \"--quiet\", \"HEAD\"]) !== baseRef + \"\\n\" || directCommit(baseRef) !== finalTip) {",
+  "    fail(\"the local default branch did not include the fetched tip\");",
+  "  }",
+  "}",
+  "function cleanup(transport) {",
+  "  if (directCommit(branchRef, true) !== head) return;",
+  "  const localBase = directCommit(baseRef);",
+  "  if (!ancestor(head, localBase)) return;",
+  "  const reflog = git([\"reflog\", \"show\", \"--format=%H\", branchRef]).trim().split(\"\\n\").filter(Boolean);",
+  "  if (reflog.some(commit => !oid.test(commit)) ||",
+  "      git([\"rev-list\", \"--max-count=1\", head, ...new Set(reflog), \"--not\", localBase]) !== \"\") return;",
+  "  const remoteHead = gitResult([...transport, \"ls-remote\", \"--exit-code\", \"--refs\", \"--\", remote, branchRef]);",
+  "  if (!(remoteHead.status === 0 && remoteHead.stdout === head + \"\\t\" + branchRef + \"\\n\") &&",
+  "      !(remoteHead.status === 2 && remoteHead.stdout === \"\" && remoteHead.stderr === \"\")) return;",
+  "  const repo = github(`query($owner:String!, $name:String!, $branch:String!) {",
+  "    repository(owner:$owner, name:$name) {",
+  "      url pullRequests(states:OPEN, baseRefName:$branch, first:1) { totalCount }",
+  "    }",
+  "  }`, \"-f\", \"branch=\" + branch);",
+  "  if (repo.pullRequests?.totalCount !== 0) return;",
+  "  if (worktrees().some(row => row === \"branch \" + branchRef || row === \"detached\" || row.startsWith(\"prunable\"))) return;",
+  "  git([\"update-ref\", \"--stdin\"], [",
+  "    \"start\",",
+  "    \"option no-deref\",",
+  "    \"verify \" + baseRef + \" \" + localBase,",
+  "    \"option no-deref\",",
+  "    \"delete \" + branchRef + \" \" + head,",
+  "    \"commit\",",
+  "    \"\",",
+  "  ].join(\"\\n\"));",
+  "  // Only remove configuration for a branch that is still absent.",
+  "  if (!directCommit(branchRef, true)) {",
+  "    const removed = gitResult([\"config\", \"--local\", \"--remove-section\", \"branch.\" + branch]);",
+  "    if (removed.status !== 0 && !removed.stderr.includes(\"no such section\")) fail(\"branch configuration cleanup failed\");",
+  "  }",
+  "}",
+  "if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||",
+  "    !/^[a-z0-9.-]+\\/[\\w.-]+\\/[\\w.-]+$/i.test(repository) ||",
+  "    url !== repoUrl + \"/pull/\" + number || !base || !branch || base === branch || !oid.test(head)) {",
+  "  console.error(\"PR local update: invalid delivery pins\");",
+  "  process.exit(1);",
+  "}",
+  "let updated = false;",
+  "try {",
+  "  for (const ref of [baseRef, branchRef]) git([\"check-ref-format\", ref]);",
+  "  gitOptions.cwd = git([\"rev-parse\", \"--show-toplevel\"]).slice(0, -1);",
+  "  const merge = mergedCommit();",
+  "  const transport = transportForDefault();",
+  "  const advertised = git([...transport, \"ls-remote\", \"--exit-code\", \"--refs\", \"--\", remote, baseRef]);",
+  "  const fetched = advertised.split(\"\\t\")[0];",
+  "  if (!oid.test(fetched) || fetched.length !== head.length || advertised !== fetched + \"\\t\" + baseRef + \"\\n\") {",
+  "    fail(\"Git did not advertise one exact tip for the pinned default branch\");",
+  "  }",
+  "  git([...transport, \"fetch\", \"--no-tags\", \"--no-recurse-submodules\", \"--no-prune\", \"--no-prune-tags\",",
+  "    \"--no-auto-maintenance\", \"--no-write-commit-graph\", \"--no-write-fetch-head\", \"--refmap=\", \"--\",",
+  "    remote, fetched]);",
+  "  if (git([\"rev-parse\", \"--verify\", fetched + \"^{commit}\"]) !== fetched + \"\\n\") fail(\"the fetched tip is not an exact commit\");",
+  "  if (!ancestor(merge, fetched)) fail(\"the fetched default branch does not contain the verified merge\");",
+  "  try {",
+  "    update(fetched);",
+  "    updated = true;",
+  "  } finally {",
+  "    try {",
+  "      cleanup(transport);",
+  "    } catch (error) {",
+  "      console.error(\"PR branch cleanup: \" + error.message);",
+  "    }",
+  "  }",
+  "} catch (error) {",
+  "  console.error(\"PR local update: \" + error.message);",
+  "}",
+  "process.exit(updated ? 0 : 1);",
+  "' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'",
+].join('\n');
 
 const LOCAL_UPDATE_RESULTS = {
   localDefaultUpdated:
-    'The command exited with status zero: the local default branch is updated; the workflow completes, returning the pull request number and URL, the fact that the pull request is merged, and that the local default branch was fast-forwarded to the merged head.',
+    'The command exited with status zero: the checked-out local default branch includes the verified fetched tip and the merge.',
   localDefaultNotUpdated:
-    'The command exited with a nonzero status: the local default branch is not updated; the workflow completes, since the pull request is merged either way, returning the pull request number and URL, the fact that the pull request is merged, and that the local default branch was not fast-forwarded to the merged head.',
+    'The command exited with a nonzero status: the local update could not be completed safely. The pull request remains confirmed merged.',
+} as const;
+
+const DIAGNOSE_CHECKS_PROMPT = [
+  "Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.",
+  "Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.",
+  "Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.",
+  "Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.",
+  "",
+  "> Original request: <caller-input>",
+  "> Opening verification report: <opening-report>",
+  "> Original evaluated revision: <original-evaluated-revision>",
+  "> Pull request: <pull-request-url>",
+  "> Pull request number: <pull-request>",
+  "> Repository: <pull-request-repository>",
+  "> Base branch: <pull-request-base>",
+  "> Delivery branch: <delivery-branch>",
+  "> Published head: <published-head>",
+  "> Prior repairs: <repair-history>",
+].join('\n');
+
+const DIAGNOSE_CHECKS_RESULTS = {
+  actionable: "Coder confirms the delivery pins and identifies a failing check, repository cause, and a new remedy supported by evidence. Output shall include `coderOutput: <verbatim final text>`.",
+  waitAgain: "Coder reports evidence of pending checks on the same head or a cleared transient cause. Output shall include `coderOutput: <verbatim final text>`.",
+  blocked: "Coder identifies an external blocker, mismatched or missing evidence, or absence of a new remedy. Output shall include `coderOutput: <verbatim final text>`.",
+  needsBossReply: OPEN_PULL_REQUEST_RESULTS.needsBossReply,
 } as const;
 
 const FIX_CODING_REQUEST =
-  "The pull request's checks are red on the checked-out branch. Inspect the failing checks with `gh pr checks` and `gh run view --log-failed`, fix their cause on this branch with a minimal change, and make the checks pass.";
+  "Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original verification obligations and IR reference, run the required checks, and have CODE review the complete repair. Return the canonical CODE result for the verified, reviewed revision.";
 
 const STATE_DESCRIPTIONS = {
   ready: 'Waiting for a reviewed branch to deliver through a pull request.',
   openPullRequest:
-    'Coder is publishing the branch and opening its pull request without changing any file or making any commit.',
+    'Coder is confirming the reviewed and verified revision, resolving the merge policy, and publishing the exact revision through a pull request.',
   awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
-  waitForChecks: "Waiting for the pull request's checks before any fix attempt.",
+  waitForChecks: "Waiting for checks on the published pull request revision.",
+  diagnoseChecks: 'Coder is diagnosing the failed check wait on the published revision.',
   fixChecks:
-    "The CODE playbook is making the one fix attempt for the pull request's failing checks.",
+    "CODE is repairing the diagnosed check failure and verifying the original change.",
   publishFix:
     'Pushing the fix to the published pull request and waiting until its head is the pushed commit.',
   waitForFixChecks:
-    "Waiting for the pull request's checks after the one fix attempt.",
+    "Waiting for the pull request's checks on the published repair.",
   mergePullRequest:
-    'Merging the published pull request into the repository default branch and confirming the merge.',
+    'Observing the checked pull request and waiting for GitHub to confirm its merge.',
   updateLocalDefault:
-    'Fast-forwarding the local default branch to the merged head.',
+    'Updating the local default branch to include the confirmed merge.',
   failed:
     'The pull-request workflow failed outside its authored outcomes and is waiting for a new delivery request.',
   mergedLocalUpdated:
-    'The pull request is merged and the local default branch was fast-forwarded to the merged head.',
+    'GitHub confirmed the pull request merged and the local default branch includes the merge.',
   mergedLocalNotUpdated:
-    'The pull request is merged, but the local default branch was not fast-forwarded to the merged head.',
+    'GitHub confirmed the pull request merged and the local default branch could not be updated.',
   notPublished:
     "The branch or its pull request was not published; the workflow failed with Coder's complete result and its reason.",
   fixFailed:
-    "The one CODE fix attempt ended in an authored abort or failure, or a terminal result that did not prove its success; the workflow failed relaying that result and left the pull request open.",
+    "CODE's repair ended in an authored abort or failure, or a terminal result that did not prove its success; the workflow failed relaying that result and left the pull request open.",
   fixNotPublished:
     'The fix was not published; the workflow failed and left the pull request open.',
   checksFailed:
-    'The checks are still failing after the one fix attempt; the workflow failed and left the pull request open.',
+    'Check diagnosis stopped delivery with the pull request open.',
   mergeUnconfirmed:
-    'The merge was refused or could not be confirmed; the workflow failed with an unconfirmed merge, leaving the pull request in the state GitHub reports.',
+    'GitHub did not confirm the merge of the checked pull request revision.',
 } as const;
 
 type DescribedStateId = keyof typeof STATE_DESCRIPTIONS;
@@ -440,16 +1040,34 @@ function shellLiteral(value: string): string {
   return `'${value.split("'").join("'\\''")}'`;
 }
 
-/**
- * Replaces the single-quoted `'<pull-request-url>'` shell word, quotes
- * included, with the bound literal; an absent value keeps the placeholder.
- */
-function bindPullRequestUrl(template: string, context: PrContext): string {
-  const url = context.pullRequestUrl;
-  if (url === undefined) return template;
-  return template
-    .split(`'${PULL_REQUEST_URL_PLACEHOLDER}'`)
-    .join(shellLiteral(url));
+/** Substitute source tokens in one pass so a pin can never introduce another binding. */
+function bindDeliveryCommand(
+  template: string,
+  context: PrContext,
+  head: string | undefined,
+): string {
+  const pins: Readonly<Record<string, string | undefined>> = {
+    'pull-request': context.pullRequest,
+    'pull-request-url': context.pullRequestUrl,
+    'pull-request-repository': context.pullRequestRepository,
+    'pull-request-base': context.pullRequestBase,
+    'delivery-branch': context.deliveryBranch,
+    'published-head': head,
+    'reviewed-fix-head': context.reviewedFixHead,
+    'merge-policy': context.mergePolicy,
+  };
+  return template.replace(/'<([a-z-]+)>'/g, (_, name: string) => {
+    const value = pins[name];
+    return shellLiteral(value === undefined || value.includes('\0') ? '' : value);
+  });
+}
+
+function checkWaitCommand(context: PrContext, head: string | undefined): string {
+  return bindDeliveryCommand(CHECK_WAIT_COMMAND, context, head);
+}
+
+function publishFixCommand(context: PrContext): string {
+  return bindDeliveryCommand(PUBLISH_FIX_COMMAND_TEMPLATE, context, context.publishedHead);
 }
 
 /** Quoted relay: empty values add no line; multi-line values quote each line. */
@@ -465,10 +1083,35 @@ function quotedRelay(values: readonly (readonly [string, string])[]): string {
     .join('\n');
 }
 
+function repairInput(context: PrContext) {
+  return {
+    callerInput: context.callerInput ?? CALLER_INPUT_PLACEHOLDER,
+    openingReport: context.openingReport ?? '',
+    originalEvaluatedRevision: context.originalEvaluatedRevision ?? '',
+    pullRequest: context.pullRequest ?? '',
+    pullRequestUrl: context.pullRequestUrl ?? PULL_REQUEST_URL_PLACEHOLDER,
+    pullRequestRepository: context.pullRequestRepository ?? '',
+    pullRequestBase: context.pullRequestBase ?? '',
+    deliveryBranch: context.deliveryBranch ?? '',
+    publishedHead: context.publishedHead ?? '',
+    repairHistory: JSON.stringify(context.repairHistory ?? []),
+  };
+}
+
 function fixCallText(context: PrContext): string {
+  const input = repairInput(context);
   return quotedRelay([
-    ['Original request', context.callerInput ?? CALLER_INPUT_PLACEHOLDER],
-    ['Pull request', context.pullRequestUrl ?? PULL_REQUEST_URL_PLACEHOLDER],
+    ['Original request', input.callerInput],
+    ['Opening verification report', input.openingReport],
+    ['Original evaluated revision', input.originalEvaluatedRevision],
+    ['Pull request', input.pullRequestUrl],
+    ['Pull request number', input.pullRequest],
+    ['Repository', input.pullRequestRepository],
+    ['Base branch', input.pullRequestBase],
+    ['Delivery branch', input.deliveryBranch],
+    ['Published head', input.publishedHead],
+    ['Prior repairs', input.repairHistory],
+    ['Diagnosis', context.diagnosis ?? ''],
     ['Coding request', FIX_CODING_REQUEST],
   ]);
 }
@@ -487,12 +1130,48 @@ function playerGuard(event: unknown, guard: PlayerOutput['guard']): boolean {
   return actorOutput(event)?.guard === guard;
 }
 
-function isOpened({ event }: { event: unknown }): boolean {
+function isMergePolicy(value: unknown): value is PrMergePolicy {
   return (
-    playerGuard(event, 'opened') &&
-    outputString(event, 'pullRequest') !== undefined &&
-    outputString(event, 'pullRequestUrl') !== undefined
+    value === 'repository' ||
+    value === 'merge' ||
+    value === 'squash' ||
+    value === 'rebase'
   );
+}
+
+function openedDelivery(event: unknown): PrDeliveryPins | undefined {
+  const output = actorOutput(event);
+  if (output?.guard !== 'opened' || !isNonEmptyString(output.coderOutput)) return undefined;
+  const {
+    pullRequest,
+    pullRequestUrl,
+    pullRequestRepository,
+    pullRequestBase,
+    deliveryBranch,
+    mergePolicy,
+    publishedHead,
+  } = output;
+  if (
+    !isNonEmptyString(pullRequest) ||
+    !isNonEmptyString(pullRequestUrl) ||
+    !isNonEmptyString(pullRequestRepository) ||
+    !/^[^/\s]+\/[^/\s]+\/[^/\s]+$/.test(pullRequestRepository) ||
+    !isNonEmptyString(pullRequestBase) ||
+    !isNonEmptyString(deliveryBranch) ||
+    !isMergePolicy(mergePolicy) ||
+    !isNonEmptyString(publishedHead)
+  ) {
+    return undefined;
+  }
+  return {
+    pullRequest,
+    pullRequestUrl,
+    pullRequestRepository,
+    pullRequestBase,
+    deliveryBranch,
+    mergePolicy,
+    publishedHead,
+  };
 }
 
 function isNotPublished({ event }: { event: unknown }): boolean {
@@ -639,8 +1318,13 @@ const machineSetup = setup({
   guards: {
     validStartPr: ({ event }) =>
       event.type === 'START_PR' && isNonEmptyString(event.callerInput),
-    isOpened,
+    isOpened: ({ event }) => openedDelivery(event) !== undefined,
     isNotPublished,
+    isActionable: ({ event }) => playerGuard(event, 'actionable') && !!outputString(event, 'coderOutput'),
+    isBlocked: ({ event }) => playerGuard(event, 'blocked') && !!outputString(event, 'coderOutput'),
+    canWaitAgain: ({ context, event }) => context.publishedHead !== context.waitedHead &&
+      playerGuard(event, 'waitAgain') && !!outputString(event, 'coderOutput'),
+    isWaitAgain: ({ event }) => playerGuard(event, 'waitAgain') && !!outputString(event, 'coderOutput'),
     needsBossReply,
     emptyBossReply: ({ event }) =>
       event.type === 'BOSS_REPLY' && event.answer.trim().length === 0,
@@ -651,8 +1335,6 @@ const machineSetup = setup({
     isAuthoredCodeFailure,
     fixPublished: scriptOutcome('fixPublished', 'zero'),
     fixNotPublished: scriptOutcome('fixNotPublished', 'nonzero'),
-    waitForFixChecksPassed: scriptOutcome('checksPassed', 'zero'),
-    checksStillFailing: scriptOutcome('checksStillFailing', 'nonzero'),
     merged: scriptOutcome('merged', 'zero'),
     mergeRefused: scriptOutcome('mergeRefused', 'nonzero'),
     localDefaultUpdated: scriptOutcome('localDefaultUpdated', 'zero'),
@@ -671,8 +1353,19 @@ const machineSetup = setup({
       if (event.type !== 'START_PR') return {};
       return {
         callerInput: event.callerInput,
+        reviewedFixHead: undefined,
+        openingReport: undefined,
+        originalEvaluatedRevision: undefined,
+        diagnosis: undefined,
+        waitedHead: undefined,
+        repairHistory: [],
         pullRequest: undefined,
         pullRequestUrl: undefined,
+        pullRequestRepository: undefined,
+        pullRequestBase: undefined,
+        deliveryBranch: undefined,
+        mergePolicy: undefined,
+        publishedHead: undefined,
         coderOutput: undefined,
         childResult: undefined,
         localDefaultUpdated: undefined,
@@ -683,20 +1376,23 @@ const machineSetup = setup({
       };
     }),
     rememberOpened: assign(({ event }) => ({
-      pullRequest: outputString(event, 'pullRequest'),
-      pullRequestUrl: outputString(event, 'pullRequestUrl'),
+      ...openedDelivery(event),
+      originalEvaluatedRevision: outputString(event, 'publishedHead'),
+      openingReport: outputString(event, 'coderOutput'),
     })),
+    rememberDiagnosis: assign(({ event }) => ({ diagnosis: outputString(event, 'coderOutput') })),
+    rememberWait: assign(({ context }) => ({ waitedHead: context.publishedHead })),
     completeNotPublished: assign(({ event }) => ({
       coderOutput: outputString(event, 'coderOutput'),
       completion: 'not-published' as const,
     })),
-    setPendingBossQuestion: assign(({ event }) => {
+    setPendingBossQuestion: assign(({ event }, { state }: { state: ResumableStateId }) => {
       const question = outputString(event, 'question');
       if (question === undefined) return {};
       const pending: PendingBossQuestion = {
-        questionId: 'openPullRequest',
-        resumeStateId: 'openPullRequest',
-        sourceItem: 'PR-1',
+        questionId: state,
+        resumeStateId: state,
+        sourceItem: state === 'openPullRequest' ? 'PR-1' : 'PR-40',
         asker: { kind: 'role', roleId: 'coder' },
         question,
       };
@@ -727,10 +1423,29 @@ const machineSetup = setup({
       childResult: insufficientCodeResult(event),
       completion: 'fix-failed' as const,
     })),
+    rememberReviewedFix: assign(({ event }) => {
+      const output = childOutputOf(event);
+      return { reviewedFixHead: isRecord(output) && typeof output.finalEvaluatedRevision === 'string'
+        ? output.finalEvaluatedRevision : undefined };
+    }),
+    rememberPublishedFix: assign(({ context }) => {
+      const { publishedHead, diagnosis, reviewedFixHead } = context;
+      if (!publishedHead || !diagnosis || !reviewedFixHead) {
+        throw new Error('Confirmed repair lacks its published head, diagnosis or reviewed revision');
+      }
+      return {
+        publishedHead: reviewedFixHead,
+        reviewedFixHead: undefined,
+        repairHistory: [...context.repairHistory ?? [], { publishedHead, diagnosis, finalEvaluatedRevision: reviewedFixHead }],
+      };
+    }),
     completeFixNotPublished: assign({
       completion: 'fix-not-published' as const,
     }),
-    completeChecksFailed: assign({ completion: 'checks-failed' as const }),
+    completeChecksFailed: assign(({ event }) => ({
+      completion: 'checks-failed' as const,
+      coderOutput: outputString(event, 'coderOutput'),
+    })),
     completeMergeUnconfirmed: assign({
       completion: 'merge-unconfirmed' as const,
     }),
@@ -748,7 +1463,7 @@ const machineSetup = setup({
     rememberMalformedPlayerOutput: assign({
       lastError: (): ErrorRecord => ({
         name: 'Error',
-        message: 'Coder result for PR-1 did not match an available outcome.',
+        message: 'Coder result did not match an available outcome.',
       }),
     }),
     rememberMalformedScriptOutput: assign({
@@ -827,6 +1542,8 @@ export const prMachine = machineSetup.createMachine({
           status: 'not-merged',
           reason: context.completion,
           ...pullRequestIdentity(context),
+          ...(context.completion === 'checks-failed' && context.coderOutput !== undefined
+            ? { coderOutput: context.coderOutput } : {}),
         };
       case 'merge-unconfirmed':
         return {
@@ -917,7 +1634,7 @@ export const prMachine = machineSetup.createMachine({
                   acceptedOutcome: 'needsBossReply',
                 },
               },
-              'setPendingBossQuestion',
+              { type: 'setPendingBossQuestion', params: { state: 'openPullRequest' } },
             ],
           },
           { target: 'failed', actions: 'rememberMalformedPlayerOutput' },
@@ -937,7 +1654,7 @@ export const prMachine = machineSetup.createMachine({
             target: '#failed',
             actions: 'rememberEmptyBossReplyError',
           },
-          ...resumableStates(['openPullRequest']),
+          ...resumableStates(['openPullRequest', 'diagnoseChecks']),
         ],
         START_PR: {
           guard: 'validStartPr',
@@ -953,16 +1670,98 @@ export const prMachine = machineSetup.createMachine({
       tags: ['playbook.busy'],
       invoke: {
         src: 'script',
-        input: (): ScriptInput => ({
+        input: ({ context }): ScriptInput => ({
           stateId: 'waitForChecks',
           sourceItem: 'PR-2',
-          command: CHECK_WAIT_COMMAND,
+          command: checkWaitCommand(context, context.publishedHead),
           result: WAIT_FOR_CHECKS_RESULTS,
         }),
         onDone: [
           { guard: 'waitForChecksPassed', target: 'mergePullRequest' },
-          { guard: 'waitForChecksFailed', target: 'fixChecks' },
+          { guard: 'waitForChecksFailed', target: 'diagnoseChecks' },
           { target: 'failed', actions: 'rememberMalformedScriptOutput' },
+        ],
+        onError: { target: 'failed', actions: 'rememberActorError' },
+      },
+    },
+    diagnoseChecks: {
+      id: 'diagnoseChecks',
+      description: STATE_DESCRIPTIONS.diagnoseChecks,
+      meta: playbookMeta('diagnoseChecks', 'coder'),
+      tags: ['playbook.busy'],
+      invoke: {
+        src: 'player',
+        input: ({ context }): PlayerInput => ({
+          stateId: 'diagnoseChecks',
+          role: 'coder',
+          sourceItem: 'PR-40',
+          prompt: DIAGNOSE_CHECKS_PROMPT,
+          result: DIAGNOSE_CHECKS_RESULTS,
+          ...repairInput(context),
+          ...(context.pendingBossQuestion && { pendingBossQuestion: context.pendingBossQuestion }),
+          ...(context.bossReply && { bossReply: context.bossReply }),
+        }),
+        onDone: [
+          {
+            guard: 'isActionable',
+            target: 'fixChecks',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'fixChecks', acceptedOutcome: 'actionable' },
+              },
+              'rememberDiagnosis',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'canWaitAgain',
+            target: 'waitForChecks',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'waitForChecks', acceptedOutcome: 'waitAgain' },
+              },
+              'rememberWait',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'isWaitAgain',
+            target: 'checksFailed',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'checksFailed', acceptedOutcome: 'waitAgain' },
+              },
+              'completeChecksFailed',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'isBlocked',
+            target: 'checksFailed',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'checksFailed', acceptedOutcome: 'blocked' },
+              },
+              'completeChecksFailed',
+              'clearBossReplyContext',
+            ],
+          },
+          {
+            guard: 'needsBossReply',
+            target: 'awaitBossReply',
+            actions: [
+              {
+                type: 'playbook.acceptedOutcome',
+                params: { source: 'diagnoseChecks', target: 'awaitBossReply', acceptedOutcome: 'needsBossReply' },
+              },
+              { type: 'setPendingBossQuestion', params: { state: 'diagnoseChecks' } },
+            ],
+          },
+          { target: 'failed', actions: 'rememberMalformedPlayerOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },
       },
@@ -981,7 +1780,7 @@ export const prMachine = machineSetup.createMachine({
           text: fixCallText(context),
         }),
         onDone: [
-          { guard: 'isCodeSuccess', target: 'publishFix' },
+          { guard: 'isCodeSuccess', target: 'publishFix', actions: 'rememberReviewedFix' },
           {
             guard: 'isInsufficientCodeResult',
             target: 'fixFailed',
@@ -1009,11 +1808,11 @@ export const prMachine = machineSetup.createMachine({
         input: ({ context }): ScriptInput => ({
           stateId: 'publishFix',
           sourceItem: 'PR-4',
-          command: bindPullRequestUrl(PUBLISH_FIX_COMMAND_TEMPLATE, context),
+          command: publishFixCommand(context),
           result: PUBLISH_FIX_RESULTS,
         }),
         onDone: [
-          { guard: 'fixPublished', target: 'waitForFixChecks' },
+          { guard: 'fixPublished', target: 'waitForFixChecks', actions: 'rememberPublishedFix' },
           {
             guard: 'fixNotPublished',
             target: 'fixNotPublished',
@@ -1031,19 +1830,15 @@ export const prMachine = machineSetup.createMachine({
       tags: ['playbook.busy'],
       invoke: {
         src: 'script',
-        input: (): ScriptInput => ({
+        input: ({ context }): ScriptInput => ({
           stateId: 'waitForFixChecks',
           sourceItem: 'PR-5',
-          command: CHECK_WAIT_COMMAND,
-          result: WAIT_FOR_FIX_CHECKS_RESULTS,
+          command: checkWaitCommand(context, context.publishedHead),
+          result: WAIT_FOR_CHECKS_RESULTS,
         }),
         onDone: [
-          { guard: 'waitForFixChecksPassed', target: 'mergePullRequest' },
-          {
-            guard: 'checksStillFailing',
-            target: 'checksFailed',
-            actions: 'completeChecksFailed',
-          },
+          { guard: 'waitForChecksPassed', target: 'mergePullRequest' },
+          { guard: 'waitForChecksFailed', target: 'diagnoseChecks' },
           { target: 'failed', actions: 'rememberMalformedScriptOutput' },
         ],
         onError: { target: 'failed', actions: 'rememberActorError' },
@@ -1059,7 +1854,7 @@ export const prMachine = machineSetup.createMachine({
         input: ({ context }): ScriptInput => ({
           stateId: 'mergePullRequest',
           sourceItem: 'PR-6',
-          command: bindPullRequestUrl(MERGE_COMMAND_TEMPLATE, context),
+          command: bindDeliveryCommand(MERGE_COMMAND_TEMPLATE, context, context.publishedHead),
           result: MERGE_RESULTS,
         }),
         onDone: [
@@ -1081,10 +1876,10 @@ export const prMachine = machineSetup.createMachine({
       tags: ['playbook.busy'],
       invoke: {
         src: 'script',
-        input: (): ScriptInput => ({
+        input: ({ context }): ScriptInput => ({
           stateId: 'updateLocalDefault',
           sourceItem: 'PR-7',
-          command: LOCAL_UPDATE_COMMAND,
+          command: bindDeliveryCommand(LOCAL_UPDATE_COMMAND, context, context.publishedHead),
           result: LOCAL_UPDATE_RESULTS,
         }),
         onDone: [

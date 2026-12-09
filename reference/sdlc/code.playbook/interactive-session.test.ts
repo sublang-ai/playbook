@@ -1797,7 +1797,7 @@ function executionProjection() {
         manifestCommand: 'code',
         command: 'code',
         intent:
-          'implement a coding intent in reviewed, one-commit phases, using an intent record when needed',
+          'implement a coding change directly or task by task through an intent record, verify it and review all implementation commits once',
         artifactSchema: 3,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],

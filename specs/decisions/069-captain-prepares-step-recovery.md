@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-09-24); revised (2026-12-08).
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-051](051-host-selected-runtime-recovery.md).
 Amended by [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
 
@@ -37,7 +37,7 @@ This record lets a model- or host-selected recovery action, bounded automatic re
 - The shared runtime captures the current invocation before calling its actor and retains that checkpoint with a parked failure or Boss question.
   Retry of a step that calls no player reenters that invocation with its original context and input, preserving completed predecessor steps and parent/child ownership.
   Replay permission for it is established from that invocation's effect boundary, not from all work performed during the Boss turn.
-  A player step's retry continues its open call instead, each exchange under that call's repository check ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
+  A player step's retry starts a fresh call at a zero-exchange checkpoint and otherwise continues its open call under that call's repository check ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 - A missing judgment after a receipted commit is recovered from the saved player text and receipt, without repeating the player.
   The host appends only a validated missing semantic candidate and uses the established reconstructed-result delivery.
 - Preparation does not prove completion or override repository-effect evidence.

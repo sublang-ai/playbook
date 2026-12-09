@@ -295,8 +295,10 @@ describe.runIf(compiler !== undefined)("real SLC closure discovery", () => {
       );
       const before = await harness.pipelineInputIdentity(pipeline, discovery);
       const changed = structuredClone(catalog);
-      changed.workflows.review.output.properties.evaluatedRevision.description +=
-        " Published clarification.";
+      const checksFailed = changed.workflows.pr.output.anyOf.find(
+        (arm: Schema) => arm.properties?.reason?.const === "checks-failed",
+      );
+      checksFailed.properties.coderOutput.description += " Published clarification.";
       await writeFile(
         join(pipeline, "workflow-contracts.json"),
         JSON.stringify(changed),

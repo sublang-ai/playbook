@@ -293,7 +293,7 @@ const inert = createPlaybookRuntime({
 ```
 
 `createWorktreeHostCapabilities()` requires only that `cwd` exist and returns
-exactly `repository: { identity, observe, acquire, runExclusive, runDeferred }` and
+exactly `repository: { identity, observe, acquire, prepareEntry, runExclusive, runDeferred }` and
 `effectLedger: { snapshot, writeAhead }`. The governed worktree is bound at
 every governed call and observation rather than fixed at construction: it is
 the canonical root of the nearest Git worktree containing `cwd`, or — when
@@ -301,9 +301,7 @@ there is none — `cwd` itself as the prospective root `{ worktree, gitDir:
 worktree/.git }` that a later `git init` there binds unchanged. A directory
 that is not a repository yet observes as the null (all-zero) HEAD over its
 non-ignored content, exactly as `git init` would then see it, and an unborn
-HEAD observes as the null OID too; so a workflow whose first step runs
-`test -e .git || git init` in its working directory receives `unchanged`, and
-its first root commit receives `one-descendant-commit` with that commit's OID.
+HEAD observes as the null OID too.
 `identity` is the binding at construction; each boundary records the binding
 its baseline observed. The ledger is in memory and starts from the optional
 `effectLedger` seed, so a host that wants durability keeps
@@ -319,6 +317,17 @@ Overlapping calls on one worktree run one at a time, in no guaranteed order.
 A write the ledger rejects after a boundary has started leaves the worktree
 claim quarantined, exactly as it would under `playbook run`: treat that
 rejection as terminal for the worktree in this process.
+
+For standalone Git preparation, call `repository.prepareEntry(mode, signal)`
+on the bound capability or import `prepareRepositoryEntry({ cwd, mode, signal })`
+from the same facade. With `new-work`, a plain directory becomes a worktree
+with an empty root commit. An unborn worktree gains that root on its current
+branch. Creating the commit requires a configured Git author and committer.
+Existing files and the index keep their contents. With `existing-work`, preparation requires a real
+HEAD commit. Both modes accept an existing HEAD. The result carries either
+`status: 'ready'` with the identity and head, or `status: 'failed'` with the
+phase and reason. Its `effects` records any initialization or root creation
+that succeeded, including when a later step failed.
 
 The module functions `observeGitRepository(cwd)`,
 `captureRepositoryReceipt(baseline, { allowedDispositions })`, and
@@ -465,6 +474,21 @@ holds. The preparation hook, single import, registry checks and the plan's
 canonical `from` are unchanged, and a supplied module is never written back to
 your config files
 ([DR-083](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/083-module-locations-supplied-at-launch.md)).
+
+The session host reads the optional `repositoryEntry` map from the loaded
+registry, including a module supplied by path or loaded on reopen. A custom
+registry can declare, for example, `repositoryEntry: { implement: 'new-work' }`
+where `implement` is its compiled player state id. The declaration applies to
+both direct and nested calls. Omit it for a workflow that needs no Git setup.
+
+Packaged CODE requests `new-work` on its first authoring step, and DECIDE
+requests it at synthesis after both proposals. BRANCH, REVIEW and PR request
+`existing-work` before their first player call. Planning and inspection can
+run in a plain directory. When setup changes the worktree, observers receive
+one `captain_status` with the turn id and `data.repositoryEntry` before the
+player starts or the failure is reported. The empty root OID, when present,
+is the baseline for subsequent player work. A Git preparation failure parks the
+step with its cause so it can be retried after the problem is resolved.
 
 `shared.readLeaseState(sessionId)` reports `active`, `idle` or `unknown` without
 changing files. Use it for presentation; mutations still require a lease.

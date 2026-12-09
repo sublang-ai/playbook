@@ -29,8 +29,9 @@ Run `playbook` for an interactive tmux UI powered by [cligent](https://github.co
 
 ## Quick start
 
-Out of the box, Playbook includes **CODE** for implementation, **REVIEW** for commit-based review and fixes, **DECIDE** for independently proposed and reviewed specification decisions, **DEV** for repository-aware planning of a development request, **BRANCH** for checking out a new branch for a GitHub issue, **PR** for publishing, checking, and merging that branch through a pull request, and **INSPECT** for explaining supplied material or a running interface without changing the repository.
-CODE and DECIDE call REVIEW as a nested playbook; DEV calls CODE, or DECIDE and then CODE, and wraps them in BRANCH and PR when the request names a GitHub issue or asks for a pull request.
+Out of the box, Playbook includes **CODE** for implementation, **REVIEW** for commit-based review and fixes, **DECIDE** for independently proposed and reviewed specification decisions, **DEV** for end-to-end development, **BRANCH** for checking out a delivery branch, **PR** for publishing, checking, and merging that branch through a pull request, and **INSPECT** for explaining supplied material or a running interface without changing the repository.
+When you authorize development with `/dev` in a repository with a remote, DEV defaults to delivering through a pull request, with or without a GitHub issue. It works locally when you ask for local work or the repository has no remote. If the destination, commit scope, or ability to deliver is unresolved, DEV asks a routing question.
+DEV calls DECIDE when the work needs a design decision. Its CODE run creates or continues an intent record (IR), passes the checks named in it, and calls REVIEW once after implementation. On the pull request path, PR diagnoses failed checks, repairs actionable failures, and confirms the merge on GitHub.
 
 The shared starter config selects the Captain's and players' adapter from
 locally visible credentials: Claude first, then Codex, and where both are
@@ -52,19 +53,20 @@ Prerequisites:
 
 - Node.js >= 20.6.0
 - Credentials for the configured adapter: authenticated [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` for Claude; authenticated [Codex CLI](https://github.com/openai/codex) or `OPENAI_API_KEY` / `CODEX_ACCESS_TOKEN` for Codex
-- [GitHub CLI](https://cli.github.com/) (`gh`) authenticated for the repository's GitHub remote, for `/branch`, `/pr`, and `/dev` requests that name an issue or ask for a pull request
+- [GitHub CLI](https://cli.github.com/) (`gh`) authenticated for the repository's GitHub remote, for `/branch`, `/pr`, and GitHub issue lookup or delivery through `/dev`
 
 Interactive `playbook` additionally needs tmux 3.3 or newer and [`glow`](https://github.com/charmbracelet/glow#installation) on `PATH`; headless `playbook run` does not.
 
-CODE works in the current directory and can edit and commit autonomously, so use a clean branch or worktree.
+Workflows use the current directory and preserve unrelated local work, including staged, unstaged, and untracked changes. When CODE or DECIDE first needs to commit in a project with no commits, Playbook creates an empty Git root using your configured author and committer identity.
 
 ```sh
 cd /path/to/your/project
 playbook
 ```
 
-Type a task, enter `/code <task>` for implementation, or enter
-`/decide <question>` for an independently proposed and reviewed decision.
+Enter `/dev <goal>` for verified delivery, `/code <task>` for implementation,
+or `/decide <question>` for an independently proposed and reviewed decision.
+You can also describe the task in plain text.
 
 On first launch, Playbook writes its config to `${SPEX_HOME:-$HOME/.spex}/config/playbook.config.yaml`. A config left at either former location — the root's `playbook/playbook.config.yaml` or `${XDG_CONFIG_HOME:-$HOME/.config}/playbook/playbook.config.yaml` — is moved there once on the next launch, unless a relative primary locator would change targets; that case is rejected unchanged with absolute replacements.
 

@@ -23,6 +23,9 @@ export interface PrPlaybookRegistryEntry {
     };
     requiredRoleIds: readonly ['coder'];
     concurrentRoleSets: readonly [];
+    readonly repositoryEntry: Readonly<{
+        openPullRequest: 'existing-work';
+    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): PrOptions;
     createRuntime(options: PrOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;
