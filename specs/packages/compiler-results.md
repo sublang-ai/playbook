@@ -7,6 +7,7 @@
 
 This package specifies the text-to-GEARS producer's acting-result boundary, preservation of source-authored terminal returns, authored Boss-question field declarations, and the separation of separately stated behaviors into their own action items, without changing prompts or outcomes.
 The package also reserves output-clause backticks for unambiguous field declarations.
+It covers how gears2fsm and link preserve a result field’s declared source for the producing boundary’s UUID.
 The Results-boundary guidance is retained after a matched phase comparison; it does not guarantee a compilation-time reduction.
 
 ## External Behavior
