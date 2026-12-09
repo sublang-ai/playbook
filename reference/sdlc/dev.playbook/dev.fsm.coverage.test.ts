@@ -796,8 +796,7 @@ describe('DEV FSM transition coverage', () => {
       sourceItem: 'DEV-6',
       playbookId: 'pr',
       text: [
-        `> Original request: ${request}`,
-        ...quotedPlanningResult,
+        ...planningRelay,
         `> Issue summary: ${branchResult.issueSummary}`,
         `> Branch: ${branchResult.branch}`,
         `> Base revision: ${branchResult.baseRevision}`,
@@ -1110,6 +1109,8 @@ describe('DEV FSM transition coverage', () => {
     expect(workflow.childInputs[2]?.text).toBe(
       [
         '> Original request: Fix the retry issue.',
+        '> Prior discussion: Analyst question: Which issue?',
+        '> Boss reply: Issue #12.',
         '> Planning result: Deliver issue #12 through a pull request.',
         '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
         '> Branch: issue-12-flaky-retry',

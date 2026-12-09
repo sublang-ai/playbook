@@ -95,6 +95,8 @@ describe('DEV FSM introspection', () => {
         playbookId: 'pr',
         text: [
           '> Original request: Plan the request.',
+          '> Prior discussion: Analyst question: Narrow or broad?',
+          '> Boss reply: Narrow.',
           '> Planning result: Proceed with code.',
           '> Issue summary: Issue #12: the retry loops forever.',
           '> Branch: issue-12-flaky-retry',

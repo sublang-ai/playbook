@@ -420,8 +420,8 @@ so it can retry after the prerequisite is restored. [DR-116](https://github.com/
 
 For each governed player call, Playbook records a Git baseline before the call
 and a durable receipt afterward. CODE and DECIDE commit arms, and REVIEW's
-Coder commit arm, accept a commit only when the receipt proves exactly one
-descendant commit and any remaining local work matches the baseline. REVIEW's
+Coder commit arm, require the receipt to identify the named descendant commit at HEAD
+and confirm that remaining local work matches the baseline. REVIEW's
 Reviewer calls, DECIDE's proposal calls, every DEV Analyst planning call,
 BRANCH's Coder call, and PR's opening and diagnosis calls require the current
 commit, index, and worktree contents to stay the same. BRANCH takes its base

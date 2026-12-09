@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { prMachine, type PrContext } from './pr.fsm.js';
+import { runScript } from './fixtures/run-script.js';
 import { enumerateScriptStates } from './pr.fsm.introspect.js';
 
 const localUpdate = enumerateScriptStates(prMachine).find(({ sourceItem }) => sourceItem === 'PR-7')!;
@@ -167,10 +168,8 @@ function fixture(method: 'merge' | 'squash' = 'merge', changedPath = 'after-merg
       },
     }));
   }
-  const run = (extraEnv: NodeJS.ProcessEnv = {}) =>
-    spawnSync('sh', ['-c', localUpdate.getInput(context).command], {
-      cwd: worktree, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 15_000,
-    });
+  const run = (extraEnv: NodeJS.ProcessEnv = {}, cwd = worktree) =>
+    runScript(localUpdate.getInput(context).command, cwd, { ...env, ...extraEnv });
   const calls = (name: string) => {
     const path = join(root, name + '.log');
     return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : [];
@@ -183,7 +182,17 @@ function fixture(method: 'merge' | 'squash' = 'merge', changedPath = 'after-merg
 }
 
 describe('PR-7 safely updates the local default branch through Git', () => {
-  it('fast-forwards to the exact fetched tip, preserving unrelated work and fetch configuration', () => {
+  it('preserves an in-progress am operation when entered from a subdirectory', async () => {
+    const f = fixture();
+    const child = join(f.worktree, 'child');
+    mkdirSync(child);
+    mkdirSync(join(f.worktree, '.git', 'rebase-apply'));
+    expect((await f.run({}, child)).status).toBe(1);
+    expect(f.checkout()).toBe(branch);
+    expect(f.localDelivery()).toBe(f.head);
+  });
+
+  it('fast-forwards to the exact fetched tip, preserving unrelated work and fetch configuration', async () => {
     const f = fixture();
     f.write('tracked.txt', 'staged\n');
     f.local('add', 'tracked.txt');
@@ -198,7 +207,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     const status = f.status();
     const trackedIndex = f.trackedIndex();
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.checkout()).toBe('main');
@@ -214,19 +223,20 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.file('ide.txt').toString()).toBe('untracked\n');
     expect(f.file('ide.secret').toString()).toBe('ignored\n');
     expect(f.localDelivery()).toBe('');
+    expect(f.local('config', '--local', '--list')).not.toContain(`branch.${branch}.`);
     expect(f.remote('rev-parse', deliveryRef)).toBe(f.head);
 
-    const retry = f.run();
+    const retry = await f.run();
     expect(retry.status, retry.stderr).toBe(0);
     expect(retry.stderr).not.toContain('PR branch cleanup:');
     expect(f.localDefault()).toBe(f.tip);
   });
 
-  it('uses GitHub’s merge commit after squash and remote branch removal', () => {
+  it('uses GitHub’s merge commit after squash and remote branch removal', async () => {
     const f = fixture('squash');
     f.remote('update-ref', '-d', deliveryRef, f.head);
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.checkout()).toBe('main');
@@ -235,7 +245,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.local('rev-list', f.head, '--not', f.tip)).toBe(f.head);
   });
 
-  it('leaves refs, FETCH_HEAD, and the checkout intact if interrupted after object transfer', () => {
+  it('leaves refs, FETCH_HEAD, and the checkout intact if interrupted after object transfer', async () => {
     const f = fixture();
     f.write('.git/FETCH_HEAD', 'pre-existing FETCH_HEAD\n');
     f.write('unrelated.txt', 'untracked work\n');
@@ -243,7 +253,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     const before = refs();
     const index = f.index();
 
-    const interrupted = f.run({ PR_UPDATE_INTERRUPT_AFTER_FETCH: '1' });
+    const interrupted = await f.run({ PR_UPDATE_INTERRUPT_AFTER_FETCH: '1' });
 
     expect(interrupted.status).not.toBe(0);
     const [fetch] = f.calls('fetch-completed');
@@ -255,7 +265,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.index()).toEqual(index);
     expect(f.file('unrelated.txt').toString()).toBe('untracked work\n');
 
-    const retry = f.run();
+    const retry = await f.run();
 
     expect(retry.status, retry.stderr).toBe(0);
     expect(f.checkout()).toBe('main');
@@ -264,7 +274,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.file('unrelated.txt').toString()).toBe('untracked work\n');
   });
 
-  it('preserves an ahead local default branch and recognizes it as already updated', () => {
+  it('preserves an ahead local default branch and recognizes it as already updated', async () => {
     const f = fixture();
     f.local('fetch', '-q', 'origin', 'main');
     f.local('switch', '-q', 'main');
@@ -273,19 +283,19 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     const ahead = f.localDefault();
     f.local('switch', '-q', branch);
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.checkout()).toBe('main');
     expect(f.localDefault()).toBe(ahead);
   });
 
-  it('creates an absent local default branch only after verifying checkout safety', () => {
+  it('creates an absent local default branch only after verifying checkout safety', async () => {
     const f = fixture('merge', 'ide.secret');
     f.local('branch', '-d', 'main');
     f.write('ide.secret', 'ignored local work\n');
 
-    const blocked = f.run();
+    const blocked = await f.run();
 
     expect(blocked.status).toBe(1);
     expect(blocked.stderr).toContain('would affect a path with local work');
@@ -295,7 +305,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
 
     rmSync(join(f.worktree, 'ide.secret'));
     f.write('unrelated.txt', 'unrelated file\n');
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.checkout()).toBe('main');
@@ -303,7 +313,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.file('unrelated.txt').toString()).toBe('unrelated file\n');
   });
 
-  it.each(['tracked.txt', 'ide.txt', 'ide.secret'])('blocks an update that would overlap %s', changedPath => {
+  it.each(['tracked.txt', 'ide.txt', 'ide.secret'])('blocks an update that would overlap %s', async changedPath => {
     const f = fixture('merge', changedPath);
     f.write('tracked.txt', 'staged\n');
     f.local('add', 'tracked.txt');
@@ -313,7 +323,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     const status = f.status();
     const index = f.index();
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('would affect a path with local work');
@@ -327,7 +337,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.file('ide.secret').toString()).toBe('ignored\n');
   });
 
-  it('leaves the default branch and both checkouts alone when it is in another worktree', () => {
+  it('leaves the default branch and both checkouts alone when it is in another worktree', async () => {
     const f = fixture();
     const linked = join(f.root, 'linked');
     f.local('worktree', 'add', '-q', linked, 'main');
@@ -335,7 +345,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     writeFileSync(linkedFile, 'other worktree edit\n');
     const index = f.index();
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('in use by another worktree');
@@ -345,22 +355,22 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(readFileSync(linkedFile, 'utf8')).toBe('other worktree edit\n');
   });
 
-  it('retains the delivery branch when a linked worktree uses it', () => {
+  it('retains the delivery branch when a linked worktree uses it', async () => {
     const f = fixture();
     f.local('switch', '-q', 'main');
     f.local('worktree', 'add', '-q', join(f.root, 'linked'), branch);
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.localDefault()).toBe(f.tip);
     expect(f.localDelivery()).toBe(f.head);
   });
 
-  it('leaves unrelated checkouts and a diverged local default branch in place', () => {
+  it('leaves unrelated checkouts and a diverged local default branch in place', async () => {
     const f = fixture();
     f.local('switch', '-qc', 'unrelated');
-    const unrelated = f.run();
+    const unrelated = await f.run();
     expect(unrelated.status).toBe(1);
     expect(unrelated.stderr).toContain('unrelated to the delivery');
     expect(f.checkout()).toBe('unrelated');
@@ -370,18 +380,18 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     f.local('commit', '--allow-empty', '-qm', 'Unpublished default-branch commit');
     const divergent = f.localDefault();
     f.local('switch', '-q', branch);
-    const refused = f.run();
+    const refused = await f.run();
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain('cannot fast-forward');
     expect(f.checkout()).toBe(branch);
     expect(f.localDefault()).toBe(divergent);
   });
 
-  it.each([1, null])('retains the branch if GitHub reports a dependency or cleanup fails (%s)', dependencies => {
+  it.each([1, null])('retains the branch if GitHub reports a dependency or cleanup fails (%s)', async dependencies => {
     const f = fixture();
     f.replies({}, dependencies);
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.localDefault()).toBe(f.tip);
@@ -389,7 +399,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(JSON.parse(f.calls('gh')[1]!)).toContain('branch=' + branch);
   });
 
-  it.each(['local', 'remote', 'reflog'])('retains the branch with additional %s commits', location => {
+  it.each(['local', 'remote', 'reflog'])('retains the branch with additional %s commits', async location => {
     const f = fixture();
     if (location === 'remote') {
       f.remote('update-ref', deliveryRef, f.tip, f.head);
@@ -399,7 +409,7 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     }
     const localDelivery = f.localDelivery();
 
-    const run = f.run();
+    const run = await f.run();
 
     expect(run.status, run.stderr).toBe(0);
     expect(f.localDefault()).toBe(f.tip);
@@ -407,10 +417,10 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.remote('rev-parse', deliveryRef)).toBe(location === 'remote' ? f.tip : f.head);
   });
 
-  it('keeps the delivery branch if the default ref moves before the cleanup transaction', () => {
+  it('keeps the delivery branch if the default ref moves before the cleanup transaction', async () => {
     const f = fixture();
 
-    const run = f.run({ PR_UPDATE_MOVE_BASE_TO: f.base });
+    const run = await f.run({ PR_UPDATE_MOVE_BASE_TO: f.base });
 
     expect(run.status, run.stderr).toBe(0);
     expect(run.stderr).toContain('PR branch cleanup:');
@@ -418,23 +428,23 @@ describe('PR-7 safely updates the local default branch through Git', () => {
     expect(f.localDelivery()).toBe(f.head);
   });
 
-  it('refuses stale GitHub identity, an unverified fetched tip, and a mismatched Git fetch remote', () => {
+  it('refuses stale GitHub identity, an unverified fetched tip, and a mismatched Git fetch remote', async () => {
     const f = fixture();
     f.replies({ headRefOid: f.base });
-    const stale = f.run();
+    const stale = await f.run();
     expect(stale.status).toBe(1);
     expect(stale.stderr).toContain('did not confirm the same merged delivery');
     expect(f.calls('ssh')).toEqual([]);
 
     f.replies({ mergeCommit: { oid: 'a'.repeat(40) } });
-    const missingMerge = f.run();
+    const missingMerge = await f.run();
     expect(missingMerge.status).toBe(1);
     expect(missingMerge.stderr).toContain('does not contain the verified merge');
     expect(f.calls('ssh')).toHaveLength(2);
 
     f.replies();
     f.local('remote', 'set-url', 'origin', 'git@github.com:other/widgets.git');
-    const mismatched = f.run();
+    const mismatched = await f.run();
     expect(mismatched.status).toBe(1);
     expect(mismatched.stderr).toContain('does not resolve to the pinned repository');
     expect(f.calls('ssh')).toHaveLength(2);
