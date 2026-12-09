@@ -7,6 +7,7 @@
 
 Accepted.
 Amends [DR-040](040-outcome-authority-effect-reconciliation.md).
+Amended by [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 
@@ -20,7 +21,7 @@ The `unchanged` receipt itself already proves an observed repository state whose
 An outcome arm whose repository disposition is `unchanged` may declare effect-owned fields, and the reconciler shall inject each of them with the matching `unchanged` receipt's observed HEAD OID.
 A `one-descendant-commit` arm's effect-owned fields keep their existing meaning — the exact OID of the one new descendant commit.
 Effect-owned fields remain forbidden on `deferred` arms, and injection by authority never depends on a field's name.
-REVIEW's compiled artifacts declare `evaluatedRevision` as an effect-owned field on every `noFindings` arm, so its terminal output always carries the exact receipt-proven revision — the last review-fix commit when one landed, or the observed clean-round HEAD when none did — and CODE and DECIDE validate the member as required.
+REVIEW takes the revision it evaluated from the final Reviewer's matching `unchanged` receipt for every verdict under [DR-118](118-review-at-the-round-bound.md).
 
 ## Consequences
 

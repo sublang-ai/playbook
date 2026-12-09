@@ -1768,7 +1768,7 @@ Where the integration suite drives one shared-factory fixture that declares both
 | `ok` with a `failure` terminal record, settled or resumed from suspension | rejects through `onError` carrying that exact public result, with the paired finish trace still recording `status: 'ok'` and the same record |
 | `ok` with no terminal record | resolves through `onDone`, and a fixture declaring no kind publishes no record of its own |
 
-Where the maintained CODE runtime receives a REVIEW completion through that bridge, the integration matrix shall prove that both a declared `success` terminal and an absent terminal record reach CODE's own output guards, which accept complete clean-review evidence, reject missing or invalid evaluated-revision evidence and unsettled findings without another phase, and leave the delivered child's terminal meaning unchanged (verifying [[playbook-runtime-84](#playbook-runtime-84)]).
+Where the maintained CODE runtime receives a REVIEW completion through that bridge, the integration matrix shall prove that a declared `success` terminal and an absent terminal record both reach CODE's output guards, which distinguish clean approval from a complete handoff with findings and reject an insufficient result, preserving the child's terminal meaning in every case [[playbook-runtime-84](#playbook-runtime-84)].
 
 #### playbook-runtime-86
 

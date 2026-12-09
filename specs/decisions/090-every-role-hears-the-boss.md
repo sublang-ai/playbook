@@ -7,7 +7,7 @@
 
 Accepted (2026-10-12).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-063](063-failures-explain-themselves.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md).
-Amended by [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Amended by [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 
@@ -56,8 +56,8 @@ Considered and declined:
    - A step's commit statements name that branch: DR-088 §3's statements, a failed turn's included ([DR-089](089-judge-replies-take-the-machines-shapes.md) §3).
    - A step's one new commit joins the closing reply's facts as `The step made one new commit, <oid>, on branch <branch>.` and is appended as a mark to the reply, whatever its kind and whatever its model wrote, as every commit is ([DR-115](115-boss-is-told-what-the-ledger-proves.md)).
    - The closing-reply prompt names each commit by its hash and its branch as the report gives them, except in a reply that relays a pending question, which adds no settlement fact ([DR-070](070-captain-relays-player-questions.md)).
-5. **The shell's own lines carry marks, not sentences.**
-   The lines the shell appends to a reply read as structure in any language, while the model's closing reply, which speaks the Boss's language, explains them from the settlement facts, whose words stay:
+5. **Commit, failure, and control lines carry marks.**
+   These appended lines read as structure in any language, while the model's closing reply, which speaks the Boss's language, explains them from the settlement facts, whose words stay:
    - a step's commits read `✓ <commits> ⎇ <branch>`, commits whose maker the record does not show `~ <commits> ⎇ <branch>`, a commit already at HEAD `✓ = <head> ⎇ <branch>`, and a movement of HEAD beside work left uncommitted `✓ <baselineHead> ⟶ <afterHead> ⎇ <branch>` ([DR-115](115-boss-is-told-what-the-ledger-proves.md));
    - the failure line reads `✕ <code>` and the identities its cause carries — role, nested playbook, heads, commit, paths — joined by ` · `, and no recorded reason or message, so nothing the shell would withhold reaches it;
    - each control reads `▸ <label>`, or `▹ <label> · <standing> · <reason>` where it is not ready, by the closed standing and reason identifiers.

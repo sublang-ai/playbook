@@ -7,7 +7,7 @@
 
 Accepted (2026-11-08).
 Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-048](048-typed-terminal-outcomes.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
-Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md).
+Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 
@@ -39,20 +39,12 @@ The later IR-task prompt instead tells the Coder that the intent's earlier phase
 
 ### 3. REVIEW runs at most three rounds
 
-The bound gives REVIEW a distinct failure terminal of its own, as [DR-035](035-truthful-terminal-meaning.md) and [DR-048](048-typed-terminal-outcomes.md) require of every distinct outcome.
 REVIEW shall run at most three Reviewer rounds: the first review and one further round after each of at most two Coder dispositions, a review-fix commit or an all-rejected rebuttal alike.
-When the Reviewer raises or keeps any finding at the third round, REVIEW shall end at a distinct failure terminal, `unsettled`, whose description states that findings remain unsettled and no further fix round runs, returning `{ noUnsettledFindings: false, reviewerOutput }` with the Reviewer's final findings; the Coder makes no further disposition.
 A Boss interruption that restarts the first review resets the round count; one that redoes a later round keeps it.
-
-### 4. Callers route the bound through the existing failure path
-
-CODE and DECIDE receive REVIEW's `unsettled` terminal through their `invoke.onError` authored-outcome arms under [DR-048](048-typed-terminal-outcomes.md) and settle at their existing review-failure terminals, whose descriptions name the failure and whose outputs carry the last owned commit and REVIEW's compact error naming the terminal's description.
-No caller reads REVIEW's state id or output fields to route the outcome.
+The third round's verdict and its callers' obligations follow [DR-118](118-review-at-the-round-bound.md).
 
 ## Consequences
 
 - Reviewer calls per intent fall from one REVIEW call per phase, each unbounded, to one REVIEW call of at most three Reviewer rounds: an intent of one new-IR phase and three tasks moves from four REVIEW calls to one.
-- REVIEW's public output interface gains a second variant; a caller that reads the output still sees the success variant unchanged.
 - CODE's GEARS carry three action items ([DR-108](108-compiled-gears-is-a-spec-package.md)) — the first phase, the later IR-task phase, and the one REVIEW call — and the FSM has one nested-call state.
 - The `code-prior-review` integration suite and spec items `playbook-60` and `playbook-61` retire with the prior-phase relay; their request-scoped record-maintenance case moves into the remaining CODE integration coverage.
-- The Boss sees a review stopped at its bound as a failure with the findings attached, and decides what to do with them.
