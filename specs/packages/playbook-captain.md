@@ -90,13 +90,16 @@ telemetry, the shell shall pass those emissions through to the host
 in order, except question statuses marked `{ kind: "boss-question" }`, whose wording the Captain supplies from the complete pending questions [[playbook-captain-9](#playbook-captain-9)] in its closing reply.
 The shell shall give the `output` of a passed-through `playbook.script` event [[playbook-runtime-108](playbook-runtime.md#playbook-runtime-108)] to no judge or player call, and shall let no Captain call but an investigation and a preparation read it [[troubleshooting-8](troubleshooting.md#troubleshooting-8)] [[troubleshooting-14](troubleshooting.md#troubleshooting-14)], so every other Captain call, the closing reply of the run that script failed included, holds it only within a diagnosis's quote [[troubleshooting-11](troubleshooting.md#troubleshooting-11)] ([DR-106](../decisions/106-a-script-step-records-its-output.md)).
 Where the Playbook Captain shell is running under tmux-play, when
-the shell engages, dismisses, or disposes an enabled external root playbook,
+the shell engages, dismisses, or disposes an enabled external root playbook
+or settles `close-delivered` for one,
 the shell shall emit Boss-visible Captain status lines
 `◇ /<command> started` when it engages the playbook,
 `◇ /<command> resumed` when it adopts a retained generation,
 `◇ /<command> stopped` when the engagement is dismissed, and
 `◇ /<command> finished` when it disposes the playbook after final
-completion, using the registered slash command such as `/code`
+completion, and the delivered status on successful `close-delivered`
+settlement [[delivered-runs-5](delivered-runs.md#delivered-runs-5)],
+using the registered slash command such as `/code`
 rather than the internal playbook id, without changing or reusing
 the engaged runtime's glyph vocabulary.
 When a validated `switch` replaces the engagement, the shell shall
@@ -339,7 +342,9 @@ shall pop the broken frame and emit a best-effort recovery transition back to
 The shell shall put Boss-visible shell state in human-readable
 status message text and shall not attach structured data to
 shell-owned status emissions; structured shell state shall be
-carried through shell FSM telemetry instead.
+carried through shell FSM telemetry instead, including parked delivery
+proof [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and the
+`delivered` event on successful close [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
 The shell shall reserve `playbook.fsm.state` for sub-runtime
 telemetry that it passes through.
 
@@ -361,12 +366,13 @@ parsing the command:
 | bare `/<command>`, enabled command | any | `respond` only — status or clarification, never a restart |
 | the text a host selection of an advertised runtime action returned, on the turn carrying it [[playbook-captain-60](#playbook-captain-60)] | engaged | `runtime` that selected action id |
 | the text a host selection of the shell's give-up control returned, on the turn carrying it [[playbook-captain-62](#playbook-captain-62)] | engaged | `dismiss` |
+| the text a host selection of `close-delivered` returned, on the turn carrying it [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] | eligible stopped root | `runtime` the shell control's id |
 | the text a host selection of the shell's investigation returned, on the turn carrying it [[troubleshooting-7](troubleshooting.md#troubleshooting-7)] | any | `runtime` that investigation's id |
 | exact input armed by `selectInterruptedReport(text, report)` [[recovery-27](recovery.md#recovery-27)] | any | reporting only, without calling the Captain runtime |
 | empty or whitespace-only text with attachment references | any | the shell-owned clarification `respond`, with no model call [[playbook-captain-78](#playbook-captain-78)] |
 | unregistered `/<x>` or ordinary text | any | the session Captain's decision call |
 
-A host selection ([DR-051](../decisions/051-host-selected-runtime-recovery.md))
+A host selection of a leaf action ([DR-051](../decisions/051-host-selected-runtime-recovery.md))
 shall name one action the active leaf currently advertises
 [[playbook-captain-60](#playbook-captain-60)], shall be refused with a reason and
 start nothing when it names any other, shall return that action's
@@ -385,7 +391,7 @@ controller FSM as that turn's decision object
 execution, the outcome report, and the closing reply shall flow
 through the controller loop identically to a model-decided turn; the
 shell shall execute no parsed action outside that loop.
-A host-decided `runtime` turn shall bypass only that same call: the
+A host-decided `runtime` turn shall bypass that same call: the
 shell shall supply the selected action id to the session Captain's
 decision state as that turn's decision, spending no decision call and
 no durable conversation call on it, and that selection shall reach the
@@ -416,10 +422,10 @@ an idle shell; `resume` shall require an idle shell and an installed retained ge
 an active root and a target absent from the active path; `dismiss`,
 `deliver`, ordinary `recover`, and a `runtime` selection of a leaf action shall require an active leaf; a host-selected interrupted report may run in chat [[recovery-27](recovery.md#recovery-27)]; `recover` shall require an advertised recovery offer and execute bounded preparation followed by the same leaf continuation [[recovery-7](recovery.md#recovery-7)] [[recovery-8](recovery.md#recovery-8)]; and `runtime`
 shall require the active leaf's current `describe()` to advertise
-the selected action id, or the shell to advertise it as its own investigation [[troubleshooting-7](troubleshooting.md#troubleshooting-7)].
+the selected action id, or the shell to advertise it as its own investigation [[troubleshooting-7](troubleshooting.md#troubleshooting-7)] or to have a valid host preselection of its `close-delivered` control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)].
 An invalid selection shall settle `rejected` with a reason and no
-effect; that result shall return through the same result-phase Captain
-call and closing-reply path as every other non-`respond` selection.
+effect; that result shall follow the closing-reply path applicable to
+that selection [[playbook-captain-20](#playbook-captain-20)].
 The shell shall create no separate refusal status or deferred refusal
 notice.
 For a validated `deliver`, the shell shall be authoritative for the
@@ -437,7 +443,7 @@ A missing, empty, or non-string `input` shall settle `rejected` with a
 reason and no effect at the controller port, and shall be a malformed
 required payload field for decision validation and its corrective
 re-ask ([[captain-playbook-18](captain-playbook.md#captain-playbook-18)]).
-The shell shall execute at most one validated controller selection per Boss turn, permit its bounded automatic prerequisite recovery [[recovery-14](recovery.md#recovery-14)], and settle
+The shell shall execute at most one validated controller selection per Boss turn, allow bounded automatic prerequisite recovery [[recovery-14](recovery.md#recovery-14)] except for `close-delivered` [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], and settle
 the selection with `status`, outcome-report facts, the required exact `unresolvedEffects` list of [[playbook-captain-58](#playbook-captain-58)], an optional rejection
 reason, the receipt where a `runtime` action executed, and the resulting
 `leafStateSummary` ([[playbook-captain-20](#playbook-captain-20)]); settlements shall carry no
@@ -470,6 +476,7 @@ shall be the shell-authoritative Boss text of
 payload, and any text carried on one shall be ignored and never
 delivered.
 Where the validated selection is the shell's own investigation, the shell shall run it through no leaf [[troubleshooting-9](troubleshooting.md#troubleshooting-9)].
+Where the validated selection is the shell's own `close-delivered`, the shell shall settle it as a shell control [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
 Where the validated selection is any other `runtime` action, the shell shall
 execute it only through the active leaf's
 `apply({ actionId, key, signal, followUp?, automatic? })` with the advertised action id and
@@ -500,8 +507,8 @@ While no Boss turn is active, when its embedding host asks which controls the sh
 
 | Shell state | Answer |
 | --- | --- |
-| idle | nothing but an investigation of the run that last ended short of success, where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] |
-| an engaged root, whether or not its leaf stands behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)] | one `ready` give-up control, its Boss-facing label naming the root's registered command, and an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] |
+| idle | an investigation of the run that last ended short of success, where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `close-delivered` where eligible [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] |
+| an engaged root, whether or not its leaf stands behind the retained-effect fence of [[playbook-captain-54](#playbook-captain-54)] | one `ready` give-up control, its Boss-facing label naming the root's registered command, an investigation where one is available [[troubleshooting-6](troubleshooting.md#troubleshooting-6)], and `close-delivered` where eligible [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] |
 
 - while a Boss turn is active the shell shall advertise nothing here, as it advertises no runtime action then [[playbook-captain-60](#playbook-captain-60)];
 - the answer shall enter no shell snapshot or settlement, so nothing durable claims a control the shell no longer offers [[playbook-captain-41](#playbook-captain-41)].
@@ -829,7 +836,7 @@ Each registry entry's `summaryPolicy` shall own its exact copy-paste outcome nam
 The shell shall not count session-Captain decision, reply, or
 result-phase calls, sub-runtime classifier/event JSON, or malformed
 adjudication replies as saved copy-pastes.
-After the selection settles, including where it is rejected, fails, or
+After a selection with a result phase settles, including where it is rejected, fails, or
 partly completes, the session Captain's one
 result-phase closing-reply call
 ([[captain-playbook-6](captain-playbook.md#captain-playbook-6)]) runs hidden on the
@@ -851,10 +858,9 @@ it shall instruct Captain to append no saved-counts line.
 When the Boss turn settles as `respond`, the shell shall supply no
 result-phase outcome report and no result-phase call shall occur
 ([[captain-playbook-6](captain-playbook.md#captain-playbook-6)]).
-When the Boss turn was decided by a give-up selection
-[[playbook-captain-62](#playbook-captain-62)], no result-phase call shall occur
-either, and the shell shall compose that turn's closing reply itself from the
-same settlement facts [[playbook-captain-63](#playbook-captain-63)].
+When the Boss turn was decided by a give-up selection or a `close-delivered`
+selection, the shell shall compose the closing reply without a result-phase
+call under the respective settlement rules [[playbook-captain-63](#playbook-captain-63)] [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
 The result-phase prompt shall instruct Captain not to include counts
 for state ids the `summaryPolicy` does not label and not to repeat
 the exact summary-visible progress round count outside the
@@ -1113,7 +1119,8 @@ history.
 Every non-`respond` action result shall reach the healthy durable
 conversation through the result-phase call of the same turn
 ([[playbook-captain-20](#playbook-captain-20)]), except a turn the shell settled
-itself under [[playbook-captain-63](#playbook-captain-63)], whose result shall
+itself as give-up [[playbook-captain-63](#playbook-captain-63)] or
+`close-delivered` [[delivered-runs-5](delivered-runs.md#delivered-runs-5)], whose result shall
 reach that same conversation as the catch-up suffix this item already defines:
 the shell shall record the latest journal sequence represented to it and carry
 the later records on the next durable call.
@@ -1169,7 +1176,7 @@ The module's default shell factory `createPlaybookCaptainShell(options, deps?)` 
 | --- | --- |
 | Common | `schemaVersion: 4`; required `effectLedger: PlaybookEffectLedger`; `captain: { sessionId: UUID, runtime: PlaybookRuntimeSnapshot, agent: { adapter, instruction?, permissions? }, conversation }`; `playerSessions: Readonly<Record<playerId, { adapter, instruction?, permissions?, resumeToken? }>>`; `issuedSessionIds: readonly UUID[]`; nonnegative-integer `sequences: { turn, journal }`; `journal: readonly JournalRecord[]`; optional `pendingAttachments: readonly SessionAssetRef[]` of closed asset references [[session-assets-1](session-assets.md#session-assets-1)]; optional `lastAction: 'respond' \| 'resume' \| 'start' \| 'switch' \| 'dismiss' \| 'deliver' \| 'runtime' \| 'recover'`; optional `lastSettlementStatus: 'ok' \| 'rejected' \| 'failed'`; `reportedEvidence: { boundaries: readonly UUID[], operations: readonly UUID[], named: readonly UUID[] }`, which the shell always exports, each list empty where nothing of its kind is reported, and which only a snapshot from a release before it lacks, each list of unique identities and each kind kept apart, so a boundary and a logical operation that share one UUID are reported separately: `boundaries` the `boundaryId` of boundaries of `effectLedger` with a complete receipt, `operations` the `operationId` of its logical operations with a complete `logicalReceipt`, and `named` the `boundaryId` of its boundaries that record `namedCommit` [[playbook-captain-97](#playbook-captain-97)]; optional nonnegative-integer `presentedEffectPrefix` no greater than `effectLedger.boundaries.length`, which a release before `reportedEvidence` wrote, accepted only where `reportedEvidence` is absent, never exported, and read, its own omission meaning that length, against that ledger as the snapshot's writer left it and before any recovery completes or extends it [[playbook-cli-51](playbook-cli.md#playbook-cli-51)], as a `reportedEvidence` whose `named` is empty and whose other lists name each such operation whose last boundary lies before it and each such boundary before it that belongs to no logical operation or to one so named |
 | Captain conversation | Exactly `{ kind: 'unopened' }`, `{ kind: 'pinned', token: nonempty string }`, `{ kind: 'needsCatchUp', resume: nonempty string \| false, afterJournalSeq: nonnegative integer }`, or `{ kind: 'needsSeeding' }` |
-| Journal record | `{ seq, turnId, kind, payload }`, where `kind` is `boss`, `reply`, `handoff`, `action`, or `outcome`, and `payload` is JSON-safe, a `boss` payload being `string \| { text: string, attachments: readonly SessionAssetRef[] }` |
+| Journal record | `{ seq, turnId, kind, payload }`, where `kind` is `boss`, `reply`, `handoff`, `action`, or `outcome`, and `payload` is JSON-safe, a `boss` payload being `string \| { text: string, attachments: readonly SessionAssetRef[] }`; a root's `outcome` payload carries its stopped delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] or durable delivered ending [[delivered-runs-5](delivered-runs.md#delivered-runs-5)] where applicable |
 | `mode: 'chat'` | No frame, pending-question, last-error, or separately derived control-ledger member |
 | `mode: 'engaged.parked'` | Nonempty ordered `frames`; optional JSON-safe `pendingBossQuestions` whose entries use the runtime snapshot's discriminated Captain-or-role asker; optional mirrored `lastError: { name: string, message: string, cause?: PlaybookFailureCause }`, preserving the cause when the runtime's normalized error carries one, with `cause` validated under [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)]; optional exact `retainedEffectReconciliation: { sourceGenerationId: UUID, checkpoint: PlaybookEffectLedger }`; and no separately derived control-ledger member |
 | Frame | Exactly `playbookId: string`, `sessionId: UUID`, `rootSessionId: UUID`, nonnegative-integer `depth`, optional `parentSessionId: UUID`, optional nonempty `parentCallId: string`, optional nonempty root-only `request: string` and optional root-only `inputs: readonly string[]` of nonempty delivered text [[recovery-14](recovery.md#recovery-14)], optional `attachments: readonly SessionAssetRef[]`, JSON-safe `options`, exact `roleBindings: Readonly<Record<roleId, playerId>>`, and `runtime: PlaybookRuntimeSnapshot` |
@@ -1381,7 +1388,7 @@ When a Boss turn settles with the active leaf parked in its failure state [[play
 
 #### playbook-captain-69
 
-When the shell presents Boss-facing text it composed itself — the settlement facts a fallback or give-up reply lists [[playbook-captain-34](#playbook-captain-34)] [[playbook-captain-63](#playbook-captain-63)] and the resumption-warning, unresolved-effect, and failure reports and the facts' marked lines it appends to any reply [[playbook-captain-47](#playbook-captain-47)] [[playbook-captain-58](#playbook-captain-58)] [[playbook-captain-67](#playbook-captain-67)] [[playbook-captain-97](#playbook-captain-97)] — it shall assemble them as one report of three kinds of statement — the listed facts, the numbered unresolved-effect entries, and the failure line — whose kinds, never the lengths of their words, decide what is dropped, leaving the words a model composed unchanged:
+When the shell presents Boss-facing text it composed itself — the settlement facts a fallback or give-up reply lists [[playbook-captain-34](#playbook-captain-34)] [[playbook-captain-63](#playbook-captain-63)] and the resumption-warning, unresolved-effect, and failure reports and the facts' marked lines it appends to any reply [[playbook-captain-47](#playbook-captain-47)] [[playbook-captain-58](#playbook-captain-58)] [[playbook-captain-67](#playbook-captain-67)] [[playbook-captain-97](#playbook-captain-97)] — it shall assemble them as one report, with any delivery summary prepended [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] and the following rules for listed facts, numbered unresolved-effect entries, and the failure line, leaving the words a model composed unchanged:
 
 - each statement but the marked failure line ends in exactly one terminal mark: a run of marks at its very end collapses to its first and a statement ending in none gains a period, while punctuation inside it, such as `main..HEAD` or `../config.yaml`, stays;
 - a statement carries a reason where it holds that reason as a whole phrase — case and terminal mark aside, and not inside a longer word or command — in its Boss-facing words, a runtime action's id renamed to its label outside code spans only;
@@ -1580,7 +1587,7 @@ Where the test suite drives the Playbook Captain shell with an engaged leaf whos
 
 Where the test suite drives the Playbook Captain shell with an engaged leaf whose control view it scripts, and drives one real session host over a real store whose real CODE artifact parks in its recoverable failure state, the test suite shall fail unless the shell's own control and its selection both hold:
 
-- where no investigation is available, an idle shell publishes no shell control, while an engaged root publishes exactly one whose label names its registered command [[playbook-captain-62](#playbook-captain-62)];
+- where neither investigation nor `close-delivered` is available, an idle shell publishes no shell control, while an engaged root publishes exactly one whose label names its registered command [[playbook-captain-62](#playbook-captain-62)];
 - a selection naming a control the shell does not advertise, and one naming none, are refused with a reason and start no turn [[playbook-captain-7](#playbook-captain-7)];
 - the give-up turn allocates no session-Captain call of either kind and still presents exactly one closing reply composed from its own settlement [[playbook-captain-63](#playbook-captain-63)];
 - a turn whose text is not the selection's is decided by the ordinary decision call, with the selection dropped and the root still engaged [[playbook-captain-7](#playbook-captain-7)];
@@ -1736,7 +1743,8 @@ than hardcoding any playbook (verifying [[playbook-captain-17](#playbook-captain
 
 Where the test suite drives the Playbook Captain shell with a
 registered playbook runtime, the test suite shall fail unless every
-non-`respond` selection, including rejection or partial completion,
+non-`respond` controller selection other than host-selected give-up or `close-delivered` [[playbook-captain-20](#playbook-captain-20)],
+including rejection or partial completion,
 ends with one
 hidden result-phase call on the durable conversation, made after the
 action's ordered status and telemetry emissions settle, whose prompt
@@ -1749,7 +1757,7 @@ prompt carries the exact supplied saved-counts line
 `Saved you X interruptions and Y copy-pastes across Z rounds of reviews/rebuttals.`
 with natural singular forms when a count is one.
 The suite shall fail unless a `respond` or parse-resolved `respond`
-makes no result-phase call, while a rejected selection makes the normal
+makes no result-phase call, while a rejected selection that uses the result phase makes the normal
 result-phase call with no action effect; the literal substring
 `Saved you` shall appear nowhere on either zero-activity turn.
 A zero-activity accepted action and an entry without a `summaryPolicy`
