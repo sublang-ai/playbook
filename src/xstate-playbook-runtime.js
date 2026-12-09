@@ -22,7 +22,7 @@ import PQueue from 'p-queue';
 import { createActor, fromPromise, getNextSnapshot, initialTransition } from 'xstate';
 import { ACCEPTED_OUTCOME_ACTION_TYPE, createAcceptedOutcomeConsumer, } from './accepted-outcome.js';
 import { closeScriptOutputPipe, createScriptOutputTail, openScriptOutputPipe, readSystemCodePage, } from './script-output.js';
-import { compileDeliveryMilestones, } from './delivery-milestone.js';
+import { compileDeliveryMilestones, mergeDeliveryMilestones, mergeDeliveryRecords, } from './delivery-milestone.js';
 import { assertPlaybookFailureCause } from './runtime.js';
 import { baselineWithAdmittedEntries, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
 import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, combineAbortSignals, createNestedPlaybookBridge, describePlaybookSemanticValueShape, detachPersistedMachineSnapshot, normalizeError, normalizePlaybookSnapshot, snapshotJsonValue, snapshotPlaybookSession, isPlaybookEffectLedgerMonotonicExtension, PlaybookSemanticCandidateStructureError, playbookObservedReceiptLabel, playbookRepositoryFailureCause, playbookRequiredDispositionLabel, reconcilePlaybookSemanticEvidence, validateCaptainResult, validatePlayerResult, waitForPlaybookQuiescence, } from './xstate-runtime.js';
@@ -3459,7 +3459,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
             if (!initialized || disposed || disposalPromise !== undefined) {
                 throw new Error(`${label} delivery is available only on an initialized live runtime`);
             }
-            return Object.freeze({ record: delivery });
+            const relay = nestedBridge.getDeliveryRelay();
+            return Object.freeze({ record: delivery, ...(relay && { relay: Object.freeze(relay) }) });
         }
         // Only IDs submitted by this runtime in the current scope are eligible.
         // The host ledger may also contain admissions from other runtimes.
@@ -3482,13 +3483,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
             effectLedgerMirror = ledger;
         }
         function recordMilestone(milestone) {
-            const previous = delivery.milestones.find(({ key }) => milestone.key === key);
-            if (previous?.complete &&
-                (!milestone.complete || !isDeepStrictEqual(previous.identifiers, milestone.identifiers)))
-                return;
-            delivery = deepFreeze({
+            delivery = Object.freeze({
                 ...delivery,
-                milestones: [...delivery.milestones.filter(({ key }) => key !== milestone.key), milestone],
+                milestones: mergeDeliveryMilestones(delivery.milestones, [milestone]),
             });
         }
         // Bind a governed actor output to the physical exchange that supplied it.
@@ -3542,10 +3539,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     return;
                 identifiers.push({ name, value });
             }
-            return {
+            return deepFreeze({
                 key: `${encodeURIComponent(requireSession().playbookId)}/${declaration.key}`,
                 meaning: declaration.meaning, complete: declaration.complete, identifiers,
-            };
+            });
         }
         const acceptedOutcomeConsumer = createAcceptedOutcomeConsumer((source, acceptedOutcome) => {
             const governedPlayerStates = outcomeAuthority.governedPlayerStates;
@@ -7855,6 +7852,15 @@ export function createXStatePlaybookRuntime(machine, spec) {
             }));
         }
         const nestedBridge = createNestedPlaybookBridge({
+            delivery: {
+                callerScopeId: () => delivery.scopeId,
+                relays: (stateId) => deliveryDeclarations.relays(stateId) && currentState().stateId === stateId,
+                readChild: (callId) => requireHostPorts().readChildDelivery?.(callId),
+                ledger: currentEffectLedger,
+                accept: (child, relay) => {
+                    delivery = mergeDeliveryRecords(delivery, child, relay);
+                },
+            },
             nextCallId: () => `playbook-${++playbookCallSequence}`,
             getBoundarySignal: () => activeSignal,
             callPlaybook: (request, signal) => {
@@ -9847,7 +9853,15 @@ export function createXStatePlaybookRuntime(machine, spec) {
             // snapshot, valid at parked quiescence outside an active boundary.
             // The view is detached and frozen; producing it emits nothing and
             // moves nothing.
-            ...(exposesDelivery ? { describeDelivery } : {}),
+            ...(exposesDelivery ? {
+                describeDelivery,
+                acceptChildDelivery: (input) => {
+                    if (!initialized || disposed || disposalPromise !== undefined) {
+                        throw new Error(`${label} cannot accept child delivery outside a live runtime`);
+                    }
+                    nestedBridge.acceptChildDelivery(input);
+                },
+            } : {}),
             describe() {
                 if (disposed || disposalPromise !== undefined) {
                     throw new Error('createPlaybookRuntime.describe: runtime is disposing or disposed');

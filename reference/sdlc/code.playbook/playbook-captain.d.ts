@@ -3,7 +3,7 @@ import { type RepositoryEntryMap } from './registry-repository-entry.js';
 import type { RepositoryCapability } from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
 import type { Effort, PermissionPolicy } from '@sublang/cligent';
-import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
+import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookDeliveryRecord, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
 import { type CaptainControllerPort } from '../captain.playbook/captain.playbook.js';
 import type { PlaybookSummaryPolicy } from './code.registry.js';
 import type { Attachment } from '@sublang/cligent';
@@ -301,6 +301,8 @@ export interface PlaybookCaptainShell extends Captain {
      * that publishes no reader advertises nothing.
      */
     describeRuntimeActions?(): readonly PlaybookControlAction[];
+    /** The active root's scoped proof, folded over its currently owned calls. */
+    describeRootDelivery?(): PlaybookDeliveryRecord | undefined;
     /**
      * Select one currently advertised runtime action as the next Boss turn's
      * decision and return that turn's Boss text, which the host submits through

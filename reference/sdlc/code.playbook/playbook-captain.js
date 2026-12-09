@@ -10,8 +10,9 @@ import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 import { captureRegistryRepositoryEntry, } from './registry-repository-entry.js';
 export { isUltracodeSupported } from './ultracode.js';
+import { mergeDeliveryRecords } from '../../../src/delivery-milestone.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
-import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
+import { assertPlaybookRuntimeSnapshot, assertPlaybookDeliveryRecord, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
@@ -3064,6 +3065,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     const pendingChildParents = new Set();
     const captainQueue = new PQueue({ concurrency: 1 });
     let disposing = false;
+    let disposingDelivery;
     const admitHostBoundary = () => {
         if (sessionEmissionsOpen)
             return;
@@ -3152,6 +3154,65 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     const rootFrame = () => frames[0];
     const leafFrame = () => frames.at(-1);
     const frameLabel = (frame) => `/${frame.enablement.command}`;
+    // Read each frame at its current position. A suspended edge can keep all
+    // three identities while the child starts a new request in a fresh scope.
+    function foldFrameDelivery(first) {
+        if (first < 0 || first >= frames.length)
+            return undefined;
+        let folded;
+        let ledger;
+        for (let index = frames.length - 1; index >= first; index--) {
+            const frame = frames[index];
+            let record;
+            let relay;
+            try {
+                const live = frame.runtime.describeDelivery?.();
+                if (live) {
+                    const data = payloadRecord(snapshotJsonValue(live, 'frame delivery view'));
+                    if (data && Object.keys(data).every((key) => key === 'record' || key === 'relay')) {
+                        ledger ??= currentEffectLedger();
+                        record = assertPlaybookDeliveryRecord(data.record, ledger);
+                        relay = data.relay;
+                    }
+                }
+            }
+            catch {
+                // A runtime without a valid record contributes no proof.
+            }
+            const child = frames[index + 1];
+            if (record && folded && child?.parent?.frame === frame) {
+                const link = { callId: child.parent.callId, playbookId: child.entry.id, childSessionId: child.sessionId };
+                folded = mergeDeliveryRecords(record, folded, isDeepStrictEqual(relay, link));
+            }
+            else {
+                folded = record;
+            }
+        }
+        return folded;
+    }
+    function readChildDelivery(parent, callId) {
+        const index = frames.indexOf(parent);
+        const child = frames[index + 1];
+        if (index < 0 || child?.parent?.frame !== parent || child.parent.callId !== callId)
+            return undefined;
+        const delivery = foldFrameDelivery(index + 1);
+        return delivery && Object.freeze({ callId, playbookId: child.entry.id, childSessionId: child.sessionId, delivery });
+    }
+    function handoffDepartingFrame(frame) {
+        const link = frame.parent;
+        if (disposing || frame.removal || !link?.frame.runtime.acceptChildDelivery)
+            return;
+        try {
+            const child = readChildDelivery(link.frame, link.callId);
+            if (child)
+                link.frame.runtime.acceptChildDelivery(child);
+        }
+        catch (error) {
+            // The caller rejected the evidence. Preserve the child's own result
+            // and route it normally, with the rejection as a separate diagnostic.
+            runFailureFacts?.push(stateFailure(`delivery handoff from ${frameLabel(frame)}`, failureOf(error)));
+        }
+    }
     const capturedUnresolvedEnvelopeReferences = (frame) => {
         let advertisesUnresolved = false;
         try {
@@ -4217,6 +4278,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             }
             return result.finalText;
         },
+        readChildDelivery: (callId) => readChildDelivery(frame, callId),
         callPlaybook: (request, signal) => {
             admitHostBoundary();
             const opening = callNestedPlaybook(frame, request, signal);
@@ -4672,6 +4734,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const index = frames.indexOf(frame);
         if (index < 0)
             return;
+        // Only the caller outside this subtree survives. Capture the whole
+        // departing branch before disposing its first descendant.
+        handoffDepartingFrame(frame);
         const failures = [];
         while (frames.length > index) {
             const current = leafFrame();
@@ -4701,6 +4766,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw new Error('nested playbook stack is not LIFO');
         }
         const parent = frame.parent.frame;
+        handoffDepartingFrame(frame);
         const removal = removeTopFrame(frame, 'return');
         if (!removal.claimed) {
             await removal.promise;
@@ -4749,6 +4815,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const rootId = root.entry.id;
         const rootSessionId = root.sessionId;
         const failures = [];
+        disposingDelivery = foldFrameDelivery(0);
         disposing = true;
         try {
             if (reason !== 'dispose') {
@@ -4772,6 +4839,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         finally {
             disposing = false;
+            disposingDelivery = undefined;
             pendingChildParents.clear();
             clearLeafLedger();
         }
@@ -8844,6 +8912,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw new Error(`restored ${playbookId} runtime did not reach a safe snapshot boundary`);
         }
         const normalized = assertPlaybookRuntimeSnapshot(actual, playbookId, allowSuspendedCall ? { allowSuspendedCall: true } : {});
+        const saved = expected.delivery;
+        const expectedDelivery = saved && (saved.boundaryIds.length || saved.milestones.length) ? saved : undefined;
+        if (!isDeepStrictEqual(normalized.delivery, expectedDelivery)) {
+            throw new Error(`restored ${playbookId} runtime changed snapshot field delivery`);
+        }
         for (const key of [
             'state',
             'roleResumeTokens',
@@ -9176,6 +9249,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         exportSettlement,
         restore: restoreShellSnapshot,
         installRetainedGenerations,
+        describeRootDelivery: () => disposing ? disposingDelivery : foldFrameDelivery(0),
         describeRuntimeActions: advertisedRuntimeActions,
         submitRuntimeAction: selectRuntimeAction,
         describeShellActions: advertisedShellActions,

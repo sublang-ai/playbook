@@ -40,6 +40,8 @@ import {
 } from './script-output.js';
 import {
   compileDeliveryMilestones,
+  mergeDeliveryMilestones,
+  mergeDeliveryRecords,
   type CompiledDeliveryMilestone,
 } from './delivery-milestone.js';
 import { assertPlaybookFailureCause } from './runtime.js';
@@ -80,6 +82,7 @@ import type {
   PlaybookAdoptionContext,
   PlaybookBossExchange,
   PlaybookCallResult,
+  PlaybookChildDelivery,
   PlaybookControlAction,
   PlaybookControlReceipt,
   PlaybookControlView,
@@ -5525,7 +5528,8 @@ export function createXStatePlaybookRuntime<
       if (!initialized || disposed || disposalPromise !== undefined) {
         throw new Error(`${label} delivery is available only on an initialized live runtime`);
       }
-      return Object.freeze({ record: delivery });
+      const relay = nestedBridge.getDeliveryRelay();
+      return Object.freeze({ record: delivery, ...(relay && { relay: Object.freeze(relay) }) });
     }
 
     // Only IDs submitted by this runtime in the current scope are eligible.
@@ -5550,12 +5554,9 @@ export function createXStatePlaybookRuntime<
     }
 
     function recordMilestone(milestone: PlaybookDeliveryMilestone): void {
-      const previous = delivery.milestones.find(({ key }) => milestone.key === key);
-      if (previous?.complete &&
-          (!milestone.complete || !isDeepStrictEqual(previous.identifiers, milestone.identifiers))) return;
-      delivery = deepFreeze({
+      delivery = Object.freeze({
         ...delivery,
-        milestones: [...delivery.milestones.filter(({ key }) => key !== milestone.key), milestone],
+        milestones: mergeDeliveryMilestones(delivery.milestones, [milestone]),
       });
     }
 
@@ -5608,10 +5609,10 @@ export function createXStatePlaybookRuntime<
             (from === 'context' && validatedValues && !validatedValues.has(value))) return;
         identifiers.push({ name, value });
       }
-      return {
+      return deepFreeze({
         key: `${encodeURIComponent(requireSession().playbookId)}/${declaration.key}`,
         meaning: declaration.meaning, complete: declaration.complete, identifiers,
-      };
+      });
     }
 
     const acceptedOutcomeConsumer = createAcceptedOutcomeConsumer(
@@ -11469,6 +11470,15 @@ export function createXStatePlaybookRuntime<
     }
 
     const nestedBridge = createNestedPlaybookBridge({
+      delivery: {
+        callerScopeId: () => delivery.scopeId,
+        relays: (stateId) => deliveryDeclarations.relays(stateId) && currentState().stateId === stateId,
+        readChild: (callId) => requireHostPorts().readChildDelivery?.(callId),
+        ledger: currentEffectLedger,
+        accept: (child, relay) => {
+          delivery = mergeDeliveryRecords(delivery, child, relay);
+        },
+      },
       nextCallId: () => `playbook-${++playbookCallSequence}`,
       getBoundarySignal: () => activeSignal,
       callPlaybook: (request, signal) => {
@@ -13936,7 +13946,15 @@ export function createXStatePlaybookRuntime<
       // snapshot, valid at parked quiescence outside an active boundary.
       // The view is detached and frozen; producing it emits nothing and
       // moves nothing.
-      ...(exposesDelivery ? { describeDelivery } : {}),
+      ...(exposesDelivery ? {
+        describeDelivery,
+        acceptChildDelivery: (input: PlaybookChildDelivery) => {
+          if (!initialized || disposed || disposalPromise !== undefined) {
+            throw new Error(`${label} cannot accept child delivery outside a live runtime`);
+          }
+          nestedBridge.acceptChildDelivery(input);
+        },
+      } : {}),
       describe(): PlaybookControlView {
         if (disposed || disposalPromise !== undefined) {
           throw new Error(

@@ -133,6 +133,9 @@ export interface PlaybookPendingCall {
     playbookId: string;
     childSessionId: string;
 }
+export interface PlaybookChildDelivery extends PlaybookPendingCall {
+    readonly delivery: PlaybookDeliveryRecord;
+}
 export interface PlaybookSuspendedCall extends PlaybookPendingCall {
     stateId: string;
     text: string;
@@ -210,6 +213,8 @@ export interface PlaybookPorts {
     callCaptain(prompt: string, signal: AbortSignal, options: CaptainCallOptions): Promise<CaptainResult>;
     callJudge(prompt: string, signal: AbortSignal): Promise<string>;
     callPlaybook(request: PlaybookCallRequest, signal: AbortSignal): Promise<PlaybookCallStart>;
+    /** Read the actual owned child frame's current identity and record synchronously at handoff. */
+    readChildDelivery?(callId: string): PlaybookChildDelivery | undefined;
     /** Mark question presentation with data.kind = "boss-question"; Captain relays it from pendingQuestions. */
     emitStatus(message: string, data?: unknown): Promise<void>;
     emitTelemetry(event: {
@@ -443,6 +448,7 @@ export interface PlaybookDeliveryRecord {
 }
 export interface PlaybookDeliveryView {
     readonly record: PlaybookDeliveryRecord;
+    readonly relay?: PlaybookPendingCall;
 }
 export interface PlaybookRuntimeSnapshot {
     schemaVersion: 4;
@@ -580,8 +586,10 @@ export interface PlaybookRuntime {
     adopt?(session: PlaybookSession, snapshot: PlaybookRuntimeSnapshot, context: PlaybookAdoptionContext): Promise<void>;
     readonly retainedGenerationMetadata?: PlaybookRetainedGenerationMetadata;
     describe?(): PlaybookControlView;
-    /** Host-only view of the current run's committed delivery evidence. */
+    /** Host-only view of the current run's committed local evidence and suspended relay edge. */
     describeDelivery?(): PlaybookDeliveryView;
+    /** Host-only admission of the departing child's current delivery record before return routing. */
+    acceptChildDelivery?(input: PlaybookChildDelivery): void;
     /**
      * Host-only identities of the durable envelopes that still require
      * unresolved-effect settlement. The host owns their bounded projection
