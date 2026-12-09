@@ -93,14 +93,14 @@ const REVIEW_INTENT_TEMPLATE = [
 const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
 const FIRST_PHASE_RESULT = {
     directCommit: "Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including the inherited checks and original IR reference when supplied for a CI repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
-    irCommit: "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber` identifying the created IR.",
-    moreTasks: "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber` identifying the continued IR, and `irTask` naming the implemented task.",
-    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber` identifying the continued IR, and `irTask` naming the implemented task.",
+    irCommit: "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.",
+    moreTasks: "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
     needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 };
 const IR_TASK_PHASE_RESULT = {
-    moreTasks: "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber` identifying the IR, and `irTask` naming the implemented task.",
-    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber` identifying the IR, and `irTask` naming the implemented task.",
+    moreTasks: "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    finalTask: "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
     needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 };
 const STATE_DESCRIPTIONS = {
@@ -128,53 +128,39 @@ const isRecord = (value) => typeof value === 'object' && value !== null && !Arra
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
 const doneOutputOf = (event) => isRecord(event) ? event.output : undefined;
 const actorErrorOf = (event) => isRecord(event) ? event.error : undefined;
-/** Narrows a player done event to the declared player output contract. */
+function retainedIrReference(field, value) {
+    if (isNonEmptyString(value))
+        return value;
+    const minimum = field === 'irNumber' ? 0 : 1;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
+        return undefined;
+    }
+    const decimal = String(value);
+    return field === 'irNumber' ? decimal.padStart(3, '0') : decimal;
+}
+/** Validate the actor output and return the references CODE carries onward. */
 function playerOutputOf(event) {
     const output = doneOutputOf(event);
     if (!isRecord(output))
         return undefined;
-    switch (output.guard) {
-        case 'directCommit':
-            return isNonEmptyString(output.coderOutput) &&
-                isNonEmptyString(output.latestCommit)
-                ? {
-                    guard: 'directCommit',
-                    coderOutput: output.coderOutput,
-                    latestCommit: output.latestCommit,
-                }
-                : undefined;
-        case 'irCommit':
-            return isNonEmptyString(output.coderOutput) &&
-                isNonEmptyString(output.latestCommit) &&
-                isNonEmptyString(output.irNumber)
-                ? {
-                    guard: 'irCommit',
-                    coderOutput: output.coderOutput,
-                    latestCommit: output.latestCommit,
-                    irNumber: output.irNumber,
-                }
-                : undefined;
-        case 'moreTasks':
-        case 'finalTask':
-            return isNonEmptyString(output.coderOutput) &&
-                isNonEmptyString(output.latestCommit) &&
-                isNonEmptyString(output.irNumber) &&
-                isNonEmptyString(output.irTask)
-                ? {
-                    guard: output.guard,
-                    coderOutput: output.coderOutput,
-                    latestCommit: output.latestCommit,
-                    irNumber: output.irNumber,
-                    irTask: output.irTask,
-                }
-                : undefined;
-        case 'needsBossReply':
-            return isNonEmptyString(output.question)
-                ? { guard: 'needsBossReply', question: output.question }
-                : undefined;
-        default:
-            return undefined;
+    const { guard } = output;
+    if (guard === 'needsBossReply') {
+        return isNonEmptyString(output.question) ? { guard, question: output.question } : undefined;
     }
+    const { coderOutput, latestCommit } = output;
+    if (!isNonEmptyString(coderOutput) || !isNonEmptyString(latestCommit))
+        return undefined;
+    if (guard === 'directCommit')
+        return { guard, coderOutput, latestCommit };
+    if (guard !== 'irCommit' && guard !== 'moreTasks' && guard !== 'finalTask')
+        return undefined;
+    const irNumber = retainedIrReference('irNumber', output.irNumber);
+    if (irNumber === undefined)
+        return undefined;
+    if (guard === 'irCommit')
+        return { guard, coderOutput, latestCommit, irNumber };
+    const irTask = retainedIrReference('irTask', output.irTask);
+    return irTask === undefined ? undefined : { guard, coderOutput, latestCommit, irNumber, irTask };
 }
 /**
  * Strict JSON validation: null, booleans, finite numbers, strings, exact
