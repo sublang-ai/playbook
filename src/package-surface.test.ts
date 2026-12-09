@@ -1879,6 +1879,7 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
       "SessionManifest",
       "SessionRecovery",
       "SessionStep",
+      "SessionPriorDelivery",
       "SessionProgressChange",
       "SessionReplayCheckpoint",
       "SessionRetentionUpdate",
