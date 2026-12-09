@@ -6,7 +6,7 @@
 ## Intent
 
 `decide` settles a caller's topic as decision records (DRs) and/or spec items: Coder and Reviewer each propose a design without seeing the other's, Coder synthesizes both proposals into one commit, and `review` examines that commit.
-It ends when `review` establishes that no unsettled findings remain for that commit, or with a failure reported to the caller.
+It returns the reviewed revision and any design findings that CODE can settle in its first implementation task, or reports the review's failure.
 
 Roles:
 
@@ -21,15 +21,15 @@ When a caller starts `decide`, the caller shall supply the topic including any s
 
 ### decide-6
 
-`decide` shall complete, returning to its caller the `decide`-owned commit [[decide-14](#decide-14)] and the evaluated repository revision, only when `review` returns a result [[decide-4](#decide-4)] that:
+When the correlated design review [[decide-4](#decide-4)] approves the supplied scope, `decide` shall return its receipt-owned `decideCommit` [[decide-14](#decide-14)] and REVIEW's exact `evaluatedRevision`, which may include review-fix commits, in one of two distinct successes:
 
-- applies to the supplied review scope;
-- gives the exact evaluated repository revision;
-- affirmatively establishes that no unsettled findings remain.
+- Clean approval returns `{decideCommit,evaluatedRevision,noUnsettledFindings:true}`.
+- A `ready-with-findings` design result with the producing Reviewer's canonical UUID, a full lowercase Git revision and a nonblank report returns `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}`. Carry the complete report verbatim with its open obligations for CODE's first implementation task.
 
 ### decide-7
 
-When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that leaves unestablished any fact that completion requires [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller.
+When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that establishes neither approval defined by [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller.
+A conflicting clean flag or an implementation verification witness leaves this design's approval unestablished.
 
 ### decide-8
 
@@ -128,19 +128,20 @@ Neither role's player shall receive the other role's proposal [[decide-1](#decid
 
 ### decide-15
 
-`decide` shall call `review` [[decide-4](#decide-4)] with its input in quotes (`>`).
+`decide` shall frame the quoted ordinary request (`>`) to `review` [[decide-4](#decide-4)] with the `SDLC-Review/1` header `{kind:'review-design'}`, declaring CODE's first implementation task as the next step.
+A resumed call keeps its original declaration, so a saved call predating the header remains eligible only for clean approval [[decide-6](#decide-6)].
 
 ## Verification
 
 ### decide-16
 
-While both players have provided complete proposals and Coder has committed the synthesis, when `review` returns for the supplied scope an evaluated revision with no unsettled findings, a `decide` run shall:
+While both players have provided complete proposals and Coder has committed the synthesis, when `review` returns a qualifying approval for the supplied scope, a `decide` run shall:
 
 - relay the caller's complete topic to Coder and to Reviewer [[decide-5](#decide-5)] [[decide-1](#decide-1)] [[decide-2](#decide-2)], requesting each proposal without waiting for the other [[decide-10](#decide-10)];
 - give neither player the other's proposal before both proposals are complete [[decide-11](#decide-11)];
 - prompt Coder to synthesize with the topic and Reviewer's complete proposal [[decide-3](#decide-3)];
-- call `review` with a quoted input whose review scope names the commit the repository-effect receipt identifies [[decide-4](#decide-4)] [[decide-14](#decide-14)] [[decide-15](#decide-15)];
-- complete, returning that commit and the evaluated revision to its caller [[decide-6](#decide-6)].
+- call `review` once with the design declaration and a quoted request naming the commit identified by the repository receipt [[decide-4](#decide-4)] [[decide-14](#decide-14)] [[decide-15](#decide-15)];
+- return that commit with the evaluated revision on clean approval, or with the evaluated revision, exact source ID and complete report on conditional design approval [[decide-6](#decide-6)].
 
 ### decide-17
 
@@ -158,7 +159,7 @@ When a player replies, a `decide` run shall treat the reply as follows:
 When `review` returns any of the following, a `decide` run shall report the failure and the last `decide`-owned commit to its caller [[decide-7](#decide-7)] without completing [[decide-6](#decide-6)]:
 
 - an authored abort or failure;
-- a terminal result that leaves findings unsettled;
+- a blocking result or an incomplete, contradictory or implementation-only approval;
 - a terminal result that gives no evaluated revision;
 - a terminal result that does not apply to the supplied scope.
 

@@ -52,14 +52,18 @@ Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer 
 No transition shall depend on a fixed presentation format of either player's reply.
 Captain shall use the repository-effect receipt as the authoritative identity of Coder's new `decide`-owned commit.
 
-After Coder commits, Captain shall call playbook `review` with the following input in quotes (`>`):
+After Coder commits, Captain shall call playbook `review` once for a design review whose next step is CODE's first implementation task. Frame the following ordinary request with the `SDLC-Review/1` header `{kind:'review-design'}`, preserving its quotes (`>`):
 
 > Original intent: \<caller-topic\>
 > Review scope: the `decide`-owned commit \<decide-commit\> and its resulting repository state.
 > Coder's independent proposal: \<coder-proposal\>
 > Coder output: \<coder-output\>
 
-`decide` is complete only when `review` returns a result that applies to the supplied review scope, gives the exact evaluated repository revision, and affirmatively establishes that no unsettled findings remain.
-It then returns the `decide`-owned commit and that evaluated revision to its caller.
-When `review` returns an authored abort or failure, or a terminal result that does not establish those facts, `decide` shall report the failure and the last `decide`-owned commit to its caller.
+On resumption, keep the declaration made when that call started. A saved call predating design declarations can return clean approval only.
+Both DECIDE successes require the result of that design review and its exact evaluated repository revision, which may include review-fix commits. Take `decideCommit` from the synthesis receipt and `evaluatedRevision` from REVIEW.
+
+- On clean approval, return `{decideCommit,evaluatedRevision,noUnsettledFindings:true}`.
+- On `status:'ready-with-findings'` for `reviewKind:'design'`, return a distinct success with `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}`. Require the producing review's canonical UUID, the full lowercase Git revision and its nonblank report. Preserve the complete report verbatim. Its obligations remain open for CODE's first implementation task.
+
+When `review` returns an authored abort or failure, or a terminal result that does not establish either success, `decide` shall report the failure and the last `decide`-owned commit to its caller. A clean flag conflicting with a findings report, or a witness belonging to an implementation review, cannot approve this design.
 When the nested `review` call fails outside that authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.

@@ -1647,13 +1647,12 @@ function expectDecideContinuity(record: DurableSessionRecord): string {
   const nestedFindingBoundaries = boundaries.filter(
     (boundary) =>
       boundary.playbookId === 'review' &&
-      boundary.sourceStateId === 'firstReviewUnclassified' &&
+      boundary.sourceStateId === 'firstReview' &&
       boundary.roleId === 'reviewer',
   );
   expect(nestedFindingBoundaries).toHaveLength(1);
   expect(nestedFindingBoundaries[0]?.semanticCandidate).toEqual({
     guard: 'hasFindings',
-    reviewKind: 'design',
   });
   expect(nestedFindingBoundaries[0]?.finalText).toContain(marker);
 

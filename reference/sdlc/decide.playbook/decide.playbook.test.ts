@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
 
+import { decodeReviewHandoff } from '../../../src/review-handoff.js';
 import type {
   PlaybookStepRecord,
   PlayerResult,
@@ -30,6 +31,7 @@ import createLinkedPlaybookRuntime, {
   type PlaybookTraceEvent,
 } from './decide.playbook.ts';
 import decideRegistry from './decide.registry.js';
+import reviewRegistry from '../review.playbook/review.registry.js';
 import { createSessionStore } from '../code.playbook/session-store.js';
 import { openSessionHost } from '../code.playbook/session-host.js';
 import { executionConfigFromPlan } from '../code.playbook/bin/run.js';
@@ -129,6 +131,13 @@ function replayObservation(projection: Record<string, unknown> = {}) {
 const REPLAY_BASELINE = replayObservation();
 const DEFAULT_COMMIT_OID = `${'0'.repeat(39)}b`;
 const EVALUATED_REVISION = 'd'.repeat(40);
+const DESIGN_REVIEW_RESULT = {
+  status: 'ready-with-findings',
+  reviewKind: 'design',
+  evaluatedRevision: EVALUATED_REVISION,
+  sourceReviewId: '30000000-0000-4000-8000-000000000002',
+  reviewerOutput: 'The design is ready. CODE can repair the stale citation.',
+} as const;
 
 function replayLedger(
   boundaries: readonly PlaybookEffectBoundary[],
@@ -1310,6 +1319,7 @@ describe('DECIDE parallel proposals and nested REVIEW handoff', () => {
         callId: 'playbook-1',
         playbookId: 'review',
         text: [
+          'SDLC-Review/1 {"kind":"review-design"}',
           '> Original intent: Choose <coder-llm> behavior.',
           '> Keep mapped roles shared.',
           `> Review scope: the \`decide\`-owned commit ${DEFAULT_COMMIT_OID} and its resulting repository state.`,
@@ -2763,7 +2773,11 @@ describe('DECIDE deferred effect continuation', () => {
 });
 
 describe('DECIDE suspended REVIEW persistence', () => {
-  it('restores one suspended REVIEW without replay and resumes its original trace once', async () => {
+  it.each([
+    ['framed review', 'done'],
+    ['legacy review with clean approval', 'done'],
+    ['legacy review with a findings report', 'reportedReviewFailure'],
+  ] as const)('restores a suspended %s without replay and resumes its trace once', async (mode, stateId) => {
     const {
       runtime: source,
       request,
@@ -2794,6 +2808,24 @@ describe('DECIDE suspended REVIEW persistence', () => {
     const roundTripped = JSON.parse(
       JSON.stringify(snapshot),
     ) as PlaybookRuntimeSnapshot;
+    const savedCall = roundTripped.suspendedCall;
+    if (savedCall === undefined) throw new Error('The copied REVIEW call is missing');
+    if (mode !== 'framed review') {
+      const ordinaryRequest = decodeReviewHandoff('review', request.text).request;
+      const machine = roundTripped.machine as unknown as {
+        context: { reviewHandoff?: unknown };
+        children: Record<string, { snapshot: { input?: { text?: string } } }>;
+      };
+      const invocation = Object.values(machine.children).find(
+        ({ snapshot }) => snapshot.input?.text === request.text,
+      );
+      if (invocation?.snapshot.input === undefined) {
+        throw new Error('The persisted REVIEW actor has no matching input');
+      }
+      delete machine.context.reviewHandoff;
+      invocation.snapshot.input.text = ordinaryRequest;
+      roundTripped.suspendedCall = { ...savedCall, text: ordinaryRequest };
+    }
     const nestedRequests: PlaybookCallRequest[] = [];
     const restoredStatuses: string[] = [];
     const restoredTelemetry: TelemetryRecord[] = [];
@@ -2818,14 +2850,14 @@ describe('DECIDE suspended REVIEW persistence', () => {
     expect(restoredTelemetry).toEqual([]);
     const restoredSnapshot = restored.exportSnapshot?.();
     expect(restoredSnapshot?.schemaVersion).toBe(4);
-    expect(restoredSnapshot?.suspendedCall).toEqual(snapshot.suspendedCall);
+    expect(restoredSnapshot?.suspendedCall).toEqual(roundTripped.suspendedCall);
     expect(restoredSnapshot?.state).toEqual(snapshot.state);
 
     const childResult = {
       status: 'ok',
       playbookId: 'review',
       childSessionId: 'review-child',
-      output: {
+      output: mode === 'legacy review with a findings report' ? DESIGN_REVIEW_RESULT : {
         evaluatedRevision: EVALUATED_REVISION,
         noUnsettledFindings: true,
       },
@@ -2836,7 +2868,10 @@ describe('DECIDE suspended REVIEW persistence', () => {
         result: childResult,
         signal: signal(),
       }),
-    ).resolves.toMatchObject({ outcome: 'terminal' });
+    ).resolves.toMatchObject({
+      outcome: 'terminal',
+      terminal: { stateId, kind: stateId === 'done' ? 'success' : 'failure' },
+    });
 
     const sourceStarts = playbookTraces(sourceTelemetry).filter(
       ({ type }) => type === 'playbook.call.started',
@@ -2866,7 +2901,7 @@ describe('DECIDE suspended REVIEW persistence', () => {
       payload: {
         stateId: 'reviewCommit',
         playbookId: 'review',
-        text: request.text,
+        text: roundTripped.suspendedCall?.text,
         result: childResult,
       },
     });
@@ -3091,6 +3126,198 @@ describe('DECIDE local-role continuation', () => {
 });
 
 describe('DECIDE terminal settlement from REVIEW', () => {
+  it.each([
+    ['eligible design correction', 'readyWithFindings', 'passedWithFindings'],
+    ['blocking design decision', 'hasFindings', 'unsettled'],
+  ] as const)('runs one bounded design REVIEW for %s', async (_label, verdict, reviewTerminal) => {
+    const root = await mkdtemp(join(tmpdir(), 'decide-design-review-'));
+    const cwd = join(root, 'repo');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const commitDesign = async (content: string, message: string) => {
+      await writeFile(join(cwd, 'design.md'), content);
+      git('add', 'design.md');
+      git('commit', '-qm', message);
+      return git('rev-parse', 'HEAD');
+    };
+    const topic = 'Choose the repository policy.\nKeep <caller-topic> literal.';
+    const report = verdict === 'readyWithFindings'
+      ? 'Implementation may proceed.\n\nCODE can replace the stale citation and check the link.\n> Keep <review-kind> literal.'
+      : 'Implementation is blocked.\n\nThe two rules still prescribe opposite outcomes. Boss must choose which applies.';
+    const reviewScript = [
+      { role: 'reviewer', text: 'Three citations refer to a retired section.', guard: 'hasFindings' },
+      { role: 'coder', text: 'Corrected the first retired citation.', guard: 'committed' },
+      { role: 'reviewer', text: 'Two citations still refer to a retired section.', guard: 'hasFindings' },
+      { role: 'coder', text: 'Corrected the second retired citation.', guard: 'committed' },
+      { role: 'reviewer', text: report, guard: verdict },
+    ] as const;
+    const guards = new Map<string, string>(reviewScript.map(({ text, guard }) => [text, guard]));
+    const reviewCalls: Array<{ role: string; prompt: string }> = [];
+    const decideRuns: PlaybookRunResult[] = [];
+    const reviewRuns: PlaybookRunResult[] = [];
+    let decideCommit: string | undefined;
+    const observeRegistry = (
+      registry: typeof decideRegistry | typeof reviewRegistry,
+      results: PlaybookRunResult[],
+    ) => ({
+      ...registry,
+      createRuntime(...args: Parameters<typeof decideRegistry.createRuntime>) {
+        const runtime = registry.createRuntime(...args);
+        const handleBossInput = runtime.handleBossInput.bind(runtime);
+        vi.spyOn(runtime, 'handleBossInput').mockImplementation(async (input) => {
+          const result = await handleBossInput(input);
+          results.push(result);
+          return result;
+        });
+        return runtime;
+      },
+    });
+    const linkedDecideRegistry: typeof decideRegistry = {
+      ...decideRegistry,
+      createRuntime(configuredOptions, hostCapabilities) {
+        return createLinkedPlaybookRuntime({ configuredOptions, hostCapabilities });
+      },
+    };
+    const modules = new Map([
+      ['mod://decide', observeRegistry(linkedDecideRegistry, decideRuns)],
+      ['mod://review', observeRegistry(reviewRegistry, reviewRuns)],
+    ]);
+    const loadModule = async (specifier: string) => {
+      const registry = modules.get(specifier);
+      if (registry === undefined) throw new Error(`Unexpected module ${specifier}`);
+      return { default: registry };
+    };
+    class Adapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string, options?: { model?: string }) {
+        let text: string;
+        if (prompt.includes('An action just settled for the current Boss turn')) {
+          text = 'The design review finished.';
+        } else if (prompt.includes('Select exactly one action from the closed set')) {
+          text = '{"action":"respond","text":"Choose how to continue."}';
+        } else if (prompt.includes('This is hidden control work.')) {
+          const control = prompt.slice(prompt.indexOf('This is hidden control work.'));
+          const guard = guards.get(judgedOutput(control));
+          text = guard === undefined ? judgeReply(control) : JSON.stringify({ guard });
+        } else {
+          const role = options?.model === 'reviewer-model' ? 'reviewer' : 'coder';
+          if (prompt.includes('> Next step:')) {
+            const step = reviewScript[reviewCalls.length];
+            expect(step?.role).toBe(role);
+            if (step === undefined) throw new Error('Unexpected additional REVIEW call');
+            reviewCalls.push({ role, prompt });
+            if (step.guard === 'committed') {
+              await commitDesign(`Design after editing ${step.text}\n`, step.text);
+            }
+            text = step.text;
+          } else if (prompt.includes('Synthesize your independent proposal')) {
+            decideCommit = await commitDesign('Synthesized design\n', 'Synthesize the design');
+            text = 'Committed the synthesized design.';
+          } else {
+            text = `${role} proposes the design.`;
+          }
+        }
+        yield {
+          type: 'done',
+          agent: this.agent,
+          timestamp: Date.now(),
+          sessionId: 'fixture',
+          payload: { status: 'success', result: text, usage: { toolUses: 0 }, durationMs: 1, resumeToken: 'token' },
+        };
+      }
+      async isAvailable() {
+        return true;
+      }
+    }
+    let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
+    try {
+      await mkdir(cwd);
+      git('init', '-q');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.invalid');
+      git('config', 'commit.gpgsign', 'false');
+      git('commit', '--allow-empty', '-qm', 'baseline');
+      const configPath = join(root, 'playbook.config.yaml');
+      await writeFile(configPath, [
+        'captain: {adapter: claude, model: captain-model}',
+        'players:',
+        '  coder: {adapter: claude, model: coder-model}',
+        '  reviewer: {adapter: claude, model: reviewer-model}',
+        'playbooks:',
+        '  decide: {from: "mod://decide", roles: {coder: coder, reviewer: reviewer}}',
+        '  review: {from: "mod://review", roles: {coder: coder, reviewer: reviewer}}',
+        '',
+      ].join('\n'));
+      const config = executionConfigFromPlan(await loadLaunchPlan({
+        userConfigPath: configPath,
+        loadModule,
+        prepareRegistryModule: undefined,
+        selectedMembers: undefined,
+        modules: undefined,
+      }));
+      controller = await openSessionHost({
+        store: createSessionStore({ sessionsDir: join(root, 'sessions') }),
+        mode: 'new',
+        cwd,
+        config,
+        loadModule,
+        adapterImports: { claude: async () => Adapter } as never,
+      });
+      const settled = await controller.handleBossTurn(`/decide ${topic}`);
+
+      expect(decideRuns).toHaveLength(1);
+      expect(reviewRuns).toHaveLength(1);
+      const [decideRun] = decideRuns;
+      const [reviewRun] = reviewRuns;
+      if (decideRun?.outcome !== 'terminal' || reviewRun?.outcome !== 'terminal') {
+        throw new Error('DECIDE and REVIEW must both terminate');
+      }
+      if (decideCommit === undefined) throw new Error('DECIDE must commit its design');
+      expect(reviewCalls.map(({ role }) => role)).toEqual(['reviewer', 'coder', 'reviewer', 'coder', 'reviewer']);
+      for (const { prompt } of reviewCalls) {
+        expect(prompt).toMatch(/^> Next step: .*first implementation task/im);
+        expect(prompt).toContain('Choose the repository policy.\n> > Keep <caller-topic> literal.');
+        expect(prompt).toContain(decideCommit);
+        expect(prompt).not.toContain('SDLC-Review/');
+      }
+      expect(decideCommit).toBe(git('rev-parse', 'HEAD~2'));
+      const evaluatedRevision = git('rev-parse', 'HEAD');
+      const closing = settled.effectLedger.boundaries.at(-1);
+      const sourceReviewId: unknown = closing?.boundaryId;
+      if (typeof sourceReviewId !== 'string') throw new Error('REVIEW must record its final evaluation');
+      expect(closing).toMatchObject({
+        playbookId: 'review',
+        roleId: 'reviewer',
+        finalText: report,
+        physicalReceipt: { classification: 'unchanged', after: { head: evaluatedRevision } },
+      });
+      expect(reviewRun).toMatchObject({
+        terminal: { stateId: reviewTerminal },
+        output: { evaluatedRevision, sourceReviewId, reviewerOutput: report },
+      });
+      assertWorkflowTerminal('decide', decideRun);
+      if (verdict === 'hasFindings') {
+        expect(reviewRun).toMatchObject({ terminal: { kind: 'failure' } });
+        expect(decideRun).toMatchObject({
+          terminal: { stateId: 'reportedReviewFailure', kind: 'failure' },
+          output: { lastDecideCommit: decideCommit, reviewStatus: 'error', noUnsettledFindings: false },
+        });
+      } else {
+        expect(reviewRun).toMatchObject({ terminal: { kind: 'success' }, output: { reviewKind: 'design' } });
+        expect(decideRun).toMatchObject({ terminal: { stateId: 'passedWithFindings', kind: 'success' } });
+        expect(decideRun.output).toEqual({
+          status: 'ready-with-findings',
+          decideCommit,
+          evaluatedRevision,
+          sourceReviewId,
+          reviewerOutput: report,
+        });
+      }
+    } finally {
+      await controller?.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 45_000);
+
   it.each(['success', 'aborted'] as const)('matches the public output catalog after actual %s settlement', async (mode) => {
     const { runtime, request } = await runToReview();
     try {
@@ -3156,6 +3383,17 @@ describe('DECIDE terminal settlement from REVIEW', () => {
       } satisfies PlaybookCallResult,
       'error',
     ],
+    [
+      'failure terminal with approval-shaped output',
+      {
+        status: 'ok',
+        playbookId: 'review',
+        childSessionId: 'review-child',
+        terminal: { stateId: 'unsettled', kind: 'failure' },
+        output: { evaluatedRevision: EVALUATED_REVISION, noUnsettledFindings: true },
+      } satisfies PlaybookCallResult,
+      'error',
+    ],
   ] as const)(
     'reports an authored REVIEW %s with the last DECIDE commit',
     async (_label, childResult, reviewStatus) => {
@@ -3168,6 +3406,7 @@ describe('DECIDE terminal settlement from REVIEW', () => {
         }),
       ).resolves.toMatchObject({
         outcome: 'terminal',
+        terminal: { stateId: 'reportedReviewFailure', kind: 'failure' },
         stateDescription:
           "DECIDE reported review's abort, failure, or unestablished result to its caller with the last decide-owned commit.",
         output: {
@@ -3193,6 +3432,55 @@ describe('DECIDE terminal settlement from REVIEW', () => {
       'a result missing the no-unsettled-findings fact',
       { evaluatedRevision: EVALUATED_REVISION },
     ],
+    [
+      'an implementation handoff',
+      { ...DESIGN_REVIEW_RESULT, reviewKind: 'implementation' },
+    ],
+    [
+      'a design handoff with an implementation witness',
+      {
+        ...DESIGN_REVIEW_RESULT,
+        verifiedDesign: {
+          sourceReviewId: DESIGN_REVIEW_RESULT.sourceReviewId,
+          designRevision: EVALUATED_REVISION,
+          firstImplementationCommit: DEFAULT_COMMIT_OID,
+        },
+      },
+    ],
+    [
+      'a design handoff with a malformed source ID',
+      { ...DESIGN_REVIEW_RESULT, sourceReviewId: 'review-child' },
+    ],
+    [
+      'a design handoff with an abbreviated revision',
+      { ...DESIGN_REVIEW_RESULT, evaluatedRevision: EVALUATED_REVISION.slice(0, 7) },
+    ],
+    [
+      'a design result missing its evaluated revision',
+      {
+        status: DESIGN_REVIEW_RESULT.status,
+        reviewKind: DESIGN_REVIEW_RESULT.reviewKind,
+        sourceReviewId: DESIGN_REVIEW_RESULT.sourceReviewId,
+        reviewerOutput: DESIGN_REVIEW_RESULT.reviewerOutput,
+      },
+    ],
+    [
+      'a whitespace-only design report',
+      { ...DESIGN_REVIEW_RESULT, reviewerOutput: '  \n\t' },
+    ],
+    [
+      'a design result missing its report',
+      {
+        status: DESIGN_REVIEW_RESULT.status,
+        reviewKind: DESIGN_REVIEW_RESULT.reviewKind,
+        evaluatedRevision: DESIGN_REVIEW_RESULT.evaluatedRevision,
+        sourceReviewId: DESIGN_REVIEW_RESULT.sourceReviewId,
+      },
+    ],
+    [
+      'a design handoff asserting clean approval',
+      { ...DESIGN_REVIEW_RESULT, noUnsettledFindings: true },
+    ],
   ] as const)(
     'reports %s as a terminal protocol failure',
     async (_label, output) => {
@@ -3209,6 +3497,7 @@ describe('DECIDE terminal settlement from REVIEW', () => {
       });
       expect(result).toMatchObject({
         outcome: 'terminal',
+        terminal: { stateId: 'reportedReviewFailure', kind: 'failure' },
         stateDescription:
           "DECIDE reported review's abort, failure, or unestablished result to its caller with the last decide-owned commit.",
         output: {
@@ -3221,6 +3510,33 @@ describe('DECIDE terminal settlement from REVIEW', () => {
       await runtime.dispose();
     },
   );
+
+  it('cannot consume a valid design report from a different REVIEW session', async () => {
+    const { runtime, request, telemetry } = await runToReview();
+    try {
+      await expect(
+        runtime.resumePlaybookCall({
+          callId: request.callId,
+          result: {
+            status: 'ok',
+            playbookId: 'review',
+            childSessionId: 'other-review',
+            output: DESIGN_REVIEW_RESULT,
+          },
+          signal: signal(),
+        }),
+      ).rejects.toThrow(/child session other-review does not match review-child/);
+      expect(runtime.exportSnapshot?.()?.suspendedCall).toMatchObject({
+        callId: request.callId,
+        childSessionId: 'review-child',
+      });
+      expect(playbookTraces(telemetry).map(({ type }) => type)).not.toContain(
+        'playbook.call.finished',
+      );
+    } finally {
+      await runtime.dispose();
+    }
+  });
 
   // DECIDE-4's acceptance is the Source's predicate on REVIEW's declared
   // fields (gears2fsm: the shared bridge correlates the scope): a result that
