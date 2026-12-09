@@ -1392,9 +1392,9 @@ export interface PlaybookSemanticOutcomeSpec {
 }
 
 /**
- * The JSON value shape a compiled machine admits for one semantic-owned field
- * (DR-089). A field the machine admits as a string is `string`; a field whose
- * shape the machine does not reveal has none (DR-091).
+ * The JSON value shape revealed by probing the compiled machine's guards for
+ * one semantic-owned field (DR-089). If the probe reveals no shape, the field
+ * has no recorded shape (DR-091).
  */
 export type PlaybookSemanticValueShape =
   | 'string'
@@ -1402,6 +1402,7 @@ export type PlaybookSemanticValueShape =
   | 'number-array'
   | 'string-or-number-array'
   | 'number'
+  | 'string-or-number'
   | 'boolean';
 
 /**
@@ -1421,6 +1422,7 @@ const SEMANTIC_VALUE_SHAPE_WORDS: Readonly<
   'number-array': 'a JSON array of numbers',
   'string-or-number-array': 'a JSON array of strings or numbers',
   number: 'a JSON number',
+  'string-or-number': 'a JSON string or number',
   boolean: 'a JSON boolean',
 };
 
@@ -1443,6 +1445,8 @@ function isPlaybookSemanticValueShape(
       return typeof value === 'string';
     case 'number':
       return isFiniteNumber(value);
+    case 'string-or-number':
+      return typeof value === 'string' || isFiniteNumber(value);
     case 'boolean':
       return typeof value === 'boolean';
     case 'string-array':

@@ -936,6 +936,7 @@ const SEMANTIC_VALUE_SHAPE_WORDS = {
     'number-array': 'a JSON array of numbers',
     'string-or-number-array': 'a JSON array of strings or numbers',
     number: 'a JSON number',
+    'string-or-number': 'a JSON string or number',
     boolean: 'a JSON boolean',
 };
 /** The words a judge prompt or validation error uses for one value shape. */
@@ -950,6 +951,8 @@ function isPlaybookSemanticValueShape(value, shape) {
             return typeof value === 'string';
         case 'number':
             return isFiniteNumber(value);
+        case 'string-or-number':
+            return typeof value === 'string' || isFiniteNumber(value);
         case 'boolean':
             return typeof value === 'boolean';
         case 'string-array':
