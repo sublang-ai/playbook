@@ -877,6 +877,7 @@ A normal release of a numerically initialized writer shall, after the close-and-
 #### playbook-cli-77
 
 Where either front end hosts a Captain session, it shall tee every observed host record to that session's replay stream as the record occurs, registering its record observer outside the presentation gate so presentation drops or reorders nothing: the headless host through its own run observer, and the managed interactive pane child through the host observer list it forwards under [[playbook-cli-49](#playbook-cli-49)].
+For a successful delivered close, collection for validation occurs before settlement but public observation, including this replay tee, starts only at the release fence [[playbook-cli-114](#playbook-cli-114)].
 Successful teeing shall change neither buffered stdout nor stderr, nor the turn, reply, settlement, attachment, release, or exit outcome of [[playbook-cli-18](#playbook-cli-18)] and [[playbook-cli-20](#playbook-cli-20)].
 
 #### playbook-cli-78
@@ -1204,6 +1205,15 @@ When projecting an authored Ultracode value, the launcher shall validate the boo
 - A supported adapter receives the boolean independently of effort, including an explicit `false` beside legacy `effort: ultracode`.
 - Enabling it on another incapable adapter reports that adapter's lack of support. A disabled value sends no field to that adapter.
 
+#### playbook-cli-114
+
+When a host admits the preselected close of a delivered run [[delivered-runs-4](delivered-runs.md#delivered-runs-4)], it shall gate the success announcement on the ordinary lease-owned settlement, not on the shell returning `ok`:
+
+- Take the ordinary pre-turn uncertain marker [[playbook-cli-23](#playbook-cli-23)] and buffer the shell's proposed success event, lifecycle line and reply [[delivered-runs-5](delivered-runs.md#delivered-runs-5)] privately for that turn; do not let subsequent observer records overtake them or put success in readable replay before commit. The internal matching turn-finished signal still reaches settlement validation.
+- After validating the matching turn, atomically persist the exported idle snapshot with the delivered journal ending, the empty unresolved list and the selected root's clear [[playbook-captain-44](playbook-captain.md#playbook-captain-44)] [[playbook-cli-51](#playbook-cli-51)]; write no abandonment marker and no work-completion step. Release the held records through the ordinary observation and presentation seams in shell order only after acknowledged durable replacement, subject to the front end's existing output fence [[playbook-cli-23](#playbook-cli-23)].
+- On rejection publish only the rejection; on disposal, validation, persistence or acknowledgement failure discard the buffered success and report the error. Recover an uncertain pre-turn record without replaying the close or the workflow [[recovery-27](recovery.md#recovery-27)]; if replacement in fact committed, reread the delivered ending instead. A crash after replacement but before presentation can lose display, never the ending; do not present a second turn to repair it.
+- A successful `submitShellAction` returns the settled session with the delivered journal ending; opening the session through the portable lifecycle [[session-storage-11](session-storage.md#session-storage-11)] shall expose the same snapshot evidence even if the success event never reached the replay observer. Neither host path requires parsing a reply or exposing a raw snapshot through the narrow replay facade.
+
 ## Internal Behavior
 
 ### Repository effect coordination
@@ -1304,6 +1314,13 @@ The module shall import neither CLI host, both CLI hosts shall resolve the user-
 When the launcher resolves cligent's `tmux-play` CLI, it shall call synchronous `import.meta.resolve('@sublang/cligent/tmux-play')` from within the `@sublang/playbook` module tree and shall raise the declared Node floor in the same change if a newer Node API replaces it.
 
 ## Verification
+
+#### playbook-cli-115
+
+When a leased-host integration test selects close through the public controller and reopens the saved session, it shall verify the presentation fence [[playbook-cli-114](#playbook-cli-114)]:
+
+- Pause the atomic settlement before replacement: no success line, event, reply or readable replay entry escapes; release the write and observe the ordered success records and durable ending with one root clear.
+- Interrupt before replacement, after replacement but before acknowledgement, and after acknowledgement but before display; reopen by authoritative reread and recover the prior stop or the committed ending respectively, with no second execution, false success or abandonment marker.
 
 ### Seeding
 

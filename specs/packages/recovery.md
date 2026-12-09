@@ -168,13 +168,21 @@ When explicit uncertain retry opens an interrupted attempt, the shared host shal
 - report changed boundaries and logical operations in ledger order, counting logical chains once, through the bounded evidence projection [[playbook-captain-58](playbook-captain.md#playbook-captain-58)];
 - derive completed roots, unfinished calls, preparation and selected answers from the journal, stating of a selected answer that is the attempt's last step while the ledger still binds the question under the session that owns its run's effects, an adopted run's source, that it did not reach the player, and either that the question is pending again, where the restored position holds it, or that the restored run no longer holds its question, the published controls saying what Boss may do, leaving commits and carried Boss edits to the lines the shell adds to the report [[playbook-captain-97](playbook-captain.md#playbook-captain-97)]; preserve complete pending questions and validate no host-written evidence as model prose;
 - record a truthful report outcome through the ordinary single-reply failure path;
-- explain the restored position or lost-position limit, relay the restored run's durable delivery proof where present [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] in the failed-run report order where applicable [[delivered-runs-3](delivered-runs.md#delivered-runs-3)], publish available controls including any eligible `close-delivered` [[delivered-runs-4](delivered-runs.md#delivered-runs-4)], and require Boss to check outside actions and stop any surviving worker before repeating unfinished work;
+- explain the restored position or lost-position limit, relay the restored run's durable delivery proof where present [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] in the failed-run report order where applicable [[delivered-runs-3](delivered-runs.md#delivered-runs-3)], and publish the available controls; the restore report shall advertise `close-delivered` only for the eligible restored, engaged root parked on failure with complete proof and no unresolved repository effects [[delivered-runs-4](delivered-runs.md#delivered-runs-4)];
+- require Boss to check outside actions and stop any surviving worker before repeating unfinished work;
 - only a later explicit Boss input or action may continue; a second crash follows the same rule.
 
 The shell shall export `InterruptedReport` for `selectInterruptedReport(input, report)`, containing `text`, ordered `effects`, and optional `retentionUpdates` and `unresolvedEffects`; the host selects it before admitting the exact recorded input.
 A missing result shall mean unfinished work, never evidence of no effect; a repository observation shall not prove that an outside action did not occur or that a worker has stopped.
 
 ## Verification
+
+### recovery-32
+
+When integration tests reopen interrupted attempts, they shall verify the restored close control:
+
+- With an engaged root parked on failure, complete delivery proof, and no unresolved repository effects, the report leads with restored proof before the failure and controls and advertises close as delivered, with no calls or work [[recovery-27](#recovery-27)].
+- With partial or missing proof, unresolved repository effects, an engagement only waiting on a question, or a lost position leaving the shell idle, restore omits the control and preserves and reports durable proof wherever it stands [[recovery-27](#recovery-27)].
 
 ### recovery-19
 
