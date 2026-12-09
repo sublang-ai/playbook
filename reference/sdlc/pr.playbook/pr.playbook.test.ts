@@ -19,6 +19,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
 
+import type { PlaybookDeliveryMilestone } from '../../../src/runtime.js';
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
@@ -77,6 +78,23 @@ const MERGED_DESCRIPTION =
   'GitHub confirmed the pull request merged and the local default branch includes the merge.';
 const UNCONFIRMED_DESCRIPTION =
   'GitHub did not confirm the merge of the checked pull request revision.';
+const OPENING_ACCEPTED = 'PR opening reported and accepted';
+
+function prMilestone(publishedHead: string, meaning: string, complete: boolean): PlaybookDeliveryMilestone {
+  return {
+    key: 'pr/pr',
+    meaning,
+    complete,
+    identifiers: [
+      { name: 'pullRequest', value: OPENED.pullRequest },
+      { name: 'pullRequestUrl', value: OPENED.pullRequestUrl },
+      { name: 'pullRequestRepository', value: OPENED.pullRequestRepository },
+      { name: 'pullRequestBase', value: OPENED.pullRequestBase },
+      { name: 'deliveryBranch', value: OPENED.deliveryBranch },
+      { name: 'publishedHead', value: publishedHead },
+    ],
+  };
+}
 
 const mergeUnconfirmed = {
   status: 'merge-unconfirmed',
@@ -943,7 +961,7 @@ async function interruptScript(
   { occurrence = 1, afterEffect = false, duringEffect }: {
     occurrence?: number;
     afterEffect?: boolean;
-    duringEffect?: (signal: AbortSignal) => Promise<void>;
+    duringEffect?: (signal: AbortSignal, runtime: PlaybookRuntime) => Promise<void>;
   } = {},
 ): Promise<PlaybookRuntimeSnapshot> {
   const runtime = linkedRuntime(host);
@@ -970,7 +988,7 @@ async function interruptScript(
     },
   }));
   try {
-    const interruption = duringEffect?.(controller.signal);
+    const interruption = duringEffect?.(controller.signal, runtime);
     const running = runtime.handleBossInput({ text: CALLER_INPUT, signal: controller.signal });
     if (interruption) {
       try {
@@ -1024,9 +1042,23 @@ describe('linked PR runtime', () => {
     const main = await git(host.repo, 'rev-parse', 'main');
     await host.setMergeAction('acknowledge');
     await host.setMergeObservations({}, observation);
-    expect((await runDelivery(host)).output).toEqual(mergeUnconfirmed);
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    try {
+      const result = terminalOf(await runtime.handleBossInput({
+        text: CALLER_INPUT, signal: new AbortController().signal,
+      }));
+      expect(result.output).toEqual(mergeUnconfirmed);
+      // delivered-runs-6: a submitted mutation and a different merged head leave opening proof partial.
+      expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(head, OPENING_ACCEPTED, false)]);
+    } finally {
+      await runtime.dispose();
+    }
     expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${head} MERGE`]);
-    expect(scriptEvents(host)).not.toContainEqual(expect.objectContaining({ stateId: 'updateLocalDefault' }));
+    expect(scriptEvents(host)).toEqual([
+      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
+      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+    ]);
     expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
     expect(await git(host.repo, 'rev-parse', 'main')).toBe(main);
   });
@@ -1668,7 +1700,15 @@ describe('linked PR runtime', () => {
     await host.setChecks('network failure', { rollup: 'FAILURE', checks: [{ name: 'retry-integration', isRequired: true }] });
 
     const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const deliveryAtScriptStart: Array<[string, readonly PlaybookDeliveryMilestone[]]> = [];
+    await runtime.init(rootSession({
+      ...host.ports,
+      async recordStep(step) {
+        if (step.kind === 'script' && step.result === undefined) {
+          deliveryAtScriptStart.push([step.stateId, runtime.describeDelivery!().record.milestones]);
+        }
+      },
+    }));
     const result = terminalOf(await runtime.handleBossInput({
       text: input, signal: new AbortController().signal,
     }));
@@ -1680,6 +1720,23 @@ describe('linked PR runtime', () => {
       pullRequestUrl: PULL_REQUEST_URL,
       localDefaultUpdated: true,
     });
+    // delivered-runs-6: each accepted arm replaces the proof before its next script starts.
+    const opened = [prMilestone(originalHead, OPENING_ACCEPTED, false)];
+    const firstRepair = [prMilestone(firstReviewedHead, 'Repaired PR head confirmed', false)];
+    const secondRepair = [prMilestone(secondReviewedHead, 'Repaired PR head confirmed', false)];
+    const confirmedMerge = [prMilestone(secondReviewedHead, 'Pull request merged', true)];
+    expect(deliveryAtScriptStart).toEqual([
+      ['waitForChecks', opened],
+      ['waitForChecks', opened],
+      ['publishFix', opened],
+      ['waitForFixChecks', firstRepair],
+      ['waitForChecks', firstRepair],
+      ['publishFix', firstRepair],
+      ['waitForFixChecks', secondRepair],
+      ['mergePullRequest', secondRepair],
+      ['updateLocalDefault', confirmedMerge],
+    ]);
+    expect(runtime.describeDelivery!().record.milestones).toEqual(confirmedMerge);
     expect(host.playerCalls).toHaveLength(5);
     for (const [index, head] of [originalHead, originalHead, firstReviewedHead, firstReviewedHead].entries()) {
       const { prompt } = host.playerCalls[index + 1]!;
@@ -1966,6 +2023,7 @@ describe('linked PR runtime', () => {
         },
       ],
     });
+    const publishedHead = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setChecks({ rollup: 'FAILURE' });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -1983,6 +2041,8 @@ describe('linked PR runtime', () => {
       pullRequest: '12',
       pullRequestUrl: PULL_REQUEST_URL,
     });
+    // delivered-runs-6: a pushed candidate without GitHub confirmation leaves the prior proof intact.
+    expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(publishedHead, OPENING_ACCEPTED, false)]);
     const commands = await ghCommands(host);
     // The initial pin check precedes twelve confirmation queries.
     expect(commands.filter((command) => command === 'api graphql (publication)')).toHaveLength(13);
@@ -2356,8 +2416,10 @@ describe('linked PR runtime', () => {
         const ready = join(host.control, 'merge.waiting');
         await execFileAsync('mkfifo', [hold, ready]);
         saved = await interruptScript(host, 'mergePullRequest', {
-          async duringEffect(signal) {
+          async duringEffect(signal, runtime) {
             await execFileAsync('cat', [ready], { signal });
+            // delivered-runs-6: a live queue entry for the exact head leaves opening proof partial.
+            expect(runtime.describeDelivery!().record.milestones).toEqual([prMilestone(head, OPENING_ACCEPTED, false)]);
           },
         });
         await rm(hold);
