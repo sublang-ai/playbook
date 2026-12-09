@@ -1178,7 +1178,7 @@ When `prepareRepositoryEntry(options)` is called, it shall reject invalid or unr
 | `new-work` | If no enclosing worktree exists, initialize Git in `cwd`. If the worktree has an unborn HEAD, install one commit with no parents and an empty tree using Git's configured author and committer identity at the unborn branch, preserving its name. Return the real HEAD commit as `head`. |
 | `existing-work` | Require a real worktree and a current HEAD commit without creating either. Return that commit as `head`. |
 
-The operation shall recheck repository identity and HEAD while claimed, leave a real HEAD in place, fail closed on broken metadata before attempting initialization or root installation, and leave all existing worktree files and the real index byte-identical, including staged content and an absent index.
+Entry shall use the same Git discovery environment and physical directory identity as observation. A failed initialization shall discard only its private staging directory. The operation shall recheck repository identity and HEAD while claimed, leave a real HEAD in place, fail closed on broken metadata before attempting initialization or root installation, and leave all existing worktree files and the real index byte-identical, including staged content and an absent index.
 On an operational failure, the operation shall return `failed` with the phase, a nonblank `reason` naming the underlying cause, and the effects verified before the failure.
 The phase shall be `resolve` for a working-directory or repository resolution failure, including broken metadata, `claim` for a claim failure, `init` for an initialization failure, `root` for a root-commit failure, including missing Git author or committer identity, or `target` where `existing-work` finds no real worktree or HEAD commit.
 When the active signal interrupts entry, the operation shall start no further mutation, settle in-progress work, release its claim and return `failed` with phase `cancelled` and the verified effects.
@@ -1228,7 +1228,7 @@ When the package candidate is assembled, it shall carry the private repository-o
 
 #### playbook-cli-112
 
-When entry for `new-work` of [[playbook-cli-110](#playbook-cli-110)] can create repository metadata, the coordinator shall acquire a cooperative claim before final resolution that serializes participating processes whose prospective roots resolve to the same real path or lie within one another, including when neither root has `.git`, with its coordination files outside the worktree.
+When entry for `new-work` of [[playbook-cli-110](#playbook-cli-110)] can create repository metadata, the coordinator shall acquire a cooperative claim before final resolution that serializes participating processes whose prospective roots resolve to the same real path or lie within one another, including when neither root has `.git` and when callers use different home or state-directory settings, with its coordination files outside the worktree.
 When entry can create an empty root inside a worktree, the coordinator shall hold that worktree's exclusive claim [[playbook-cli-57](#playbook-cli-57)] and guard installation on HEAD still being unborn.
 While publishing Git metadata, the coordinator shall keep other entry attempts waiting until it holds the existing worktree claim and shall recheck the worktree nearest `cwd` before each creation.
 The coordinator shall release entry claims on settlement and use the proved-dead-owner rule of [[playbook-cli-59](#playbook-cli-59)] for cross-process reclamation.

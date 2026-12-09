@@ -240,6 +240,7 @@ const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
 // DEV-6.
 const PULL_REQUEST_CALL_TEMPLATE = [
   '> Original request: <development-request>',
+  '> Prior discussion: <discussion-context>',
   '> Planning result: <planning-result>',
   '> Issue summary: <issue-summary>',
   '> Branch: <branch>',
@@ -642,8 +643,7 @@ function codeAfterDecideCallText(context: DevContext): string {
 
 function pullRequestCallText(context: DevContext): string {
   return composeRelay(PULL_REQUEST_CALL_TEMPLATE, {
-    '<development-request>': context.developmentRequest,
-    '<planning-result>': context.planningResult,
+    ...plannedCallValues(context),
     '<issue-summary>': context.issueSummary,
     '<branch>': context.branch,
     '<base-revision>': context.baseRevision,

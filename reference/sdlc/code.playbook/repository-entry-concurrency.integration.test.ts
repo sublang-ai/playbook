@@ -47,7 +47,7 @@ if [ -n "$operation" ]; then
 fi
 case "$PLAYBOOK_ENTRY_GATE:$operation" in
   before-init:init|before-root:commit-tree) ;;
-  after-init:init) git "$@" || exit $? ;;
+  after-init:) [ -d .git ] && [ ! -f "$control/held" ] || exec git "$@" ;;
   *) exec git "$@" ;;
 esac
 : > "$control/held"
@@ -55,9 +55,7 @@ while [ ! -f "$control/release" ]; do
   [ -d "$control" ] || exit 125
   sleep 0.01
 done
-if [ "$PLAYBOOK_ENTRY_GATE" != after-init ]; then
-  exec git "$@"
-fi
+exec git "$@"
 `;
 
 type Gate = 'before-init' | 'before-root' | 'after-init';
@@ -115,6 +113,8 @@ describe.skipIf(process.platform === 'win32')('cross-process repository entry (p
           PATH: `${join(scratch, 'bin')}${delimiter}${gitEnv.PATH}`,
           PLAYBOOK_ENTRY_REAL_PATH: gitEnv.PATH,
           PLAYBOOK_ENTRY_CONTROL: control,
+          HOME: control,
+          XDG_STATE_HOME: join(control, 'state'),
           PLAYBOOK_ENTRY_GATE: gate,
         },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

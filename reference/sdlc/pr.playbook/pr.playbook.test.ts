@@ -126,9 +126,10 @@ type CheckObservation =
       rollupHead?: string;
       rollup?: CheckRollup;
       requiredCheck?: 'branch protection' | 'ruleset';
+      integrationId?: number;
       reviewRequired?: boolean;
       blocked?: boolean;
-      checks?: { name: string; isRequired: boolean }[];
+      checks?: { name?: string; context?: string; creator?: { __typename: string; login: string }; isRequired: boolean }[];
       checkCount?: number;
       checksNext?: string;
       rulesNext?: string;
@@ -147,7 +148,7 @@ function checkReply(observation: CheckObservation, currentHead: string) {
     head = currentHead,
     rollupHead = head,
     rollup = 'SUCCESS',
-    requiredCheck,
+    requiredCheck, integrationId = null,
     reviewRequired = false,
     blocked = requiredCheck !== undefined || reviewRequired,
     checks = [{ name: 'lint', isRequired: false }],
@@ -161,7 +162,7 @@ function checkReply(observation: CheckObservation, currentHead: string) {
   if (requiredCheck === 'ruleset') {
     rules.push({
       type: 'REQUIRED_STATUS_CHECKS',
-      parameters: { requiredStatusChecks: [{ context: 'ci', integrationId: null }] },
+      parameters: { requiredStatusChecks: [{ context: 'ci', integrationId }] },
     });
   }
   return JSON.stringify({
@@ -383,6 +384,7 @@ type MergeObservation =
       queueEntry?: { state: string; head?: string; pullRequestId?: string };
       autoMergeMethod?: MergeMethod;
       dequeuedHead?: string;
+      autoDisabled?: boolean;
       complete?: MergeMethod;
     };
 
@@ -406,7 +408,7 @@ function mergeReply(observation: Exclude<MergeObservation, string>): string {
     queueMethod,
     queueEntry,
     autoMergeMethod,
-    dequeuedHead,
+    dequeuedHead, autoDisabled,
   } = observation;
   return JSON.stringify({
     data: {
@@ -441,7 +443,7 @@ function mergeReply(observation: Exclude<MergeObservation, string>): string {
             refUpdateRule: linearHistory ? { requiresLinearHistory: true } : null,
             rules: { nodes: rules, pageInfo: { hasNextPage: false, endCursor: null } },
           },
-          timelineItems: { nodes: dequeuedHead === undefined ? [] : [{
+          timelineItems: { nodes: autoDisabled ? [{ __typename: 'AutoMergeDisabledEvent' }] : dequeuedHead === undefined ? [] : [{
             __typename: 'RemovedFromMergeQueueEvent',
             beforeCommit: { oid: dequeuedHead },
           }] },
@@ -509,6 +511,7 @@ async function harness(fixtures: Partial<Fixtures> = {}) {
       `control='${control}'`,
       'log() { printf "%s\\t%s\\n" "$(pwd -P)" "$*" >> "$control/gh.log"; }',
       'case "$1 $2" in',
+      "  'api --hostname') [ \"$3/$4\" = github.com/apps/ci ] || exit 64; echo '{\"slug\":\"ci\",\"id\":17}'; exit 0 ;;",
       "  'api graphql')",
       '    case "$*" in',
       "      *'mutation EnqueueChecked'*|*'mutation MergeChecked'*)",
@@ -1279,7 +1282,6 @@ describe('linked PR runtime', () => {
     ['PR number', { number: 13 }],
     ['PR URL', { url: `${REPOSITORY_URL}/pull/13` }],
     ['rollup commit', { rollupHead: 'a'.repeat(40) }],
-    ['passing optional check with a missing required check', { requiredCheck: 'branch protection' }],
     ['network response', 'network failure'],
     ['GraphQL response', 'query failure'],
   ])('refuses success when the check observation has an invalid %s', async (_label, observation) => {
@@ -1328,7 +1330,10 @@ describe('linked PR runtime', () => {
 
   it('accepts a green rollup with the required check on the pinned head', async () => {
     const host = await harness({ players: [publishedCoder], judges: [OPENED] });
-    await host.setChecks({ requiredCheck: 'branch protection', checks: [{ name: 'ci', isRequired: true }] });
+    await host.setChecks(
+      { requiredCheck: 'branch protection', checks: [{ name: 'early', isRequired: false }] },
+      { requiredCheck: 'ruleset', integrationId: 17, checks: [{ context: 'ci', creator: { __typename: 'Bot', login: 'ci[bot]' }, isRequired: true }] },
+    );
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
@@ -1337,7 +1342,7 @@ describe('linked PR runtime', () => {
     }));
 
     expect(result.output).toMatchObject({ status: 'merged' });
-    expect((await ghCommands(host)).filter((command) => command === 'api graphql')).toEqual(['api graphql']);
+    expect((await ghCommands(host)).filter((command) => command === 'api graphql')).toEqual(['api graphql', 'api graphql']);
     await runtime.dispose();
   });
 
@@ -2285,12 +2290,13 @@ describe('linked PR runtime', () => {
     const head = await git(host.repo, 'rev-parse', 'HEAD');
     await host.setMergeAction('acknowledge');
     await host.setMergeObservations(
-      { ...queue, dequeuedHead: 'a'.repeat(40) }, queued,
+      { mergeState: 'UNKNOWN' }, { ...queue, dequeuedHead: 'a'.repeat(40) }, queued,
       { ...queued, queueEntry: { state: 'LOCKED' } }, { complete: 'MERGE' },
     );
     expect((await runDelivery(host)).output).toEqual(merged());
     expect(await ghCommands(host)).toEqual([
       'api graphql',
+      'api graphql (merge observation)',
       'api graphql (merge observation)',
       `enqueuePullRequest ${PULL_REQUEST_ID} ${head}`,
       'api graphql (merge observation)',
@@ -2299,7 +2305,7 @@ describe('linked PR runtime', () => {
       'api graphql (local update)',
       'api graphql (branch dependents)',
     ]);
-    expect(await host.sleepLog()).toEqual(['5', '5']);
+    expect(await host.sleepLog()).toEqual(['5', '5', '5']);
   });
 
   it('observes compatible auto-merge without submitting another request', async () => {
@@ -2533,6 +2539,9 @@ describe('linked PR runtime', () => {
     ['PR closes unmerged', { state: 'CLOSED' }],
     ['GitHub requires review', { reviewDecision: 'REVIEW_REQUIRED' }],
     ['GitHub reports a blocked direct merge', { mergeState: 'BLOCKED' }],
+    ['auto-merge was withdrawn', { autoDisabled: true }],
+    ['queue rule requires an unavailable queue', { rules: [{ type: 'MERGE_QUEUE', parameters: { mergeMethod: 'MERGE' } }] }],
+    ['mergeability remains unknown', { mergeState: 'UNKNOWN' }],
     ['GitHub reports a draft', { draft: true }],
     ['repository stops allowing the fixed method', { allowed: ['MERGE', 'REBASE'] }, 'squash'],
     ['queue requires a different method', { ...queue, queueMethod: 'SQUASH' }, 'merge'],
@@ -2556,7 +2565,8 @@ describe('linked PR runtime', () => {
         text: CALLER_INPUT, signal: new AbortController().signal,
       }));
       expect(result.output).toEqual(mergeUnconfirmed);
-      expect(await ghCommands(host)).toEqual(['api graphql', 'api graphql (merge observation)']);
+      const count = typeof observation === 'object' && observation.mergeState === 'UNKNOWN' ? 6 : 1;
+      expect(await ghCommands(host)).toEqual(['api graphql', ...Array(count).fill('api graphql (merge observation)')]);
       expect(scriptEvents(host)).toEqual([
         { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
         { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },

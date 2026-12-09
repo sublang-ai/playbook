@@ -6,7 +6,7 @@
 ## Status
 
 Accepted.
-Amended by [DR-073](073-durable-step-progress.md).
+Amended by [DR-116](116-end-to-end-development.md) and [DR-073](073-durable-step-progress.md).
 
 ## Context
 
@@ -27,7 +27,7 @@ Amended by [DR-073](073-durable-step-progress.md).
    Once a failure is latched as distinct, a later read point shall not reinterpret it against another boundary's signal, even if that signal later uses the same object as its abort reason.
 
 3. **Ordinary boundary settlement follows the machine's state at its quiescence point.**
-   Precedence: a suspended pending call, then a distinct actor error, then terminal completion, then a coincident abort, then the recoverable failure state.
+   Precedence: a suspended pending call, then a distinct actor error, then terminal completion, then a distinct repository-entry failure, then a coincident abort, then the recoverable failure state.
    Terminal completion outranks the abort because reporting `aborted` over a completed machine hides a terminal state that the next turn silently restarts, duplicating the workflow's side effects.
    An abort observed after the outcome is computed does not rewrite it: the returned result and the already-emitted settlement trace state one fact.
    Decision 5 is an entry refusal before this precedence: a pre-aborted resume reports `aborted` while preserving its suspended pending call rather than reporting `suspended` for work it did not deliver.

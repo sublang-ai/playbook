@@ -85,9 +85,10 @@ For code via pull request and decide then code via pull request, `dev` shall fir
 Only after `branch` succeeds shall `dev` continue with the `code` call for code via pull request, or the `decide` call and then the `code` call for decide then code via pull request, each with the same input as its plain path above.
 
 On a plain path, `code` success completes `dev`.
-On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr` with the development request, verbatim planning result carrying the destination, issue or request summary, branch, base revision, last `code`-owned commit, and exact final evaluated repository revision in quotes (`>`).
+On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr` with the development request, relevant discussion, verbatim planning result carrying the destination, issue or request summary, branch, base revision, last `code`-owned commit, and exact final evaluated repository revision in quotes (`>`).
 
 > Original request: <development-request>
+> Prior discussion: <discussion-context>
 > Planning result: <planning-result>
 > Issue summary: <issue-summary>
 > Branch: <branch>

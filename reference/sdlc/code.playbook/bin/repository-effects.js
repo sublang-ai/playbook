@@ -18,8 +18,8 @@ import {
   rename,
   rm,
 } from 'node:fs/promises';
-import { homedir, hostname as systemHostname, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { hostname as systemHostname, tmpdir, userInfo } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   assertPlaybookEffectLedger,
@@ -35,7 +35,6 @@ import {
   classifyOwnerMachine,
   describeOwnerMachine,
   isMachineIdentity,
-  machineIdentityPath,
   lazyMachineIdentity,
   resolveMachineIdentity,
 } from './machine-identity.js';
@@ -264,24 +263,38 @@ function containsPath(root, path) {
   return suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
 }
 
-// Choose the same external directory for any two comparable prospective
-// roots. A checkout may contain the user's state directory (e.g. $HOME).
+// Use OS account directories: two launches can have unrelated HOME, TMPDIR
+// and XDG settings. Keep admission outside the prospective worktree.
 async function entryClaimDirectory(worktree) {
-  const state = join(await realpath(dirname(machineIdentityPath())), 'repository-entry');
-  // TMPDIR can differ between two processes entering the same checkout.
-  const sharedTemp = process.platform === 'win32'
-    ? join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Temp')
-    : '/tmp';
-  const temporary = join(await realpath(sharedTemp), `playbook-entry-${sha256(state)}`);
-  let stateSubtree = state;
-  while (dirname(stateSubtree) !== stateSubtree && !containsPath(dirname(stateSubtree), temporary)) {
-    stateSubtree = dirname(stateSubtree);
+  const home = await physicalDirectory(userInfo().homedir);
+  let parent;
+  if (process.platform === 'darwin') {
+    const temp = await runCommand('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']);
+    parent = await physicalDirectory(temp.toString().trimEnd());
+  } else if (process.platform === 'win32') {
+    parent = join(home, 'AppData', 'Local', 'Temp');
+  } else {
+    parent = `/run/user/${process.getuid()}`;
+    try { await assertPrivateDirectory(parent, 'user runtime directory'); }
+    catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
+      const identity = await resolveMachineIdentity({ env: {}, homeDir: home });
+      parent = join(await realpath('/tmp'), `playbook-${sha256(identity)}`);
+      await ensureClaimRoot(parent);
+    }
   }
-  const root = containsPath(stateSubtree, worktree) ? temporary : state;
-  if (containsPath(worktree, root)) {
-    throw new Error('both repository entry coordination locations are inside the requested worktree');
-  }
+  const root = join(parent, '.playbook-repository-entry');
+  if (containsPath(worktree, root)) throw new Error('no external repository entry location');
   return root;
+}
+
+async function physicalDirectory(path) {
+  // getcwd resolves macOS firmlinks the same way Git does.
+  if (process.platform === 'darwin') {
+    const output = await runCommand('/bin/pwd', ['-P'], { cwd: path });
+    return output.toString().replace(/\n$/, '');
+  }
+  return realpath(path);
 }
 
 function pathInside(root, path) {
@@ -880,7 +893,7 @@ async function resolveGovernedWorktree(cwd, env) {
       });
     }
     if (!gitFailureSays(error, 128, 'not a git repository')) throw error;
-    const worktree = await realpath(cwd);
+    const worktree = await physicalDirectory(cwd);
     if (!(await lstat(worktree)).isDirectory()) {
       throw new Error(`${JSON.stringify(cwd)} is not a directory`);
     }
@@ -894,7 +907,7 @@ async function resolveGovernedWorktree(cwd, env) {
     throw new Error(`${JSON.stringify(cwd)} is not inside a Git worktree`);
   }
   const [worktree, gitDir] = await Promise.all([
-    realpath(reportedRoot),
+    physicalDirectory(reportedRoot),
     realpath(reportedGitDir),
   ]);
   return Object.freeze({
@@ -903,18 +916,11 @@ async function resolveGovernedWorktree(cwd, env) {
   });
 }
 
-// Entry resolves Git from cwd even if the caller is itself running in a Git
-// hook. Keep Git's configured identity, object format and default branch.
-const ENTRY_GIT_ENV = Object.fromEntries([
-  'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
-  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE',
-  'GIT_CEILING_DIRECTORIES', 'GIT_SHALLOW_FILE',
-].map((name) => [name, undefined]));
-
 async function resolveEntryWorktree(cwd) {
-  const result = await resolveGovernedWorktree(cwd, ENTRY_GIT_ENV);
+  const result = await resolveGovernedWorktree(cwd);
   // Discovery can skip an invalid .git directory and even find a valid
   // ancestor. Neither result authorizes replacing that metadata.
+  const ceilings = (process.env.GIT_CEILING_DIRECTORIES ?? '').split(delimiter).filter(Boolean);
   let path = cwd;
   while (!result.repository || path !== result.identity.worktree) {
     try {
@@ -927,30 +933,30 @@ async function resolveEntryWorktree(cwd) {
       if (result.repository) throw new Error('Git worktree does not enclose the working directory');
       break;
     }
+    if (!result.repository && ceilings.includes(dirname(path))) break;
     path = dirname(path);
   }
   return result;
 }
 
 async function entryHead(worktree) {
-  const options = { env: ENTRY_GIT_ENV };
-  const head = await resolveHead(worktree, options.env);
+  const head = await resolveHead(worktree);
   if (head !== NULL_GIT_OID) return { head };
   // Force Git to read the real index before authorizing a root. The
   // reserved path bounds the output even in a large pre-staged project.
-  await runGit(worktree, ['ls-files', '--', '.git'], options);
-  const branch = await runGitText(worktree, ['symbolic-ref', 'HEAD'], options);
+  await runGit(worktree, ['ls-files', '--', '.git']);
+  const branch = await runGitText(worktree, ['symbolic-ref', 'HEAD']);
   if (!branch.startsWith('refs/heads/')) throw new Error('HEAD does not name an unborn branch');
-  await runGit(worktree, ['check-ref-format', branch], options);
+  await runGit(worktree, ['check-ref-format', branch]);
   // A missing commit can also mean a broken loose ref, or an existing
   // ref pointing at a missing/non-commit object. Neither is an unborn HEAD.
-  const refPath = await runGitText(worktree, ['rev-parse', '--git-path', branch], options);
+  const refPath = await runGitText(worktree, ['rev-parse', '--git-path', branch]);
   try {
     await lstat(resolve(worktree, refPath));
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
     try {
-      await runGit(worktree, ['rev-parse', '--verify', '--quiet', branch], options);
+      await runGit(worktree, ['rev-parse', '--verify', '--quiet', branch]);
     } catch (refError) {
       if (errorCode(refError) === 1 && !refError.stderr?.length) return { branch };
       throw refError;
@@ -984,14 +990,13 @@ export async function prepareRepositoryEntry(options) {
   });
   try {
     signal?.throwIfAborted();
-    const directory = await realpath(cwd);
+    const directory = await physicalDirectory(cwd);
     if (!(await lstat(directory)).isDirectory()) throw new Error(`${cwd} is not a directory`);
     phase = 'claim';
     scope = await coordinator.acquireEntryScope(directory, signal);
     phase = 'resolve';
     signal?.throwIfAborted();
     let resolved = await resolveEntryWorktree(directory);
-    const git = { env: ENTRY_GIT_ENV };
     const requireCommit = () => {
       phase = 'target';
       throw new Error('repository entry requires an existing worktree and HEAD commit');
@@ -1008,20 +1013,26 @@ export async function prepareRepositoryEntry(options) {
     if (!resolved.repository) {
       phase = 'init';
       signal?.throwIfAborted();
-      await runGit(directory, ['init', '--quiet', '--template=', '.'], git);
+      // Build metadata privately; a failed init may have written half a
+      // repository. Publish only the completed directory on the same volume.
+      const stage = await mkdtemp(join(directory, '.playbook-init-'));
+      try {
+        await runGit(stage, ['init', '--quiet', '--template=', '.']);
+        await rename(join(stage, '.git'), join(directory, '.git'));
+      } finally {
+        await rm(stage, { recursive: true, force: true });
+      }
+      Object.assign(effects, { initialized: true, worktree: directory });
       resolved = await resolveEntryWorktree(directory);
       if (!resolved.repository || resolved.identity.worktree !== directory) {
         throw new Error('git init did not establish the requested worktree');
       }
-      Object.assign(effects, { initialized: true, worktree: directory });
     }
     phase = 'claim';
     await claim?.release();
     claim = undefined;
     signal?.throwIfAborted();
     claim = await coordinator.acquireResolved(resolved, signal);
-    await scope.release();
-    scope = undefined;
 
     phase = 'resolve';
     const { identity } = resolved;
@@ -1038,16 +1049,16 @@ export async function prepareRepositoryEntry(options) {
       phase = 'root';
       const worktree = identity.worktree;
       signal?.throwIfAborted();
-      const tree = await runGitText(worktree, ['mktree'], { ...git, input: '' });
+      const tree = await runGitText(worktree, ['mktree'], { input: '' });
       assertOid(tree, 'empty tree');
       signal?.throwIfAborted();
-      const root = await runGitText(worktree, ['-c', 'user.useConfigOnly=true', 'commit-tree', tree, '--no-gpg-sign', '-m', 'Initialize worktree'], git);
+      const root = await runGitText(worktree, ['-c', 'user.useConfigOnly=true', 'commit-tree', tree, '--no-gpg-sign', '-m', 'Initialize worktree']);
       assertOid(root, 'empty root');
       await checkIdentity();
       if ((await entryHead(worktree)).branch !== branch) throw new Error('unborn branch changed during entry');
       signal?.throwIfAborted();
-      await runGit(worktree, ['-c', 'core.hooksPath=/dev/null', 'update-ref', branch, root, '0'.repeat(root.length)], git);
-      head = await resolveHead(worktree, git.env);
+      await runGit(worktree, ['-c', 'core.hooksPath=/dev/null', 'update-ref', branch, root, '0'.repeat(root.length)]);
+      head = await resolveHead(worktree);
       if (head !== root) throw new Error('installed empty root is no longer HEAD');
       Object.assign(effects, { worktree, emptyRoot: head });
     }
@@ -1848,7 +1859,10 @@ export function createRepositoryEffectCoordinator(options = {}) {
   // A short admission lock protects the scan and publication of path claims.
   // Git runs after admission, so unrelated directories can initialize in parallel.
   const acquireEntryScope = async (worktree, signal) => {
-    const owner = { ...(await newOwner()), worktree };
+    // This namespace is machine-local. Each launcher may use a different
+    // state-directory identity for ordinary repository and session claims.
+    const localOwner = async () => ({ ...(await newOwner()), hostname: legacyHostname });
+    const owner = { ...(await localOwner()), worktree };
     const root = await entryClaimDirectory(worktree);
     await ensureClaimRoot(root);
     const scopes = join(root, 'scopes');
@@ -1865,7 +1879,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
     };
     while (true) {
       signal?.throwIfAborted();
-      const admission = await acquireDisk(root, await newOwner(), signal);
+      const admission = await acquireDisk(root, await localOwner(), signal);
       let blocker;
       let published = false;
       try {

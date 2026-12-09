@@ -331,6 +331,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expect(prompt).toContain('Resolve the merge policy before pushing or opening anything.');
     expect(prompt).toContain('Push the full candidate OID to the delivery branch ref on the confirmed remote');
     expect(prompt).toContain('never force-push');
+    expect(prompt).toContain('Closes OWNER/REPO#N');
     expect(host.github.creations).toEqual([{
       title: 'Retry with backoff',
       body: expect.stringMatching(/Verification: retry with backoff PASS[\s\S]*Closes #12/),

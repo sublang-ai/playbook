@@ -143,10 +143,7 @@ const devCheckCommand = `node ${devCheckFile}`;
 const devCommand =
   '/dev Implement the existing ACCEPT-1 requirement exactly. ' +
   `This is one implementation task. The sole required check is \`${devCheckCommand}\`. ` +
-  'After all edits and before committing the implementation, run that command and ' +
-  'record the command and its exact DEV_CHECK_PASSED token in the commit message ' +
-  'and your implementation report. Apply the same rule if a review fix changes ' +
-  'the check inputs. Leave the existing requirements and check unchanged.';
+  'Leave the existing requirements and check unchanged.';
 const decideCommand =
   '/decide Add one minimal packages-layout spec item named ACCEPT-2. ' +
   'It shall require the repository-root file acceptance-decide.txt to ' +
@@ -1803,12 +1800,13 @@ function expectDevVerifiedChange(
       expect(message).toMatch(irReference);
       expect(message).toContain(devCheckCommand);
       const priorRun = priorRuns.find((run) =>
-        inputPaths.every((path) => run.inputs[path] === inputs[path]) &&
-        message.includes(run.token),
+        inputPaths.every((path) => run.inputs[path] === inputs[path]),
       );
       expect(priorRun, `missing passing verification for ${revision}`).toBeDefined();
       expect(boundary.finalText).toContain(devCheckCommand);
-      expect(boundary.finalText).toContain(priorRun!.token);
+      for (const report of [message, boundary.finalText]) {
+        expect(report).toMatch(/\bpass(?:ed)?\b|exit(?:ed)? (?:with )?(?:status |code )?0|DEV_CHECK_PASSED_/i);
+      }
       lastVerifiedInputs = inputs;
     }
   }

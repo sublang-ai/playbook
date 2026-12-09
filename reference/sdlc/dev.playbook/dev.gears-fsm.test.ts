@@ -303,6 +303,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(byId.get('dev-5')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
     expect(byId.get('dev-6')?.prompt).toEqual([
       '> Original request: <development-request>',
+      '> Prior discussion: <discussion-context>',
       '> Planning result: <planning-result>',
       '> Issue summary: <issue-summary>',
       '> Branch: <branch>',

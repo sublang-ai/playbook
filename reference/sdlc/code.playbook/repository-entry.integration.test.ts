@@ -355,6 +355,27 @@ describe('repository entry through public host capabilities (playbook-cli-110, p
     expect(await readFile(file, 'utf8')).toBe('local only\n');
   });
 
+  it('rejects an invalid marker that Git skips to discover an enclosing repository', async () => {
+    const parent = await directory('outer');
+    git(parent, 'init', '-q');
+    const child = await directory('outer/project');
+    await mkdir(join(child, '.git'));
+    expect(git(child, 'rev-parse', '--show-toplevel').trim()).toBe(parent);
+    await expect(prepareRepositoryEntry({ cwd: child, mode: 'new-work' })).resolves.toEqual(
+      entryFailure('resolve', /broken Git metadata/),
+    );
+    expectUnborn(parent);
+  });
+
+  it('honors the same discovery ceiling as observation in an unborn enclosing repository', async () => {
+    const outer = await directory('outer');
+    git(outer, 'init', '-q');
+    const child = await directory('outer/project');
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', outer);
+    expectNewRoot(await prepareRepositoryEntry({ cwd: child, mode: 'new-work' }), child, true);
+    expectUnborn(outer);
+  });
+
   it('reports the underlying Git init error without claiming verified setup', async () => {
     const cwd = await directory('init-failure');
     const file = join(cwd, 'local.txt');
@@ -364,9 +385,10 @@ describe('repository entry through public host capabilities (playbook-cli-110, p
     await expect(prepareRepositoryEntry({ cwd, mode: 'new-work' })).resolves.toEqual(
       entryFailure('init', /invalid branch name.*invalid\.\.branch/i),
     );
-    expect(existsSync(join(cwd, '.git', 'HEAD'))).toBe(false);
-    expect(existsSync(join(cwd, '.git', 'index'))).toBe(false);
+    expect(existsSync(join(cwd, '.git'))).toBe(false);
     expect(await readFile(file, 'utf8')).toBe('local only\n');
+    git(cwd, 'config', '--global', 'init.defaultBranch', 'main');
+    expectNewRoot(await prepareRepositoryEntry({ cwd, mode: 'new-work' }), cwd, true);
   });
 
   it('reports successful initialization on root failure, then finishes the same worktree after identity is fixed', async () => {

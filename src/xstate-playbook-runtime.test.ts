@@ -12625,7 +12625,11 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         });
       },
     });
-    const runtime = createPairRuntimeFactory(host.construction);
+    const preparePlayerEntry = vi.fn(async () => {});
+    const runtime = createPairRuntimeFactory({
+      ...host.construction,
+      hostCapabilities: { ...host.construction.hostCapabilities, preparePlayerEntry },
+    });
     await runtime.init(makeSession(ports));
     await expect(
       runtime.handleBossInput(turn('Pick a cache design.')),
@@ -12690,6 +12694,7 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     expect(alphaCalls).toBe(2);
     expect(host.cohortCalls).toHaveLength(1);
     expect(host.exclusiveCalls).toEqual(['askAlpha']);
+    expect(preparePlayerEntry).not.toHaveBeenCalled();
     expect(runtime.exportSnapshot!()!.pendingBossQuestions).toEqual([both[1]]);
     await runtime.dispose();
   });
