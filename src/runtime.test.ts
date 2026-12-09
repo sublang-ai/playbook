@@ -460,6 +460,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     expect(interfaceProperties(runtimeDts, 'PlaybookControlView')).toEqual([
       'actions:readonlyPlaybookControlAction[]',
       'context?:JsonValue',
+      'delivery?:PlaybookDeliveryView',
       'lastError?:NormalizedError',
       'pendingQuestions:readonlyPlaybookPendingBossQuestion[]',
       'recovery?:PlaybookRecoveryOffer',
@@ -527,6 +528,52 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       methodSignature(runtimeDts, 'PlaybookRuntime', 'resumePlaybookCall'),
     ).toEqual(
       methodSignature(linkSpec, 'PlaybookRuntime', 'resumePlaybookCall'),
+    );
+  });
+
+  it('keeps the optional delivery surface and readonly evidence in parity', () => {
+    const deliveryTypes = [
+      'PlaybookDeliveryIdentifier',
+      'PlaybookDeliveryMilestone',
+      'PlaybookDeliveryRecord',
+    ];
+    for (const name of deliveryTypes) {
+      const expected = normalizeType(interfaceBody(linkSpec, name));
+      expect(normalizeType(interfaceBody(runtimeSource, name)), name).toBe(expected);
+      expect(normalizeType(interfaceBody(runtimeDts, name)), name).toBe(expected);
+    }
+    for (const source of [runtimeSource, runtimeDts, linkSpec]) {
+      expect(interfaceBody(source, 'PlaybookRuntime')).toMatch(
+        /describeDelivery\?\s*\(\s*\)\s*:\s*PlaybookDeliveryView;/,
+      );
+      expect(interfaceBody(source, 'PlaybookRuntimeSnapshot')).toMatch(
+        /readonly delivery\?:\s*PlaybookDeliveryRecord;/,
+      );
+      expect(interfaceBody(source, 'PlaybookControlView')).toMatch(
+        /readonly delivery\?:\s*PlaybookDeliveryView;/,
+      );
+    }
+  });
+
+  it.each([
+    ['runtime source', runtimeSource],
+    ['runtime declarations', runtimeDts],
+    ['linker contract', linkSpec],
+  ])('keeps the child delivery contract exact in %s', (_label, source) => {
+    expect(source).toMatch(
+      /\binterface PlaybookChildDelivery extends PlaybookPendingCall\s*\{/,
+    );
+    expect(normalizeType(interfaceBody(source, 'PlaybookChildDelivery'))).toBe(
+      'readonlydelivery:PlaybookDeliveryRecord;',
+    );
+    expect(normalizeType(interfaceBody(source, 'PlaybookDeliveryView'))).toBe(
+      'readonlyrecord:PlaybookDeliveryRecord;readonlyrelay?:PlaybookPendingCall;',
+    );
+    expect(interfaceBody(source, 'PlaybookRuntime')).toMatch(
+      /\bacceptChildDelivery\?\s*\(input:\s*PlaybookChildDelivery\)\s*:\s*void;/,
+    );
+    expect(interfaceBody(source, 'PlaybookPorts')).toMatch(
+      /\breadChildDelivery\?\s*\(callId:\s*string\)\s*:\s*PlaybookChildDelivery\s*\|\s*undefined;/,
     );
   });
 
@@ -695,10 +742,15 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'NormalizedError',
       'PlaybookState',
       'PlaybookPendingCall',
+      'PlaybookChildDelivery',
       'PlaybookSuspendedCall',
       'PlaybookCallRequest',
       'PlaybookControlAction',
       'PlaybookControlView',
+      'PlaybookDeliveryIdentifier',
+      'PlaybookDeliveryMilestone',
+      'PlaybookDeliveryRecord',
+      'PlaybookDeliveryView',
       'PlaybookPorts',
       'PlaybookSession',
       'PlaybookAdoptionContext',

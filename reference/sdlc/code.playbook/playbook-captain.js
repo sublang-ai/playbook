@@ -10,12 +10,13 @@ import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 import { captureRegistryRepositoryEntry, } from './registry-repository-entry.js';
 export { isUltracodeSupported } from './ultracode.js';
+import { mergeDeliveryRecords } from '../../../src/delivery-milestone.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
-import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
+import { assertPlaybookRuntimeSnapshot, assertPlaybookDeliveryRecord, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
 import createDefaultCaptainRuntime from '../captain.playbook/captain.playbook.js';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
-import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, } from './ledger-facts.js';
+import { addReportedEvidence, assertReportedEvidence, emptyReportedEvidence, isReportedEvidence, legacyReportedEvidence, readLedgerFacts, projectDelivery, renderDelivery, } from './ledger-facts.js';
 import { adoptionLineage, boundedRecordText, createRunRecordIndex, endedRunWithinReach, lastRecordedFailure, recordRoots, renderRunOutline, renderRunRecord, runReceipts, scopeRun, unplacedReceiptsStatement, } from './run-record.js';
 function retainedEffectLedgerCanRebase(checkpoint, current) {
     if (checkpoint.boundaries.some(({ physicalReceipt }) => physicalReceipt === undefined)) {
@@ -127,6 +128,7 @@ const SAVED_RESULT_ASSESSMENT_ACTION_ID = 'retry:adjudication';
 // CAPTAIN-62: the shell's own control, not a runtime action. The id is machine
 // data the host echoes back; the Boss never sees it (CAPPLAY-5).
 const GIVE_UP_ACTION_ID = 'give-up';
+const CLOSE_DELIVERED_ACTION_ID = 'close-delivered';
 // troubleshooting-7: the shell's own investigation of a run, `investigate:<n>`,
 // `<n>` the run's root's place among the record's roots. Published beside the
 // give-up control, never among the leaf's actions; a leaf advertising the same
@@ -372,21 +374,17 @@ function pendingQuestionIds(pending) {
     }
     return ids;
 }
-// CAPTAIN-35: the reseed digest is the shell's own deterministic rendering of
-// the journal records, so the same records always render the same digest.
-// Every record renders whole. Boss text, validated Captain reply attempts,
-// validated actions, and the shell-composed settlement facts are host-authored and are
-// never bounded here — the renderer cannot tell them apart from quoted player
-// output, so bounding at this seam would silently forget a long Boss
-// requirement. The one bounding CAPTAIN-35 permits is applied where the shell
-// quotes foreign output into a payload (`compactEvidence`).
+// CAPTAIN-35: catch-up and reseed deterministically render journal records.
+// Keep the exact Boss text, validated replies and actions, and settlement facts.
+// The shell bounds foreign output when quoting it into a payload (`compactEvidence`).
 function renderJournalPayload(payload) {
-    // troubleshooting-10: an investigation's outcome names the run it reached
-    // by its root session for the shell's history alone; a recap names no
-    // session identifier.
+    // Investigation, stop, and delivered ending root IDs belong to the shell's
+    // history. Omit them at any depth in the model-facing recap (CAPTAIN-9).
     const raw = typeof payload === 'string'
         ? payload
-        : JSON.stringify(payload, (key, value) => key === INVESTIGATED_ROOT_KEY ? undefined : value);
+        : JSON.stringify(payload, (key, value) => key === INVESTIGATED_ROOT_KEY || key === 'rootSessionId'
+            ? undefined
+            : value);
     return raw ?? 'null';
 }
 function renderJournalDigest(records, heading) {
@@ -1498,14 +1496,17 @@ function appendUnresolvedEffectReport(turn, unresolvedEffects) {
 // reply call's envelope — the settlement's outcome-report facts verbatim, the
 // exact counts, and the saved-counts line only when counted activity is
 // nonzero.
-function outcomeReportBlock(report, unresolvedEffects) {
+function outcomeReportBlock(report, unresolvedEffects, delivery) {
     const lines = [
         `Settlement status: ${report.status}`,
         ...(report.playbookId === undefined
             ? []
             : [`Acted on playbook: ${report.playbookId}`]),
         'Outcome report facts (verbatim):',
-        ...report.facts.map((fact) => `- ${fact}`),
+        ...[...delivery, ...report.facts].map((fact) => `- ${fact}`),
+        ...(delivery.length ? [
+            'Distinguish proved delivery from the later stop and accepted publication from confirmed merge. Do not contradict the delivery evidence.',
+        ] : []),
     ];
     if (report.receipt !== undefined) {
         lines.push(`Runtime action receipt: ${report.receipt.disposition}`);
@@ -2041,6 +2042,54 @@ function snapshotBackgroundTasks(value, path) {
             };
     });
 }
+function snapshotStopDeliveryRoot(value, path, requireComplete = false) {
+    const delivery = snapshotRecord(value, path);
+    rejectSnapshotKeys(delivery, ['rootSessionId', 'command', 'complete', 'milestones', 'commits'], path);
+    const rootSessionId = snapshotUuid(delivery.rootSessionId, `${path}.rootSessionId`);
+    const command = snapshotString(delivery.command, `${path}.command`);
+    const parsed = parseRegisteredCommand(command);
+    if (!parsed || parsed.command === INTERNAL_CAPTAIN_ID || command !== `/${parsed.command}`) {
+        throw new TypeError(`${path}.command must be a registered slash command`);
+    }
+    // Give the runtime validator a scope UUID solely to check the ordered milestones.
+    const { milestones } = assertPlaybookDeliveryRecord({ scopeId: rootSessionId.toLowerCase(), milestones: delivery.milestones, boundaryIds: [] }, emptyPlaybookEffectLedger());
+    const complete = milestones.some(({ complete }) => complete);
+    if (delivery.complete !== complete) {
+        throw new TypeError(`${path}.complete must match milestone completeness`);
+    }
+    if (requireComplete && !complete) {
+        throw new TypeError(`${path} must prove complete delivery for a delivered ending`);
+    }
+    if (!Array.isArray(delivery.commits)) {
+        throw new TypeError(`${path}.commits must be an array`);
+    }
+    if (milestones.length === 0 && delivery.commits.length === 0) {
+        throw new TypeError(`${path} must contain at least one milestone or commit`);
+    }
+    const commitKeys = new Set();
+    for (const [index, raw] of delivery.commits.entries()) {
+        const at = `${path}.commits[${index}]`;
+        const commit = snapshotRecord(raw, at);
+        rejectSnapshotKeys(commit, ['oid', 'standing', 'branch'], at);
+        const oid = snapshotString(commit.oid, `${at}.oid`);
+        if (!GIT_OID_PATTERN.test(oid)) {
+            throw new TypeError(`${at}.oid must be a Git OID`);
+        }
+        const { standing } = commit;
+        if (standing !== 'made' && standing !== 'gained' && standing !== 'already-at') {
+            throw new TypeError(`${at}.standing is not supported`);
+        }
+        const branch = commit.branch === undefined
+            ? undefined
+            : snapshotString(commit.branch, `${at}.branch`);
+        const key = JSON.stringify([oid, standing, branch]);
+        if (commitKeys.has(key)) {
+            throw new TypeError(`${at} duplicates an earlier commit entry`);
+        }
+        commitKeys.add(key);
+    }
+    return rootSessionId;
+}
 /** Validate, detach, and freeze one untrusted shell snapshot. */
 export function assertPlaybookCaptainShellSnapshot(value) {
     const detached = snapshotJsonValue(value, 'Captain shell snapshot');
@@ -2152,7 +2201,8 @@ export function assertPlaybookCaptainShellSnapshot(value) {
         throw new TypeError('Captain shell snapshot.issuedSessionIds must be an array');
     }
     const issued = snapshot.issuedSessionIds.map((id, index) => snapshotUuid(id, `Captain shell snapshot.issuedSessionIds[${index}]`));
-    if (new Set(issued).size !== issued.length) {
+    const issuedIds = new Set(issued);
+    if (issuedIds.size !== issued.length) {
         throw new TypeError('Captain shell snapshot.issuedSessionIds must not contain duplicates');
     }
     if (issued[0] !== captainSessionId) {
@@ -2166,23 +2216,29 @@ export function assertPlaybookCaptainShellSnapshot(value) {
         throw new TypeError('Captain shell snapshot.journal must be an array');
     }
     const normalizedJournal = [];
+    const lastDeliveryTurnByRoot = new Map();
+    const deliveredRoots = new Set();
+    let lastEndingTurn = 0;
+    let lastStopTurn = 0;
+    let lastConflictingTurn = 0;
     let previousTurn = 0;
     let bossRecords = 0;
     for (const [index, value] of snapshot.journal.entries()) {
-        const record = snapshotRecord(value, `Captain shell snapshot.journal[${index}]`);
-        rejectSnapshotKeys(record, ['seq', 'turnId', 'kind', 'payload'], `Captain shell snapshot.journal[${index}]`);
-        const seq = snapshotInteger(record.seq, `Captain shell snapshot.journal[${index}].seq`, 1);
+        const path = `Captain shell snapshot.journal[${index}]`;
+        const record = snapshotRecord(value, path);
+        rejectSnapshotKeys(record, ['seq', 'turnId', 'kind', 'payload'], path);
+        const seq = snapshotInteger(record.seq, `${path}.seq`, 1);
         if (seq !== index + 1) {
             throw new TypeError('Captain shell snapshot journal sequence must be contiguous from one');
         }
-        const turnId = snapshotInteger(record.turnId, `Captain shell snapshot.journal[${index}].turnId`, 1);
+        const turnId = snapshotInteger(record.turnId, `${path}.turnId`, 1);
         if (turnId < previousTurn || turnId > turnSequence) {
             throw new TypeError('Captain shell snapshot journal turn ids must be ordered and in range');
         }
         const kind = record.kind;
         if (typeof kind !== 'string' ||
             !SNAPSHOT_JOURNAL_KINDS.has(kind)) {
-            throw new TypeError(`Captain shell snapshot.journal[${index}].kind is not supported`);
+            throw new TypeError(`${path}.kind is not supported`);
         }
         if (turnId !== previousTurn) {
             if (turnId !== previousTurn + 1 || kind !== 'boss') {
@@ -2194,11 +2250,73 @@ export function assertPlaybookCaptainShellSnapshot(value) {
         else if (kind === 'boss') {
             throw new TypeError('Captain shell snapshot journal must contain one boss record per turn');
         }
+        const payload = record.payload;
+        if (typeof payload === 'object' && payload !== null && !Array.isArray(payload)) {
+            const members = payload;
+            const hasEnding = Object.hasOwn(members, 'ending');
+            if (hasEnding && kind !== 'outcome') {
+                throw new TypeError(`${path}.payload.ending belongs on an outcome record`);
+            }
+            if ((kind === 'action' &&
+                (members.action !== 'runtime' ||
+                    members.actionId !== CLOSE_DELIVERED_ACTION_ID ||
+                    members.refused === true)) ||
+                (kind === 'outcome' && (members.status === 'failed' || members.status === 'rejected'))) {
+                lastConflictingTurn = turnId;
+            }
+            const hasStop = kind === 'outcome' && Object.hasOwn(members, 'delivery');
+            if (hasStop)
+                lastStopTurn = turnId;
+            if (hasEnding || hasStop) {
+                const endingPath = `${path}.payload.ending`;
+                const deliveryPath = hasEnding ? `${endingPath}.delivery` : `${path}.payload.delivery`;
+                let delivery = members.delivery;
+                if (hasEnding) {
+                    if (lastEndingTurn === turnId) {
+                        throw new TypeError(`${endingPath} duplicates an ending in this turn`);
+                    }
+                    const ending = snapshotRecord(members.ending, endingPath);
+                    rejectSnapshotKeys(ending, ['kind', 'delivery'], endingPath);
+                    if (ending.kind !== 'delivered') {
+                        throw new TypeError(`${endingPath}.kind must be "delivered"`);
+                    }
+                    if (members.status !== undefined && members.status !== 'ok') {
+                        throw new TypeError(`${path}.payload.status must be "ok" for a delivered ending`);
+                    }
+                    delivery = ending.delivery;
+                    lastEndingTurn = turnId;
+                }
+                const rootSessionId = snapshotStopDeliveryRoot(delivery, deliveryPath, hasEnding);
+                if (rootSessionId === captainSessionId || !issuedIds.has(rootSessionId)) {
+                    throw new TypeError(`${deliveryPath}.rootSessionId must be an issued workflow session id`);
+                }
+                if (hasEnding) {
+                    if (deliveredRoots.has(rootSessionId)) {
+                        throw new TypeError(`${endingPath} duplicates a delivered ending for this root`);
+                    }
+                    deliveredRoots.add(rootSessionId);
+                }
+                else {
+                    if (lastDeliveryTurnByRoot.get(rootSessionId) === turnId) {
+                        throw new TypeError(`${deliveryPath} duplicates a delivery outcome for this root and turn`);
+                    }
+                    lastDeliveryTurnByRoot.set(rootSessionId, turnId);
+                }
+            }
+        }
+        if (lastEndingTurn === turnId) {
+            if (lastStopTurn === turnId) {
+                throw new TypeError(`${path} records both a stop projection and a delivered ending in this turn`);
+            }
+            if (lastConflictingTurn === turnId) {
+                throw new TypeError(`${path} records an action or outcome incompatible with a delivered ending in this turn`);
+            }
+        }
         normalizedJournal.push({
             seq,
             turnId,
             kind: kind,
-            payload: record.payload,
+            payload: payload,
         });
     }
     if (journalSequence !== normalizedJournal.length ||
@@ -2233,6 +2351,13 @@ export function assertPlaybookCaptainShellSnapshot(value) {
             throw new TypeError('Captain shell snapshot.lastSettlementStatus is not supported');
         }
         lastSettlementStatus = snapshot.lastSettlementStatus;
+    }
+    // Progress in a later turn carries the previous settlement summary and
+    // journal alongside the current frames.
+    if (lastEndingTurn > 0 &&
+        lastEndingTurn === turnSequence &&
+        (lastAction !== 'runtime' || lastSettlementStatus !== 'ok')) {
+        throw new TypeError('Captain shell snapshot latest delivered ending requires a successful runtime settlement');
     }
     const playerSessions = snapshotPlayerSessions(snapshot.playerSessions, 'Captain shell snapshot.playerSessions');
     const common = {
@@ -2338,7 +2463,6 @@ export function assertPlaybookCaptainShellSnapshot(value) {
     }
     const activePlaybooks = new Set();
     const activeSessionIds = new Set([captainSessionId]);
-    const issuedIds = new Set(issued);
     const rootSessionId = normalizedFrames[0].sessionId;
     for (const [index, frame] of normalizedFrames.entries()) {
         const frameLedger = frame.runtime.effectLedger;
@@ -2378,6 +2502,9 @@ export function assertPlaybookCaptainShellSnapshot(value) {
         if (!issuedIds.has(frame.sessionId)) {
             throw new TypeError('Captain shell snapshot frame session id was not historically issued');
         }
+        if (deliveredRoots.has(frame.sessionId)) {
+            throw new TypeError('Captain shell snapshot delivered ending rootSessionId identifies an active frame');
+        }
         if (frame.depth !== index ||
             frame.rootSessionId !== rootSessionId ||
             frame.runtime.state.status !== 'active' ||
@@ -2392,6 +2519,9 @@ export function assertPlaybookCaptainShellSnapshot(value) {
             }
         }
         else {
+            if (lastDeliveryTurnByRoot.has(frame.sessionId)) {
+                throw new TypeError('Captain shell snapshot delivery outcome rootSessionId identifies a child frame');
+            }
             const parent = normalizedFrames[index - 1];
             const pending = parent.runtime.suspendedCall;
             if (frame.parentSessionId !== parent.sessionId ||
@@ -3064,6 +3194,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     const pendingChildParents = new Set();
     const captainQueue = new PQueue({ concurrency: 1 });
     let disposing = false;
+    let disposingDelivery;
     const admitHostBoundary = () => {
         if (sessionEmissionsOpen)
             return;
@@ -3143,6 +3274,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     let retainedGenerationInstallationClosed = false;
     let retentionSettlementReady = false;
     let abandonmentSettlementUnsafe = false;
+    // A failed disposal has no exportable successor to the parked position.
+    // A completed close settles only its own root's retention.
+    let closeSettlement;
     let settledTurnUnresolvedEffects;
     // DR-029: a run that lands in the runtime's own failure state
     // is an outcome the report must name. `processFrameResult` records it here
@@ -3152,17 +3286,136 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     const rootFrame = () => frames[0];
     const leafFrame = () => frames.at(-1);
     const frameLabel = (frame) => `/${frame.enablement.command}`;
-    const capturedUnresolvedEnvelopeReferences = (frame) => {
-        let advertisesUnresolved = false;
+    function readFrameDelivery(index, readLedger, strict = false) {
+        const frame = frames[index];
+        if (frame.runtime.describeDelivery === undefined)
+            return undefined;
+        const live = frame.runtime.describeDelivery();
+        const data = payloadRecord(snapshotJsonValue(live, 'frame delivery view'));
+        if (!data || !Object.keys(data).every(key => key === 'record' || key === 'relay')) {
+            throw new TypeError(`${frameLabel(frame)} has an invalid delivery view`);
+        }
+        const record = assertPlaybookDeliveryRecord(data.record, readLedger());
+        const child = frames[index + 1];
+        const relay = child?.parent?.frame === frame && isDeepStrictEqual(data.relay, {
+            callId: child.parent.callId, playbookId: child.entry.id, childSessionId: child.sessionId,
+        });
+        if (strict && data.relay !== undefined && !relay) {
+            throw new TypeError(`${frameLabel(frame)} delivery relay does not match its live child`);
+        }
+        return { record, relay, view: data };
+    }
+    function frameDelivery(index, readLedger) {
         try {
-            advertisesUnresolved =
-                frame.runtime
-                    .describe?.()
-                    .actions.some(({ id }) => id === UNRESOLVED_EFFECT_RECONCILIATION_ACTION_ID ||
-                    id === UNRESOLVED_EFFECT_ABANDONMENT_ACTION_ID) === true;
+            return readFrameDelivery(index, readLedger);
         }
         catch {
-            advertisesUnresolved = true;
+            return undefined;
+        }
+    }
+    // Read each frame at its current position. A suspended edge can keep all
+    // three identities while the child starts a new request in a fresh scope.
+    function foldFrameDelivery(first, read) {
+        if (first < 0 || first >= frames.length)
+            return undefined;
+        let folded;
+        let ledger;
+        const readFrame = read ?? ((index) => frameDelivery(index, () => ledger ??= currentEffectLedger()));
+        for (let index = frames.length - 1; index >= first; index--) {
+            const live = readFrame(index);
+            folded = live && folded && frames[index + 1]?.parent?.frame === frames[index]
+                ? mergeDeliveryRecords(live.record, folded, live.relay) : live?.record;
+        }
+        return folded;
+    }
+    // Save only the identities needed to read the immutable pre-turn snapshot.
+    // Empty local records have no persisted scope, but can relay a child's proof.
+    function preTurnDeliveryScopes(base) {
+        if (!base?.frames?.some(frame => frame.runtime.delivery))
+            return undefined;
+        const path = [];
+        for (const [index, saved] of base.frames.entries()) {
+            if (frames[index]?.sessionId !== saved.sessionId)
+                break;
+            const live = frameDelivery(index, () => base.effectLedger);
+            if (!live || saved.runtime.delivery && saved.runtime.delivery.scopeId !== live.record.scopeId)
+                break;
+            path.push({ scopeId: live.record.scopeId, ...(live.relay && { relay: true }) });
+        }
+        return path;
+    }
+    function matchingPreTurnScopes(turn) {
+        const base = turn.progressBase?.frames;
+        if (!base || !turn.preTurnScopes?.length)
+            return undefined;
+        const path = [];
+        let ledger;
+        for (const [index, scope] of turn.preTurnScopes.entries()) {
+            const saved = base[index];
+            const frame = frames[index];
+            if (frame?.sessionId !== saved.sessionId || frame.parent?.callId !== saved.parentCallId)
+                break;
+            const live = frameDelivery(index, () => ledger ??= currentEffectLedger());
+            if (live?.record.scopeId !== scope.scopeId)
+                break;
+            const returned = turn.returnedScopes?.get(frame.sessionId);
+            if (returned) {
+                path.push(...returned);
+                break;
+            }
+            path.push({ scopeId: scope.scopeId, ...(scope.relay && live.relay && { relay: true }) });
+        }
+        if (!path.some((_, index) => base[index].runtime.delivery))
+            return undefined;
+        // A truncated edge has no child whose evidence it could relay.
+        path[path.length - 1] = { scopeId: path.at(-1).scopeId };
+        return path;
+    }
+    function readChildDelivery(parent, callId) {
+        const index = frames.indexOf(parent);
+        const child = frames[index + 1];
+        if (index < 0 || child?.parent?.frame !== parent || child.parent.callId !== callId)
+            return undefined;
+        const delivery = foldFrameDelivery(index + 1);
+        return delivery && Object.freeze({ callId, playbookId: child.entry.id, childSessionId: child.sessionId, delivery });
+    }
+    function handoffDepartingFrame(frame) {
+        const link = frame.parent;
+        if (disposing || frame.removal || !link?.frame.runtime.acceptChildDelivery)
+            return;
+        try {
+            const child = readChildDelivery(link.frame, link.callId);
+            if (!child)
+                return;
+            const turn = activeTurn;
+            const index = frames.indexOf(frame);
+            const scopes = turn?.progressBase?.frames?.[index]?.sessionId === frame.sessionId
+                ? matchingPreTurnScopes(turn) : undefined;
+            link.frame.runtime.acceptChildDelivery(child);
+            if (turn && scopes && scopes.length > index) {
+                // The parent now owns that pre-turn branch. Keep the verified scopes
+                // while it continues, subject to its own scope still matching at loss.
+                (turn.returnedScopes ??= new Map()).set(link.frame.sessionId, scopes.slice(index - 1));
+            }
+        }
+        catch (error) {
+            // The caller rejected the evidence. Preserve the child's own result
+            // and route it normally, with the rejection as a separate diagnostic.
+            runFailureFacts?.push(stateFailure(`delivery handoff from ${frameLabel(frame)}`, failureOf(error)));
+        }
+    }
+    const isUnresolvedEffectControl = ({ id }) => id === UNRESOLVED_EFFECT_RECONCILIATION_ACTION_ID ||
+        id === UNRESOLVED_EFFECT_ABANDONMENT_ACTION_ID;
+    const isAdvertisedLeafAction = (action, fenced) => action.id !== CLOSE_DELIVERED_ACTION_ID && (!fenced || isUnresolvedEffectControl(action));
+    const capturedUnresolvedEnvelopeReferences = (frame, advertisesUnresolved) => {
+        if (advertisesUnresolved === undefined) {
+            try {
+                advertisesUnresolved = frame.runtime.describe !== undefined &&
+                    frame.runtime.describe().actions.some(isUnresolvedEffectControl);
+            }
+            catch {
+                advertisesUnresolved = true;
+            }
         }
         if (typeof frame.runtime.unresolvedEffectEnvelopes !== 'function') {
             if (advertisesUnresolved) {
@@ -3721,23 +3974,72 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ? { lastSettlementStatus }
             : {}),
     });
-    const emitShellTelemetry = async (from, to, event, playbookId = leafFrame()?.entry.id, activeSessionId = leafFrame()?.sessionId) => {
+    const stopProjection = (record) => {
+        const root = rootFrame();
+        return root && record && projectDelivery(root.sessionId, frameLabel(root), record, currentEffectLedger());
+    };
+    const leafAtStop = () => {
+        const leaf = leafFrame();
+        if (!leaf || mode !== 'engaged.parked')
+            return false;
+        if (retainedEffectReconciliation !== undefined || activeTurn?.unresolvedEffects?.length)
+            return true;
+        let view;
+        try {
+            view = leaf.runtime.describe?.();
+        }
+        catch { /* Use the mirrored state. */ }
+        return (view?.state ?? leaf.state)?.stateId === 'failed' ||
+            view?.actions.some(({ id }) => id === UNRESOLVED_EFFECT_RECONCILIATION_ACTION_ID ||
+                id === UNRESOLVED_EFFECT_ABANDONMENT_ACTION_ID) === true;
+    };
+    const publishTransition = async (transition, delivery) => {
         await requireSession().emitTelemetry({
             topic: SHELL_FSM_TOPIC,
-            payload: {
-                from,
-                to,
-                event,
-                ledger: ledgerSnapshot(playbookId, activeSessionId),
-            },
+            payload: { ...transition, ...(delivery && { delivery: snapshotJsonValue(delivery) }) },
         });
     };
-    const setMode = async (nextMode, event, playbookId = leafFrame()?.entry.id, activeSessionId = leafFrame()?.sessionId) => {
+    const flushPark = async (turn) => {
+        const transition = turn.pendingPark;
+        delete turn.pendingPark;
+        if (transition)
+            await publishTransition(transition);
+    };
+    const setMode = async (nextMode, event, playbookId = leafFrame()?.entry.id, activeSessionId = leafFrame()?.sessionId, delivery) => {
         if (mode === nextMode)
             return;
+        const turn = activeTurn;
+        if (turn?.pendingPark)
+            await flushPark(turn);
         const from = mode;
         mode = nextMode;
-        await emitShellTelemetry(from, nextMode, event, playbookId, activeSessionId);
+        const transition = { from, to: nextMode, event, ledger: ledgerSnapshot(playbookId, activeSessionId) };
+        if (turn && nextMode === 'engaged.parked' && event !== 'engage' &&
+            (leafAtStop() || event === 'turn:unresolved-effect')) {
+            turn.pendingPark = transition;
+        }
+        else {
+            await publishTransition(transition, delivery);
+        }
+    };
+    // Only the parked position actually reported to Boss earns a stop. Root
+    // disposals have already captured their proof before releasing their frames.
+    const publishParkedStop = async (turn) => {
+        const alreadyReported = turn.deliveryStops.some(stop => stop.rootSessionId === rootFrame()?.sessionId);
+        const delivery = !alreadyReported && leafAtStop() ? stopProjection(foldFrameDelivery(0)) : undefined;
+        if (delivery)
+            turn.deliveryStops.push(delivery);
+        const transition = turn.pendingPark;
+        if (transition && transition.ledger.activeSessionId === leafFrame()?.sessionId) {
+            delete turn.pendingPark;
+            await publishTransition(transition, delivery);
+        }
+        else {
+            if (transition)
+                await flushPark(turn);
+            if (delivery)
+                await publishTransition({ from: mode, to: mode, event: 'delivery-stop', ledger: ledgerSnapshot() }, delivery);
+        }
     };
     const normalizeErrorCompact = (value) => {
         if (value === undefined || value === null)
@@ -4011,6 +4313,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // its host admits it.
         ...(recordProgress === undefined ? {} : { recordPosition: async (position) => {
                 await saveProgress({ frame, position });
+            }, recordUnavailablePosition: async () => {
+                if (activeTurn?.preTurnScopes?.length)
+                    await saveProgress({ frame });
             } }),
         callPlayer: async (roleId, prompt, signal, options) => {
             admitHostBoundary();
@@ -4217,6 +4522,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             }
             return result.finalText;
         },
+        readChildDelivery: (callId) => readChildDelivery(frame, callId),
         callPlaybook: (request, signal) => {
             admitHostBoundary();
             const opening = callNestedPlaybook(frame, request, signal);
@@ -4672,6 +4978,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const index = frames.indexOf(frame);
         if (index < 0)
             return;
+        // Only the caller outside this subtree survives. Capture the whole
+        // departing branch before disposing its first descendant.
+        handoffDepartingFrame(frame);
         const failures = [];
         while (frames.length > index) {
             const current = leafFrame();
@@ -4701,6 +5010,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw new Error('nested playbook stack is not LIFO');
         }
         const parent = frame.parent.frame;
+        handoffDepartingFrame(frame);
         const removal = removeTopFrame(frame, 'return');
         if (!removal.claimed) {
             await removal.promise;
@@ -4742,25 +5052,30 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw cleanupError;
         return true;
     };
-    const disposeStack = async (reason) => {
+    const disposeStack = async (reason, failureTerminal = false) => {
         const root = rootFrame();
         if (!root)
             return;
         const rootId = root.entry.id;
         const rootSessionId = root.sessionId;
         const failures = [];
+        disposingDelivery = foldFrameDelivery(0);
+        const delivery = activeTurn && (reason === 'dismiss' || reason === 'unresolved-effect' || failureTerminal)
+            ? stopProjection(disposingDelivery) : undefined;
+        if (delivery && activeTurn)
+            activeTurn.deliveryStops.push(delivery);
         disposing = true;
         try {
-            if (reason !== 'dispose') {
+            if (reason !== 'dispose' && reason !== 'delivered') {
                 try {
-                    await setMode('chat', reason, rootId, rootSessionId);
+                    await setMode('chat', reason, rootId, rootSessionId, delivery);
                 }
                 catch (error) {
                     failures.push(error);
                     mode = 'chat';
                 }
             }
-            else {
+            else if (reason === 'dispose') {
                 mode = 'chat';
             }
             try {
@@ -4772,6 +5087,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         finally {
             disposing = false;
+            disposingDelivery = undefined;
             pendingChildParents.clear();
             clearLeafLedger();
         }
@@ -5048,7 +5364,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         terminalText = text;
                     }
                 }
-                await runEffect(() => disposeStack('final'));
+                await runEffect(() => disposeStack('final', result.terminal?.kind === 'failure'));
                 if (activeTurn && terminalText !== undefined)
                     activeTurn.terminalText = terminalText;
                 try {
@@ -5403,6 +5719,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return lines.join('\n');
         }
         refreshRetainedEffectFence();
+        if (leafAtStop()) {
+            const close = closeDeliveredBinding();
+            const delivery = close?.delivery ?? stopProjection(foldFrameDelivery(0));
+            lines.push(...(delivery ? renderDelivery(delivery) : ['No delivery proof is recorded for this run.']), close
+                ? digestLine `Host-only control available: ${closeDeliveredAction(close).label}.`
+                : 'Host-only close as delivered is unavailable.');
+        }
         if (retainedEffectReconciliation !== undefined) {
             let reconciliationActions = [];
             if (typeof leaf.runtime.describe === 'function' &&
@@ -5487,7 +5810,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // repeating its own grounding would refuse the answer the turn asked for.
         // Register only the fields the contracts define as selection ids. Labels,
         // player names, and question text are Boss-facing prose and may be repeated.
-        for (const action of view.actions)
+        const actions = view.actions.filter(({ id }) => id !== CLOSE_DELIVERED_ACTION_ID);
+        for (const action of actions)
             recordSuppliedIdentifier(action.id);
         for (const question of view.pendingQuestions) {
             recordSuppliedIdentifier(question.questionId);
@@ -5510,13 +5834,98 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 message: view.lastError.message,
             })}`);
         }
-        lines.push(advertisedActionDigest(view.actions));
+        lines.push(advertisedActionDigest(actions));
         lines.push(view.recovery === undefined || !abortPreparation
             ? 'Recovery preparation: unavailable.'
             : digestLine `Recovery preparation: available for ${view.recovery.description ?? 'the interrupted step'}. Select recover only when a prerequisite must be repaired or checked before the task continues; a retry that needs no preparation uses the advertised runtime action, and an answer for the player uses deliver. Ask Boss only for missing input or an incomplete playbook.`);
         lines.push(...investigationDigest(), retainedResumptionDigest());
         return lines.join('\n');
     };
+    // CAPTAIN-62: read the same live evidence for the report, the host offer,
+    // and revalidation inside the matching controller turn.
+    function closeDeliveredBinding() {
+        const root = rootFrame();
+        const leaf = leafFrame();
+        if (lifecycle !== 'ready' || terminallyDisposed || disposing || shuttingDown ||
+            mode !== 'engaged.parked' || root === undefined || leaf === undefined)
+            return undefined;
+        try {
+            const ledger = assertPlaybookEffectLedger(currentEffectLedger());
+            refreshRetainedEffectFence(undefined, ledger);
+            if (retainedEffectReconciliation !== undefined)
+                return undefined;
+            const records = [];
+            const references = [];
+            let advertisesUnresolved = false;
+            for (const [index, frame] of frames.entries()) {
+                if (frame.disposing || frame.removal || frame.inFlightHostCalls.size !== 0)
+                    return undefined;
+                const view = frame.runtime.describe?.();
+                if (frame.runtime.describe !== undefined && !Array.isArray(view?.actions))
+                    return undefined;
+                if (frame === leaf) {
+                    const state = view === undefined ? frame.state : view.state;
+                    if (state?.stateId !== 'failed' || state.status !== 'active' ||
+                        state.quiescent !== true || !Array.isArray(state.tags) ||
+                        !state.tags.includes('playbook.parked'))
+                        return undefined;
+                }
+                const hasEffectControls = view?.actions.some(isUnresolvedEffectControl) === true;
+                advertisesUnresolved ||= hasEffectControls;
+                if (frame.runtime.unresolvedEffectEnvelopes !== undefined &&
+                    typeof frame.runtime.unresolvedEffectEnvelopes !== 'function')
+                    return undefined;
+                references.push(...capturedUnresolvedEnvelopeReferences(frame, hasEffectControls));
+                const live = readFrameDelivery(index, () => ledger, true);
+                const controlDelivery = view?.delivery;
+                if (view !== undefined && !isDeepStrictEqual(controlDelivery === undefined ? undefined : snapshotJsonValue(controlDelivery, 'control delivery view'), live?.view))
+                    return undefined;
+                records.push(live);
+            }
+            const unresolved = projectUnresolvedEffects(ledger, references);
+            if (unresolved.length || references.length || advertisesUnresolved)
+                return undefined;
+            // A child can always contribute its receipt identities through its
+            // caller's record, and contributes milestones only through a relay.
+            // Bind each scope on the path to the deepest contributing frame.
+            const scopeIds = [];
+            let contributingScopes = 0;
+            let relaysMilestones = true;
+            for (const [index, live] of records.entries()) {
+                if (!live || (index > 0 && frames[index]?.parent?.frame !== frames[index - 1]))
+                    break;
+                scopeIds.push(live.record.scopeId);
+                if (index === 0 || live.record.boundaryIds.length ||
+                    (relaysMilestones && live.record.milestones.length)) {
+                    contributingScopes = scopeIds.length;
+                }
+                relaysMilestones &&= live.relay;
+            }
+            const record = foldFrameDelivery(0, (index) => records[index]);
+            const delivery = projectDelivery(root.sessionId, frameLabel(root), record, ledger);
+            if (!delivery?.complete)
+                return undefined;
+            return Object.freeze({
+                rootSessionId: root.sessionId,
+                scopeIds: Object.freeze(scopeIds.slice(0, contributingScopes)),
+                delivery: Object.freeze({
+                    ...delivery,
+                    commits: Object.freeze(delivery.commits.map((commit) => Object.freeze(commit))),
+                }),
+            });
+        }
+        catch {
+            // A close needs positive, readable evidence across the entire live stack.
+            return undefined;
+        }
+    }
+    function closeDeliveredAction(binding) {
+        return Object.freeze({
+            id: CLOSE_DELIVERED_ACTION_ID,
+            label: `Close ${binding.delivery.command} as delivered`,
+            standing: 'ready',
+        });
+    }
     // CAPTAIN-60: the same reading the ControlView digest performs, published as
     // data instead of prose. It states what the digest states and withholds what
     // the digest withholds: an idle shell, a leaf with no control surface, and a
@@ -5550,9 +5959,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return empty;
         }
         return Object.freeze(actions
-            .filter((action) => !fenced ||
-            action.id === UNRESOLVED_EFFECT_RECONCILIATION_ACTION_ID ||
-            action.id === UNRESOLVED_EFFECT_ABANDONMENT_ACTION_ID)
+            .filter((action) => isAdvertisedLeafAction(action, fenced))
             // DR-063 §3: the leaf's own standing is published with the pair, so a
             // host drawing the control says what running it would do. A leaf that
             // publishes none advertises `ready`, which is what it always meant.
@@ -5583,6 +5990,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // within reach — for the idle shell, the run that last ended short of
         // success, and nothing else.
         const investigation = investigationWithinReach();
+        const close = closeDeliveredBinding();
         return Object.freeze([
             ...(root === undefined
                 ? []
@@ -5601,6 +6009,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ...(investigation === undefined
                 ? []
                 : [Object.freeze({ ...investigation.action })]),
+            ...(close === undefined ? [] : [closeDeliveredAction(close)]),
         ]);
     };
     // CAPTAIN-7: the host's selection of the shell's own control, validated here
@@ -5615,6 +6024,14 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         if (typeof actionId !== 'string' || actionId.length === 0) {
             throw new TypeError('a shell control id must be a nonempty string');
+        }
+        if (actionId === CLOSE_DELIVERED_ACTION_ID) {
+            const binding = closeDeliveredBinding();
+            if (binding === undefined)
+                throw new Error('the shell does not advertise that control');
+            const text = closeDeliveredAction(binding).label;
+            pendingHostSelection = { kind: 'close-delivered', text, binding };
+            return text;
         }
         const advertised = advertisedShellActions().find((action) => action.id === actionId);
         if (advertised === undefined) {
@@ -5673,11 +6090,30 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             payload,
         });
     };
+    // The final controller outcome carries the latest reported stop. A switch
+    // can also owe an outcome for the root it disposed before starting its target.
+    const flushOutcome = (turn, standalone = false) => {
+        const payload = turn.pendingOutcome;
+        if (payload === undefined && !standalone)
+            return;
+        delete turn.pendingOutcome;
+        const stops = turn.deliveryStops.slice(turn.journaledStops);
+        turn.journaledStops += stops.length;
+        for (const [index, delivery] of stops.entries()) {
+            const members = index + 1 === stops.length && payload !== undefined
+                ? (Array.isArray(payload) ? { facts: payload } : payloadRecord(payload)) : undefined;
+            appendJournal('outcome', snapshotJsonValue({ ...members, delivery }));
+        }
+        if (stops.length === 0 && payload !== undefined)
+            appendJournal('outcome', payload);
+    };
     // CAPTAIN-35: the action/outcome pair is written by one settlement writer.
     // `journalAction` opens the obligation and `journalOutcome` discharges it, so
     // an effect that throws between them cannot leave the reseed digest showing
     // a dispatched action whose result the conversation is never told.
     const journalAction = (payload) => {
+        if (activeTurn)
+            flushOutcome(activeTurn);
         appendJournal('action', payload);
         if (activeTurn) {
             activeTurn.outcomePending = true;
@@ -5685,8 +6121,12 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
     };
     const journalOutcome = (payload) => {
-        appendJournal('outcome', payload);
-        if (activeTurn) {
+        if (!activeTurn) {
+            appendJournal('outcome', payload);
+        }
+        else {
+            flushOutcome(activeTurn);
+            activeTurn.pendingOutcome = payload;
             activeTurn.outcomePending = false;
             activeTurn.outcomeRecorded = true;
         }
@@ -5728,6 +6168,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // ledger order.
         let facts = [];
         if (turn) {
+            await publishParkedStop(turn);
+            flushOutcome(turn, !turn.outcomePending);
             turn.presentationAttempted = true;
             reportLedgerFacts(turn);
             facts = owedLedgerFacts();
@@ -5747,9 +6189,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ...(suffix.facts === undefined ? [] : [suffix.facts]),
             ...(suffix.reports === undefined ? [] : [suffix.reports]),
         ];
-        const summary = appended.length === 0
+        const body = appended.length === 0
             ? settlement.text
             : [settlement.text.trimEnd(), ...appended].join('\n\n');
+        const prefix = turn?.deliveryStops.flatMap(renderDelivery).join('\n');
+        const summary = prefix ? `${prefix}\n\n${body}` : body;
         const terminalText = turn?.terminalText;
         const visibleText = terminalText === undefined || summary.split(/\r?\n/u).includes(terminalText)
             ? summary : `${summary.trimEnd()}\n\n${terminalText}`;
@@ -5857,13 +6301,29 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return false;
         }
     };
+    // Live endings are written by the close settlement, and restored endings
+    // have passed shell snapshot validation. The host replay is only evidence.
+    const journalDeliveredRoots = () => {
+        const roots = new Set();
+        for (const { kind, payload } of journal) {
+            if (kind !== 'outcome')
+                continue;
+            const ending = payloadRecord(payloadRecord(payload)?.ending);
+            if (ending?.kind !== 'delivered')
+                continue;
+            const rootSessionId = payloadRecord(ending.delivery)?.rootSessionId;
+            if (typeof rootSessionId === 'string')
+                roots.add(rootSessionId);
+        }
+        return roots;
+    };
     const investigationWithinReach = () => {
         if (runRecordIndex === undefined || !abortPreparation)
             return undefined;
         const roots = recordRoots(runRecordIndex, ({ playbookId }) => playbookId === INTERNAL_CAPTAIN_ID);
         const engaged = rootFrame();
         const root = engaged === undefined
-            ? endedRunWithinReach(roots)
+            ? endedRunWithinReach(roots, journalDeliveredRoots())
             : roots.find(({ sessionId }) => sessionId === engaged.sessionId);
         if (root === undefined)
             return undefined;
@@ -6276,7 +6736,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             const kind = servingCall ?? 'decision';
             const turn = activeTurn;
             // troubleshooting-5: the engaged run's outline, drawn once per decision.
-            const outline = kind === 'decision' ? await runOutline() : undefined;
+            const outline = kind === 'decision' && !turn?.hostClose ? await runOutline() : undefined;
             const compose = (options) => {
                 // CAPTAIN-9 (DR-113): the evidence a reply may quote is what this
                 // call is supplied, recorded as its prompt is composed below.
@@ -6317,7 +6777,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     ...(kind === 'closingReply' && turn?.report
                         ? [
                             labeledBlock('ControlView digest', controlViewDigest()),
-                            outcomeReportBlock(turn.report, turn.unresolvedEffects ?? []),
+                            outcomeReportBlock(turn.report, turn.unresolvedEffects ?? [], turn.deliveryStops.flatMap(renderDelivery)),
                         ]
                         : []),
                     ...(options.proseRejection === undefined
@@ -6352,7 +6812,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     finalText: JSON.stringify({ action: 'dismiss' }),
                 };
             }
-            if (kind === 'closingReply' && turn?.hostGiveUp === true) {
+            if (kind === 'closingReply' && (turn?.hostGiveUp || turn?.hostClose)) {
                 // The durable conversation did not receive this turn, so it is marked
                 // for the CAPTAIN-35 catch-up rather than left believing it is
                 // current: the next call carries the journal records it missed.
@@ -6361,7 +6821,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 // reply is presented, so this reply is journaled and single-attempt
                 // like every other. It needs no reply validation or corrective re-ask:
                 // every statement `giveUpReply` lists passed CAPTAIN-69's guard.
-                await surfaceSettlement({ context, ...giveUpReply() });
+                await surfaceSettlement({ context, ...(turn.hostClose ? closeDeliveredReply(turn) : giveUpReply()) });
                 return { status: 'ok', finalText: 'ok' };
             }
             const outcome = await durableCall(context, compose);
@@ -6857,10 +7317,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         return undefined;
     };
-    const failureControlLines = (view, fenced) => {
-        const runtimeActions = (view?.actions ?? []).filter((action) => !fenced ||
-            action.id === UNRESOLVED_EFFECT_RECONCILIATION_ACTION_ID ||
-            action.id === UNRESOLVED_EFFECT_ABANDONMENT_ACTION_ID);
+    const failureControlLines = (view, fenced, close = fenced ? null : closeDeliveredBinding() ?? null) => {
+        const runtimeActions = (Array.isArray(view?.actions) ? view.actions : []).filter((action) => isAdvertisedLeafAction(action, fenced));
         const root = rootFrame();
         const investigation = investigationWithinReach();
         return [
@@ -6878,6 +7336,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ...(investigation === undefined
                 ? []
                 : [failureControlLine(investigation.action)]),
+            ...(close === null ? [] : [failureControlLine(closeDeliveredAction(close))]),
         ];
     };
     const describeNestedPlaybook = (playbookId) => {
@@ -6901,7 +7360,6 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const leaf = leafFrame();
         if (!leaf)
             return;
-        const fenced = retainedEffectReconciliation !== undefined;
         let view;
         if (typeof leaf.runtime.describe === 'function') {
             try {
@@ -6911,26 +7369,36 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 // An unreadable control view leaves the mirrored error as evidence.
             }
         }
-        if (!fenced && view?.state.stateId !== 'failed')
+        const failed = (view?.state ?? leaf.state)?.stateId === 'failed';
+        const close = failed && unresolvedEffects.length === 0 ? closeDeliveredBinding() : undefined;
+        const fenced = retainedEffectReconciliation !== undefined;
+        if (!fenced && view?.state?.stateId !== 'failed' && close === undefined)
             return;
-        const cause = leafFailureCause(view, fenced, unresolvedEffects);
+        let cause;
+        let recorded;
+        try {
+            cause = leafFailureCause(view, fenced, unresolvedEffects);
+            const message = (view?.lastError ?? lastError)?.message;
+            if (typeof message === 'string')
+                recorded = message;
+        }
+        catch {
+            // An unreadable diagnostic cannot become a failure mark.
+        }
+        if (cause === undefined && !fenced && close === undefined)
+            return;
+        const controls = failureControlLines(view, fenced, close ?? null);
+        turn.failureReported = true;
         if (cause === undefined) {
-            // CAPTAIN-67: behind the fence with no cause to state, the report holds
-            // no failure line and still names every door out.
-            if (!fenced)
-                return;
-            turn.failureReported = true;
-            turn.failureReport = { controls: failureControlLines(view, fenced) };
+            turn.failureReport = { controls };
             return;
         }
-        turn.failureReported = true;
         const failure = { cause };
         // One failure, one fact: where a fact this turn already stated the leaf's
         // parked failure — its failed run result, or a runtime action's failed
         // receipt or a thrown first turn, delivery, or runtime action whose error
         // is the one the leaf records — the cause restates that fact in its place
         // rather than joining beside it.
-        const recorded = (view?.lastError ?? lastError)?.message;
         const statement = turn.failureStatements.find(({ frame, message }) => frame === leaf &&
             (message === undefined ||
                 (recorded !== undefined &&
@@ -6945,14 +7413,16 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 code: cause.code,
                 ...failureLine(noteReason(failureReason(failure, describeNestedPlaybook, speakableWords))),
             },
-            controls: failureControlLines(view, fenced),
+            controls,
         };
         joinSettlementFact(turn, fact, statement?.fact, speak);
     };
     // The runtimes own each frame's position. The shell only joins their stack.
     const saveProgress = async (starting, step, required = true) => {
         const turn = activeTurn;
-        if (!turn || turn.interruptedReport || !recordProgress)
+        // A close has no intermediate work position. Until settlement is saved,
+        // interrupted recovery must find the original parked run.
+        if (!turn || turn.interruptedReport || turn.hostClose || !recordProgress)
             return;
         try {
             if (step?.result !== undefined && !['completion', 'answer'].includes(step.kind)) {
@@ -6980,7 +7450,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             // Save start/position together. A result never moves the saved position.
             // The closing digest sees pending changes; durable retention waits for settlement.
             const updates = decidedRetentionUpdates();
-            await recordProgress({ snapshot, ...(step ? { step } : {}) });
+            const owner = starting?.frame ?? frames.find(frame => frame.sessionId === step?.runtimeSessionId);
+            const path = snapshot === null && step?.kind !== 'investigation' && owner && frames.includes(owner)
+                ? matchingPreTurnScopes(turn) : undefined;
+            await recordProgress({
+                snapshot, ...(step && { step }),
+                ...(owner && path && { priorDelivery: { ownerSessionId: owner.sessionId, path } }),
+            });
             for (const update of updates)
                 applyRetentionUpdateToCatalog(update);
         }
@@ -7001,7 +7477,18 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         runFailureFacts = [];
         let frozenUnresolvedEffects;
         const freezeControllerEvidence = () => {
-            frozenUnresolvedEffects ??= freezeTurnUnresolvedEffects();
+            try {
+                frozenUnresolvedEffects ??= freezeTurnUnresolvedEffects();
+            }
+            catch (error) {
+                if (!turn?.hostClose || turn.report?.status !== 'rejected')
+                    throw error;
+                // The close was refused before disposal. Supply only verified
+                // entries to the controller; exportSettlement still has to read
+                // the actual effects and cannot persist unreadable evidence.
+                frozenUnresolvedEffects = [];
+                joinSettlementFact(turn, 'The unresolved repository effects could not be verified.');
+            }
             if (turn !== undefined) {
                 appendUnresolvedEffectReport(turn, turn.interruptedReport?.effects ?? frozenUnresolvedEffects);
             }
@@ -7009,13 +7496,34 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 reportLedgerFacts(turn);
             if (turn !== undefined) {
                 reportLeafFailure(turn, frozenUnresolvedEffects);
+                if (turn.hostClose && turn.report?.status === 'rejected' && !turn.failureReport) {
+                    let view;
+                    try {
+                        view = leafFrame()?.runtime.describe?.();
+                    }
+                    catch { /* Only shell controls are known. */ }
+                    turn.failureReport = { controls: failureControlLines(view, retainedEffectReconciliation !== undefined) };
+                }
             }
             return frozenUnresolvedEffects;
         };
-        const finalizeSettlement = (settlement) => Object.freeze({
-            ...settlement,
-            unresolvedEffects: automaticRecovery ? currentUnresolvedEffects() : freezeControllerEvidence(),
-        });
+        const finalizeSettlement = async (settlement) => {
+            if (turn && !automaticRecovery) {
+                await publishParkedStop(turn);
+                // The failure report names the investigation among its controls. Read
+                // this turn's state records, including its stop, before freezing it.
+                await foldRunRecord();
+            }
+            const unresolvedEffects = automaticRecovery ? currentUnresolvedEffects() : freezeControllerEvidence();
+            if (turn && !automaticRecovery)
+                flushOutcome(turn, true);
+            const delivery = turn && !automaticRecovery ? turn.deliveryStops.flatMap(renderDelivery) : [];
+            return Object.freeze({
+                ...settlement,
+                facts: [...delivery, ...settlement.facts],
+                unresolvedEffects,
+            });
+        };
         try {
             // `respond` has no result phase: freeze its no-effect projection before
             // its decision-call prose crosses the presentation boundary. Acting
@@ -7032,7 +7540,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             // One controller action can include bounded prerequisite recovery.
             // Neither the model nor a retry manufactures an unadvertised transition.
             // troubleshooting-7: an investigation starts no recovery.
-            if (turn && abortPreparation && turn.investigation === undefined && settlement.status !== 'rejected' && !['respond', 'dismiss', 'recover'].includes(selection.action)) {
+            if (turn && !turn.hostClose && abortPreparation && turn.investigation === undefined && settlement.status !== 'rejected' && !['respond', 'dismiss', 'recover'].includes(selection.action)) {
                 for (let count = 0; count < 2 && !signal.aborted; count++) {
                     const leaf = leafFrame();
                     let view;
@@ -7061,16 +7569,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     if (openCall !== undefined &&
                         (turn.spentAllowance.get(openCall.operationId) ?? 0) >= PLAYER_CALL_ALLOWANCE)
                         break;
+                    await flushPark(turn);
                     settlement = { ...settlement, ...await settleSelection({ action: 'recover' }, signal, true) };
                     if (settlement.status !== 'ok')
                         break;
                 }
             }
-            // troubleshooting-7: the report names the investigation among its
-            // controls, so the record this turn wrote is read before it is frozen.
-            if (!automaticRecovery)
-                await foldRunRecord();
-            const finalized = finalizeSettlement(settlement);
+            const finalized = await finalizeSettlement(settlement);
             await saveStoppedProgress();
             return finalized;
         }
@@ -7151,11 +7656,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     : { receipt: turn.report.receipt }),
                 ...(summary === undefined ? {} : { leafStateSummary: summary }),
             };
-            // troubleshooting-7: the report names the investigation among its
-            // controls, so the record this turn wrote is read before it is frozen.
-            if (!automaticRecovery)
-                await foldRunRecord();
-            const finalized = finalizeSettlement(settlement);
+            const finalized = await finalizeSettlement(settlement);
             await saveStoppedProgress();
             return finalized;
         }
@@ -7488,6 +7989,60 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ...(summary === undefined ? {} : { leafStateSummary: summary }),
         };
     };
+    const settleCloseDelivered = async (turn, selection, signal) => {
+        if (!turn.hostClose) {
+            return rejectSelection(selection, 'Only the advertised host control can close a delivered run.');
+        }
+        const root = rootFrame();
+        const leaf = leafFrame();
+        let diagnostic;
+        try {
+            const cause = leafFailureCause(leaf?.runtime.describe?.(), false, []);
+            diagnostic = cause ? { cause } : lastError;
+        }
+        catch {
+            diagnostic = lastError;
+        }
+        const current = closeDeliveredBinding();
+        if (!root || !current) {
+            return rejectSelection(selection, 'This run is no longer eligible to close. Closing requires a stopped step, complete delivery evidence, and no unresolved repository effects.');
+        }
+        if (!isDeepStrictEqual(turn.hostClose, current)) {
+            return rejectSelection(selection, 'The selected request or its recorded delivery changed before it could be closed.');
+        }
+        const facts = turn.settlementFacts;
+        const stopped = diagnostic && stateFailure('the later step', diagnostic);
+        // The binding just validated every frame's effects. Keep that result
+        // while the frames still exist; a read after disposal proves nothing.
+        turn.unresolvedEffects = settledTurnUnresolvedEffects = Object.freeze([]);
+        turn.settled = true;
+        journalAction({ action: 'runtime', actionId: CLOSE_DELIVERED_ACTION_ID });
+        closeSettlement = 'disposing';
+        try {
+            await runEffect(() => disposeStack('delivered'));
+        }
+        catch (error) {
+            mode = 'chat';
+            facts.push(stateFailure('closing the delivered run', failureOf(error)));
+            facts.push('Recover the session to return to the saved stop.');
+            turn.report = { ...emptyReport(), status: 'failed', facts };
+            lastSettlementStatus = 'failed';
+            journalOutcome([...facts]);
+            return { status: 'failed', facts: [...facts] };
+        }
+        signal.throwIfAborted();
+        lastSettlementStatus = 'ok';
+        await setMode('chat', 'delivered', undefined, undefined, current.delivery);
+        await requireSession().emitStatus(`◇ ${current.delivery.command} delivered`);
+        facts.push(`Closed ${current.delivery.command} as delivered. The later step remained stopped.`);
+        if (stopped)
+            facts.push(stopped);
+        turn.report = { ...emptyReport(), status: 'ok', facts };
+        journalOutcome(snapshotJsonValue({ facts: [...facts], ending: { kind: 'delivered', delivery: current.delivery } }));
+        closeSettlement = { kind: 'clear', rootPlaybookId: root.entry.id };
+        pendingRetentionUpdates.set(root.entry.id, closeSettlement);
+        return { status: 'ok', facts: [...facts] };
+    };
     const executeSelection = async (selection, signal, automaticRecovery = false) => {
         const context = activeContext;
         const turn = activeTurn;
@@ -7547,6 +8102,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     ? {}
                     : { leafStateSummary: leafStateSummary() }),
             };
+        }
+        if (selection.action === 'runtime' && selection.actionId === CLOSE_DELIVERED_ACTION_ID) {
+            return settleCloseDelivered(turn, selection, signal);
         }
         // troubleshooting-7: the shell's own investigation, validated against the
         // one it advertises now, runs through no leaf — behind the retained-effect
@@ -8244,6 +8802,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             stated,
         };
     };
+    const closeDeliveredReply = (turn) => {
+        const stated = turn.report?.facts ?? [];
+        const proof = turn.report?.status === 'ok' && turn.hostClose
+            ? renderDelivery(turn.hostClose.delivery)
+            : ['The close did not settle.'];
+        return { text: [...proof, ...assembleTurnReport(turn, stated).facts].join('\n'), stated };
+    };
     const appendPendingQuestions = (reply) => {
         let pending = pendingBossQuestions;
         try {
@@ -8326,7 +8891,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // Through the one presentation seam, so this reply is journaled like
         // every other Boss-visible Captain reply. A rejected emission propagates
         // unchanged: it is never retried and never disguised as an action failure.
-        await surfaceSettlement({ context, ...failureReply() });
+        const turn = activeTurn;
+        await surfaceSettlement({ context, ...(turn?.hostClose ? closeDeliveredReply(turn) : failureReply()) });
     };
     const enabledCatalog = () => Object.freeze(entries.map((entry) => Object.freeze({
         id: entry.id,
@@ -8424,6 +8990,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         if (lifecycle !== 'ready' ||
             terminallyDisposed ||
             !sessionEmissionsOpen ||
+            closeSettlement === 'disposing' ||
             !session ||
             session.signal.aborted ||
             !captainRuntime ||
@@ -8763,6 +9330,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         return [...updates.values()];
     };
     const captureRetentionUpdates = (snapshot) => {
+        if (closeSettlement && closeSettlement !== 'disposing')
+            return [closeSettlement];
         const updates = new Map(decidedRetentionUpdates().map((update) => [update.rootPlaybookId, update]));
         const root = rootFrame();
         if (root !== undefined) {
@@ -8844,6 +9413,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw new Error(`restored ${playbookId} runtime did not reach a safe snapshot boundary`);
         }
         const normalized = assertPlaybookRuntimeSnapshot(actual, playbookId, allowSuspendedCall ? { allowSuspendedCall: true } : {});
+        const saved = expected.delivery;
+        const expectedDelivery = saved && (saved.boundaryIds.length || saved.milestones.length) ? saved : undefined;
+        if (!isDeepStrictEqual(normalized.delivery, expectedDelivery)) {
+            throw new Error(`restored ${playbookId} runtime changed snapshot field delivery`);
+        }
         for (const key of [
             'state',
             'roleResumeTokens',
@@ -9176,6 +9750,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         exportSettlement,
         restore: restoreShellSnapshot,
         installRetainedGenerations,
+        describeRootDelivery: () => disposing ? disposingDelivery : foldFrameDelivery(0),
         describeRuntimeActions: advertisedRuntimeActions,
         submitRuntimeAction: selectRuntimeAction,
         describeShellActions: advertisedShellActions,
@@ -9185,6 +9760,14 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 throw new Error('A Captain turn is already active');
             if ((!input.trim() && nextTurnAttachments.length === 0) || !report.text.trim())
                 throw new Error('Interruption report requires its recorded input and explanation');
+            if (report.delivery !== undefined) {
+                const captured = snapshotJsonValue(report.delivery, 'Interrupted report delivery');
+                const root = snapshotStopDeliveryRoot(captured, 'Interrupted report delivery');
+                if (mode !== 'chat' || root === captainSessionId || !issuedSessionIds.has(root)) {
+                    throw new TypeError('Interrupted report delivery requires a lost historical root in chat');
+                }
+                report = { ...report, delivery: captured };
+            }
             pendingHostSelection = { kind: 'report', text: input, report };
         },
         recordMediaEvidence(reference, runtimeSessionId) {
@@ -9220,9 +9803,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             if (retainedGenerationInstallationInProgress) {
                 throw new Error('cannot handle a Boss turn while retained generations are installing');
             }
+            if (closeSettlement === 'disposing') {
+                throw new Error('Recover the session from its saved stop before continuing.');
+            }
             // Empty or whitespace-only input allocates no call, session, or
             // telemetry (CAPTAIN-7).
             retentionSettlementReady = false;
+            closeSettlement = undefined;
             abandonmentSettlementUnsafe = false;
             settlementDecision = undefined;
             const attachments = nextTurnAttachments;
@@ -9251,7 +9838,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             const decided = selected !== undefined && selected.text === turn.prompt
                 ? selected
                 : undefined;
-            const hostRuntimeActionId = decided?.kind === 'runtime' ? decided.actionId : undefined;
+            const hostRuntimeActionId = decided?.kind === 'close-delivered' ? CLOSE_DELIVERED_ACTION_ID :
+                decided?.kind === 'runtime' ? decided.actionId : undefined;
             const hostGiveUp = decided?.kind === 'give-up' ? true : undefined;
             const parsed = decided === undefined ? resolveCommandTurn(turn.prompt) : undefined;
             activeTurn = {
@@ -9262,7 +9850,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 workerCalls: new Map(),
                 appliedActionCount: 0,
                 stoppedFrames: new Set(),
-                ...(progressBase === undefined ? {} : { progressBase }),
+                deliveryStops: [],
+                journaledStops: 0,
+                ...(progressBase === undefined ? {} : { progressBase,
+                    preTurnScopes: recordProgress ? preTurnDeliveryScopes(progressBase) : undefined,
+                }),
                 ...(decided?.kind === 'report' ? { interruptedReport: decided.report } : {}),
                 id: ++turnSequence,
                 captainSyncedJournalSeq: journalSeq,
@@ -9271,6 +9863,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 ...(parsed ? { resolution: parsed.resolution } : {}),
                 ...(hostRuntimeActionId === undefined ? {} : { hostRuntimeActionId }),
                 ...(hostGiveUp === undefined ? {} : { hostGiveUp }),
+                ...(decided?.kind === 'close-delivered' ? { hostClose: decided.binding } : {}),
                 settled: false,
                 presentationAttempted: false,
                 presentationReports: [],
@@ -9304,6 +9897,11 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 await prepareRetainedGenerationOffers();
                 if (activeTurn.interruptedReport) {
                     markConversationCatchUp();
+                    const { delivery } = activeTurn.interruptedReport;
+                    if (delivery) {
+                        activeTurn.deliveryStops.push(delivery);
+                        await publishTransition({ from: mode, to: mode, event: 'delivery-stop', ledger: ledgerSnapshot() }, delivery);
+                    }
                     await settleSelection({ action: 'respond', text: activeTurn.interruptedReport.text }, context.signal);
                     returned = true;
                     return;
@@ -9373,6 +9971,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 servingCall = undefined;
                 decisionCall = undefined;
                 await drainHostCalls(turnHostCalls);
+                await flushPark(settlingTurn);
+                flushOutcome(settlingTurn, true);
                 // troubleshooting-6: the record stands current for the idle shell's
                 // reach once the turn has settled.
                 await foldRunRecord();

@@ -38,6 +38,12 @@ import {
   openScriptOutputPipe,
   readSystemCodePage,
 } from './script-output.js';
+import {
+  compileDeliveryMilestones,
+  mergeDeliveryMilestones,
+  mergeDeliveryRecords,
+  type CompiledDeliveryMilestone,
+} from './delivery-milestone.js';
 import { assertPlaybookFailureCause } from './runtime.js';
 import {
   baselineWithAdmittedEntries,
@@ -76,9 +82,13 @@ import type {
   PlaybookAdoptionContext,
   PlaybookBossExchange,
   PlaybookCallResult,
+  PlaybookChildDelivery,
   PlaybookControlAction,
   PlaybookControlReceipt,
   PlaybookControlView,
+  PlaybookDeliveryMilestone,
+  PlaybookDeliveryRecord,
+  PlaybookDeliveryView,
   PlaybookEffectBoundary,
   PlaybookEffectBoundaryStart,
   PlaybookEffectLedger,
@@ -5308,6 +5318,7 @@ export function createXStatePlaybookRuntime<
     roleStates,
     verbatimPayloadFields,
   );
+  const deliveryDeclarations = compileDeliveryMilestones(machine, outcomeAuthority);
   const semanticValueShapes = inferSemanticValueShapes(
     machine,
     outcomeAuthority,
@@ -5510,6 +5521,105 @@ export function createXStatePlaybookRuntime<
     const effectLedgerCapability = construction.effectLedger;
     const hasGovernedPlayerStates =
       Object.keys(outcomeAuthority.governedPlayerStates).length > 0;
+    const exposesDelivery = deliveryDeclarations.hasMilestones ||
+      hasGovernedPlayerStates || declaredActors.has('playbook');
+    const freshDelivery = (): PlaybookDeliveryRecord =>
+      deepFreeze({ scopeId: randomUUID(), milestones: [], boundaryIds: [] });
+    let delivery = freshDelivery();
+    let admittedEntry: EventObject | undefined;
+    const pendingDeliveryBoundaries = new Set<string>();
+
+    function describeDelivery(): PlaybookDeliveryView {
+      if (!initialized || disposed || disposalPromise !== undefined) {
+        throw new Error(`${label} delivery is available only on an initialized live runtime`);
+      }
+      const relay = nestedBridge.getDeliveryRelay();
+      return Object.freeze({ record: delivery, ...(relay && { relay: Object.freeze(relay) }) });
+    }
+
+    // Only IDs submitted by this runtime in the current scope are eligible.
+    // The host ledger may also contain admissions from other runtimes.
+    function acknowledgeDeliveryBoundaries(ledger: PlaybookEffectLedger): void {
+      if (!pendingDeliveryBoundaries.size) return;
+      const ids = ledger.boundaries
+        .filter(({ boundaryId }) => pendingDeliveryBoundaries.delete(boundaryId))
+        .map(({ boundaryId }) => boundaryId);
+      if (ids.length) {
+        delivery = Object.freeze({
+          ...delivery,
+          boundaryIds: Object.freeze([...delivery.boundaryIds, ...ids]),
+        });
+      }
+    }
+
+    function observeDeliveryAdmission(): void {
+      const ledger = currentEffectLedger();
+      acknowledgeDeliveryBoundaries(ledger);
+      effectLedgerMirror = ledger;
+    }
+
+    function recordMilestone(milestone: PlaybookDeliveryMilestone): void {
+      delivery = Object.freeze({
+        ...delivery,
+        milestones: mergeDeliveryMilestones(delivery.milestones, [milestone]),
+      });
+    }
+
+    // Bind a governed actor output to the physical exchange that supplied it.
+    // The journal may detach that output before passing it to XState.
+    const deliveryOutputBoundaries = new WeakMap<object, string>();
+
+    function selectDeliveryIdentity(root: unknown, path: readonly string[]): unknown {
+      let value = root;
+      for (const segment of path) {
+        if (!isPlainObject(value) ||
+            ![null, Object.prototype].includes(Object.getPrototypeOf(value))) return undefined;
+        const property = Object.getOwnPropertyDescriptor(value, segment);
+        if (!property || !Object.hasOwn(property, 'value')) return undefined;
+        value = property.value;
+      }
+      return value;
+    }
+
+    function captureMilestone(
+      declaration: CompiledDeliveryMilestone,
+      output: unknown,
+      context: unknown,
+      boundaryId: string | undefined,
+    ): PlaybookDeliveryMilestone | undefined {
+      if (declaration.actor === 'script' && selectDeliveryIdentity(output, ['exitStatus']) !== 0) return;
+      let validatedValues: Set<string> | undefined;
+      if (declaration.actor === 'player') {
+        const outcome = declaration.acceptedOutcome!;
+        if (!isPlainObject(output) || output.guard !== outcome ||
+            (boundaryId === undefined || !delivery.boundaryIds.includes(boundaryId))) return;
+        const fields = outcomeAuthority.governedPlayerStates[declaration.source]![outcome]!.fields;
+        const values = new Set<string>();
+        const collectStrings = (value: unknown): void => {
+          if (typeof value === 'string') values.add(value);
+          else if (isPlainObject(value)) Object.values(value).forEach(collectStrings);
+        };
+        for (const [field, authority] of Object.entries(fields)) {
+          if (authority !== 'presentation') collectStrings(selectDeliveryIdentity(output, [field]));
+        }
+        for (const milestone of delivery.milestones) {
+          for (const { value } of milestone.identifiers) values.add(value);
+        }
+        validatedValues = values;
+      }
+      const identifiers = [];
+      for (const { name, from, path } of declaration.identifiers) {
+        const value = selectDeliveryIdentity(from === 'context' ? context : output, path);
+        if (typeof value !== 'string' || !value.trim() ||
+            (from === 'context' && validatedValues && !validatedValues.has(value))) return;
+        identifiers.push({ name, value });
+      }
+      return deepFreeze({
+        key: `${encodeURIComponent(requireSession().playbookId)}/${declaration.key}`,
+        meaning: declaration.meaning, complete: declaration.complete, identifiers,
+      });
+    }
+
     const acceptedOutcomeConsumer = createAcceptedOutcomeConsumer(
       (source, acceptedOutcome) => {
         const governedPlayerStates = outcomeAuthority.governedPlayerStates;
@@ -7940,6 +8050,7 @@ export function createXStatePlaybookRuntime<
           `${label} governed calls in one runtime boundary used different host attempt ids`,
         );
       }
+      acknowledgeDeliveryBoundaries(effectLedgerMirror);
       activeGovernedAttemptId = boundary.attemptId;
     }
 
@@ -7950,6 +8061,7 @@ export function createXStatePlaybookRuntime<
           (candidate) => candidate.boundaryId === boundaryId,
         );
         if (boundary === undefined) return;
+        acknowledgeDeliveryBoundaries(current);
         effectLedgerMirror = current;
         refreshRetainedEffectReconciliation(current);
         recordActiveGovernedAttempt(boundary);
@@ -8842,6 +8954,7 @@ export function createXStatePlaybookRuntime<
             sourceItem: pending.sourceItem,
           })),
           effectLedger: effectLedgerMirror,
+          ...(delivery.milestones.length || delivery.boundaryIds.length ? { delivery } : {}),
           ...(retainedEffectSourceSessionId === undefined
             ? {}
             : { retainedEffectSourceSessionId }),
@@ -8864,6 +8977,16 @@ export function createXStatePlaybookRuntime<
         };
     }
 
+    function savePreBoundaryPosition(canExport = true): Promise<void> | undefined {
+      const savePosition = savedPorts?.recordPosition;
+      const saveUnavailablePosition = savedPorts?.recordUnavailablePosition;
+      if (savePosition === undefined && saveUnavailablePosition === undefined) return;
+      const position = canExport ? exportRuntimeSnapshot({ interrupted: true }) : undefined;
+      return position === undefined
+        ? saveUnavailablePosition?.()
+        : savePosition?.(position);
+    }
+
     async function runJournalledStep(
       kind: PlaybookStepRecord['kind'],
       input: PlaybookPlayerInput | PlaybookCaptainInput | PlaybookScriptInput,
@@ -8878,6 +9001,15 @@ export function createXStatePlaybookRuntime<
         acceptedStepResult = undefined;
         recoveryCheckpoint = saved;
         output = snapshotJsonValue(saved.result) as PlaybookActorOutput;
+        if (kind === 'player' && deliveryDeclarations.hasMilestones) {
+          const boundary = effectLedgerMirror.boundaries.slice(saved.boundaryPrefix).reverse().find(
+            (item) => item.sourceStateId === saved.stateId && delivery.boundaryIds.includes(item.boundaryId),
+          );
+          const accepted = boundary && persistedBoundaryReconciliation(boundary, effectLedgerMirror)?.reconciliation;
+          if (boundary && accepted?.status === 'resolved' && isDeepStrictEqual(accepted.output, output)) {
+            deliveryOutputBoundaries.set(output, boundary.boundaryId);
+          }
+        }
       } else {
         const record = savedPorts?.recordStep;
         try {
@@ -8901,7 +9033,9 @@ export function createXStatePlaybookRuntime<
               const result = snapshotJsonValue(output);
               if (recoveryCheckpoint?.id === step.id) recoveryCheckpoint = { ...recoveryCheckpoint, result };
               await record({ ...step, result });
+              const boundaryId = deliveryOutputBoundaries.get(output);
               output = result as PlaybookActorOutput;
+              if (boundaryId) deliveryOutputBoundaries.set(output, boundaryId);
             }
           } else if (record) {
             const id = randomUUID();
@@ -9284,6 +9418,7 @@ export function createXStatePlaybookRuntime<
             | { readonly baseline?: PlaybookRepositoryReceipt['baseline'] }
             | undefined,
         ): Promise<PlayerResult> => {
+          observeDeliveryAdmission();
           const callSignal = combineAbortSignals(
             member.signal,
             cancellation.signal,
@@ -9372,6 +9507,7 @@ export function createXStatePlaybookRuntime<
       let settled: XStateRepositoryCohortResult<PlayerResult>;
       try {
         for (const member of members) member.signal.throwIfAborted();
+        for (const member of members) pendingDeliveryBoundaries.add(member.effectBoundary.boundaryId);
         settled = await repositoryCapability!.runCohort!<PlayerResult>({
           signal: runSignal,
           invocationId,
@@ -10033,12 +10169,14 @@ export function createXStatePlaybookRuntime<
           activeGovernedBoundarySeen = true;
           exchangeBoundaryIds.set(call, effectBoundary.boundaryId);
           try {
+            pendingDeliveryBoundaries.add(effectBoundary.boundaryId);
             const continued = await repositoryCapability.runDeferred({
               mode: 'continue',
               signal,
               operationId,
               effectBoundary,
               operation: async (context) => {
+                observeDeliveryAdmission();
                 if (
                   !isDeepStrictEqual(
                     snapshotJsonValue(context?.playerContinuation),
@@ -10311,6 +10449,7 @@ export function createXStatePlaybookRuntime<
             exchangeBoundaryIds.set(exchange.call, effectBoundary.boundaryId);
           }
           try {
+            pendingDeliveryBoundaries.add(effectBoundary.boundaryId);
             const exclusive = await repositoryCapability.runExclusive({
               signal,
               effectBoundary,
@@ -10319,6 +10458,7 @@ export function createXStatePlaybookRuntime<
               // none states no pre-existing change, exactly as an empty
               // baseline projection does.
               operation: async (context) => {
+                observeDeliveryAdmission();
                 const restoredCall = requiredRecoveryBaseline !== undefined;
                 if (requiredRecoveryBaseline !== undefined) {
                   if (!isDeepStrictEqual(snapshotJsonValue(context.baseline), requiredRecoveryBaseline)) {
@@ -10540,12 +10680,7 @@ export function createXStatePlaybookRuntime<
         // between that write and the exchange's own record has the step to
         // return to. The exchange is not counted in it: its player is called
         // only after its start record.
-        const savePosition = savedPorts?.recordPosition;
-        const position =
-          savePosition === undefined
-            ? undefined
-            : exportRuntimeSnapshot({ interrupted: true });
-        if (position !== undefined) await savePosition!(position);
+        await savePreBoundaryPosition();
       },
 
       async settleExchange(_input, call, settlement, account) {
@@ -10619,6 +10754,10 @@ export function createXStatePlaybookRuntime<
         result,
         output,
       ): void {
+        const boundaryId = playerBoundaryReceipts.get(result)?.boundaryId;
+        if (deliveryDeclarations.hasMilestones && boundaryId !== undefined) {
+          deliveryOutputBoundaries.set(output, boundaryId);
+        }
         const reconstructed = reconstructedGovernedResults.get(result);
         if (reconstructed === undefined) return;
         reconstructedGovernedResults.delete(result);
@@ -11341,6 +11480,15 @@ export function createXStatePlaybookRuntime<
     }
 
     const nestedBridge = createNestedPlaybookBridge({
+      delivery: {
+        callerScopeId: () => delivery.scopeId,
+        relays: (stateId) => deliveryDeclarations.relays(stateId) && currentState().stateId === stateId,
+        readChild: (callId) => requireHostPorts().readChildDelivery?.(callId),
+        ledger: currentEffectLedger,
+        accept: (child, relay) => {
+          delivery = mergeDeliveryRecords(delivery, child, relay);
+        },
+      },
       nextCallId: () => `playbook-${++playbookCallSequence}`,
       getBoundarySignal: () => activeSignal,
       callPlaybook: (request, signal) => {
@@ -11714,6 +11862,14 @@ export function createXStatePlaybookRuntime<
       const provided = machine.provide({
         actors: actors as never,
       });
+      // The system relay identifies the actual invoked actor, even when a
+      // different sender supplies the same completion event name and data.
+      const invocationCompletions = new WeakMap<object, {
+        id: string; output: JsonValue | undefined; boundaryId?: string;
+      }>();
+      const playerMilestones: {
+        declaration: CompiledDeliveryMilestone; milestone: PlaybookDeliveryMilestone; scopeId: string;
+      }[] = [];
       let builtActor: ReturnType<typeof createActor>;
       builtActor = createActor(provided, {
         input: machineInput(boundOptions, requireSession()) as never,
@@ -11725,6 +11881,53 @@ export function createXStatePlaybookRuntime<
         inspect: (inspectionEvent: InspectionEvent) => {
           if (inspectionEvent.actorRef !== builtActor) return;
           if (suppressInspectionEmissions) return;
+          if (inspectionEvent.type === '@xstate.event' && deliveryDeclarations.hasMilestones) {
+            const { event, sourceRef } = inspectionEvent;
+            if (sourceRef && event.type.startsWith('xstate.done.actor.')) {
+              const id = event.type.slice('xstate.done.actor.'.length);
+              if (builtActor.getSnapshot()?.children[id] === sourceRef) {
+                // Detach the actor output before any authored guard or assignment sees it.
+                try {
+                  invocationCompletions.set(event, {
+                    id,
+                    output: event.output === undefined ? undefined : snapshotJsonValue(event.output),
+                    boundaryId: deliveryOutputBoundaries.get(event.output),
+                  });
+                } catch {
+                  // An output that cannot supply plain data proves no milestone.
+                }
+              }
+            }
+          }
+          if (inspectionEvent.type === '@xstate.microstep') {
+            try {
+              const { event, _transitions: transitions } = inspectionEvent;
+              if (!transitions.length) return;
+              const actions = transitions.flatMap(transition => transition.actions);
+              if (event === admittedEntry || actions.some(deliveryDeclarations.isReset)) {
+                delivery = freshDelivery();
+                pendingDeliveryBoundaries.clear();
+                admittedEntry = undefined;
+              }
+              const invocation = invocationCompletions.get(event);
+              if (invocation === undefined) return;
+              const context = (inspectionEvent.snapshot as { context?: unknown }).context;
+              for (const action of actions) {
+                const declaration = deliveryDeclarations.get(action);
+                if (!declaration || declaration.invokeId !== invocation.id) continue;
+                const milestone = captureMilestone(declaration, invocation.output, context, invocation.boundaryId);
+                if (!milestone) continue;
+                if (declaration.actor === 'player') {
+                  playerMilestones.push({ declaration, milestone, scopeId: delivery.scopeId });
+                } else {
+                  recordMilestone(milestone);
+                }
+              }
+            } catch (error) {
+              latchRuntimeError(error);
+            }
+            return;
+          }
           if (inspectionEvent.type === '@xstate.action') {
             try {
               acceptedOutcomeConsumer.capture(inspectionEvent.action);
@@ -11758,8 +11961,16 @@ export function createXStatePlaybookRuntime<
                 previousState,
                 state,
               );
+              for (const { declaration, milestone, scopeId } of playerMilestones) {
+                if (scopeId === delivery.scopeId && acceptedOutcomes.some(receipt =>
+                  receipt.source === declaration.source && receipt.acceptedOutcome === declaration.acceptedOutcome)) {
+                  recordMilestone(milestone);
+                }
+              }
             } catch (error) {
               latchRuntimeError(error);
+            } finally {
+              playerMilestones.length = 0;
             }
             if (state.stateId === 'failed') {
               if (previousState?.stateId !== 'failed' &&
@@ -12056,6 +12267,8 @@ export function createXStatePlaybookRuntime<
       deferredInspectionEmissions = [];
       recoveryCheckpoint = undefined;
       bossExchanges = [];
+      delivery = freshDelivery();
+      pendingDeliveryBoundaries.clear();
       suppressInspectionEmissions = false;
       initialized = false;
       traceSequence = 0;
@@ -12974,6 +13187,9 @@ export function createXStatePlaybookRuntime<
       initInFlight = initialization;
       const initTask = (async () => {
         session = boundSession;
+        const restoredDelivery = boundSnapshot.delivery;
+        delivery = restoredDelivery && (restoredDelivery.milestones.length || restoredDelivery.boundaryIds.length)
+          ? restoredDelivery : freshDelivery();
         recoveryCheckpoint = legacyCheckpointCall(
           boundSnapshot.recoveryCheckpoint,
           effectLedgerMirror,
@@ -13282,18 +13498,15 @@ export function createXStatePlaybookRuntime<
         // boundary and consumes the bound question. A host that stops
         // between that write and the exchange's own position has the step to
         // return to, as before any other exchange.
-        const savePosition = savedPorts?.recordPosition;
-        const position =
-          savePosition === undefined || recoveryCheckpoint === undefined
-            ? undefined
-            : exportRuntimeSnapshot({ interrupted: true });
-        if (position !== undefined) await savePosition!(position);
+        await savePreBoundaryPosition(recoveryCheckpoint !== undefined);
+        pendingDeliveryBoundaries.add(effectBoundary.boundaryId);
         const result = await repositoryCapability.runDeferred({
           mode: 'continue',
           signal,
           operationId: operation.operationId,
           effectBoundary,
           operation: async (context) => {
+            observeDeliveryAdmission();
             const { playerContinuation } = context ?? {};
             validateBinding(playerContinuation);
             // DR-062 §4: the continuation's own baseline, captured before the
@@ -13738,6 +13951,15 @@ export function createXStatePlaybookRuntime<
       // snapshot, valid at parked quiescence outside an active boundary.
       // The view is detached and frozen; producing it emits nothing and
       // moves nothing.
+      ...(exposesDelivery ? {
+        describeDelivery,
+        acceptChildDelivery: (input: PlaybookChildDelivery) => {
+          if (!initialized || disposed || disposalPromise !== undefined) {
+            throw new Error(`${label} cannot accept child delivery outside a live runtime`);
+          }
+          nestedBridge.acceptChildDelivery(input);
+        },
+      } : {}),
       describe(): PlaybookControlView {
         if (disposed || disposalPromise !== undefined) {
           throw new Error(
@@ -13798,6 +14020,7 @@ export function createXStatePlaybookRuntime<
               : { kind: 'reply' as const },
           };
         return deepFreeze({
+          ...(exposesDelivery ? { delivery: describeDelivery() } : {}),
           state,
           ...(stateDescription === undefined ? {} : { stateDescription }),
           ...(projectedContext !== undefined
@@ -14587,7 +14810,14 @@ export function createXStatePlaybookRuntime<
                   ? deferredPending?.resumeStateId
                   : undefined;
               try {
-                actor.send(event);
+                if (event.type === spec.entryEvent?.type || initialEntryEventTypes.has(event.type)) {
+                  admittedEntry = event;
+                }
+                try {
+                  actor.send(event);
+                } finally {
+                  admittedEntry = undefined;
+                }
                 await waitForPlaybookQuiescence(actor, {
                   pendingCalls: nestedBridge,
                 });

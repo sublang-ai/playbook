@@ -7,6 +7,8 @@
 // presenter; it does not construct a registry runtime or PlaybookPorts itself.
 
 import { randomUUID } from "node:crypto";
+import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
+import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
 import { createSessionMediaProjector } from "./session-media.js";
 import { attachSessionHints, validateSessionContext } from "./portable-codec.js";
@@ -695,7 +697,7 @@ export async function runPlaybookRun(options = {}) {
   let durableRecord;
   try {
     throwIfAborted(options.signal);
-    durableRecord = await lease.settle({
+    durableRecord = settled.deliveredRecord ?? await lease.settle({
       attemptId: settled.uncertainRecord.uncertain.attemptId,
       snapshot: settled.snapshot,
       unresolvedEffects: settled.unresolvedEffects,
@@ -864,7 +866,7 @@ export async function driveHeadlessCaptainTurn({
     if (signal?.aborted) {
       throw signal.reason ?? new Error("Captain turn aborted");
     }
-    await host.runBossTurn(input);
+    const delivered = await host.runBossTurn(input, uncertainRecord?.uncertain?.attemptId);
     throwIfAborted(signal);
     if (
       replies.length !== 1 ||
@@ -878,7 +880,7 @@ export async function driveHeadlessCaptainTurn({
     if (shell === undefined) {
       throw new Error("Captain shell host initialized without a shell");
     }
-    const settlement = shell.exportSettlement();
+    const settlement = delivered?.settlement ?? shell.exportSettlement();
     if (settlement === undefined) {
       throw new Error(
         "Captain turn settled without an exportable session settlement",
@@ -902,6 +904,7 @@ export async function driveHeadlessCaptainTurn({
       config: cloneJson(config),
       cwd,
       uncertainRecord,
+      ...(delivered && { deliveredRecord: delivered.record }),
       dispose: () => host.dispose(),
     };
   } catch (error) {
@@ -996,6 +999,34 @@ function isActorResult(result) {
   return result !== null && typeof result === 'object' && !Array.isArray(result) && typeof result.guard === 'string';
 }
 
+// A null position cannot be rehydrated. Use the saved scope identities
+// to fold only the matching prefix of the pre-turn stack, against its own
+// ledger. A step result or a later receipt cannot establish a new milestone.
+function lostDelivery(record, changedBoundaries, changedOperations) {
+  const { priorDelivery, steps } = record.uncertain.progress ?? {};
+  if (!priorDelivery) return undefined;
+  const frames = record.snapshot.frames;
+  const { ownerSessionId, path } = priorDelivery;
+  const owner = frames.find(frame => frame.sessionId === ownerSessionId);
+  const stepOwns = steps.some(step => step.kind !== 'investigation' &&
+    step.runtimeSessionId === ownerSessionId && (!owner || step.playbookId === owner.playbookId));
+  const effectSessionId = owner?.runtime.retainedEffectSourceSessionId ?? ownerSessionId;
+  const effectOwns = [...changedBoundaries, ...changedOperations].some(effect =>
+    effect.runtimeSessionId === effectSessionId &&
+    (!owner || effect.playbookId === undefined || effect.playbookId === owner.playbookId));
+  if (!stepOwns && !effectOwns) return undefined;
+
+  let folded;
+  for (let index = path.length - 1; index >= 0; index--) {
+    const { scopeId, relay } = path[index];
+    const saved = frames[index].runtime.delivery ?? { scopeId, milestones: [], boundaryIds: [] };
+    folded = folded ? mergeDeliveryRecords(saved, folded, relay === true) : saved;
+  }
+  const root = frames[0];
+  const command = '/' + record.structuralProjection.catalog[root.playbookId].command;
+  return projectDelivery(root.sessionId, command, folded, record.snapshot.effectLedger);
+}
+
 export function restoreInterruptedProgress(record, ledger) {
   const base = record.snapshot;
   const progress = record.uncertain.progress;
@@ -1071,7 +1102,7 @@ export function restoreInterruptedProgress(record, ledger) {
         ? completion && !saved.frames?.length
           ? 'The completed run is restored; no work was repeated.'
           : 'The run stopped. Its saved position is restored; no work was repeated. Choose how to continue. Before repeating unfinished work, confirm that the earlier worker has stopped and check any outside actions it may have taken.'
-        : 'The exact stopping point was not saved. Files and repository evidence are preserved; no work was repeated. Check the saved work and stop any earlier worker before starting another attempt.', ...facts, ...(workerReports.length ? [workerRecoveryReportBlock(workerReports)] : [])].join('\n\n'),
+        : 'The exact stopping point was not saved. Delivery evidence extends only to the pre-turn snapshot. Later delivery is unknown. Files and repository evidence are preserved; no work was repeated. Check the saved work and stop any earlier worker before starting another attempt.', ...facts, ...(workerReports.length ? [workerRecoveryReportBlock(workerReports)] : [])].join('\n\n'),
   };
   if (noWork) return { snapshot: base, report };
   if (saved) {
@@ -1099,10 +1130,11 @@ export function restoreInterruptedProgress(record, ledger) {
   const clears = Object.entries(record.retainedGenerations ?? {})
     .filter(([, generation]) => generation.frames.some((frame) => owners.has(frame.sessionId) || owners.has(frame.runtime.retainedEffectSourceSessionId)))
     .map(([rootPlaybookId]) => ({ kind: 'clear', rootPlaybookId }));
+  const delivery = lostDelivery(record, changedBoundaries, changedOperations);
   const { frames, pendingBossQuestions, lastError, retainedEffectReconciliation, ...chat } = base;
   return {
     snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current }),
-    report: { ...report, retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
+    report: { ...report, ...(delivery && { delivery }), retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
   };
 }
 
@@ -1193,11 +1225,14 @@ export async function createCaptainSessionHost({
     const projected = presentationTurnOffset > 0 && typeof record.turnId === "number"
       ? { ...record, turnId: record.turnId + presentationTurnOffset, ...(record.type === "turn_started" ? { turn: { ...record.turn, id: record.turn.id + presentationTurnOffset } } : {}) }
       : record;
-    for (const value of await mediaProjector.project(projected)) for (const observer of observers ?? []) await observer.onRecord?.(value);
+    for (const value of await mediaProjector.project(projected)) {
+      for (const observer of observers ?? []) await observer.onRecord?.(value);
+    }
   };
+  const publication = deliveredClosePublication(forwardRecord, presentationTurnOffset);
   const bufferedObservers = [{ async onRecord(record) {
     if (!presentationReady) bufferedRecords.push(record);
-    else await forwardRecord(record);
+    else await publication.observe(record);
   } }];
   const shell = createPlaybookCaptainShell(captainOptionsFromConfig(config), {
     presentTerminalOutputFor: config.scopedWorkflowId,
@@ -1272,12 +1307,41 @@ export async function createCaptainSessionHost({
       }));
     }
     presentationReady = true;
-    for (const record of bufferedRecords) await forwardRecord(record);
+    for (const record of bufferedRecords) await publication.observe(record);
     if (interruptedReport) {
       shell.setTurnAttachments(interrupted.uncertain.attachments ?? []);
       shell.selectInterruptedReport(interrupted.uncertain.input, interruptedReport);
     }
-    return { shell, host, snapshot, reconcileRepositoryEffects, cancelPendingApprovals: approvals.close, getInterruptedSettlement: (attemptId) => attemptId !== undefined && interruptedSettlement?.attemptId === attemptId ? interruptedSettlement.record : undefined };
+    let turnTail = Promise.resolve();
+    const runLeasedTurn = (input, attemptId) => {
+      const turn = turnTail.then(async () => {
+        try {
+          await host.runBossTurn(input);
+          return await publication.settle(shell, sessionLease, attemptId, signal);
+        } finally {
+          publication.discard();
+        }
+      });
+      turnTail = turn.catch(() => {});
+      return turn;
+    };
+    // Route late runtime observers through the same fence as the observers
+    // supplied at open. Keep Cligent as the owner of cancellation and disposal.
+    const observedHost = {
+      runBossTurn: runLeasedTurn,
+      abortActiveTurn(reason) {
+        publication.abort(reason);
+        host.abortActiveTurn(reason);
+      },
+      async dispose() {
+        publication.abort('session host disposed');
+        try { await host.dispose(); } finally { await turnTail; }
+      },
+      ...(host.addObserver && { addObserver: observer => host.addObserver({
+        onRecord: record => publication.dispatch(record, value => observer.onRecord(value)),
+      }) }),
+    };
+    return { shell, host: observedHost, snapshot, reconcileRepositoryEffects, cancelPendingApprovals: approvals.close, getInterruptedSettlement: (attemptId) => attemptId !== undefined && interruptedSettlement?.attemptId === attemptId ? interruptedSettlement.record : undefined };
   } catch (error) {
     approvals.close();
     let cleanupError;
@@ -1295,6 +1359,75 @@ export async function createCaptainSessionHost({
     }
     throw error;
   }
+}
+
+// The shell emits its delivered transition first. From there even the
+// terminal record is private until the ordinary lease settlement returns.
+function deliveredClosePublication(publish, turnOffset) {
+  let started, replyCount = 0, held, interruption;
+  const dispatch = (record, send) => {
+    if (held) held.push({ record, send });
+    else return send(record);
+  };
+  return {
+    dispatch,
+    abort(reason) {
+      if (held) interruption = new Error(reason ?? 'Delivered close interrupted');
+    },
+    async observe(record) {
+      if (record.type === 'turn_started') {
+        started = record.turnId;
+        replyCount = 0;
+      } else if (record.type === 'captain_reply') {
+        replyCount++;
+      }
+      if (record.type === 'captain_telemetry' &&
+          record.topic === 'playbook.captain.fsm.state' && record.payload?.event === 'delivered') {
+        held ??= [];
+      }
+      await dispatch(record, publish);
+    },
+    async settle(shell, lease, attemptId, signal) {
+      if (!held) return;
+      const records = held.filter(entry => entry.send === publish).map(entry => entry.record);
+      const event = records[0];
+      const reply = records.find(record => record.type === 'captain_reply');
+      const terminals = records.filter(record => record.type === 'turn_finished' || record.type === 'turn_aborted');
+      if (!Number.isSafeInteger(started) || started !== event.turnId || replyCount !== 1 ||
+          reply?.turnId !== started || typeof reply.text !== 'string' || !reply.text.trim() ||
+          terminals.length !== 1 || terminals[0].type !== 'turn_finished' ||
+          terminals[0].turnId !== started) {
+        throw new Error('Delivered close did not finish with one matching reply and terminal');
+      }
+      const settlement = shell.exportSettlement();
+      const turnId = started + turnOffset;
+      const outcome = settlement?.snapshot.journal.find(record =>
+        record.turnId === turnId && record.kind === 'outcome' && record.payload?.ending?.kind === 'delivered');
+      if (settlement?.snapshot.sequences.turn !== turnId ||
+          !outcome || !isDeepStrictEqual(outcome.payload.ending.delivery, event.payload.delivery)) {
+        throw new Error('Delivered close has no matching journal ending');
+      }
+      throwIfAborted(signal);
+      if (interruption) throw interruption;
+      // Low-level embedders can begin their own leased turn. The CLI and the
+      // portable controller already hold its attempt id.
+      const expectedAttempt = attemptId ?? (await lease.read())?.uncertain?.attemptId;
+      const saved = await lease.settle({ attemptId: expectedAttempt, ...settlement });
+      // Keep the gate installed while a slow observer drains. Session-lane
+      // records arriving during replacement or display join the same queue.
+      for (const { record, send } of held) {
+        throwIfAborted(signal);
+        if (interruption) throw interruption;
+        await send(record);
+      }
+      held = undefined;
+      return { record: saved, settlement };
+    },
+    discard() {
+      held = undefined;
+      interruption = undefined;
+    },
+  };
 }
 
 // Callback liveness belongs to the host, independently of durable turn state.
