@@ -38,6 +38,7 @@ import {
   assertPlaybookEffectLedger,
   attachPlaybookFailureCause,
   emptyPlaybookEffectLedger,
+  normalizeError,
 } from '../../../src/xstate-runtime.js';
 import {
   _internal,
@@ -56,6 +57,8 @@ import {
   codePlaybookRegistryEntry,
   codeSavedCountsLine,
 } from './code.registry.js';
+import { branchPlaybookRegistryEntry } from '../branch.playbook/branch.registry.js';
+import type { RepositoryEntryResult } from './host-capabilities.js';
 
 type CaptainCallOptions = Parameters<CaptainContext['callCaptain']>[1];
 type SnapshotCaptainAgent = PlaybookCaptainShellSnapshot['captain']['agent'];
@@ -1458,6 +1461,7 @@ function fakePlaybookEntry(
 function fakeHostCapabilities(
   entry: PlaybookCaptainRegistryEntryV3,
   leaseOwnerToken: string,
+  prepareEntry?: PlaybookHostConstructionCapabilities['repository']['prepareEntry'],
 ): PlaybookHostConstructionCapabilities {
   const effectLedger = emptyPlaybookEffectLedger();
   const identity = Object.freeze({
@@ -1479,6 +1483,7 @@ function fakeHostCapabilities(
     }),
     repository: Object.freeze({
       identity,
+      ...(prepareEntry === undefined ? {} : { prepareEntry }),
       observe: vi.fn(async () => ({ marker: leaseOwnerToken })),
       acquire: vi.fn(async () => ({ marker: leaseOwnerToken })),
       runExclusive: vi.fn(async () => ({ marker: leaseOwnerToken })),
@@ -1620,6 +1625,7 @@ function makeShell(
   opts: {
     options?: unknown;
     playbookOptions?: Readonly<Record<string, unknown>>;
+    from?: Readonly<Record<string, string>>;
     sessionIds?: string[];
     restoredSession?: boolean;
     commands?: Readonly<Record<string, string>>;
@@ -1663,7 +1669,7 @@ function makeShell(
   const playbooks: Record<string, unknown> = {};
   const defaultPlayerAgents: Record<string, unknown> = {};
   for (const r of list) {
-    const from = `test://${r.entry.id}`;
+    const from = opts.from?.[r.entry.id] ?? `test://${r.entry.id}`;
     modules[from] = { default: r.entry };
     const roles = Object.fromEntries(
       r.entry.requiredRoleIds.map((role) => {
@@ -7248,6 +7254,178 @@ describe('createPlaybookCaptainShell turn summaries (CAPTAIN-21)', () => {
   });
 });
 
+describe('registry-declared repository entry (playbook-captain-5, playbook-cli-109, playbook-cli-111)', () => {
+  it.each(['absent', 'empty', 'inherited'] as const)(
+    'passes the same capability to a custom CODE registry with an %s map',
+    async (scenario) => {
+      const registry = fakeCodeEntry();
+      if (scenario === 'empty') registry.entry.repositoryEntry = {};
+      if (scenario === 'inherited') {
+        Object.setPrototypeOf(registry.entry, { repositoryEntry: { firstPhase: 'new-work' } });
+      }
+      const capability = fakeHostCapabilities(registry.entry, 'undeclared-entry');
+      const shell = makeShell(registry, { hostCapabilities: { code: capability } });
+      await shell.init!(stubSession().session);
+      await shell.handleBossTurn(turn('/code task'), stubContext().context);
+
+      expect(registry.createRuntime.mock.calls[0]?.[1]).toBe(capability);
+      expect(capability).not.toHaveProperty('preparePlayerEntry');
+      await shell.dispose?.();
+    },
+  );
+
+  it.each([
+    ['an undefined declaration', undefined],
+    ['an array', []],
+    ['a blank state id', { '': 'new-work' }],
+    ['a state id with whitespace', { ' firstPhase': 'new-work' }],
+    ['an unsupported mode', { firstPhase: 'initialize' }],
+    ['an accessor state', Object.defineProperty({}, 'firstPhase', {
+      enumerable: true,
+      get: () => { throw new Error('do not read an accessor'); },
+    })],
+  ])('rejects %s before validating options', async (_label, repositoryEntry) => {
+    const registry = fakeCodeEntry();
+    registry.entry = { ...registry.entry, repositoryEntry } as PlaybookCaptainRegistryEntryV3;
+    const shell = makeShell(registry);
+    await expect(shell.init!(stubSession().session)).rejects.toThrow(/repositoryEntry/);
+    expect(registry.validateOptions).not.toHaveBeenCalled();
+    expect(registry.createRuntime).not.toHaveBeenCalled();
+  });
+
+  it.each(['noncallable', 'accessor', 'inherited'] as const)(
+    'rejects a %s repository preparation operation before calling the factory',
+    async (scenario) => {
+      const registry = fakeCodeEntry();
+      registry.entry.repositoryEntry = { firstPhase: 'new-work' };
+      const base = fakeHostCapabilities(registry.entry, 'invalid-entry-operation');
+      const repository = { ...base.repository };
+      const method = vi.fn();
+      if (scenario === 'inherited') Object.setPrototypeOf(repository, { prepareEntry: method });
+      else if (scenario === 'accessor') {
+        Object.defineProperty(repository, 'prepareEntry', { enumerable: true, get: method });
+      } else Object.assign(repository, { prepareEntry: 'prepare' });
+      const shell = makeShell(registry, { hostCapabilities: { code: { ...base, repository } } });
+
+      await expect(shell.init!(stubSession().session)).rejects.toThrow(/capability authority/);
+      expect(method).not.toHaveBeenCalled();
+      expect(registry.createRuntime).not.toHaveBeenCalled();
+    },
+  );
+
+  it('parks packaged BRANCH before dispatch when repository preparation is unavailable', async () => {
+    const registry = fakePlaybookEntry('branch', 'branch');
+    registry.entry = branchPlaybookRegistryEntry;
+    const capability = fakeHostCapabilities(registry.entry, 'missing-entry-operation');
+    const shell = makeShell(registry, {
+      from: { branch: '@sublang/playbook/branch/registry' },
+      hostCapabilities: { branch: capability },
+    });
+    const context = stubContext();
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/branch for the reported issue'), context.context);
+
+    expect(context.playerCalls).toEqual([]);
+    expect(capability.repository.runExclusive).not.toHaveBeenCalled();
+    expect(shell.exportSnapshot()).toMatchObject({
+      mode: 'engaged.parked',
+      lastError: {
+        cause: {
+          code: 'repository-entry-failed',
+          evidence: { phase: 'resolve', reason: expect.stringContaining('repository.prepareEntry') },
+        },
+      },
+      effectLedger: emptyPlaybookEffectLedger(),
+    });
+    await shell.dispose?.();
+  });
+
+  it.each(['established', 'root only', 'pre-existing', 'partial failure', 'cancelled', 'coincident failure'] as const)(
+    'reports verified repository setup before settlement for %s',
+    async (scenario) => {
+      const head = 'a'.repeat(40);
+      const worktree = '/current/worktree';
+      const installedRoot = scenario === 'established' || scenario === 'root only';
+      const effects = scenario === 'pre-existing'
+        ? { initialized: false }
+        : { initialized: scenario !== 'root only', worktree, ...(installedRoot ? { emptyRoot: head } : {}) };
+      const abort = new AbortController();
+      const reason = new Error('Interrupted while creating the baseline');
+      const prepareEntry = vi.fn(async (): Promise<RepositoryEntryResult> => {
+        if (installedRoot || scenario === 'pre-existing') {
+          return { status: 'ready', effects, identity: { worktree, gitDir: `${worktree}/.git` }, head };
+        }
+        if (scenario === 'cancelled' || scenario === 'coincident failure') abort.abort(reason);
+        return {
+          status: 'failed', effects,
+          cause: { phase: scenario === 'cancelled' ? 'cancelled' : 'root', reason: 'Missing Git identity' },
+        };
+      });
+      const host = stubSession();
+      let settlement: { error?: unknown; statusCount: number } | undefined;
+      const statusRecords = () => host.statuses.filter(({ data }) =>
+        data !== undefined && Object.hasOwn(data as object, 'repositoryEntry'),
+      );
+      const registry = fakePlaybookEntry('notes', 'notes', async () => {
+        const capability: PlaybookHostConstructionCapabilities = registry.createRuntime.mock.calls[0]![1];
+        await capability.preparePlayerEntry!({ sourceStateId: 'constructor', signal: abort.signal });
+        await capability.preparePlayerEntry!({ sourceStateId: 'Prepare', signal: abort.signal });
+        try {
+          await capability.preparePlayerEntry!({ sourceStateId: 'prepare', signal: abort.signal });
+          settlement = { statusCount: statusRecords().length };
+        } catch (error) {
+          settlement = { error, statusCount: statusRecords().length };
+        }
+        return quiescentResult();
+      });
+      const authoredMap = { prepare: 'new-work' as const };
+      registry.entry.repositoryEntry = authoredMap;
+      const capability = fakeHostCapabilities(registry.entry, 'entry-operation', prepareEntry);
+      const shell = makeShell(registry, {
+        options: { mode: 'configured' },
+        from: { notes: 'file:///fixture/notes.registry.js' },
+        hostCapabilities: { notes: capability },
+      });
+      await shell.init!(host.session);
+      Object.assign(authoredMap, { prepare: 'existing-work', constructor: 'existing-work', Prepare: 'existing-work' });
+      await shell.handleBossTurn(turn('/notes begin'), stubContext().context);
+
+      const [configuredOptions, passedCapability] = registry.createRuntime.mock.calls[0]!;
+      expect(configuredOptions).toEqual({ mode: 'configured' });
+      expect(Object.isFrozen(passedCapability)).toBe(true);
+      expect(passedCapability.authority).toBe(capability.authority);
+      expect(passedCapability.repository).toBe(capability.repository);
+      expect(passedCapability.effectLedger).toBe(capability.effectLedger);
+      expect(prepareEntry).toHaveBeenCalledExactlyOnceWith('new-work', abort.signal);
+      expect(prepareEntry.mock.contexts[0]).toBe(capability.repository);
+      expect(settlement?.statusCount).toBe(scenario === 'pre-existing' ? 0 : 1);
+      if (scenario === 'cancelled') {
+        expect(settlement?.error).toBe(reason);
+      } else if (scenario === 'partial failure' || scenario === 'coincident failure') {
+        expect(normalizeError(settlement?.error).cause).toEqual({
+          code: 'repository-entry-failed',
+          evidence: { phase: 'root', reason: 'Missing Git identity' },
+        });
+        expect(settlement?.error).not.toBe(reason);
+      } else expect(settlement?.error).toBeUndefined();
+      if (scenario === 'pre-existing') {
+        expect(statusRecords()).toEqual([]);
+      } else {
+        expect(statusRecords()).toEqual([{
+          message: expect.any(String), data: { repositoryEntry: effects },
+        }]);
+        const message = statusRecords()[0]!.message;
+        if (effects.initialized) expect(message).toContain(`Initialized Git in ${worktree}`);
+        else expect(message).not.toContain('Initialized Git');
+        if (installedRoot) expect(message).toContain(`The host created empty baseline commit ${head}`);
+        else expect(message).not.toContain('baseline commit');
+      }
+      expect(capability.effectLedger.writeAhead).not.toHaveBeenCalled();
+      await shell.dispose?.();
+    },
+  );
+});
+
 describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () => {
   // These loader cases supply a synthetic two-role registry, not packaged CODE.
   const CODE_FROM = 'mod://fixture-code';
@@ -9412,6 +9590,49 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     { id: 'review-coder', adapter: 'claude' },
     { id: 'review-reviewer', adapter: 'codex' },
   ];
+
+  it('restores a repository entry failure recorded by the parked runtime', async () => {
+    const lastError = {
+      name: 'Error',
+      message: 'Repository entry failed.',
+      cause: {
+        code: 'repository-entry-failed',
+        evidence: { phase: 'root', reason: 'Git could not create the first commit.' },
+      },
+    } as const;
+    const code = fakeCodeEntry(async (runtime) => {
+      const state = playbookState('failed');
+      runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
+      await runtime.ports!.emitTelemetry(stateTelemetry('failed', { lastError }));
+      return { outcome: 'failed', state, error: lastError };
+    });
+    const source = makeShell(code);
+    await source.init!(stubSession(roster).session);
+    await source.handleBossTurn(turn('/code implement it'), stubContext().context);
+    const snapshot = source.exportSnapshot();
+    expect(snapshot).toMatchObject({ mode: 'engaged.parked', lastError });
+    await source.dispose?.();
+
+    const saved = JSON.parse(
+      JSON.stringify(snapshot),
+    ) as PlaybookCaptainShellSnapshot;
+    expect(() =>
+      assertPlaybookCaptainShellSnapshot({
+        ...saved,
+        lastError: {
+          ...lastError,
+          cause: {
+            ...lastError.cause,
+            evidence: { ...lastError.cause.evidence, phase: 'cancelled' },
+          },
+        },
+      }),
+    ).toThrow(/evidence\.phase/);
+    const restored = makeShell(fakeCodeEntry());
+    await restored.restore(stubSession(roster).session, saved);
+    expect(restored.exportSnapshot()).toMatchObject({ mode: 'engaged.parked', lastError });
+    await restored.dispose?.();
+  });
 
   it('exports parked, unfinished-terminal, and clean-terminal retention decisions with the shell snapshot', async () => {
     let invocation = 0;
@@ -11626,6 +11847,21 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
   it('restores a nested parked edge with shared tokens and resumes its original parent once', async () => {
     const callId = 'code:review:1';
+    const reviewEntry = { nestedPreparation: 'existing-work' } as Record<
+      string,
+      'new-work' | 'existing-work'
+    >;
+    const preparedHead = 'c'.repeat(40);
+    const worktree = '/current/worktree';
+    const prepareResult: RepositoryEntryResult = {
+      status: 'ready',
+      effects: { initialized: false },
+      identity: { worktree, gitDir: `${worktree}/.git` },
+      head: preparedHead,
+    };
+    const sourcePrepareEntry = vi.fn(async () => prepareResult);
+    const targetPrepareEntry = vi.fn(async () => prepareResult);
+    const from = { review: 'file:///fixture/review.registry.js' };
     const waiting = playbookState('waitingForReview', {
       tags: ['playbook.suspended'],
     });
@@ -11649,6 +11885,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       'review',
       'review',
       async (runtime, runtimeTurn) => {
+        const capability: PlaybookHostConstructionCapabilities = sourceReview.createRuntime.mock.calls[0]![1];
+        await capability.preparePlayerEntry!({ sourceStateId: 'nestedPreparation', signal: runtimeTurn.signal });
         await callPlayerAndCommit(
           runtime,
           'reviewer',
@@ -11659,10 +11897,18 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         return quiescentResult('ready');
       },
     );
+    sourceReview.entry.repositoryEntry = reviewEntry;
+    const sourceReviewCapability = fakeHostCapabilities(sourceReview.entry, 'source-review-entry', sourcePrepareEntry);
     const source = makeShell([sourceCode, sourceReview], {
       sessionIds: [ROOT_ID, CHILD_ID],
+      from,
+      hostCapabilities: {
+        code: fakeHostCapabilities(sourceCode.entry, 'source-code'),
+        review: sourceReviewCapability,
+      },
     });
     await source.init!(stubSession(roster).session);
+    reviewEntry.nestedPreparation = 'new-work';
     const nestedContext = stubContext([
         { status: 'ok', turnId: 1, finalText: 'Review is waiting.' },
       ]);
@@ -11674,6 +11920,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       resumeToken: 'shared-reviewer-token',
     });
     await source.handleBossTurn(turn('/code inspect it'), nestedContext.context);
+    expect(sourcePrepareEntry).toHaveBeenCalledExactlyOnceWith('existing-work', expect.any(AbortSignal));
     const projected = { reviewer: 'shared-reviewer-token' };
     sourceCode.runtimes[0]!.snapshot = runtimeSnapshot('code', waiting, {
       turn: 1,
@@ -11693,6 +11940,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       { turn: 1, roleResumeTokens: projected },
     );
     const snapshot = source.exportSnapshot();
+    expect(JSON.stringify(snapshot)).not.toContain('nestedPreparation');
     expect(snapshot).toMatchObject({
       mode: 'engaged.parked',
       playerSessions: {
@@ -11723,9 +11971,21 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     const targetReview = fakePlaybookEntry(
       'review',
       'review',
-      async () => terminalResult('done', { approved: true }),
+      async (_runtime, { signal }) => {
+        const capability: PlaybookHostConstructionCapabilities = targetReview.createRuntime.mock.calls[0]![1];
+        await capability.preparePlayerEntry!({ sourceStateId: 'nestedPreparation', signal });
+        return terminalResult('done', { approved: true });
+      },
     );
-    const target = makeShell([targetCode, targetReview]);
+    targetReview.entry.repositoryEntry = reviewEntry;
+    const targetReviewCapability = fakeHostCapabilities(targetReview.entry, 'target-review-entry', targetPrepareEntry);
+    const target = makeShell([targetCode, targetReview], {
+      from,
+      hostCapabilities: {
+        code: fakeHostCapabilities(targetCode.entry, 'target-code'),
+        review: targetReviewCapability,
+      },
+    });
     const targetSession = stubSession(roster);
     await target.restore(
       targetSession.session,
@@ -11735,6 +11995,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     expect(targetSession.telemetry).toEqual([]);
     expect(targetCode.runtimes[0]?.restoreCount).toBe(1);
     expect(targetReview.runtimes[0]?.restoreCount).toBe(1);
+    expect(targetPrepareEntry).not.toHaveBeenCalled();
+    reviewEntry.nestedPreparation = 'existing-work';
 
     await target.handleBossTurn(
       turn('/review finish', 2),
@@ -11742,6 +12004,8 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         { status: 'ok', turnId: 2, finalText: 'Review returned.' },
       ]).context,
     );
+    expect(targetPrepareEntry).toHaveBeenCalledExactlyOnceWith('new-work', expect.any(AbortSignal));
+    expect(targetReview.createRuntime.mock.calls[0]?.[1].repository).toBe(targetReviewCapability.repository);
     expect(targetReview.runtimes[0]?.inputs).toHaveLength(1);
     expect(targetCode.runtimes[0]?.resumes).toHaveLength(1);
     expect(targetCode.runtimes[0]?.resumes[0]?.callId).toBe(callId);
@@ -14244,6 +14508,48 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     await source.dispose?.();
   });
 
+  it('binds the current captured entry map when constructing a retained frame', async () => {
+    const code = fakeCodeEntry(async (runtime, { signal }) => {
+      const capability: PlaybookHostConstructionCapabilities = code.createRuntime.mock.calls[0]![1];
+      await capability.preparePlayerEntry!({ sourceStateId: 'retainedCode', signal });
+      const result = quiescentResult('retainedCode');
+      runtime.snapshot = runtimeSnapshot('code', result.state, { turn: 2 });
+      return result;
+    });
+    enableGenerationRetention(code);
+    const entry: Record<string, 'new-work' | 'existing-work'> = { retainedCode: 'existing-work' };
+    code.entry.repositoryEntry = entry;
+    const prepareEntry = vi.fn(async (): Promise<RepositoryEntryResult> => ({
+      status: 'ready',
+      effects: { initialized: false },
+      identity: { worktree: '/current/worktree', gitDir: '/current/worktree/.git' },
+      head: 'a'.repeat(40),
+    }));
+    const capability = fakeHostCapabilities(code.entry, 'retained-entry', prepareEntry);
+    const shell = makeShell(code, {
+      sessionIds: [TARGET_ROOT_ID],
+      hostCapabilities: { code: capability },
+    });
+    await shell.init!(stubSession(roster).session);
+    entry.retainedCode = 'new-work';
+    await shell.installRetainedGenerations({
+      code: retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedCode'),
+    });
+    await shell.handleBossTurn(turn('resume this work'), stubContext([
+      captainJson({ action: 'resume', playbookId: 'code' }),
+    ]).context);
+    expect(code.runtimes[0]?.adoptCount).toBe(1);
+    expect(prepareEntry).not.toHaveBeenCalled();
+
+    await shell.handleBossTurn(turn('finish this step', 2), stubContext([
+      captainJson({ action: 'deliver' }),
+    ]).context);
+    expect(code.createRuntime).toHaveBeenCalledTimes(1);
+    expect(code.createRuntime.mock.calls[0]?.[1].repository).toBe(capability.repository);
+    expect(prepareEntry).toHaveBeenCalledExactlyOnceWith('existing-work', expect.any(AbortSignal));
+    await shell.dispose?.();
+  });
+
   it('supplies each retained frame\'s capture point as the adoption sourceSequence (troubleshooting-2)', async () => {
     const code = fakeCodeEntry();
     enableGenerationRetention(code);
@@ -15959,6 +16265,22 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       cause: { code: 'receipt-missing', evidence: { baselineHead: HEAD_BEFORE } },
       sentence: `the step's effect on the repository was not fully recorded; the repository stood at ${HEAD_BEFORE} before it.`,
     },
+    ...(['resolve', 'claim', 'init', 'root', 'target'] as const).flatMap((phase) => [
+      {
+        cause: {
+          code: 'repository-entry-failed' as const,
+          evidence: { phase, reason: 'The repository is unavailable.' },
+        },
+        sentence: 'the repository could not be prepared for this step. The repository is unavailable.',
+      },
+      {
+        cause: {
+          code: 'repository-entry-failed' as const,
+          evidence: { phase, reason: 'fatal: could not read .git/config' },
+        },
+        sentence: 'the repository could not be prepared for this step. `fatal: could not read .git/config`.',
+      },
+    ]),
     // The judge's closed reasons and its transport error stay in the
     // cause's data; the Boss reads the phrase alone.
     {
@@ -16268,6 +16590,9 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       );
       expect(reply.match(/^✕ /gm)).toHaveLength(1);
       expect(reply).not.toContain(sentence);
+      if (cause.code === 'repository-entry-failed') {
+        expect(reply.split('\n')).toContain('✕ repository-entry-failed');
+      }
       // The result-phase prompt reads the same failure as the leaf's fact.
       const closing = started.captainCalls.find((call) =>
         isClosingReplyPrompt(call.prompt),

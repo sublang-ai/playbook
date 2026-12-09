@@ -1483,18 +1483,18 @@ export async function validateFrozenExecutionConfig(
   }
 
   for (const [id, item] of catalogItems) {
-    let entry;
+    let mod;
     try {
-      entry = snapshotRegistryEntry((await loadModule(item.from))?.default);
+      mod = await loadModule(item.from);
     } catch (cause) {
       throw new Error(
         `stored playbook ${JSON.stringify(id)} failed to import: ${message(cause)}`,
       );
     }
+    const entryLabel = `stored playbook ${JSON.stringify(id)} exposes no valid registry entry`;
+    const entry = snapshotRegistryEntry(mod?.default, entryLabel);
     if (invalidRegistryEntryReason(entry) !== undefined) {
-      throw new Error(
-        `stored playbook ${JSON.stringify(id)} exposes no valid registry entry`,
-      );
+      throw new Error(entryLabel);
     }
     if (
       entry.id !== id ||

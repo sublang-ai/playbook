@@ -119,7 +119,7 @@ const runtimeSpec = {
   "roleStates": {
     "firstReview": {
       "role": "reviewer",
-      "label": "Reviewer runs the first review round over the review scope."
+      "label": "Reviewer identifies the requested committed scope and evaluates it in the first round."
     },
     "fixFindings": {
       "role": "coder",

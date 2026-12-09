@@ -85,9 +85,11 @@ describe('CODE player prompt composition', () => {
     // The whole prompt is the GEARS blockquote body, instructions first as
     // the prefix pass left them (DR-065), with each relayed value
     // substituted from its own field and the Coder identity resolved.
+    const intent = 'Keep the CLI stable.';
+    const irRequirement = 'Create or continue an IR for this change, even if it takes one task.';
     const context: CodeContext = {
       ...ACTUAL_CONTEXT,
-      callerInput: 'Implement the intent.\nKeep the CLI stable.',
+      callerInput: `${intent}\n${irRequirement}`,
     };
     const states = enumeratePlayerStates(codeMachine);
     expect(states.map(({ sourceItem }) => sourceItem)).toEqual([
@@ -101,14 +103,40 @@ describe('CODE player prompt composition', () => {
       const prompt = composePlayerPrompt(state.getInput(context), promptIdentity);
       expect(prompt).toBe(
         body!
-          .replace('<caller-input>', 'Implement the intent.\n> Keep the CLI stable.')
+          .replace('<caller-input>', `${intent}\n> ${irRequirement}`)
           .replace('<ir-number>', '048')
           .replace('<run-results>', 'tests passed')
           .replace('<coder-llm>', 'GPT-5.6 Sol'),
       );
-      expect(prompt).toMatch(
-        /Coder GPT-5\.6 Sol\.\n\n> Original request: Implement the intent\.\n> Keep the CLI stable\.\n/,
+      expect(prompt).toContain(
+        `Coder GPT-5.6 Sol.\n\n> Original request: ${intent}\n> ${irRequirement}\n`,
       );
+    }
+  });
+
+  it('preserves the requested one-task IR path and standalone direct path', () => {
+    const firstPhase = enumeratePlayerStates(codeMachine).find(
+      ({ sourceItem }) => sourceItem === 'CODE-1',
+    );
+    expect(firstPhase).toBeDefined();
+    const prompt = composePlayerPrompt(firstPhase!.getInput(ACTUAL_CONTEXT), promptIdentity);
+    expect(prompt).toContain('When the caller requires an IR for this change, as DEV does, create one even for a single task. Without that requirement, implement a one-commit change directly and create an IR for a larger change.');
+    expect(prompt).toContain('Name the required checks in Verification as runnable commands or reproducible procedures.');
+  });
+
+  it('delivers verification and pre-existing change instructions in both phases', () => {
+    for (const state of enumeratePlayerStates(codeMachine)) {
+      const prompt = composePlayerPrompt(state.getInput(ACTUAL_CONTEXT), promptIdentity);
+      for (const requirement of [
+        "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them",
+        'ask one question naming the affected paths and the alternatives before acting on them',
+        'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions.',
+        "In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.",
+        'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result.',
+        'Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.',
+      ]) {
+        expect(prompt, state.sourceItem).toContain(requirement);
+      }
     }
   });
 

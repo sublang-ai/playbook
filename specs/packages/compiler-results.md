@@ -107,7 +107,7 @@ The suite shall also verify that the shipped text2gears guidance preserves input
 
 ### compiler-results-21
 
-When the integration suite reads the text2gears definition and the maintained PR GEARS, it shall verify that the definition limits a shared action item to a prompt Source authors once and keeps separately stated behaviors apart, and that the PR package carries its two check waits as two action items with the same command and differently named failing outcomes [[compiler-results-20](#compiler-results-20)].
+When the integration suite reads the shipped text2gears definition and compares the maintained PR Source with its GEARS, it shall verify that the definition permits a shared action item only for a prompt authored once and that the two separately authored check waits remain separate action items, each with its own trigger, complete command and authored outcomes, even when both failures lead to diagnosis [[compiler-results-20](#compiler-results-20)].
 
 ### compiler-results-19
 

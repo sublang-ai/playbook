@@ -10,7 +10,7 @@ Roles:
 
 The caller supplies a coding request together with any relevant context.
 
-A new change intent, including standalone documentation or status maintenance that does not implement an identified unfinished IR task, follows either one direct implementation phase or an IR sequence consisting of a new-IR phase followed by one phase for each IR task.
+A new change intent, including standalone documentation or status maintenance that does not implement an identified unfinished IR task, starts with a new IR when the caller requires one or the work needs multiple commits. Otherwise it follows one direct implementation phase.
 An existing IR follows one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
 Each completed phase ends with one new Coder commit (owned by `code`).
 When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.
@@ -35,8 +35,9 @@ Treat standalone documentation or status maintenance that does not implement an 
 Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision not supplied by the caller.
 
 For a new change intent, assess whether it can be completed well in one commit.
-If it can, implement and test it, update the affected specs, and ensure @specs/map.md remains accurate.
-If it cannot, decompose it into tasks sized to exactly one commit each, add a new IR under @specs/intents, and do not implement any IR task in this phase.
+When the caller requires an IR for this change, as DEV does, create one even for a single task. Without that requirement, implement a one-commit change directly and create an IR for a larger change.
+When creating an IR, add it under @specs/intents, size each task to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.
+For a direct change, update the affected specs and keep @specs/map.md accurate.
 Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.
 
 For an existing IR with unfinished work, read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.
@@ -71,7 +72,12 @@ At the start of *every* phase, Captain shall append the following instruction:
 
 ```markdown
 Keep to the original intent and follow what it asks.
-Do not re-run tests or builds whose inputs have not changed since any previous reported run.
+Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
+
+For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later delivery milestones pending until they occur.
+In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.
+Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.
+Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.
 If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.
 Preserve permitted uncommitted work for the deferred continuation; do not create a partial or blocker-only commit to meet the one-commit requirement.
 After the answer allows completion, make exactly one phase-owned commit.
@@ -83,9 +89,10 @@ Credit every AI that contributed to this commit: Coder <coder-llm>.
 
 Every new-intent phase has two semantic outcomes: direct implementation and new IR; the new-IR outcome identifies the created IR.
 Every IR-task phase, including the first phase for an existing IR, identifies the IR and the implemented task, and has two semantic outcomes: more tasks and final task.
-The first phase therefore has four semantic outcomes — direct implementation, new IR, more tasks, and final task — plus the Boss question when the continued IR is ambiguous.
+The first phase therefore has four semantic outcomes — direct implementation, new IR, more tasks, and final task — plus a question when a required Boss choice prevents completion.
 Each semantic outcome requires affirmative support in Coder's result, but no phase transition shall depend on a fixed presentation format of Coder's reply.
 A commit statement alone does not establish semantic completion, and contradictory or insufficient evidence supports no forced commit outcome.
+Direct implementation requires that the caller allowed the direct path. A direct or final-task result must account for every required check on inputs matching the commit, including inherited CI-repair checks. A missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
 Captain shall use the repository-effect receipt as the authoritative identity of the phase's new commit, and shall retain every phase's commit in order as this run's `code`-owned commits.
 
 After the direct phase or the final IR-task phase, Captain shall call playbook `review` and input the following in quotes (`>`), where the commits are this run's `code`-owned commits, oldest first:

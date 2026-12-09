@@ -347,13 +347,36 @@
                 "const": "not-merged"
               },
               "reason": {
-                "enum": ["fix-not-published", "checks-failed"]
+                "const": "fix-not-published"
               },
               "pullRequest": {
                 "type": "string"
               },
               "pullRequestUrl": {
                 "type": "string"
+              }
+            },
+            "required": ["status", "reason", "pullRequest", "pullRequestUrl"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "not-merged"
+              },
+              "reason": {
+                "const": "checks-failed"
+              },
+              "pullRequest": {
+                "type": "string"
+              },
+              "pullRequestUrl": {
+                "type": "string"
+              },
+              "coderOutput": {
+                "type": "string",
+                "description": "Verbatim check diagnosis. Historical results may omit this field."
               }
             },
             "required": ["status", "reason", "pullRequest", "pullRequestUrl"],

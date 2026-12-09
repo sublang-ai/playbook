@@ -16,16 +16,6 @@ const promptIdentity = (roleId: string): string => roleId;
 const composePlayerPrompt = (input: PlayerInput, resuming?: boolean): string =>
   _internal.composePlayerPrompt(input, promptIdentity, resuming);
 
-const PLANNING_NOTE_BOUND = [
-  'It holds only the path and, in at most ten lines, why',
-  'It holds no design, proposal, implementation instruction, or file-level finding: the playbooks own those.',
-] as const;
-
-const BOSS_QUESTION_RULE = [
-  'A question to Boss, only when the answer would change which path runs or whether any work is wanted: one short question naming the alternatives it decides between, and nothing else.',
-  'A reply that chooses a path asks Boss nothing; a reply that asks Boss chooses no path.',
-] as const;
-
 const ACTUAL_CONTEXT: DevContext = {
   runResults: 'tests passed',
   developmentRequest: 'Plan the request.',
@@ -89,23 +79,68 @@ describe('DEV player prompt composition', () => {
     }
   });
 
-  // DR-061: the planning note is the children's instruction, so the prompt
-  // bounds what it may hold and what it may never hold.
-  it.each(PLANNING_NOTE_BOUND)('bounds the planning note: %s', (sentence) => {
+  // playbook-38, playbook-52, playbook-53: Analyst resolves routing and leaves
+  // decisions and implementation to the playbooks it selects.
+  it.each([
+    {
+      rule: 'design determines whether DECIDE is needed',
+      clauses: [
+        'For authorized work, choose CODE if existing decisions and spec items settle the design.',
+        'Choose DECIDE then CODE if the work depends on an open or contradicted design decision.',
+        'The size of the change does not determine the path.',
+        'Leave design choices to DECIDE and implementation choices to CODE.',
+      ],
+    },
+    {
+      rule: 'a remote makes PR delivery the default for authorized work',
+      clauses: [
+        'Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.',
+        'Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.',
+      ],
+    },
+    {
+      rule: 'destination, default base, and access are checked read-only',
+      clauses: [
+        'A PR path creates a delivery branch, opens or reuses its matching pull request and merges on green.',
+        'If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branching.',
+        'For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.',
+        'If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants.',
+        'If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.',
+      ],
+    },
+    {
+      rule: 'inspection is limited to routing and includes named issue comments',
+      clauses: [
+        'Read the specs and inspect the repository only as far as the routing choice requires.',
+        'If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.',
+      ],
+    },
+    {
+      rule: 'the ten-line planning note states the path, scope, reason, and relevant issue facts',
+      clauses: [
+        'Give the chosen path and a planning note of at most ten lines.',
+        'Name the decisions and spec items that settle the work or the open point DECIDE must settle, the scope, the delivery destination (GitHub repository and default base) or reason for local work, and any facts from a named issue and its comments the playbooks need.',
+        'Leave design, proposals, implementation instructions and file-level findings to the called playbooks.',
+      ],
+    },
+    {
+      rule: 'one question settles routing or authorization',
+      clauses: [
+        'Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work.',
+        'State the alternatives and any obstacle.',
+        'A question or exploratory discussion alone authorizes no repository work.',
+        'Choose `discussion complete` only after a Boss reply settles that no repository work should follow.',
+        'A reply that chooses a path asks Boss nothing. A reply that asks Boss chooses no path.',
+      ],
+    },
+  ])('requires that $rule', ({ clauses }) => {
     for (const state of enumeratePlayerStates(devMachine)) {
       const input = state.getInput(ACTUAL_CONTEXT);
-      expect(input.prompt).toContain(sentence);
-      expect(composePlayerPrompt(input)).toContain(sentence);
-    }
-  });
-
-  // DR-061: a Boss question is a routing instrument, never a design request,
-  // and never shares a reply with a chosen path.
-  it.each(BOSS_QUESTION_RULE)('confines a Boss question: %s', (sentence) => {
-    for (const state of enumeratePlayerStates(devMachine)) {
-      const input = state.getInput(ACTUAL_CONTEXT);
-      expect(input.prompt).toContain(sentence);
-      expect(composePlayerPrompt(input)).toContain(sentence);
+      const prompt = composePlayerPrompt(input);
+      for (const clause of clauses) {
+        expect(input.prompt).toContain(clause);
+        expect(prompt).toContain(clause);
+      }
     }
   });
 
@@ -163,7 +198,7 @@ describe('DEV player prompt composition', () => {
       '\n\n> Original request: Plan the request.\n> Prior discussion: Analyst question: Narrow or broad?\n> Boss reply: Narrow.\n> Run results: tests passed',
     )).toBe(true);
     expect(expected.startsWith(
-      'Plan which playbooks run for this request; the playbooks do the work.\n',
+      'Plan which playbooks run for this request. The called playbooks do the work.\n',
     )).toBe(true);
   });
 

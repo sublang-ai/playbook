@@ -57,6 +57,8 @@ describe('DEV FSM introspection', () => {
       '> Prior discussion: Analyst question: Narrow or broad?\n' +
       '> Boss reply: Narrow.\n' +
       '> Planning result: Proceed with code.';
+    const implementationRequirement =
+      '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
     expect(states.map((state) => state.getInput(CONTEXT))).toEqual([
       {
         stateId: 'createBranch',
@@ -68,7 +70,7 @@ describe('DEV FSM introspection', () => {
         stateId: 'callCode',
         sourceItem: 'DEV-2',
         playbookId: 'code',
-        text: planningRelay,
+        text: `${planningRelay}\n${implementationRequirement}`,
       },
       {
         stateId: 'callDecide',
@@ -80,7 +82,12 @@ describe('DEV FSM introspection', () => {
         stateId: 'callCodeAfterDecide',
         sourceItem: 'DEV-4',
         playbookId: 'code',
-        text: `${planningRelay}\n> DECIDE commit: decide123\n> Evaluated revision: rev456`,
+        text: [
+          planningRelay,
+          '> DECIDE commit: decide123',
+          '> Evaluated revision: rev456',
+          implementationRequirement,
+        ].join('\n'),
       },
       {
         stateId: 'openPullRequest',
@@ -88,10 +95,15 @@ describe('DEV FSM introspection', () => {
         playbookId: 'pr',
         text: [
           '> Original request: Plan the request.',
+          '> Prior discussion: Analyst question: Narrow or broad?',
+          '> Boss reply: Narrow.',
+          '> Planning result: Proceed with code.',
           '> Issue summary: Issue #12: the retry loops forever.',
           '> Branch: issue-12-flaky-retry',
           '> Base revision: base789',
           '> CODE commit: code123',
+          '> CODE review: passed',
+          '> DECIDE review: passed for decide123 at rev456',
           '> Evaluated revision: code-rev',
         ].join('\n'),
       },

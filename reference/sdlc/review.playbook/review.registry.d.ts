@@ -23,6 +23,9 @@ export interface ReviewPlaybookRegistryEntry {
     };
     requiredRoleIds: readonly ['coder', 'reviewer'];
     concurrentRoleSets: readonly [];
+    readonly repositoryEntry: Readonly<{
+        firstReview: 'existing-work';
+    }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): ReviewOptions;
     createRuntime(options: ReviewOptions, hostCapabilities: PlaybookHostConstructionCapabilities & PlaybookHostCapabilities): PlaybookRuntime;

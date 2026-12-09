@@ -7,7 +7,7 @@
 
 Accepted (2026-11-08).
 Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-048](048-typed-terminal-outcomes.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
-Amended by [DR-108](108-compiled-gears-is-a-spec-package.md).
+Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
@@ -29,7 +29,8 @@ This replaces [DR-004](004-link-code-fsm-to-playbook-runtime.md) §3's review af
 CODE shall run its phases — a direct implementation, or a new-IR phase followed by one phase per IR task, or an existing IR's remaining tasks — each ending with one `code`-owned commit, and shall call REVIEW once after the direct phase or the final IR-task phase.
 A new-IR or nonfinal IR-task phase continues to the next IR-task phase without a review.
 The review request names the original intent, every phase's receipt-owned commit oldest first with the resulting repository state as the scope, the final phase's Coder output, and, for an IR, the IR number.
-A single-task intent therefore behaves as before: one commit, one review.
+One direct implementation commit receives one review.
+An IR with one task also receives one review, after its task commit.
 
 ### 2. Retired prior-phase relay
 

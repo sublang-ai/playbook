@@ -32,6 +32,7 @@ export interface CodePlaybookRegistryEntry {
   };
   requiredRoleIds: readonly ['coder'];
   concurrentRoleSets: readonly [];
+  readonly repositoryEntry: Readonly<{ firstPhase: 'new-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): CodeOptions;
   // The linked module types live authority as opaque (link-materialization);
@@ -105,7 +106,7 @@ export const codePlaybookRegistryEntry: CodePlaybookRegistryEntry = {
   id: 'code',
   command: 'code',
   intent:
-    'implement a coding intent in reviewed, one-commit phases, using an intent record when needed',
+    'implement a coding change directly or task by task through an intent record, verify it and review all implementation commits once',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
@@ -113,6 +114,7 @@ export const codePlaybookRegistryEntry: CodePlaybookRegistryEntry = {
   }),
   requiredRoleIds: ['coder'],
   concurrentRoleSets: [],
+  repositoryEntry: Object.freeze({ firstPhase: 'new-work' }),
   summaryPolicy: codeSummaryPolicy,
   validateOptions: validateCodeOptions,
   createRuntime(options, hostCapabilities) {
