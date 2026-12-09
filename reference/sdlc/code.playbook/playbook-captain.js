@@ -374,21 +374,17 @@ function pendingQuestionIds(pending) {
     }
     return ids;
 }
-// CAPTAIN-35: the reseed digest is the shell's own deterministic rendering of
-// the journal records, so the same records always render the same digest.
-// Every record renders whole. Boss text, validated Captain reply attempts,
-// validated actions, and the shell-composed settlement facts are host-authored and are
-// never bounded here — the renderer cannot tell them apart from quoted player
-// output, so bounding at this seam would silently forget a long Boss
-// requirement. The one bounding CAPTAIN-35 permits is applied where the shell
-// quotes foreign output into a payload (`compactEvidence`).
+// CAPTAIN-35: catch-up and reseed deterministically render journal records.
+// Keep the exact Boss text, validated replies and actions, and settlement facts.
+// The shell bounds foreign output when quoting it into a payload (`compactEvidence`).
 function renderJournalPayload(payload) {
-    // troubleshooting-10: an investigation's outcome names the run it reached
-    // by its root session for the shell's history alone; a recap names no
-    // session identifier.
+    // Investigation, stop, and delivered ending root IDs belong to the shell's
+    // history. Omit them at any depth in the model-facing recap (CAPTAIN-9).
     const raw = typeof payload === 'string'
         ? payload
-        : JSON.stringify(payload, (key, value) => key === INVESTIGATED_ROOT_KEY ? undefined : value);
+        : JSON.stringify(payload, (key, value) => key === INVESTIGATED_ROOT_KEY || key === 'rootSessionId'
+            ? undefined
+            : value);
     return raw ?? 'null';
 }
 function renderJournalDigest(records, heading) {
@@ -5723,6 +5719,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return lines.join('\n');
         }
         refreshRetainedEffectFence();
+        if (leafAtStop()) {
+            const close = closeDeliveredBinding();
+            const delivery = close?.delivery ?? stopProjection(foldFrameDelivery(0));
+            lines.push(...(delivery ? renderDelivery(delivery) : ['No delivery proof is recorded for this run.']), close
+                ? digestLine `Host-only control available: ${closeDeliveredAction(close).label}.`
+                : 'Host-only close as delivered is unavailable.');
+        }
         if (retainedEffectReconciliation !== undefined) {
             let reconciliationActions = [];
             if (typeof leaf.runtime.describe === 'function' &&
@@ -6298,13 +6301,29 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return false;
         }
     };
+    // Live endings are written by the close settlement, and restored endings
+    // have passed shell snapshot validation. The host replay is only evidence.
+    const journalDeliveredRoots = () => {
+        const roots = new Set();
+        for (const { kind, payload } of journal) {
+            if (kind !== 'outcome')
+                continue;
+            const ending = payloadRecord(payloadRecord(payload)?.ending);
+            if (ending?.kind !== 'delivered')
+                continue;
+            const rootSessionId = payloadRecord(ending.delivery)?.rootSessionId;
+            if (typeof rootSessionId === 'string')
+                roots.add(rootSessionId);
+        }
+        return roots;
+    };
     const investigationWithinReach = () => {
         if (runRecordIndex === undefined || !abortPreparation)
             return undefined;
         const roots = recordRoots(runRecordIndex, ({ playbookId }) => playbookId === INTERNAL_CAPTAIN_ID);
         const engaged = rootFrame();
         const root = engaged === undefined
-            ? endedRunWithinReach(roots)
+            ? endedRunWithinReach(roots, journalDeliveredRoots())
             : roots.find(({ sessionId }) => sessionId === engaged.sessionId);
         if (root === undefined)
             return undefined;

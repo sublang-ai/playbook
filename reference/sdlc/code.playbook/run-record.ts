@@ -561,13 +561,16 @@ export function recordRoots(
 /**
  * troubleshooting-6: while no run is engaged, the run that last ended in this
  * record short of success — among the roots, not one whose run went on under
- * an adopter, and not one whose last settlement reached a success terminal,
- * the one whose last trace entry is latest.
+ * an adopter, reached a success terminal, or was closed as delivered in the
+ * shell journal, the one whose last trace entry is latest.
  */
-export function endedRunWithinReach(roots: readonly RecordRoot[]): RecordRoot | undefined {
+export function endedRunWithinReach(
+  roots: readonly RecordRoot[],
+  deliveredRoots?: ReadonlySet<string>,
+): RecordRoot | undefined {
   let reached: RecordRoot | undefined;
   for (const root of roots) {
-    if (root.adopted) continue;
+    if (root.adopted || deliveredRoots?.has(root.sessionId)) continue;
     const settlement = root.lastSettlement;
     if (settlement?.outcome === 'terminal' && settlement.terminalKind !== 'failure') continue;
     if (reached === undefined || root.lastSeq > reached.lastSeq) reached = root;

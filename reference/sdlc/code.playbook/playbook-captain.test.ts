@@ -10541,6 +10541,43 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         await shell.dispose?.();
       });
 
+      it.each(['catch-up', 'reseed'] as const)('omits delivery root session IDs from the %s prompt', async (path) => {
+        const snapshot = await closedSnapshot(closeAction, closeOutcome);
+        const afterJournalSeq = snapshot.journal.find((record) => record.turnId === 2)!.seq - 1;
+        const resume = path === 'catch-up' ? 'conversation-1' : false;
+        const shell = makeShell([fakeCodeEntry(), fakePlaybookEntry('review', 'review')]);
+        await shell.restore(stubSession(roster).session, {
+          ...snapshot,
+          captain: {
+            ...snapshot.captain,
+            conversation: resume === false
+              ? { kind: 'needsSeeding' }
+              : { kind: 'needsCatchUp', resume, afterJournalSeq },
+          },
+        });
+
+        const next = stubContext([captainJson({ action: 'respond', text: 'The pull request merged.' })]);
+        await shell.handleBossTurn(turn('What shipped?', 4), next.context);
+
+        expect(next.captainCalls).toHaveLength(1);
+        const { prompt, options } = next.captainCalls[0]!;
+        expect(options?.resume).toBe(resume);
+        expect(prompt).toContain('[Conversation recap]');
+        const { rootSessionId, ...visibleDelivery } = delivery;
+        expect(prompt).not.toContain(rootSessionId);
+        expect(prompt).not.toContain('"rootSessionId"');
+        expect(prompt).toContain(`outcome: ${JSON.stringify({
+          delivery: visibleDelivery,
+          facts: ['Updating the local checkout failed.'],
+        })}`);
+        expect(prompt).toContain(`outcome: ${JSON.stringify({
+          facts: ['Closed /Ship_2 as delivered.'],
+          ending: { kind: 'delivered', delivery: visibleDelivery },
+        })}`);
+        expect(shell.exportSnapshot()?.journal.slice(0, snapshot.journal.length)).toEqual(snapshot.journal);
+        await shell.dispose?.();
+      });
+
       it('accepts an earlier ending alongside a later engagement of another root', async () => {
         const snapshot = await snapshotWithOutcomes(...priorStop, closeBoss, closeAction, closeOutcome,
           { turnId: 4, kind: 'boss', payload: '/code start fresh' },

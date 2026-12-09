@@ -9289,6 +9289,27 @@ describe('IR-126 Captain delivery stop reports', () => {
     }
   });
 
+  it.each([
+    { complete: true, label: 'Delivered', hostControl: 'Host-only control available: Close /shipment as delivered.' },
+    { complete: false, label: 'Progress', hostControl: 'Host-only close as delivered is unavailable.' },
+  ])('grounds a status question in $label proof and host-only availability', async ({ complete, label, hostControl }) => {
+    const root = deliveryShellEntry('delivery-root', { command: 'shipment', complete, stopAfterProof: true });
+    const harness = stopHarness([root]);
+    try {
+      await harness.init();
+      await harness.turn('/shipment verify revision');
+      await harness.turn('What was delivered?', 2);
+      const prompt = harness.decisionPrompts().at(-1)!;
+      const digest = prompt.split('[ControlView digest]\n')[1]?.split('\n\n[')[0];
+      expect(digest).toContain(`${label} /shipment: The requested revision was verified. · revision=${firstRevision}`);
+      expect(digest).toContain(hostControl);
+      expect(advertisedActionIds(prompt)).not.toContain(closeAction.id);
+      expect(harness.shell.exportSnapshot()?.mode).toBe('engaged.parked');
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
   describe('adversarial host close boundaries', () => {
     function nestedStop() {
       const root = deliveryShellEntry('delivery-root', {

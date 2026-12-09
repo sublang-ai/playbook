@@ -4,6 +4,7 @@
 import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createEvent } from '@sublang/cligent';
 import {
   createTmuxPlayRuntime,
   type CaptainSession,
@@ -62,18 +63,21 @@ function barrier() {
 type Controller = Awaited<ReturnType<typeof openSessionHost>>;
 type Settlement = Parameters<PlaybookSessionLifecycle['settle']>[0];
 
-async function closeFixture(run: (fixture: Awaited<ReturnType<typeof parkSession>>) => Promise<void>) {
+async function closeFixture(
+  run: (fixture: Awaited<ReturnType<typeof parkSession>>) => Promise<void>,
+  scriptedReply?: (prompt: string) => string,
+) {
   const dir = await mkdtemp(join(tmpdir(), 'captain-close-delivered-'));
   const controllers: Controller[] = [];
   try {
-    await run(await parkSession(dir, controllers));
+    await run(await parkSession(dir, controllers, scriptedReply));
   } finally {
     for (const controller of controllers.reverse()) await controller.dispose();
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-async function parkSession(dir: string, controllers: Controller[]) {
+async function parkSession(dir: string, controllers: Controller[], scriptedReply?: (prompt: string) => string) {
   const controls = {
     failReplacement: false,
     loseDisplay: false,
@@ -140,6 +144,16 @@ async function parkSession(dir: string, controllers: Controller[]) {
   };
   const { cwd, head, configPath, loadModule, adapterImports, prompts, refuseProvider } =
     await createDeliveredCloseFixture(dir, () => controls.proofUnavailable);
+  class ScriptedAdapter {
+    readonly agent = 'claude-code';
+    async *run(prompt: string) {
+      prompts.push(prompt);
+      yield createEvent('done', this.agent, {
+        status: 'success', result: scriptedReply!(prompt), resumeToken: 'fixture-token',
+        usage: { toolUses: 0 }, durationMs: 1,
+      }, 'fixture');
+    }
+  }
   const plan = await loadLaunchPlan({ userConfigPath: configPath, loadModule });
   const raw: TmuxPlayRecord[] = [];
   const observed: TmuxPlayRecord[] = [];
@@ -150,7 +164,7 @@ async function parkSession(dir: string, controllers: Controller[]) {
   const options = {
     store: wrappedStore,
     loadModule,
-    adapterImports,
+    adapterImports: scriptedReply === undefined ? adapterImports : { claude: async () => ScriptedAdapter },
     createHostRuntime: (options: RunTmuxPlayOptions) => createTmuxPlayRuntime({
       ...options,
       captain: {
@@ -190,7 +204,8 @@ async function parkSession(dir: string, controllers: Controller[]) {
   };
   const controller = await openSessionHost({ ...options, mode: 'new', cwd, plan });
   controllers.push(controller);
-  await controller.handleBossTurn(priorStopInput);
+  const prior = await controller.handleBossTurn(priorStopInput);
+  const priorInvestigation = controller.listShellActions().find(({ id }) => id.startsWith('investigate:'));
   const parked = await controller.handleBossTurn(deliveredStopInput);
   const attached: TmuxPlayRecord[] = [];
   controller.host.addObserver({ onRecord: (record: TmuxPlayRecord) => { attached.push(record); } });
@@ -229,7 +244,7 @@ async function parkSession(dir: string, controllers: Controller[]) {
   const { lastReadableSeq } = await reader.readStream(sessionId);
   raw.length = observed.length = presented.length = displayAttempts.length = 0;
   return {
-    controls, controller, reader, store, sessionId, parked, ending,
+    controls, controller, reader, store, sessionId, prior, priorInvestigation, parked, ending, prompts,
     raw, observed, attached, presented, displayAttempts,
     readReplay: async () => (await reader.readStream(sessionId, { afterSeq: lastReadableSeq }))
       .entries.map(({ record }) => record),
@@ -439,6 +454,81 @@ it('returns and reopens the delivered ending when replay and display receive no 
     expect(await reopened.read()).toEqual(returned);
     expect(closeRecords(await fixture.readReplay())).toEqual([]);
     fixture.expectOneCloseAttempt();
+  });
+});
+
+it('keeps only the earlier failed run in idle investigation reach after delivered close and reopen', async () => {
+  const shipDiagnosis = 'The delivery ref was verified before the local checkout update failed.';
+  const otherDiagnosis = 'The earlier workflow stopped on its checkout step.';
+  const isInvestigation = (prompt: string) => prompt.startsWith('You are the session Captain, investigating one run');
+  let staleId: string;
+  await closeFixture(async (fixture) => {
+    const { controller, controls, prior, priorInvestigation, prompts, ending } = fixture;
+    expect(priorInvestigation).toMatchObject({ label: 'Investigate /other' });
+    const shipInvestigation = controller.listShellActions().find(({ id }) => id.startsWith('investigate:'));
+    expect(shipInvestigation).toMatchObject({ label: 'Investigate /ship' });
+    staleId = shipInvestigation!.id;
+    const investigated = await controller.submitShellAction(staleId);
+    const diagnosis = expect.objectContaining({
+      kind: 'outcome', payload: expect.objectContaining({
+        investigation: { investigatedRoot: ending.delivery.rootSessionId, diagnosis: shipDiagnosis },
+      }),
+    });
+    expect(investigated.snapshot.journal).toContainEqual(diagnosis);
+
+    // The replay stream claims that /other closed, and loses /ship's real close publication.
+    const falseDelivery = {
+      ...ending.delivery,
+      rootSessionId: prior.snapshot.frames[0].sessionId,
+      command: '/other',
+      milestones: ending.delivery.milestones.map((milestone) => ({ ...milestone, key: 'other/published' })),
+    };
+    await controller.lease.append({
+      type: 'captain_telemetry', topic: 'playbook.captain.fsm.state', timestamp: Date.now(),
+      payload: { event: 'delivered', delivery: falseDelivery },
+    });
+    controls.loseReplay = true;
+    // Reopen without a provider hint so the decision receives its history from the journal.
+    controller.lease.clearHint('captain');
+    const previousCalls = prompts.length;
+    const delivered = await controller.submitShellAction(closeId);
+    expect(endings(delivered)).toEqual([ending]);
+    expect(delivered.snapshot.journal.at(-1)?.payload).toContain(diagnostic);
+    expect((await fixture.readReplay()).filter((record) => publication(record) === 'event')).toEqual([
+      expect.objectContaining({ payload: { event: 'delivered', delivery: falseDelivery } }),
+    ]);
+    const idleAction = { ...priorInvestigation, label: 'Investigate the ended /other run' };
+    expect(controller.listShellActions()).toEqual([idleAction]);
+
+    const reopened = await fixture.reopen();
+    expect((await reopened.read())?.snapshot.journal).toContainEqual(diagnosis);
+    expect(prompts).toHaveLength(previousCalls);
+    expect(reopened.listShellActions()).toEqual([idleAction]);
+    await expect(reopened.submitShellAction(staleId)).rejects.toThrow('the shell does not advertise that control');
+    const refused = await reopened.handleBossTurn('Look into the closed delivery again.');
+    const decision = prompts.slice(previousCalls).find((prompt) => prompt.includes('[Catalog digest]'));
+    expect(decision).toContain(`- ${idleAction.id}: ${idleAction.label}`);
+    expect(decision).not.toContain(`- ${staleId}:`);
+    expect(decision).toContain(shipDiagnosis);
+    expect(refused.snapshot.journal.slice(delivered.snapshot.journal.length)).toContainEqual(expect.objectContaining({
+      kind: 'action', payload: { action: 'runtime', actionId: staleId, refused: true },
+    }));
+    expect(prompts.slice(previousCalls).filter(isInvestigation)).toEqual([]);
+
+    const earlier = await reopened.submitShellAction(priorInvestigation!.id);
+    expect(earlier.snapshot.journal).toContainEqual(expect.objectContaining({
+      kind: 'outcome', payload: expect.objectContaining({
+        investigation: { investigatedRoot: falseDelivery.rootSessionId, diagnosis: otherDiagnosis },
+      }),
+    }));
+    expect(prompts.slice(previousCalls).filter(isInvestigation)).toHaveLength(1);
+  }, (prompt) => {
+    if (isInvestigation(prompt)) return prompt.includes('This run has ended') ? otherDiagnosis : shipDiagnosis;
+    if (prompt.includes('[Catalog digest]')) return JSON.stringify({ action: 'runtime', actionId: staleId });
+    if (prompt.includes('[Investigation diagnosis]')) {
+      return `The investigation found: ${prompt.includes(otherDiagnosis) ? otherDiagnosis : shipDiagnosis}`;
+    }
+    return 'The workflow stopped.';
   });
 });
 
