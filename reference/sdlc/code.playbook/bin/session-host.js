@@ -90,11 +90,15 @@ export async function openSessionHost(options) {
         await lease.assertOwner();
         submittedAttachments = attachments;
         created.shell.setTurnAttachments?.(attachments);
-        await created.host.runBossTurn(input);
-        if (terminal?.type !== "turn_finished" || replies.length !== 1 || typeof replies[0].text !== "string" || replies[0].text.trim().length === 0) throw new Error("Captain turn did not finish with one reply; session remains uncertain");
-        const settlement = created.shell.exportSettlement();
-        if (settlement === undefined) throw new Error('Captain turn ended without durable settlement; session remains uncertain');
-        record = await lease.settle({ attemptId, snapshot: settlement.snapshot, unresolvedEffects: settlement.unresolvedEffects, retentionUpdates: settlement.retentionUpdates });
+        const delivered = await created.host.runBossTurn(input, attemptId);
+        if (delivered) {
+          record = delivered.record;
+        } else {
+          if (terminal?.type !== "turn_finished" || replies.length !== 1 || typeof replies[0].text !== "string" || replies[0].text.trim().length === 0) throw new Error("Captain turn did not finish with one reply; session remains uncertain");
+          const settlement = created.shell.exportSettlement();
+          if (settlement === undefined) throw new Error('Captain turn ended without durable settlement; session remains uncertain');
+          record = await lease.settle({ attemptId, ...settlement });
+        }
         await replay.flushStoredRecords();
         await options.onCheckpoint?.(record);
         return record;
