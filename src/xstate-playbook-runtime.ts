@@ -8972,6 +8972,16 @@ export function createXStatePlaybookRuntime<
         };
     }
 
+    function savePreBoundaryPosition(canExport = true): Promise<void> | undefined {
+      const savePosition = savedPorts?.recordPosition;
+      const saveUnavailablePosition = savedPorts?.recordUnavailablePosition;
+      if (savePosition === undefined && saveUnavailablePosition === undefined) return;
+      const position = canExport ? exportRuntimeSnapshot({ interrupted: true }) : undefined;
+      return position === undefined
+        ? saveUnavailablePosition?.()
+        : savePosition?.(position);
+    }
+
     async function runJournalledStep(
       kind: PlaybookStepRecord['kind'],
       input: PlaybookPlayerInput | PlaybookCaptainInput | PlaybookScriptInput,
@@ -10665,12 +10675,7 @@ export function createXStatePlaybookRuntime<
         // between that write and the exchange's own record has the step to
         // return to. The exchange is not counted in it: its player is called
         // only after its start record.
-        const savePosition = savedPorts?.recordPosition;
-        const position =
-          savePosition === undefined
-            ? undefined
-            : exportRuntimeSnapshot({ interrupted: true });
-        if (position !== undefined) await savePosition!(position);
+        await savePreBoundaryPosition();
       },
 
       async settleExchange(_input, call, settlement, account) {
@@ -13488,12 +13493,7 @@ export function createXStatePlaybookRuntime<
         // boundary and consumes the bound question. A host that stops
         // between that write and the exchange's own position has the step to
         // return to, as before any other exchange.
-        const savePosition = savedPorts?.recordPosition;
-        const position =
-          savePosition === undefined || recoveryCheckpoint === undefined
-            ? undefined
-            : exportRuntimeSnapshot({ interrupted: true });
-        if (position !== undefined) await savePosition!(position);
+        await savePreBoundaryPosition(recoveryCheckpoint !== undefined);
         pendingDeliveryBoundaries.add(effectBoundary.boundaryId);
         const result = await repositoryCapability.runDeferred({
           mode: 'continue',

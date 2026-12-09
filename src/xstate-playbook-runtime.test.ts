@@ -12708,6 +12708,62 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     await runtime.dispose();
   });
 
+  it.each(['acknowledges', 'rejects'] as const)(
+    'gates cohort admission while the host %s the unavailable position',
+    async (save) => {
+      const host = cohortHost();
+      const release = deferredValue<void>();
+      const recordPosition = vi.fn(async () => {});
+      const recordUnavailablePosition = vi.fn(async () => {}).mockImplementationOnce(async () => {
+        await release.promise;
+        if (save === 'rejects') throw new Error('Unavailable position save failed.');
+      });
+      const recordStep = vi.fn<NonNullable<PlaybookPorts['recordStep']>>(async (step) => {
+        if (step.result === undefined) expect(host.ledger().boundaries).toHaveLength(2);
+      });
+      const callPlayer = vi.fn(async (roleId: string) => ({
+        status: 'ok' as const,
+        finalText: `${roleId} proposal`,
+      }));
+      const { ports } = makeRecordingPorts({
+        callPlayer,
+        callJudge: async () => JSON.stringify({ guard: 'proposed' }),
+        recordPosition,
+        recordUnavailablePosition,
+        recordStep,
+      });
+      const runtime = createPairRuntimeFactory(host.construction);
+      await runtime.init(makeSession(ports));
+      const run = runtime.handleBossInput(turn('Pick a cache design.'));
+      try {
+        await vi.waitFor(() => expect(recordUnavailablePosition.mock.calls).toEqual([[], []]));
+        expect(host.cohortCalls).toEqual([]);
+        expect(host.ledger().boundaries).toEqual([]);
+        expect(recordStep).not.toHaveBeenCalled();
+        expect(callPlayer).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+      }
+      if (save === 'rejects') {
+        await expect(run).resolves.toMatchObject({
+          outcome: 'failed',
+          error: { message: 'Unavailable position save failed.' },
+        });
+        expect(host.cohortCalls).toEqual([]);
+        expect(host.ledger().boundaries).toEqual([]);
+        expect(recordStep).not.toHaveBeenCalled();
+        expect(callPlayer).not.toHaveBeenCalled();
+      } else {
+        await expect(run).resolves.toMatchObject({ outcome: 'terminal' });
+        expect(host.cohortCalls).toHaveLength(1);
+        expect(recordStep).toHaveBeenCalledTimes(4);
+        expect(callPlayer).toHaveBeenCalledTimes(2);
+      }
+      expect(recordPosition).not.toHaveBeenCalled();
+      await runtime.dispose();
+    },
+  );
+
   it('exports a parked parallel state and restores it with every pending question', async () => {
     const host = cohortHost();
     let alphaCalls = 0;
@@ -12857,6 +12913,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     const host = cohortHost();
     const prompts: string[] = [];
     const positions: Array<PlaybookRuntimeSnapshot | undefined> = [];
+    const preBoundaryPositions: PlaybookRuntimeSnapshot[] = [];
+    const recordUnavailablePosition = vi.fn(async () => {});
     let followUpCalls = 0;
     const { ports } = makeRecordingPorts({
       callPlayer: async (roleId, prompt) => {
@@ -12867,6 +12925,8 @@ describe('parallel profile over the shared factory (DR-067)', () => {
         return { status: 'ok', finalText: `${roleId} proposal` };
       },
       callJudge: async () => JSON.stringify({ guard: 'proposed' }),
+      recordPosition: async (position) => { preBoundaryPositions.push(position); },
+      recordUnavailablePosition,
       recordStep: async (step, position) => {
         if (step.result === undefined) positions.push(position);
       },
@@ -12879,6 +12939,11 @@ describe('parallel profile over the shared factory (DR-067)', () => {
     ).resolves.toMatchObject({ outcome: 'failed' });
     expect(positions.slice(0, 2)).toEqual([undefined, undefined]);
     expect(positions[2]?.recoveryCheckpoint?.stateId).toBe('followUp');
+    expect(preBoundaryPositions).toHaveLength(1);
+    expect(preBoundaryPositions[0]?.recoveryCheckpoint).toMatchObject({
+      stateId: 'followUp', call: { exchanges: 0 },
+    });
+    expect(recordUnavailablePosition).toHaveBeenCalledTimes(2);
     const snapshot = JSON.parse(
       JSON.stringify(source.exportSnapshot!()!),
     ) as PlaybookRuntimeSnapshot;

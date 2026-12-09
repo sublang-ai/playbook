@@ -613,6 +613,9 @@ export function snapshotPlaybookSession(
     emitTelemetry: capturedPort(portDescriptors, 'emitTelemetry'),
     ...(portDescriptors.recordStep === undefined ? {} : { recordStep: capturedPort(portDescriptors, 'recordStep') }),
     ...(portDescriptors.recordPosition === undefined ? {} : { recordPosition: capturedPort(portDescriptors, 'recordPosition') }),
+    ...(portDescriptors.recordUnavailablePosition === undefined ? {} : {
+      recordUnavailablePosition: capturedPort(portDescriptors, 'recordUnavailablePosition'),
+    }),
   });
   const playerSessions = hasPlayerSessions
     ? capturedSessionStore(sessionDescriptors)
