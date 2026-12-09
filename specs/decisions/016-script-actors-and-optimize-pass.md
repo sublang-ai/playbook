@@ -6,7 +6,7 @@
 ## Status
 
 Accepted.
-Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md).
+Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 
@@ -26,9 +26,9 @@ That needs an execution primitive the definitions do not have: a state kind that
 - GEARS gains an optimizer-introduced item kind, written `Captain shall run:` with a blockquoted POSIX shell script and exactly two `Results:` guards — first zero exit status, second nonzero ([slc/text2gears.md "Script behaviors"](../../slc/text2gears.md#script-behaviors-optimizer-introduced)).
   `text2gears` itself never emits the kind; only the optimize pass introduces it.
   The script is static apart from `<placeholder>`s relaying runtime values the machine retains; each occupies a single-quoted shell word and binds as a single-quoted literal, so reported text stays data, and the script still reads no conversation and produces no prose ([DR-050](050-pull-request-delivery.md)).
-- `gears2fsm` compiles a script item to a `script` actor invocation with typed `ScriptInput` (`stateId`, `sourceItem`, `command`, `result`) and discriminated `ScriptOutput` carrying `exitStatus` ([slc/gears2fsm.md "Setup"](../../slc/gears2fsm.md#setup)).
+- `gears2fsm` compiles a script item to a `script` actor invocation with typed `ScriptInput` (`stateId`, `sourceItem`, `command`, `result`, and an optional zero-exit confirmation under [DR-118](118-review-at-the-round-bound.md)) and discriminated `ScriptOutput` carrying `exitStatus` ([slc/gears2fsm.md "Setup"](../../slc/gears2fsm.md#setup)).
   Script states are not agent-invoking: no `needsBossReply`, no resume registration.
-- The shared linked-runtime factory provides the `script` actor implementation, so the linker emits no executor inside a factory-backed module ([DR-019](019-shared-linked-runtime-factory.md)): `sh -c` execution in the runtime's working directory (`PlaybookRuntimeOptions.cwd`, defaulting to the process working directory), mechanical exit-status-to-guard mapping, no port call, no adjudication, abort by child termination ([slc/link.md "Script execution"](../../slc/link.md#script-execution)).
+- The shared linked-runtime factory provides the `script` actor implementation, so the linker emits no executor inside a factory-backed module ([DR-019](019-shared-linked-runtime-factory.md)): `sh -c` execution in the runtime's working directory (`PlaybookRuntimeOptions.cwd`, defaulting to the process working directory), mechanical exit-status-to-guard mapping, no player or adjudication, abort by child termination ([slc/link.md "Script execution"](../../slc/link.md#script-execution)).
 
 ### 2. Observability without new trace types
 
@@ -46,7 +46,7 @@ That needs an execution primitive the definitions do not have: a state kind that
 
 ### 4. Contract impact
 
-- No change to `@sublang/playbook/runtime`: no new port, no new runtime method.
+- A declared zero-exit confirmation travels on the existing step-record port under [DR-118](118-review-at-the-round-bound.md).
   The `script` actor is runtime-internal; `node:child_process` is imported by the shared engine rather than per artifact.
 - `PlaybookRuntimeOptions` for a script-bearing playbook gains an optional `cwd` knob, emitted per playbook by the linker as with other per-run options.
 

@@ -24,7 +24,7 @@ The compiler shall distinguish clean approval with `noUnsettledFindings: true` f
 Both attest to the supplied scope at the exact `evaluatedRevision`, which may include REVIEW-owned fixes.
 A caller shall use that revision directly, without inventing a `reviewedCommit` field or requiring equality with its own earlier commit.
 A caller requiring clean approval shall accept only the clean variant.
-A caller that handed a design report to CODE or to CODE's independent REVIEW shall require the matching `verifiedDesign` witness on either success [[playbook-67](playbook.md#playbook-67)].
+For an inherited design report the compiler shall bind the source predicate [[playbook-67](playbook.md#playbook-67)] against the catalog's nested witness fields.
 A local basename or a custom target reusing a builtin's id shall establish no nested-call binding for a caller; the compiled workflow's own interface under that id is governed by [[compiler-workflow-contracts-6](#compiler-workflow-contracts-6)].
 
 ### compiler-workflow-contracts-3
