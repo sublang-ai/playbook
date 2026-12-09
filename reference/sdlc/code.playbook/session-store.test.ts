@@ -33,6 +33,7 @@ import {
   captainSessionSelectedMembers,
   createCaptainSessionStore,
   defaultCaptainSessionsDir,
+  isUncertainTurnDiscardable,
   projectCaptainSessionStructure,
   sanitizeReplayRecord,
   validateCaptainSessionExecutionProjection,
@@ -7157,5 +7158,537 @@ describe('an investigation in the progress journal (recovery-18, troubleshooting
     await lease.release();
     // Another reader sees the same durable journal.
     expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress.steps).toEqual([diagnosed, failed]);
+  });
+});
+
+describe('durable review evidence (recovery-18, recovery-25, playbook-cli-53)', () => {
+  const baseExecution = retentionExecutionProjection();
+  const reviewer = {
+    ...baseExecution.players[0]!,
+    id: 'dev.reviewer',
+  };
+  const execution = {
+    ...baseExecution,
+    players: [...baseExecution.players, reviewer],
+    catalog: {
+      ...baseExecution.catalog,
+      review: {
+        ...baseExecution.catalog.review,
+        requiredRoleIds: ['reviewer'],
+        roles: {
+          reviewer: {
+            ...baseExecution.catalog.review.roles.coder,
+            playerId: reviewer.id,
+          },
+        },
+      },
+    },
+  };
+  const reviewStart = {
+    ...effectBoundaryStart({ logicalOperationId: undefined }),
+    playbookId: 'review',
+    runtimeSessionId: reviewRootRuntimeId,
+    roleId: 'reviewer',
+    callId: `review:reviewer:${effectBoundaryId}`,
+    sourceStateId: 'reviewAfterFix',
+    sourceOutcomeSchema: { readyWithFindings: 'Ready for delivery with a recorded follow-up.' },
+    dispositions: ['unchanged'],
+  };
+  const revision = reviewStart.baseline.head;
+  const report = 'The reviewed scope has one follow-up.\n[Review evidence] "quoted" — é\n' +
+    'The follow-up applies to the existing test harness. '.repeat(170).trimEnd();
+  const source = {
+    kind: 'implementation-open',
+    sourceReviewId: effectBoundaryId,
+    producerId: effectBoundaryId,
+    evaluatedRevision: revision,
+    reviewerOutput: report,
+  } as const;
+  const { evaluatedRevision: _revision, reviewerOutput: _report, ...sourceIdentity } = source;
+  const localDue = {
+    kind: 'local-due',
+    sourceReviewId: source.sourceReviewId,
+    producerId: frameRuntimeId,
+    evaluatedRevision: revision,
+  } as const;
+  const localRecorded = { ...localDue, kind: 'local-recorded' } as const;
+  const { evaluatedRevision: _localRevision, ...localRecordedIdentity } = localRecorded;
+  const start = {
+    id: '60000000-0000-4000-8000-0000000000c1',
+    kind: 'player',
+    stateId: reviewStart.sourceStateId,
+    runtimeSessionId: reviewStart.runtimeSessionId,
+    playbookId: reviewStart.playbookId,
+  } as const;
+  const candidate = { guard: 'readyWithFindings' };
+  const completed = {
+    ...start,
+    result: {
+      ...candidate,
+      sourceReviewId: source.sourceReviewId,
+      evaluatedRevision: revision,
+      reviewerOutput: report,
+    },
+    workerEvidence: { boundaryId: source.sourceReviewId, playerId: reviewer.id },
+  };
+
+  function completedReviewBoundary<T extends { baseline: ReturnType<typeof effectObservation> }>(
+    boundary: T,
+    reviewerOutput = report,
+    guard = candidate.guard,
+  ) {
+    return {
+      ...boundary,
+      after: boundary.baseline,
+      physicalReceipt: {
+        classification: 'unchanged',
+        baseline: boundary.baseline,
+        after: boundary.baseline,
+      },
+      finalText: `  ${reviewerOutput}\n `,
+      semanticCandidate: { guard },
+    };
+  }
+
+  function reviewLedger() {
+    return {
+      schemaVersion: 1,
+      revision: 2,
+      boundaries: [completedReviewBoundary({
+        ...reviewStart,
+        sequence: 1,
+        attemptId: attempt1,
+        attemptNumber: 1,
+      })],
+      logicalOperations: [],
+    };
+  }
+
+  function reviewSnapshot(turn = 1) {
+    const snapshot = shellSnapshot(execution, turn, 'review-session-provider-token');
+    return {
+      ...snapshot,
+      effectLedger: reviewLedger(),
+      issuedSessionIds: [captainRuntimeId, reviewRootRuntimeId, frameRuntimeId],
+    };
+  }
+
+  function reviewRecord(snapshot = reviewSnapshot()) {
+    return settledRecord({
+      structuralProjection: projectCaptainSessionStructure(execution),
+      lastAppliedExecutionProjection: execution,
+      snapshot,
+      effectLedger: snapshot.effectLedger,
+    });
+  }
+
+  it('opens a snapshot and progress written without review fields without deriving a report', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const settled = reviewRecord();
+    const markedAt = '2026-08-11T21:00:00.002Z';
+    await writeRecordFixture(sessionsDir, {
+      ...settled,
+      state: 'uncertain',
+      updatedAt: markedAt,
+      uncertain: {
+        baseUpdatedAt: settled.updatedAt,
+        input: 'Check the last turn',
+        attemptId: attempt2,
+        attemptNumber: 1,
+        markedAt,
+        attemptedExecutionProjection: execution,
+        progress: { snapshot: reviewSnapshot(), steps: [], positionStepId: null },
+      },
+    });
+
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const record = await lease.read();
+    expect(record.effectLedger.boundaries[0]?.finalText?.trim()).toBe(report);
+    expect(record.snapshot.reviewEvents ?? []).toEqual([]);
+    expect(record.snapshot.reportedReviewEvents ?? []).toEqual([]);
+    expect(record.uncertain.progress.snapshot.reviewEvents ?? []).toEqual([]);
+    expect(record.uncertain.progress.reviewEvents ?? []).toEqual([]);
+    expect(isUncertainTurnDiscardable(record)).toBe(true);
+    await expect(lease.discard({ attemptId: attempt2 })).resolves.toMatchObject({ state: 'settled' });
+    await lease.release();
+  });
+
+  it.each([false, true])('atomically saves Reviewer result and source, acknowledges its repeat and rejects conflicts (adopted: %s)', async (adopted) => {
+    const { sessionsDir } = await fixtureDir();
+    const recordPath = join(sessionsDir, `${sessionId}.json`);
+    const liveStart = adopted ? { ...start, runtimeSessionId: frameRuntimeId } : start;
+    const liveResult = { ...completed, ...liveStart };
+    if (adopted) {
+      await writeRecordFixture(sessionsDir, reviewRecord({
+        ...shellSnapshot(execution, 1),
+        mode: 'engaged.parked',
+        issuedSessionIds: [captainRuntimeId, frameRuntimeId],
+        frames: [{
+          playbookId: 'review',
+          sessionId: frameRuntimeId,
+          rootSessionId: frameRuntimeId,
+          depth: 0,
+          options: {},
+          roleBindings: { reviewer: reviewer.id },
+          runtime: { ...runtimeSnapshot('review'), retainedEffectSourceSessionId: reviewRootRuntimeId },
+        }],
+      }));
+    }
+    let failPublication = false;
+    let failDirectorySync = false;
+    const store = fixedStore(sessionsDir, tokenO, {
+      fsOps: {
+        async rename(from: string, to: string) {
+          if (failPublication && to === recordPath) {
+            throw new Error('synthetic review evidence publication failure');
+          }
+          await rename(from, to);
+        },
+        async open(path: string, flags: string | number, mode?: number) {
+          const handle = await open(path, flags, mode);
+          if (path !== sessionsDir || flags !== 'r') return handle;
+          return new Proxy(handle, {
+            get(target, property) {
+              if (property === 'sync') return async () => {
+                if (failDirectorySync) throw new Error('synthetic review evidence sync failure');
+                await target.sync();
+              };
+              const value = Reflect.get(target, property, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        },
+      },
+    });
+    const lease = await store.acquire(sessionId);
+    if (!adopted) await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'Review the committed work', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ snapshot: null, step: liveStart });
+    const authority = {
+      ...effectAuthority(execution),
+      playbookId: 'review',
+      requiredRoleIds: execution.catalog.review.requiredRoleIds,
+    };
+    const started = await lease.writeEffectLedger(authority, [
+      { kind: 'start-boundaries', boundaries: [reviewStart] },
+    ]);
+    const boundary = started.boundaries[0]!;
+    const resultAndSource = { step: liveResult, reviewEvents: [source] };
+    const unfinished = await readFile(recordPath, 'utf8');
+    await expect(lease.recordProgress(resultAndSource)).rejects.toThrow(/unchanged receipt/);
+    expect(await readFile(recordPath, 'utf8')).toBe(unfinished);
+    await lease.writeEffectLedger(authority, [
+      { kind: 'replace-boundaries', replacements: [{ expected: boundary, next: completedReviewBoundary(boundary) }] },
+    ]);
+
+    const before = await readFile(recordPath, 'utf8');
+    await expect(lease.recordProgress({ reviewEvents: [source] })).rejects.toThrow(/accepted Reviewer step/);
+    expect(await readFile(recordPath, 'utf8')).toBe(before);
+    await expect(lease.recordProgress({
+      ...resultAndSource,
+      step: { ...liveResult, result: { ...liveResult.result, reviewerOutput: 'Unrelated accepted text.' } },
+    })).rejects.toThrow(/accepted Reviewer step result/);
+    expect(await readFile(recordPath, 'utf8')).toBe(before);
+    await expect(lease.recordProgress({
+      ...resultAndSource,
+      step: { ...liveResult, workerEvidence: { ...liveResult.workerEvidence, playerId: 'dev.coder' } },
+    })).rejects.toThrow(/worker evidence/i);
+    expect(await readFile(recordPath, 'utf8')).toBe(before);
+    const forgedSourceId = '70000000-0000-4000-8000-0000000000c1';
+    for (const reviewEvents of [
+      [{ ...source, reviewerOutput: 'Unrelated text.' }],
+      [{ ...source, evaluatedRevision: 'b'.repeat(40) }],
+      [{ ...source, producerId: forgedSourceId }],
+      [{ ...source, sourceReviewId: forgedSourceId, producerId: forgedSourceId }],
+      [source, { ...source, reviewerOutput: 'Conflicting report.' }],
+    ]) {
+      await expect(lease.recordProgress({ step: liveResult, reviewEvents })).rejects.toThrow(/review/i);
+      expect(await readFile(recordPath, 'utf8')).toBe(before);
+    }
+    failPublication = true;
+    await expect(lease.recordProgress(resultAndSource)).rejects.toThrow(/synthetic review evidence publication failure/);
+    expect(await readFile(recordPath, 'utf8')).toBe(before);
+    expect((await lease.read()).uncertain.progress.steps).toEqual([liveStart]);
+
+    failPublication = false;
+    failDirectorySync = true;
+    await expect(lease.recordProgress(resultAndSource)).rejects.toThrow(/synthetic review evidence sync failure/);
+    expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress).toMatchObject({
+      snapshot: null,
+      steps: [liveResult],
+      reviewEvents: [source],
+    });
+    const written = await readFile(recordPath, 'utf8');
+    failPublication = true;
+    await expect(lease.recordProgress(resultAndSource)).rejects.toThrow(/synthetic review evidence sync failure/);
+    failDirectorySync = false;
+    await lease.recordProgress(resultAndSource);
+    await lease.recordProgress(resultAndSource);
+    failPublication = false;
+    expect(await readFile(recordPath, 'utf8')).toBe(written);
+    await expect(lease.recordProgress({ reviewEvents: [
+      localDue, { ...source, reviewerOutput: 'Conflicting report.' },
+    ] })).rejects.toThrow(/review/i);
+    expect(await readFile(recordPath, 'utf8')).toBe(written);
+    await lease.release();
+
+    const successor = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
+    const reopened = await successor.beginRetry({ expectedAttemptId: attempt1, nextAttemptId: attempt2 });
+    expect(reopened.uncertain.progress).toMatchObject({
+      snapshot: null,
+      steps: [liveResult],
+      reviewEvents: [source],
+    });
+    expect(reopened.snapshot.reviewEvents ?? []).toEqual([]);
+    expect(reopened.snapshot.reportedReviewEvents ?? []).toEqual([]);
+    await successor.release();
+  });
+
+  it('preserves the settled review baseline and refuses discard when the only progress is an event', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const baseline = {
+      ...reviewSnapshot(),
+      reviewEvents: [source],
+      reportedReviewEvents: [sourceIdentity],
+    };
+    const recordPath = await writeRecordFixture(sessionsDir, reviewRecord(baseline));
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    await lease.beginTurn({ input: 'Complete local delivery', attemptId: attempt2, attemptedExecutionProjection: execution });
+    const current = await lease.read();
+    expect(isUncertainTurnDiscardable(current)).toBe(true);
+    await lease.recordProgress({ snapshot: current.snapshot });
+    const before = await readFile(recordPath, 'utf8');
+    await lease.recordProgress({ reviewEvents: [source] });
+    expect(await readFile(recordPath, 'utf8')).toBe(before);
+    for (const snapshot of [
+      { ...current.snapshot, reviewEvents: [], reportedReviewEvents: [] },
+      { ...current.snapshot, reportedReviewEvents: [] },
+      { ...current.snapshot, reviewEvents: [source, localDue] },
+    ]) {
+      await expect(lease.recordProgress({ snapshot })).rejects.toThrow(/review|settled/i);
+      expect(await readFile(recordPath, 'utf8')).toBe(before);
+    }
+    for (const event of [
+      { ...localDue, sourceReviewId: secondEffectBoundaryId },
+      { ...localDue, evaluatedRevision: 'b'.repeat(40) },
+      { ...sourceIdentity, kind: 'design-verified', firstImplementationCommit: revision, finalEvaluatedRevision: revision },
+      {
+        ...localDue,
+        kind: 'pr-recorded',
+        pullRequestUrl: 'https://example.com/project/pull/5',
+        publishedHead: 'b'.repeat(40),
+      },
+      localRecorded,
+    ]) {
+      await expect(lease.recordProgress({ reviewEvents: [event] })).rejects.toThrow(/review|local/i);
+      expect(await readFile(recordPath, 'utf8')).toBe(before);
+    }
+    await lease.recordProgress({ snapshot: null, reviewEvents: [localDue] });
+    await lease.release();
+
+    const next = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
+    const retried = await next.beginRetry({ expectedAttemptId: attempt2, nextAttemptId: attempt3 });
+    expect(retried.uncertain.progress).toMatchObject({ snapshot: null, steps: [], reviewEvents: [localDue] });
+    expect(retried.snapshot).toMatchObject({ reviewEvents: [source], reportedReviewEvents: [sourceIdentity] });
+    expect(retried.snapshot.effectLedger).toEqual(retried.effectLedger);
+    expect(isUncertainTurnDiscardable(retried)).toBe(false);
+    const retryBytes = await readFile(recordPath, 'utf8');
+    await expect(next.discard({ attemptId: attempt3 })).rejects.toThrow(/cannot be discarded/);
+    expect(await readFile(recordPath, 'utf8')).toBe(retryBytes);
+    await next.release();
+  });
+
+  it('rejects lost history and invalid reported identities at settlement and reopens portable evidence', async () => {
+    const { root, sessionsDir } = await fixtureDir();
+    const recordPath = await writeRecordFixture(sessionsDir, reviewRecord({
+      ...reviewSnapshot(),
+      reviewEvents: [source],
+      reportedReviewEvents: [sourceIdentity],
+    }));
+    const store = fixedStore(sessionsDir, tokenO);
+    const lease = await store.acquire(sessionId);
+    await lease.beginTurn({ input: 'Deliver the outstanding follow-up', attemptId: attempt2, attemptedExecutionProjection: execution });
+    await lease.recordProgress({ reviewEvents: [localDue] });
+
+    const after = { ...reviewSnapshot(2), reviewEvents: [source, localDue], reportedReviewEvents: [sourceIdentity] };
+    const { evaluatedRevision: _dueRevision, ...dueIdentity } = localDue;
+    const before = await readFile(recordPath, 'utf8');
+    for (const snapshot of [
+      { ...after, reviewEvents: [], reportedReviewEvents: [] },
+      { ...after, reviewEvents: [source] },
+      { ...after, reportedReviewEvents: [] },
+      { ...after, reportedReviewEvents: [sourceIdentity, sourceIdentity] },
+      { ...after, reportedReviewEvents: [sourceIdentity, localRecordedIdentity] },
+      { ...after, reportedReviewEvents: [sourceIdentity, dueIdentity] },
+      { ...after, reviewEvents: [source, localRecorded], reportedReviewEvents: [sourceIdentity, localRecordedIdentity] },
+      { ...after, reviewEvents: [source, localDue, localRecorded] },
+    ]) {
+      await expect(lease.settle({ attemptId: attempt2, snapshot, unresolvedEffects: [] })).rejects.toThrow(/review|local/i);
+      expect(await readFile(recordPath, 'utf8')).toBe(before);
+    }
+    const reply = {
+      ...after,
+      reviewEvents: [source, localDue, localRecorded],
+      reportedReviewEvents: [sourceIdentity, localRecordedIdentity],
+      journal: [
+        ...after.journal,
+        { seq: 3, turnId: 2, kind: 'reply', payload: `Reviewer follow-up: ${JSON.stringify(report)}` },
+      ],
+      sequences: { ...after.sequences, journal: 3 },
+    };
+    const settled = await lease.settle({ attemptId: attempt2, snapshot: reply, unresolvedEffects: [] });
+    expect(settled.snapshot.reviewEvents).toEqual([source, localDue, localRecorded]);
+    expect(settled.snapshot.reportedReviewEvents).toEqual([sourceIdentity, localRecordedIdentity]);
+    await lease.release();
+
+    const bundle = await store.exportBundle(sessionId);
+    const portableSessions = join(root, 'portable');
+    await mkdir(portableSessions, { mode: 0o700 });
+    for (const { path } of bundle.files) {
+      const destination = join(portableSessions, path);
+      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+      await writeFile(destination, await readFile(join(sessionsDir, path)), { mode: 0o600 });
+    }
+    const copy = fixedStore(portableSessions, tokenN);
+    const reopened = await copy.read(sessionId);
+    expect(reopened.snapshot.reviewEvents).toEqual(settled.snapshot.reviewEvents);
+    expect(reopened.snapshot.reportedReviewEvents).toEqual(settled.snapshot.reportedReviewEvents);
+    expect(reopened.snapshot.effectLedger).toEqual(settled.snapshot.effectLedger);
+    expect(reopened.snapshot.captain.conversation).toEqual({ kind: 'needsSeeding' });
+  });
+
+  it('reopens the ordered design verification, PR recording and blocked review evidence', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const blockedBoundaryId = '70000000-0000-4000-8000-0000000000c5';
+    const origins = [
+      {
+        kind: 'design-open',
+        sourceReviewId: secondEffectBoundaryId,
+        producerId: secondEffectBoundaryId,
+        evaluatedRevision: 'b'.repeat(40),
+        reviewerOutput: 'The design can proceed after the missing regression is added.',
+      },
+      source,
+      {
+        kind: 'blocked',
+        sourceReviewId: blockedBoundaryId,
+        producerId: blockedBoundaryId,
+        evaluatedRevision: revision,
+        reviewerOutput: 'The remaining blocker prevents delivery.',
+      },
+    ] as const;
+    const ledger = {
+      ...reviewLedger(),
+      revision: 6,
+      boundaries: origins.map((event, index) => {
+        const guard = event.kind === 'blocked' ? 'hasFindings' : candidate.guard;
+        return completedReviewBoundary({
+          ...reviewStart,
+          boundaryId: event.sourceReviewId,
+          callId: `review:reviewer:${event.sourceReviewId}`,
+          sequence: index + 1,
+          attemptId: attempt1,
+          attemptNumber: 1,
+          sourceOutcomeSchema: { [guard]: 'Reviewer reported findings.' },
+          baseline: effectObservation(event.evaluatedRevision),
+        }, event.reviewerOutput, guard);
+      }),
+    };
+    await writeRecordFixture(sessionsDir, reviewRecord({
+      ...reviewSnapshot(), effectLedger: ledger, reviewEvents: origins,
+    }));
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    await lease.beginTurn({
+      input: 'Report the design check, PR recording and outstanding blocker',
+      attemptId: attempt2,
+      attemptedExecutionProjection: execution,
+    });
+    const dispositions = [
+      {
+        kind: 'design-verified',
+        sourceReviewId: origins[0].sourceReviewId,
+        producerId: frameRuntimeId,
+        firstImplementationCommit: 'c'.repeat(40),
+        finalEvaluatedRevision: source.evaluatedRevision,
+      },
+      {
+        kind: 'pr-recorded',
+        sourceReviewId: source.sourceReviewId,
+        producerId: start.id,
+        evaluatedRevision: source.evaluatedRevision,
+        pullRequestUrl: 'https://github.example/project/tool/pull/41',
+        publishedHead: source.evaluatedRevision,
+      },
+    ] as const;
+    await lease.recordProgress({ reviewEvents: dispositions });
+    const reviewEvents = [...origins, ...dispositions];
+    const reportedReviewEvents = reviewEvents.map(({ sourceReviewId, kind, producerId }) =>
+      ({ sourceReviewId, kind, producerId }));
+    const after = reviewSnapshot(2);
+    await lease.settle({
+      attemptId: attempt2,
+      snapshot: {
+        ...after,
+        effectLedger: ledger,
+        journal: [...after.journal, { seq: 3, turnId: 2, kind: 'reply', payload: JSON.stringify(reviewEvents) }],
+        sequences: { ...after.sequences, journal: 3 },
+        reviewEvents,
+        reportedReviewEvents,
+      },
+      unresolvedEffects: [],
+    });
+    await lease.release();
+
+    const successor = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
+    const reopened = await successor.read();
+    expect(reopened.state).toBe('settled');
+    expect(reopened.snapshot.reviewEvents).toEqual(reviewEvents);
+    expect(reopened.snapshot.reportedReviewEvents).toEqual(reportedReviewEvents);
+    await successor.release();
+  });
+
+  it.each([false, true])('transfers review events only with guarded predecessor adoption (source leased: %s)', async (held) => {
+    const { sessionsDir } = await fixtureDir();
+    const snapshot = {
+      ...reviewSnapshot(),
+      reviewEvents: [source, localDue],
+      reportedReviewEvents: [sourceIdentity],
+    };
+    const generation = {
+      effectLedger: effectLedger(),
+      frames: engagedSnapshot(execution).frames,
+    };
+    const sourcePath = await writeRecordFixture(sessionsDir, {
+      ...reviewRecord(snapshot),
+      retainedGenerations: { code: generation },
+    });
+    const sourceBytes = await readFile(sourcePath, 'utf8');
+    const store = sequencedStore(sessionsDir, 180, { probeProcess: async () => {} });
+    const priorLease = held ? await store.acquire(sessionId) : undefined;
+    const targetLease = await store.acquire(secondSessionId);
+    const initialized = await targetLease.initializeSettledWithPredecessor(freshBoundary(execution));
+    const predecessor = await store.read(sessionId);
+    expect(predecessor.snapshot.reviewEvents).toEqual([source, localDue]);
+    expect(predecessor.snapshot.reportedReviewEvents).toEqual([sourceIdentity]);
+    expect(predecessor.snapshot.effectLedger).toEqual(snapshot.effectLedger);
+    if (held) {
+      expect(initialized.retainedGenerations).toEqual({});
+      expect(initialized.snapshot.reviewEvents ?? []).toEqual([]);
+      expect(initialized.snapshot.reportedReviewEvents ?? []).toEqual([]);
+      expect(await readFile(sourcePath, 'utf8')).toBe(sourceBytes);
+    } else {
+      expect(initialized.retainedGenerations).toEqual({ code: generation });
+      expect(predecessor.retainedGenerations).toEqual({});
+      expect(initialized.snapshot).toMatchObject({
+        effectLedger: snapshot.effectLedger,
+        reviewEvents: [source, localDue],
+        reportedReviewEvents: [sourceIdentity],
+        sequences: { turn: 0, journal: 0 },
+      });
+      expect(initialized.snapshot.captain.runtime.effectLedger).toEqual(effectLedger());
+    }
+    expect(await store.read(secondSessionId)).toEqual(initialized);
+    await targetLease.release();
+    await priorLease?.release();
   });
 });

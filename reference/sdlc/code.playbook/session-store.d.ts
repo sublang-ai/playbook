@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import type { AssetAbortSignal, AssetId, AssetImport, AssetFile, AssetReader, SessionAssetRef } from './asset-types.js';
+import type { ReviewEvent, ReviewEventIdentity } from './review-events.js';
 export type { AssetId, AssetImport, AssetFile, AssetReader, SessionAssetRef, SessionTurnInput } from './asset-types.js';
 
 export interface SessionBundle {
@@ -94,7 +95,10 @@ export interface PlaybookSessionLease {
 }
 
 /** Recovery data is interpreted by the version-aware codec, not by live runtimes. */
-export type SessionSnapshot = Readonly<Record<string, any>>;
+export type SessionSnapshot = Readonly<Record<string, any>> & {
+  readonly reviewEvents?: readonly ReviewEvent[];
+  readonly reportedReviewEvents?: readonly ReviewEventIdentity[];
+};
 export interface SessionEffectLedger {
   readonly schemaVersion: 1;
   readonly revision: number;
@@ -140,6 +144,13 @@ export interface SessionStep {
 export interface SessionProgressChange {
   readonly snapshot?: SessionSnapshot | null;
   readonly step?: SessionStep;
+  readonly reviewEvents?: readonly ReviewEvent[];
+}
+interface SessionProgress {
+  readonly snapshot: SessionSnapshot | null;
+  readonly steps: readonly SessionStep[];
+  readonly positionStepId?: string | null;
+  readonly reviewEvents?: readonly ReviewEvent[];
 }
 export interface SessionRecovery {
   readonly schemaVersion: 6;
@@ -164,7 +175,7 @@ export interface SessionRecovery {
     readonly markedAt: string;
     readonly attemptedExecutionProjection: SessionExecutionProjection;
     readonly abandonment?: Readonly<Record<string, any>>;
-    readonly progress?: { readonly snapshot: SessionSnapshot | null; readonly steps: readonly SessionStep[]; readonly positionStepId?: string | null };
+    readonly progress?: SessionProgress;
   };
 }
 export interface SessionReplayCheckpoint {
