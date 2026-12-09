@@ -30,6 +30,8 @@ import type {
   PlaybookCallStart,
   PlaybookPendingBossQuestion,
   PlaybookPendingCall,
+  PlaybookDeliveryMilestone,
+  PlaybookDeliveryRecord,
   PlaybookEffectBoundary,
   PlaybookEffectLedger,
   PlaybookEffectLogicalOperation,
@@ -2966,6 +2968,113 @@ function snapshotSuspendedCall(
   return Object.freeze(call);
 }
 
+function requireDeliveryFields(
+  value: unknown,
+  keys: readonly string[],
+  path: string,
+): Record<string, unknown> {
+  if (!isRecord(value)) throw new TypeError(`${path} must be an object`);
+  rejectUnknownKeys(value, keys, path);
+  for (const key of keys) {
+    if (!own(value, key)) throw new TypeError(`${path}.${key} is required`);
+  }
+  return value;
+}
+
+function isPublishedDeliveryKey(key: string): boolean {
+  const separator = key.indexOf('/');
+  if (separator < 1 || !/^[a-z][a-z0-9-]*$/.test(key.slice(separator + 1))) {
+    return false;
+  }
+  const encodedId = key.slice(0, separator);
+  try {
+    const playbookId = decodeURIComponent(encodedId);
+    return (
+      playbookId.trim().length > 0 && encodeURIComponent(playbookId) === encodedId
+    );
+  } catch {
+    return false;
+  }
+}
+
+function validateDeliveryMilestone(
+  value: unknown,
+  path: string,
+): PlaybookDeliveryMilestone {
+  const { key, meaning, complete, identifiers } = requireDeliveryFields(
+    value,
+    ['key', 'meaning', 'complete', 'identifiers'],
+    path,
+  );
+  if (typeof key !== 'string' || !isPublishedDeliveryKey(key)) {
+    throw new TypeError(`${path}.key must be a canonical published milestone key`);
+  }
+  if (typeof complete !== 'boolean') {
+    throw new TypeError(`${path}.complete must be boolean`);
+  }
+  if (!Array.isArray(identifiers) || identifiers.length === 0) {
+    throw new TypeError(`${path}.identifiers must be a nonempty array`);
+  }
+  const capturedIdentifiers = identifiers.map((entry: unknown, index: number) => {
+    const identifierPath = `${path}.identifiers[${index}]`;
+    const identifier = requireDeliveryFields(entry, ['name', 'value'], identifierPath);
+    return Object.freeze({
+      name: requireNonEmptyString(identifier.name, `${identifierPath}.name`),
+      value: requireNonEmptyString(identifier.value, `${identifierPath}.value`),
+    });
+  });
+  if (new Set(capturedIdentifiers.map(({ name }) => name)).size !== identifiers.length) {
+    throw new TypeError(`${path}.identifiers must have unique names`);
+  }
+  return Object.freeze({
+    key,
+    meaning: requireNonEmptyString(meaning, `${path}.meaning`),
+    complete,
+    identifiers: Object.freeze(capturedIdentifiers),
+  });
+}
+
+function validateSnapshotDelivery(
+  value: unknown,
+  effectLedger: PlaybookEffectLedger,
+): PlaybookDeliveryRecord {
+  const path = 'runtime snapshot.delivery';
+  const { scopeId, milestones, boundaryIds } = requireDeliveryFields(
+    value,
+    ['scopeId', 'milestones', 'boundaryIds'],
+    path,
+  );
+  if (!Array.isArray(milestones)) {
+    throw new TypeError(`${path}.milestones must be an array`);
+  }
+  const capturedMilestones = milestones.map((entry: unknown, index: number) =>
+    validateDeliveryMilestone(entry, `${path}.milestones[${index}]`),
+  );
+  if (new Set(capturedMilestones.map(({ key }) => key)).size !== milestones.length) {
+    throw new TypeError(`${path}.milestones must have unique keys`);
+  }
+  if (!Array.isArray(boundaryIds)) {
+    throw new TypeError(`${path}.boundaryIds must be an array`);
+  }
+  const ledgerIds = new Set(effectLedger.boundaries.map(({ boundaryId }) => boundaryId));
+  const capturedIds = boundaryIds.map((entry: unknown, index: number) => {
+    const idPath = `${path}.boundaryIds[${index}]`;
+    const id = effectUuid(entry, idPath);
+    if (!ledgerIds.has(id)) {
+      throw new TypeError(`${idPath} must identify a boundary in the snapshot ledger`);
+    }
+    return id;
+  });
+  if (new Set(capturedIds).size !== boundaryIds.length) {
+    throw new TypeError(`${path}.boundaryIds must not contain duplicates`);
+  }
+  return Object.freeze({
+    scopeId: effectUuid(scopeId, `${path}.scopeId`),
+    milestones: Object.freeze(capturedMilestones),
+    boundaryIds: Object.freeze(capturedIds),
+  });
+}
+
 // DR-031 §5, §7 / DR-032 / DR-040: validate and detach a host-supplied
 // schema-4 runtime snapshot before restore touches any state. A suspended
 // call is rejected unless the restore path explicitly promises to seed and
@@ -3016,6 +3125,7 @@ export function assertPlaybookRuntimeSnapshot(
       'state',
       'pendingBossQuestions',
       'effectLedger',
+      'delivery',
       'retainedEffectSourceSessionId',
       'retainedEffectReconciliation',
       'failedEffectAttempt',
@@ -3185,6 +3295,10 @@ export function assertPlaybookRuntimeSnapshot(
     snapshot.effectLedger,
     'runtime snapshot effectLedger',
   );
+  // Preserve an explicit empty record for restore or adoption to bind in a fresh scope.
+  const delivery = own(snapshot, 'delivery')
+    ? validateSnapshotDelivery(snapshot.delivery, effectLedger)
+    : undefined;
   const retainedEffectSourceSessionId = own(
     snapshot,
     'retainedEffectSourceSessionId',
@@ -3379,6 +3493,7 @@ export function assertPlaybookRuntimeSnapshot(
     state,
     pendingBossQuestions: Object.freeze(pendingBossQuestions),
     effectLedger,
+    ...(delivery === undefined ? {} : { delivery }),
     ...(retainedEffectSourceSessionId === undefined
       ? {}
       : { retainedEffectSourceSessionId }),

@@ -857,6 +857,28 @@ export interface PlaybookBossExchange {
   readonly reply: string;
 }
 
+export interface PlaybookDeliveryIdentifier {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface PlaybookDeliveryMilestone {
+  readonly key: string;
+  readonly meaning: string;
+  readonly complete: boolean;
+  readonly identifiers: readonly PlaybookDeliveryIdentifier[];
+}
+
+export interface PlaybookDeliveryRecord {
+  readonly scopeId: string;
+  readonly milestones: readonly PlaybookDeliveryMilestone[];
+  readonly boundaryIds: readonly string[];
+}
+
+export interface PlaybookDeliveryView {
+  readonly record: PlaybookDeliveryRecord;
+}
+
 // DR-031 §5, §7 / DR-032: JSON-safe capture of a parked or nested-call
 // suspended session. `machine` is the opaque XState persisted snapshot;
 // pending Boss questions and a suspended call are first-class so a
@@ -877,6 +899,7 @@ export interface PlaybookRuntimeSnapshot {
   state: PlaybookState;
   pendingBossQuestions: readonly PlaybookPendingBossQuestion[];
   effectLedger: PlaybookEffectLedger;
+  readonly delivery?: PlaybookDeliveryRecord;
   /** Original runtime identity retained across schema-3 adoption lineage. */
   retainedEffectSourceSessionId?: string;
   /**
@@ -986,6 +1009,7 @@ export interface PlaybookControlView {
   pendingQuestions: readonly PlaybookPendingBossQuestion[];
   lastError?: NormalizedError;
   actions: readonly PlaybookControlAction[];
+  readonly delivery?: PlaybookDeliveryView;
   /** Context only for an explicitly authorized Captain preparation call. */
   recovery?: PlaybookRecoveryOffer;
 }
@@ -1037,6 +1061,8 @@ export interface PlaybookRuntime {
   // runtime lacking the pair advertises no actions; plain text delivery is
   // the only verb against it.
   describe?(): PlaybookControlView;
+  /** Host-only view of the current run's committed delivery evidence. */
+  describeDelivery?(): PlaybookDeliveryView;
   /**
    * Host-only identities of the durable envelopes that still require
    * unresolved-effect settlement. The host owns their bounded projection

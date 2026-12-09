@@ -3759,6 +3759,7 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     expect(snapshot?.frames?.[0]?.runtime.state.stateId).toBe('failed');
     // The invocation checkpoint preserves the exact interrupted step.
     expect(Object.keys(snapshot!.frames![0]!.runtime).sort()).toEqual([
+      'delivery',
       'effectLedger',
       'failedEffectAttempt',
       'machine',
@@ -3770,6 +3771,12 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
       'sequences',
       'state',
     ]);
+    const stopped = snapshot!.frames![0]!.runtime;
+    expect(stopped.delivery).toEqual({
+      scopeId: expect.any(String),
+      milestones: [],
+      boundaryIds: [stopped.effectLedger.boundaries[0]!.boundaryId],
+    });
 
     // A second process: a fresh shell, a fresh CODE runtime, no recorded
     // Boss event anywhere — only the restored snapshot.

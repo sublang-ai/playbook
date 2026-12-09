@@ -214,6 +214,7 @@ interface PlaybookRuntime {
     result: PlaybookCallResult;
     signal: AbortSignal;
   }): Promise<PlaybookRunResult>;
+  describeDelivery?(): PlaybookDeliveryView;
   unresolvedEffectEnvelopes?(): readonly (
     | { readonly kind: 'boundary'; readonly boundaryId: string }
     | { readonly kind: 'logical-operation'; readonly operationId: string }
@@ -518,6 +519,28 @@ interface PlaybookStepRecord {
   };
 }
 
+interface PlaybookDeliveryIdentifier {
+  readonly name: string;
+  readonly value: string;
+}
+
+interface PlaybookDeliveryMilestone {
+  readonly key: string;
+  readonly meaning: string;
+  readonly complete: boolean;
+  readonly identifiers: readonly PlaybookDeliveryIdentifier[];
+}
+
+interface PlaybookDeliveryRecord {
+  readonly scopeId: string;
+  readonly milestones: readonly PlaybookDeliveryMilestone[];
+  readonly boundaryIds: readonly string[];
+}
+
+interface PlaybookDeliveryView {
+  readonly record: PlaybookDeliveryRecord;
+}
+
 interface PlaybookRuntimeSnapshot {
   schemaVersion: 4;
   playbookId: string;
@@ -534,6 +557,7 @@ interface PlaybookRuntimeSnapshot {
   state: PlaybookState;
   pendingBossQuestions: readonly PlaybookPendingBossQuestion[];
   effectLedger: PlaybookEffectLedger;
+  readonly delivery?: PlaybookDeliveryRecord;
   /** Original runtime identity retained across schema-3 adoption lineage. */
   retainedEffectSourceSessionId?: string;
   /**
@@ -2124,6 +2148,10 @@ At a safe capture point it shall return a JSON-safe
   acknowledged by the current host's atomic ledger channel; a linked workflow
   runtime carries the complete current-host mirror, while the internal compiled
   Captain runtime carries the exact empty ledger.
+- `delivery`: the detached, recursively frozen record for the current run and
+  delivery path, included when either ordered list contains evidence. Each
+  milestone uses the URI-component-encoded playbook id, `/`, and its local key.
+  Boundary ids alone establish no milestone completeness.
 - `roleResumeTokens`: the local-role resume-token projection as a plain object
   (§PlaybookPorts contract).
 - `sequences`: the live `trace`, `turn`, `judgeCall`, `playerCall`, and
@@ -2155,6 +2183,10 @@ unsafe and returns `undefined`.
 lifecycle guards (§Session lifecycle): it shall reject when already
 initialized, disposing, or disposed, and shall validate
 schema version `4`, the complete effect-ledger mirror, and that `snapshot.playbookId` equals `session.playbookId` before touching state.
+Restore and retained adoption shall validate any supplied `delivery` record before binding,
+including its closed shape and its boundary ids' membership in the snapshot ledger.
+They preserve a nonempty record's exact scope and evidence. A missing or explicitly
+empty record starts with empty evidence in a fresh scope.
 Runtime snapshot schemas `1` and `2` shall reject before state binding because their token and pending-question fields conflate local roles, concrete players, and Captain identity; schema `3` shall reject because it cannot prove an effect ledger.
 The host supplies the same immutable `PlaybookSession` identity the
 snapshot was exported under and recreates the runtime through the same
@@ -2338,6 +2370,7 @@ interface PlaybookControlView {
   pendingQuestions: readonly PlaybookPendingBossQuestion[];
   lastError?: NormalizedError;
   actions: readonly PlaybookControlAction[];
+  readonly delivery?: PlaybookDeliveryView;
   recovery?: PlaybookRecoveryOffer;
 }
 
@@ -2366,6 +2399,12 @@ description defined below, the authored context projection defined below, the
 pending Boss questions with their stable ids, the last recorded error in
 normalized form, and the currently valid actions.
 The shared runtime owns the optional recovery context and invocation checkpoint; linked artifacts need no recovery-specific source, event, or actor.
+
+The independent host-only `describeDelivery()` capability exposes the last
+committed `PlaybookDeliveryRecord` without side effects from initialization
+until disposal begins, including during an active boundary and when the record
+is empty. When the runtime exposes both methods, `describe()` includes that
+same delivery view at its current position.
 
 `stateDescription` is the runtime's own Boss-facing statement of what its
 current state means, taken from the same source state descriptions the action
