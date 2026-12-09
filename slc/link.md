@@ -215,6 +215,7 @@ interface PlaybookRuntime {
     signal: AbortSignal;
   }): Promise<PlaybookRunResult>;
   describeDelivery?(): PlaybookDeliveryView;
+  acceptChildDelivery?(input: PlaybookChildDelivery): void;
   unresolvedEffectEnvelopes?(): readonly (
     | { readonly kind: 'boundary'; readonly boundaryId: string }
     | { readonly kind: 'logical-operation'; readonly operationId: string }
@@ -324,6 +325,10 @@ interface PlaybookPendingCall {
   callId: string;
   playbookId: string;
   childSessionId: string;
+}
+
+interface PlaybookChildDelivery extends PlaybookPendingCall {
+  readonly delivery: PlaybookDeliveryRecord;
 }
 
 interface PlaybookSuspendedCall extends PlaybookPendingCall {
@@ -539,6 +544,7 @@ interface PlaybookDeliveryRecord {
 
 interface PlaybookDeliveryView {
   readonly record: PlaybookDeliveryRecord;
+  readonly relay?: PlaybookPendingCall;
 }
 
 interface PlaybookRuntimeSnapshot {
@@ -760,6 +766,7 @@ interface PlaybookPorts {
     request: PlaybookCallRequest,
     signal: AbortSignal,
   ): Promise<PlaybookCallStart>;
+  readChildDelivery?(callId: string): PlaybookChildDelivery | undefined;
   emitStatus(message: string, data?: unknown): Promise<void>;
   emitTelemetry(event: { topic: string; payload: unknown }): Promise<void>;
 }
@@ -1913,6 +1920,36 @@ any preserved distinct cleanup error.
 Child output and errors must be JSON-safe; a non-JSON-safe result is a
 control-plane error.
 
+### Nested delivery evidence
+
+A state invoking the `playbook` actor may declare
+`meta.playbook.delivery: { relay: true }` under schema `3`, ABI `1`.
+The shared factory rejects any other shape or placement. While this call is
+suspended, the caller's `describeDelivery()` includes its bridge-owned
+`relay` with the call, playbook and child session ids.
+
+The shell's optional `describeRootDelivery()` folds the current frame records
+from leaf to root. Each caller keeps its scope and appends the child's boundary
+ids in first-seen order. Declared relays also carry the child's milestones,
+using the same key ordering and completion rules as local milestones.
+During whole-root teardown the method returns the fold captured before the
+first frame was disposed. It returns `undefined` when the root has no record.
+
+Before releasing a child or routing its result or error, the shell calls the
+surviving caller's `acceptChildDelivery` synchronously with the departing
+frame's current evidence. This includes an opening-drive return, resumption,
+abort and rejection. The optional host port `readChildDelivery(callId)`
+reads the current owned child frame for that caller, or returns `undefined`.
+The bridge checks the calling scope, the three edge ids, the child's current
+record and its boundary ids against the ledger before accepting a detached
+copy. An identical repeat is idempotent. A stale or conflicting handoff
+rejects without changing the caller's record.
+
+Restore and adoption rebind evidence to its owning frame. A child restarting
+on the same call replaces its evidence even when its new record is empty.
+Call and run results carry their ordinary output and errors independently of
+the handoff. A later routing failure preserves previously accepted evidence.
+
 ## Session lifecycle
 
 The `PlaybookRuntime` shall:
@@ -2400,11 +2437,15 @@ pending Boss questions with their stable ids, the last recorded error in
 normalized form, and the currently valid actions.
 The shared runtime owns the optional recovery context and invocation checkpoint; linked artifacts need no recovery-specific source, event, or actor.
 
-The independent host-only `describeDelivery()` capability exposes the last
-committed `PlaybookDeliveryRecord` without side effects from initialization
-until disposal begins, including during an active boundary and when the record
-is empty. When the runtime exposes both methods, `describe()` includes that
-same delivery view at its current position.
+The host-only `describeDelivery()` capability exposes the last committed
+parent-local `PlaybookDeliveryRecord` and any suspended relay edge without
+side effects from initialization until disposal begins, including during an
+active boundary, after rejection, and when the record is empty. When the
+runtime exposes both methods, `describe()` includes that same delivery view at
+its current position. The shared factory shall provide `describeDelivery()`
+and `acceptChildDelivery()` when an artifact declares milestones or can invoke
+a governed player or nested playbook. Other runtimes may omit both and publish
+no live delivery member.
 
 `stateDescription` is the runtime's own Boss-facing statement of what its
 current state means, taken from the same source state descriptions the action

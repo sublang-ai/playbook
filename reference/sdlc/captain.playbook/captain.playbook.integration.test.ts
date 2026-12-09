@@ -16,15 +16,19 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
-import { createActor } from 'xstate';
+import { describe, expect, it, vi } from 'vitest';
+import { assign, createActor, createMachine } from 'xstate';
 
 import {
   assertPlaybookEffectLedger,
+  createXStatePlaybookRuntime,
   emptyPlaybookEffectLedger,
   playerReceiptAccount,
+  RUNTIME_ABI,
 } from '../../../src/xstate-runtime.js';
 import type {
+  PlaybookChildDelivery,
+  PlaybookDeliveryRecord,
   PlaybookEffectBoundary,
   PlaybookEffectBoundaryStart,
   PlaybookEffectLedger,
@@ -43,6 +47,7 @@ import {
   createPlaybookCaptainShell,
   _internal as captainShellInternal,
   type PlaybookCaptainRetainedGeneration,
+  type PlaybookCaptainRegistryEntryV3,
 } from '../code.playbook/playbook-captain.js';
 import createPlaybookRuntime, {
   _internal,
@@ -8382,5 +8387,495 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     expect(investigations(harness)).toHaveLength(1);
     expect(harness.closingPrompts().at(-1)).toContain('Settlement status: rejected');
     await harness.shell.dispose?.();
+  });
+});
+
+type DeliveryDeparture = 'success' | 'rejected boundary' | 'invalid result' | 'abort';
+
+function deliveryShellEntry(
+  id: string,
+  options: {
+    child?: string;
+    relay?: boolean;
+    immediate?: boolean;
+    departure?: DeliveryDeparture;
+    onDispose?: (runtime: PlaybookRuntime) => void;
+  } = {},
+) {
+  const meta = (stateId: string) => ({ playbook: { stateId, description: `Fixture ${stateId}.` } });
+  const acceptedState = options.child ? 'call' : options.immediate ? 'done' : 'waiting';
+  const machine = createMachine({
+    id,
+    initial: 'ready',
+    context: { lastError: undefined as unknown },
+    output: { result: 'verified' },
+    states: {
+      ready: {
+        meta: meta('ready'),
+        tags: ['playbook.parked'],
+        on: { START: 'verify' },
+      },
+      verify: {
+        meta: { playbook: { ...meta('verify').playbook, role: 'worker' } },
+        tags: ['playbook.busy'],
+        invoke: {
+          src: 'player',
+          input: {
+            stateId: 'verify',
+            sourceItem: 'FIXTURE-1',
+            role: 'worker',
+            prompt: 'Verify the requested revision.',
+            result: { verified: 'Output shall include `revision: <verified revision>`.' },
+          },
+          onDone: [
+            {
+              guard: ({ event }) => {
+                const output = event.output as { guard: string; revision: unknown };
+                return output.guard === 'verified' && typeof output.revision === 'string';
+              },
+              target: acceptedState,
+              actions: [
+                {
+                  type: 'playbook.acceptedOutcome',
+                  params: { source: 'verify', target: acceptedState, acceptedOutcome: 'verified' },
+                },
+                {
+                  type: 'playbook.deliveryMilestone',
+                  params: {
+                    key: 'verified',
+                    meaning: 'The requested revision was verified.',
+                    complete: options.child === undefined,
+                    identifiers: [{ name: 'revision', from: 'result', path: ['revision'] }],
+                  },
+                },
+              ],
+            },
+            { target: 'rejected' },
+          ],
+          onError: {
+            target: 'rejected',
+            actions: assign({ lastError: ({ event }) => event.error }),
+          },
+        },
+      },
+      ...(options.child === undefined ? {} : {
+        call: {
+          meta: {
+            playbook: {
+              ...meta('call').playbook,
+              ...(options.relay ? { delivery: { relay: true } } : {}),
+            },
+          },
+          tags: ['playbook.suspended'],
+          invoke: {
+            src: 'playbook',
+            input: { stateId: 'call', playbookId: options.child, text: 'verify revision' },
+            onDone: [
+              {
+                guard: ({ event }: { event: { output: unknown } }) =>
+                  (event.output as { result?: string } | undefined)?.result === 'verified',
+                target: 'returned',
+              },
+              { target: 'rejected' },
+            ],
+            onError: {
+              target: 'rejected',
+              actions: assign({ lastError: ({ event }: { event: { error: unknown } }) => event.error }),
+            },
+          },
+        },
+      }),
+      waiting: {
+        meta: meta('waiting'),
+        tags: ['playbook.parked'],
+        on: { START: 'empty', FINISH: 'done' },
+      },
+      empty: {
+        meta: meta('empty'),
+        tags: ['playbook.parked'],
+        on: { PROVE: 'verify', FINISH: 'done' },
+      },
+      returned: {
+        meta: meta('returned'),
+        tags: ['playbook.parked'],
+        on: { FINISH: 'done' },
+      },
+      rejected: { meta: meta('rejected'), tags: ['playbook.parked'] },
+      done: {
+        type: 'final',
+        meta: { playbook: { ...meta('done').playbook, terminal: 'success' } },
+      },
+    },
+  }, {
+    actions: {
+      'playbook.acceptedOutcome': () => undefined,
+      'playbook.deliveryMilestone': () => undefined,
+    },
+  });
+  const compat = { artifactSchema: 3 as const, runtimeAbi: RUNTIME_ABI };
+  const createRuntime = createXStatePlaybookRuntime(machine, {
+    compat,
+    snapshotOptions: () => ({}),
+    classifyBossText: async (text) => ({
+      type: text === 'finish' ? 'FINISH' : text === 'prove again' ? 'PROVE' : 'START',
+    }),
+    roleStates: { verify: { role: 'worker', label: meta('verify').playbook.description } },
+    outcomeAuthority: {
+      governedPlayerStates: {
+        verify: {
+          verified: { fields: { revision: 'semantic' }, repositoryDisposition: 'unchanged' },
+        },
+      },
+    },
+  });
+  const sessions: PlaybookSession[] = [];
+  const entry: PlaybookCaptainRegistryEntryV3 = {
+    id,
+    command: id,
+    intent: 'Verify delivery evidence for the requested revision.',
+    artifactSchema: 3,
+    runtimeProfile: { kind: 'shared-factory', compat },
+    requiredRoleIds: ['worker'],
+    concurrentRoleSets: [],
+    validateOptions: (value) => value,
+    createRuntime(configuredOptions, hostCapabilities) {
+      const runtime = createRuntime({ configuredOptions, hostCapabilities });
+      const init = runtime.init.bind(runtime);
+      runtime.init = async (session) => {
+        sessions.push(session);
+        await init(session);
+      };
+      if (options.onDispose) {
+        const dispose = runtime.dispose.bind(runtime);
+        runtime.dispose = async () => {
+          try {
+            options.onDispose!(runtime);
+          } finally {
+            await dispose();
+          }
+        };
+      }
+      if (options.departure === 'abort') {
+        // A non-durable child refuses its finishing boundary before accepting it.
+        delete runtime.exportSnapshot;
+        delete runtime.restore;
+        delete runtime.adopt;
+        const handle = runtime.handleBossInput.bind(runtime);
+        runtime.handleBossInput = (turn) => handle(turn.text === 'finish'
+          ? { ...turn, signal: AbortSignal.abort(new Error('Delivery child stopped')) }
+          : turn);
+      }
+      if (options.departure === 'rejected boundary' || options.departure === 'invalid result') {
+        // Inject the adapter fault after the linked runtime has committed proof.
+        const handle = runtime.handleBossInput.bind(runtime);
+        runtime.handleBossInput = async (turn) => {
+          const result = await handle(turn);
+          if (result.outcome !== 'terminal') return result;
+          if (options.departure === 'rejected boundary') {
+            throw new Error('Delivery child transport failed');
+          }
+          return { ...result, terminal: { ...result.terminal!, stateId: '' } };
+        };
+      }
+      return runtime;
+    },
+  };
+  return { ...realEntry(entry), sessions };
+}
+
+function deliveryShellHarness(entries: readonly RegisteredEntry[]) {
+  let revision = 0;
+  return realArtifactHarness(entries, {
+    decide: () => ({ action: 'deliver' }),
+    adjudicate: () => ({ guard: 'verified', revision: String(++revision).padStart(40, '0') }),
+  });
+}
+
+function deliveryRecord(runtime: PlaybookRuntime): PlaybookDeliveryRecord {
+  return runtime.describeDelivery!().record;
+}
+
+function deliveryCallFinishes(harness: ReturnType<typeof deliveryShellHarness>) {
+  return harness.telemetry
+    .filter(({ topic }) => topic === 'playbook.trace')
+    .map(({ payload }) => payload as PlaybookTraceEvent)
+    .filter(({ type }) => type === 'playbook.call.finished');
+}
+
+describe('IR-126 delivery evidence across the Captain shell stack', () => {
+  it.each([
+    { drive: 'opening', departure: 'success' },
+    { drive: 'resumed', departure: 'success' },
+    { drive: 'opening', departure: 'rejected boundary' },
+    { drive: 'resumed', departure: 'rejected boundary' },
+    { drive: 'opening', departure: 'invalid result' },
+    { drive: 'resumed', departure: 'invalid result' },
+    { drive: 'resumed', departure: 'abort' },
+  ] as const)('hands off proof before disposal and routing on $drive $departure', async ({
+    drive,
+    departure,
+  }) => {
+    const parent = deliveryShellEntry('delivery-root', { child: 'delivery-leaf', relay: true });
+    const atDisposal: {
+      parent: PlaybookDeliveryRecord;
+      child: PlaybookDeliveryRecord;
+      finishedCalls: number;
+    }[] = [];
+    const child = deliveryShellEntry('delivery-leaf', {
+      immediate: drive === 'opening',
+      departure,
+      onDispose: (runtime) => {
+        atDisposal.push({
+          parent: deliveryRecord(parent.runtimes[0]!),
+          child: deliveryRecord(runtime),
+          finishedCalls: deliveryCallFinishes(harness).length,
+        });
+      },
+    });
+    const harness = deliveryShellHarness([parent, child]);
+    await harness.init();
+    try {
+      await harness.turn('/delivery-root verify revision', 1);
+      const root = parent.runtimes[0]!;
+      if (drive === 'resumed') {
+        expect(atDisposal).toEqual([]);
+        const leaf = deliveryRecord(child.runtimes[0]!);
+        const own = deliveryRecord(root);
+        expect(own.milestones.map(({ key }) => key)).toEqual(['delivery-root/verified']);
+        expect(harness.shell.describeRootDelivery?.()).toEqual({
+          scopeId: own.scopeId,
+          milestones: [...own.milestones, ...leaf.milestones],
+          boundaryIds: [...own.boundaryIds, ...leaf.boundaryIds],
+        });
+        await harness.turn('/delivery-leaf finish', 2);
+      }
+      expect(atDisposal).toHaveLength(1);
+      const { parent: handedOff, child: departed, finishedCalls } = atDisposal[0]!;
+      expect(finishedCalls).toBe(0);
+      expect(departed.milestones).toEqual([{
+        key: 'delivery-leaf/verified',
+        meaning: 'The requested revision was verified.',
+        complete: true,
+        identifiers: [{ name: 'revision', value: '2'.padStart(40, '0') }],
+      }]);
+      expect(departed.boundaryIds).toHaveLength(1);
+      expect(handedOff.milestones.map(({ key }) => key)).toEqual([
+        'delivery-root/verified', 'delivery-leaf/verified',
+      ]);
+      expect(handedOff.milestones[1]).toEqual(departed.milestones[0]);
+      expect(handedOff.boundaryIds).toHaveLength(2);
+      expect(handedOff.boundaryIds[1]).toBe(departed.boundaryIds[0]);
+      expect(deliveryRecord(root)).toEqual(handedOff);
+      expect(harness.shell.describeRootDelivery?.()).toEqual(handedOff);
+
+      const finishes = deliveryCallFinishes(harness);
+      expect(finishes).toHaveLength(1);
+      const session = child.sessions[0]!;
+      const result = {
+        success: { status: 'ok', output: { result: 'verified' }, terminal: { kind: 'success' } },
+        'rejected boundary': { status: 'error', error: { message: 'Delivery child transport failed' } },
+        'invalid result': { status: 'error', error: { message: expect.stringContaining('playbook result terminal stateId') } },
+        abort: { status: 'aborted', state: { stateId: 'waiting' } },
+      }[departure];
+      expect(finishes[0]).toMatchObject({
+        callId: session.parentCallId,
+        payload: { result: { ...result, playbookId: session.playbookId, childSessionId: session.sessionId } },
+      });
+      expect(finishes[0]?.payload).not.toHaveProperty('result.delivery');
+      if (departure === 'success') {
+        expect(finishes[0]?.payload).toHaveProperty('result.output', { result: 'verified' });
+      }
+      if (departure === 'invalid result') {
+        const report = harness.closingPrompts().at(-1);
+        expect(report).toContain('Settlement status: failed');
+        expect(report).toContain('playbook result terminal stateId');
+      }
+      expect(root.describe!().state.stateId).toBe(departure === 'success' ? 'returned' : 'rejected');
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('preserves the child result when its caller rejects the separate delivery handoff', async () => {
+    const parent = deliveryShellEntry('delivery-root', { child: 'delivery-leaf', relay: true });
+    const child = deliveryShellEntry('delivery-leaf');
+    const harness = deliveryShellHarness([parent, child]);
+    await harness.init();
+    try {
+      await harness.turn('/delivery-root verify revision', 1);
+      const root = parent.runtimes[0]!;
+      const before = deliveryRecord(root);
+      vi.spyOn(root, 'acceptChildDelivery').mockImplementation(() => {
+        throw new Error('Caller rejected child proof');
+      });
+      await harness.turn('/delivery-leaf finish', 2);
+      expect(root.describe!().state.stateId).toBe('returned');
+      expect(deliveryRecord(root)).toEqual(before);
+      expect(deliveryCallFinishes(harness)).toMatchObject([
+        { payload: { result: { status: 'ok', output: { result: 'verified' } } } },
+      ]);
+      expect(harness.closingPrompts().at(-1)).toContain('Caller rejected child proof');
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('folds exact frame links through two calls and credits only boundaries on an undeclared edge', async () => {
+    const root = deliveryShellEntry('delivery-root', { child: 'delivery-middle', relay: true });
+    const middle = deliveryShellEntry('delivery-middle', { child: 'delivery-leaf' });
+    const leaf = deliveryShellEntry('delivery-leaf');
+    const harness = deliveryShellHarness([root, middle, leaf]);
+    await harness.init();
+    try {
+      await harness.turn('/delivery-root verify revision', 1);
+      const rootRuntime = root.runtimes[0]!;
+      const middleRuntime = middle.runtimes[0]!;
+      const rootRecord = deliveryRecord(rootRuntime);
+      const middleRecord = deliveryRecord(middleRuntime);
+      const leafRecord = deliveryRecord(leaf.runtimes[0]!);
+      const childRead = (target: typeof root): PlaybookChildDelivery => ({
+        callId: target.sessions[0]!.parentCallId!,
+        playbookId: target.entry.id,
+        childSessionId: target.sessions[0]!.sessionId,
+        delivery: deliveryRecord(target.runtimes[0]!),
+      });
+      const middleEdge = childRead(middle);
+      const leafEdge = childRead(leaf);
+      const readFromRoot = root.sessions[0]!.ports.readChildDelivery!;
+      const readFromMiddle = middle.sessions[0]!.ports.readChildDelivery!;
+      const liveMiddleEdge = readFromRoot(middleEdge.callId)!;
+      expect(liveMiddleEdge).toMatchObject({
+        callId: middleEdge.callId,
+        playbookId: middleEdge.playbookId,
+        childSessionId: middleEdge.childSessionId,
+      });
+      expect(readFromMiddle(leafEdge.callId)).toEqual(leafEdge);
+      expect(readFromRoot('unowned-call')).toBeUndefined();
+      expect(readFromMiddle('unowned-call')).toBeUndefined();
+      expect(() => rootRuntime.acceptChildDelivery!({
+        ...liveMiddleEdge,
+        childSessionId: leafEdge.childSessionId,
+      })).toThrow();
+      expect(deliveryRecord(rootRuntime)).toEqual(rootRecord);
+      expect(rootRuntime.describeDelivery!().relay).toEqual({
+        callId: middleEdge.callId,
+        playbookId: middleEdge.playbookId,
+        childSessionId: middleEdge.childSessionId,
+      });
+      expect(middleRuntime.describeDelivery!().relay).toBeUndefined();
+
+      const expectedFold = {
+        scopeId: rootRecord.scopeId,
+        milestones: [...rootRecord.milestones, ...middleRecord.milestones],
+        boundaryIds: [...rootRecord.boundaryIds, ...middleRecord.boundaryIds, ...leafRecord.boundaryIds],
+      };
+      expect(leafRecord.milestones).toHaveLength(1);
+      expect(expectedFold.boundaryIds).toHaveLength(3);
+      expect(harness.shell.describeRootDelivery?.()).toEqual(expectedFold);
+      await harness.turn('/delivery-leaf finish', 2);
+      expect(readFromMiddle(leafEdge.callId)).toBeUndefined();
+      expect(deliveryRecord(middleRuntime)).toEqual({
+        ...middleRecord,
+        boundaryIds: [...middleRecord.boundaryIds, ...leafRecord.boundaryIds],
+      });
+      expect(harness.shell.describeRootDelivery?.()).toEqual(expectedFold);
+      await harness.turn('/delivery-middle finish', 3);
+      expect(readFromRoot(middleEdge.callId)).toBeUndefined();
+      expect(deliveryRecord(rootRuntime)).toEqual(expectedFold);
+      expect(harness.shell.describeRootDelivery?.()).toEqual(expectedFold);
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('reprojects a restarted child on the same edge and rejects its stale handoff', async () => {
+    const parent = deliveryShellEntry('delivery-root', { child: 'delivery-leaf', relay: true });
+    const child = deliveryShellEntry('delivery-leaf');
+    const harness = deliveryShellHarness([parent, child]);
+    await harness.init();
+    try {
+      await harness.turn('/delivery-root verify revision', 1);
+      const root = parent.runtimes[0]!;
+      const leaf = child.runtimes[0]!;
+      const { parentCallId: callId } = child.sessions[0]!;
+      const read = parent.sessions[0]!.ports.readChildDelivery!;
+      const before = read(callId!)!;
+      const own = deliveryRecord(root);
+      expect(before.delivery).toEqual(deliveryRecord(leaf));
+      expect(harness.shell.describeRootDelivery?.()?.milestones).toContainEqual(before.delivery.milestones[0]);
+
+      await harness.turn('/delivery-leaf restart from scratch', 2);
+      expect(child.runtimes).toEqual([leaf]);
+      const empty = read(callId!)!;
+      expect(empty).toEqual({
+        ...before,
+        delivery: { scopeId: expect.any(String), milestones: [], boundaryIds: [] },
+      });
+      expect(empty.delivery.scopeId).not.toBe(before.delivery.scopeId);
+      expect(harness.shell.describeRootDelivery?.()).toEqual(own);
+      expect(() => root.acceptChildDelivery!(before)).toThrow();
+      expect(deliveryRecord(root)).toEqual(own);
+
+      await harness.turn('/delivery-leaf prove again', 3);
+      const after = read(callId!)!;
+      expect(after).toEqual({ ...empty, delivery: deliveryRecord(leaf) });
+      expect(after.delivery.scopeId).toBe(empty.delivery.scopeId);
+      expect(after.delivery.milestones[0]?.identifiers).toEqual([
+        { name: 'revision', value: '3'.padStart(40, '0') },
+      ]);
+      expect(after.delivery.boundaryIds).toHaveLength(1);
+      expect(after.delivery.boundaryIds[0]).not.toBe(before.delivery.boundaryIds[0]);
+      const folded = {
+        scopeId: own.scopeId,
+        milestones: [...own.milestones, ...after.delivery.milestones],
+        boundaryIds: [...own.boundaryIds, ...after.delivery.boundaryIds],
+      };
+      expect(harness.shell.describeRootDelivery?.()).toEqual(folded);
+      await harness.turn('/delivery-leaf finish', 4);
+      expect(deliveryRecord(root)).toEqual(folded);
+      expect(read(callId!)).toBeUndefined();
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it('disposes the whole stack leaf-first without a caller handoff or resume', async () => {
+    const root = deliveryShellEntry('delivery-root', { child: 'delivery-middle', relay: true });
+    const middle = deliveryShellEntry('delivery-middle', { child: 'delivery-leaf', relay: true });
+    const leaf = deliveryShellEntry('delivery-leaf');
+    const entries = [root, middle, leaf];
+    const harness = deliveryShellHarness(entries);
+    const disposed: { id: string; rootDelivery: PlaybookDeliveryRecord | undefined }[] = [];
+    await harness.init();
+    try {
+      await harness.turn('/delivery-root verify revision', 1);
+      const before = harness.shell.describeRootDelivery?.();
+      expect(before?.milestones.map(({ key }) => key)).toEqual([
+        'delivery-root/verified', 'delivery-middle/verified', 'delivery-leaf/verified',
+      ]);
+      const callers = [root, middle].map(({ runtimes: [runtime] }) => ({
+        handoff: vi.spyOn(runtime!, 'acceptChildDelivery'),
+        resume: vi.spyOn(runtime!, 'resumePlaybookCall'),
+      }));
+      for (const { entry, runtimes: [runtime] } of entries) {
+        const original = runtime!.dispose.bind(runtime);
+        vi.spyOn(runtime!, 'dispose').mockImplementation(async () => {
+          disposed.push({ id: entry.id, rootDelivery: harness.shell.describeRootDelivery?.() });
+          await original();
+        });
+      }
+      await harness.shell.dispose?.();
+      expect(disposed).toEqual(['delivery-leaf', 'delivery-middle', 'delivery-root'].map((id) => ({
+        id,
+        rootDelivery: before,
+      })));
+      for (const { handoff, resume } of callers) {
+        expect(handoff).not.toHaveBeenCalled();
+        expect(resume).not.toHaveBeenCalled();
+      }
+      expect(harness.shell.describeRootDelivery?.()).toBeUndefined();
+    } finally {
+      await harness.shell.dispose?.();
+    }
   });
 });
