@@ -490,7 +490,7 @@ describe('fidelity checker reads the prefix-first layout from each prompt (compi
         after: '> > Coder output: <coder-output>\n>\n> > IR number: <ir-number>\n',
         block: [
           '> > Original intent: <caller-input>',
-          '> > Review scope: every commit of this coding intent, namely <code-commits>, and its resulting repository state.',
+          '> > Review scope: all requested work, including <code-commits> and the resulting repository state.',
           '> > Coder output: <coder-output>',
           '',
         ].join('\n'),

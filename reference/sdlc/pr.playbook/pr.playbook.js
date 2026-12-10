@@ -19,7 +19,6 @@ const UNFINISHED_FINAL_STATE_IDS = new Set([
     "notPublished",
     "fixFailed",
     "fixNotPublished",
-    "followUpUnrecorded",
     "checksFailed",
     "mergeUnconfirmed"
 ]);
@@ -51,7 +50,7 @@ function renderPlayerPrompt(input, promptIdentity, resuming = false) {
     const fields = input;
     const mapping = {};
     const identities = {};
-    const omitted = new Set(["> Implementation review revision: <implementation-review-revision>", "> Implementation follow-up: <implementation-follow-up>"]);
+    const omitted = new Set([]);
     const fieldFor = (token) => Object.hasOwn(mapping, token) ? mapping[token] : (token === '#' ? 'irNumber' : token.replace(/-([A-Za-z0-9_$])/g, (_match, next) => next.toUpperCase()));
     const parts = input.prompt.split(/(\r?\n)/);
     let body = '';
@@ -84,10 +83,6 @@ const runtimeSpec = {
             "type": "START_PR",
             "textField": "callerInput",
             "contextField": "callerInput"
-        },
-        "nestedEntryEvent": {
-            "type": "START_NESTED_PR",
-            "textField": "wire"
         },
         "bossEvents": [],
         "roleStates": {

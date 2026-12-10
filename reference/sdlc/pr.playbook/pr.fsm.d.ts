@@ -1,10 +1,9 @@
-import { type ReviewReport } from '@sublang/playbook/xstate-runtime';
-import type { PlaybookCallResult, PlaybookScriptConfirmation } from '@sublang/playbook/runtime';
+import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-export type PrStateId = 'openPullRequest' | 'recordFollowUp' | 'waitForChecks' | 'diagnoseChecks' | 'fixChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
-export type PrSourceItem = 'PR-1' | 'PR-42' | 'PR-2' | 'PR-40' | 'PR-3' | 'PR-4' | 'PR-5' | 'PR-6' | 'PR-7';
+export type PrStateId = 'openPullRequest' | 'waitForChecks' | 'diagnoseChecks' | 'fixChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
+export type PrSourceItem = 'PR-1' | 'PR-2' | 'PR-40' | 'PR-3' | 'PR-4' | 'PR-5' | 'PR-6' | 'PR-7';
 /** Working leaves a Boss reply may resume (scalar Boss-reply form). */
 export type ResumableStateId = 'openPullRequest' | 'diagnoseChecks';
 /** No parallel group: the playbook runs one delegated role at a time. */
@@ -27,8 +26,6 @@ export type PlayerInput = {
     readonly result: Readonly<Record<string, string>>;
     /** `<caller-input>`: the complete caller input, relayed in quotes. */
     readonly callerInput: string;
-    readonly implementationReviewRevision?: string;
-    readonly implementationFollowUp?: string;
     readonly openingReport?: string;
     readonly originalEvaluatedRevision?: string;
     readonly pullRequest?: string;
@@ -61,20 +58,16 @@ export type PlayerOutput = ({
     readonly guard: 'needsBossReply';
     readonly question: string;
 };
-export type ScriptStateId = 'recordFollowUp' | 'waitForChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
+export type ScriptStateId = 'waitForChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
 export type ScriptInput = {
     readonly stateId: ScriptStateId;
-    readonly confirmOnZero?: PlaybookScriptConfirmation;
-    readonly sourceItem: 'PR-42' | 'PR-2' | 'PR-4' | 'PR-5' | 'PR-6' | 'PR-7';
+    readonly sourceItem: 'PR-2' | 'PR-4' | 'PR-5' | 'PR-6' | 'PR-7';
     /** The script blockquote, with its runtime values bound as shell literals. */
     readonly command: string;
     /** Zero-exit guard first, then the nonzero-exit guard. */
     readonly result: Readonly<Record<string, string>>;
 };
 export type ScriptOutput = {
-    readonly guard: 'followUpRecorded' | 'followUpUnrecorded';
-    readonly exitStatus: number;
-} | {
     readonly guard: 'checksPassed';
     readonly exitStatus: number;
 } | {
@@ -145,11 +138,6 @@ export type PrPlaybookOutput = {
     readonly childResult: CompletedCodeResult;
 } | {
     readonly status: 'not-merged';
-    readonly reason: 'follow-up-unrecorded';
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-} | {
-    readonly status: 'not-merged';
     readonly reason: 'fix-not-published';
     readonly pullRequest: string;
     readonly pullRequestUrl: string;
@@ -166,9 +154,8 @@ export type PrPlaybookOutput = {
     readonly pullRequestUrl: string;
 };
 export type PrInput = Readonly<Record<string, never>>;
-export type PrCompletion = 'merged' | 'not-published' | 'fix-failed' | 'follow-up-unrecorded' | 'fix-not-published' | 'checks-failed' | 'merge-unconfirmed';
+export type PrCompletion = 'merged' | 'not-published' | 'fix-failed' | 'fix-not-published' | 'checks-failed' | 'merge-unconfirmed';
 export type PrContext = Partial<PrDeliveryPins> & {
-    readonly pendingReport?: ReviewReport;
     readonly callerInput?: string;
     readonly openingReport?: string;
     readonly originalEvaluatedRevision?: string;
@@ -189,9 +176,6 @@ export type PrContext = Partial<PrDeliveryPins> & {
     readonly bossReply?: string;
 };
 export type PrEvent = {
-    readonly type: 'START_NESTED_PR';
-    readonly wire: string;
-} | {
     readonly type: 'START_PR';
     readonly callerInput: string;
 } | {
@@ -201,9 +185,6 @@ export type PrEvent = {
 };
 export declare function authoredChildResult(error: unknown, expectedPlaybookId: string): PlaybookCallResult | undefined;
 export declare const prMachine: import("xstate").StateMachine<PrContext, {
-    readonly type: "START_NESTED_PR";
-    readonly wire: string;
-} | {
     readonly type: "START_PR";
     readonly callerInput: string;
 } | {
@@ -255,9 +236,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "startPr";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "readNestedPr";
-    params: import("xstate").NonReducibleUnknown;
-} | {
     type: "rememberOpened";
     params: import("xstate").NonReducibleUnknown;
 } | {
@@ -280,12 +258,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "rememberReviewedFix";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "clearPendingReport";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeFollowUpUnrecorded";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "rememberPublishedFix";
@@ -324,12 +296,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "localDefaultUpdated";
     params: unknown;
 } | {
-    type: "followUpRecorded";
-    params: unknown;
-} | {
-    type: "followUpUnrecorded";
-    params: unknown;
-} | {
     type: "fixPublished";
     params: unknown;
 } | {
@@ -345,6 +311,9 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "isNotPublished";
     params: unknown;
 } | {
+    type: "isCodeSuccess";
+    params: unknown;
+} | {
     type: "isInsufficientCodeResult";
     params: unknown;
 } | {
@@ -352,9 +321,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     params: unknown;
 } | {
     type: "validStartPr";
-    params: unknown;
-} | {
-    type: "isOpenedWithReport";
     params: unknown;
 } | {
     type: "isOpened";
@@ -377,16 +343,7 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
 } | {
     type: "waitForChecksFailed";
     params: unknown;
-} | {
-    type: "isCodeSuccess";
-    params: unknown;
-} | {
-    type: "followUpRecordedAfterRepair";
-    params: unknown;
-} | {
-    type: "fixPublishedWithReport";
-    params: unknown;
-}, never, "failed" | "ready" | "awaitBossReply" | "checkEntry" | "recordFollowUp" | "openPullRequest" | "waitForChecks" | "diagnoseChecks" | "fixChecks" | "publishFix" | "waitForFixChecks" | "mergePullRequest" | "updateLocalDefault" | "notPublished" | "followUpUnrecorded" | "checksFailed" | "fixNotPublished" | "mergedLocalUpdated" | "mergedLocalNotUpdated" | "fixFailed" | "mergeUnconfirmed", string, Readonly<Record<string, never>>, {
+}, never, "failed" | "ready" | "awaitBossReply" | "openPullRequest" | "waitForChecks" | "diagnoseChecks" | "fixChecks" | "publishFix" | "waitForFixChecks" | "mergePullRequest" | "updateLocalDefault" | "notPublished" | "checksFailed" | "fixNotPublished" | "mergedLocalUpdated" | "mergedLocalNotUpdated" | "fixFailed" | "mergeUnconfirmed", string, Readonly<Record<string, never>>, {
     readonly status: "merged";
     readonly pullRequest: string;
     readonly pullRequestUrl: string;
@@ -401,11 +358,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     readonly pullRequest: string;
     readonly pullRequestUrl: string;
     readonly childResult: CompletedCodeResult;
-} | {
-    readonly status: "not-merged";
-    readonly reason: "follow-up-unrecorded";
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
 } | {
     readonly status: "not-merged";
     readonly reason: "fix-not-published";
@@ -428,15 +380,11 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         readonly ready: {
             id: "ready";
         };
-        readonly checkEntry: {};
         readonly openPullRequest: {
             id: "openPullRequest";
         };
         readonly awaitBossReply: {
             id: "awaitBossReply";
-        };
-        readonly recordFollowUp: {
-            id: "recordFollowUp";
         };
         readonly waitForChecks: {
             id: "waitForChecks";
@@ -473,9 +421,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         };
         readonly fixFailed: {
             id: "fixFailed";
-        };
-        readonly followUpUnrecorded: {
-            id: "followUpUnrecorded";
         };
         readonly fixNotPublished: {
             id: "fixNotPublished";

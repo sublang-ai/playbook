@@ -83,6 +83,8 @@ const PR_NOT_MERGED = {
 
 const IMPLEMENTATION_REQUIREMENT =
   '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
+const REVIEW_REQUIREMENT =
+  '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
 
 const CONTEXT: DevContext = {
   runResults: '',
@@ -678,7 +680,7 @@ describe('DEV FSM transition coverage', () => {
       branchResult: {
         status: 'branched',
         branch: 'retry-closed-sockets',
-        baseRevision: 'base-zero',
+        baseRevision: 'a'.repeat(40),
         issueSummary: 'One retry for closed sockets.',
       },
     },
@@ -755,8 +757,6 @@ describe('DEV FSM transition coverage', () => {
     expect(plain.childInputs.map(({ playbookId }) => playbookId)).toEqual(
       implementationChildren,
     );
-    expect(delivery.childInputs.slice(1, -1)).toEqual(plain.childInputs);
-
     const quotedPlanningResult = [
       `> Planning result: ${planningLines[0]}`,
       ...planningLines.slice(1).map((line) => `> ${line}`),
@@ -776,6 +776,13 @@ describe('DEV FSM transition coverage', () => {
 
     const code = plain.childInputs.at(-1);
     const needsDecision = plainGuard === 'decideThenCode';
+    const designScope = needsDecision
+      ? ` Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.`
+      : '';
+    const plainScope = `> Delivery scope: The entire authorized change.${designScope}`;
+    const pullRequestScope = '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
+      'from the merge base with the planned target through the candidate, including authorized commits already ' +
+      `present at branch creation (${branchResult.baseRevision}).${designScope}`;
     if (needsDecision) {
       expect(plain.childInputs[0]).toEqual({
         stateId: 'callDecide',
@@ -783,6 +790,7 @@ describe('DEV FSM transition coverage', () => {
         playbookId: 'decide',
         text: planningRelay.join('\n'),
       });
+      expect(delivery.childInputs[1]).toEqual(plain.childInputs[0]);
     }
     expect(code).toEqual({
       stateId: needsDecision ? 'callCodeAfterDecide' : 'callCode',
@@ -793,8 +801,14 @@ describe('DEV FSM transition coverage', () => {
         ...(needsDecision
           ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`]
           : []),
+        plainScope,
         IMPLEMENTATION_REQUIREMENT,
+        REVIEW_REQUIREMENT,
       ].join('\n'),
+    });
+    expect(delivery.childInputs.at(-2)).toEqual({
+      ...code,
+      text: code?.text.replace(plainScope, pullRequestScope),
     });
 
     expect(delivery.childInputs.at(-1)).toEqual({
@@ -806,9 +820,10 @@ describe('DEV FSM transition coverage', () => {
         `> Issue summary: ${branchResult.issueSummary}`,
         `> Branch: ${branchResult.branch}`,
         `> Base revision: ${branchResult.baseRevision}`,
+        pullRequestScope,
+        REVIEW_REQUIREMENT,
         `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
-        ...(needsDecision ? [`> DECIDE review: passed for ${DECIDE_COMMIT} at ${DESIGN_REVISION}`] : []),
         `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
       ].join('\n'),
     });
@@ -887,12 +902,15 @@ describe('DEV FSM transition coverage', () => {
     expect(workflow.childInputs).toHaveLength(1);
   });
 
-  it('relays a BRANCH success that omits a consumed field, never defaulting it', async () => {
-    const incomplete = {
-      status: 'branched',
-      branch: 'issue-12-flaky-retry',
-      baseRevision: BASE_REVISION,
-    };
+  it.each([
+    { defect: 'omits a consumed field', output: {
+      status: 'branched', branch: 'issue-12-flaky-retry', baseRevision: BASE_REVISION,
+    } },
+    { defect: 'has a short base revision', output: { ...BRANCH_COMPLETE, baseRevision: 'abc123' } },
+    { defect: 'has an uppercase base revision', output: {
+      ...BRANCH_COMPLETE, baseRevision: 'A'.repeat(40),
+    } },
+  ])('relays a BRANCH success that $defect', async ({ output }) => {
     const workflow = createWorkflow(
       [
         {
@@ -900,7 +918,7 @@ describe('DEV FSM transition coverage', () => {
           planningResult: 'A DR is required before issue #12 is delivered.',
         },
       ],
-      [incomplete],
+      [output],
     );
     workflow.actor.send({ type: 'START_DEV', developmentRequest: 'Fix #12.' });
     const snapshot = await waitFor(
@@ -910,7 +928,7 @@ describe('DEV FSM transition coverage', () => {
     expect(snapshot.value).toBe('reportedChildFailure');
     expect(snapshot.output).toEqual({
       status: 'child-failed',
-      childResult: { playbookId: 'branch', status: 'ok', output: incomplete },
+      childResult: { playbookId: 'branch', status: 'ok', output },
     });
     expect(workflow.childInputs).toHaveLength(1);
     expect(snapshot.context.branch).toBeUndefined();
@@ -1083,7 +1101,9 @@ describe('DEV FSM transition coverage', () => {
         '> Prior discussion: Analyst question: Narrow or broad?',
         '> Boss reply: Narrow.',
         '> Planning result: Implement the narrow fix.',
+        '> Delivery scope: The entire authorized change.',
         IMPLEMENTATION_REQUIREMENT,
+        REVIEW_REQUIREMENT,
       ].join('\n'),
     );
   });
@@ -1123,6 +1143,10 @@ describe('DEV FSM transition coverage', () => {
         '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
         '> Branch: issue-12-flaky-retry',
         `> Base revision: ${BASE_REVISION}`,
+        '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
+          'from the merge base with the planned target through the candidate, including authorized commits already ' +
+          `present at branch creation (${BASE_REVISION}).`,
+        REVIEW_REQUIREMENT,
         `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
         `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,

@@ -214,7 +214,7 @@ const OBSERVABLE_ADOPTION_CASES = [
   'Refuse v1 when only one definition declares it or the identifiers differ.',
 ].join('\n');
 const DELIVERY_CITATION = 'See [delivery rules](old-policy.md).';
-const MISSING_DELIVERY_RECORD = 'F0 · Record the approved local delivery destination before delivery.';
+const MISSING_DELIVERY_RECORD = 'F0 · Document the approved local delivery destination.';
 const DELIVERY_FOLLOW_UP = 'F1 · Replace delivery.md’s old-policy.md link with policy.md and check that the target resolves. Behavior, interfaces, acceptance criteria, and required verification are intact.';
 
 const INCIDENTS = {
@@ -668,7 +668,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
     expect(prompt).toMatch(/^> Next step: .*delivery/im);
     expect(prompt).toContain(`> Inherited design findings: ${incidentDesignReport(incident, 3).replaceAll('\n', '\n> ')}`);
     expect(prompt).toContain(`> First implementation commit: ${firstImplementationCommit}`);
-    expect(prompt).toContain(`namely ${[irCommit, firstImplementationCommit, finalCodeCommit].join(', ')}, and its resulting repository state`);
+    expect(prompt).toContain(`Review scope: all requested work, including ${[irCommit, firstImplementationCommit, finalCodeCommit].join(', ')} and the resulting repository state.`);
     expect(prompt).toContain(INCIDENT_CHECK_RESULT);
     for (const revision of [firstImplementationCommit, head]) {
       expect(await git(cwd, 'show', `${revision}:${INCIDENT_DRAFT_PATH}`)).toBe(design.correction);
@@ -683,9 +683,9 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
         evidence.marker = 'FINDINGS';
         return `${proof}\n${MISSING_DELIVERY_RECORD}\n${DELIVERY_FOLLOW_UP}`;
       }
-      expect(await git(cwd, 'show', `HEAD:delivery-notes.md`)).toBe('Local delivery at Boss’s request.');
+      expect(await git(cwd, 'show', `HEAD:delivery-notes.md`)).toBe('The approved destination is the local repository.');
       evidence.marker = round === 3 ? 'READY' : 'FINDINGS';
-      return `${proof}\n${round === 3 ? 'Delivery can proceed. Record the open follow-up.\n' : ''}${DELIVERY_FOLLOW_UP}`;
+      return `${proof}\n${DELIVERY_FOLLOW_UP}`;
     }
     expect(round).toBe(1);
     evidence.marker = 'CLEAN';
@@ -697,11 +697,11 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
       expect(prompt).toContain(DELIVERY_FOLLOW_UP);
       if (incident.implementationDispositions === 1) {
         expect(prompt).toContain(MISSING_DELIVERY_RECORD);
-        await writeFile(join(cwd, 'delivery-notes.md'), 'Local delivery at Boss’s request.\n');
+        await writeFile(join(cwd, 'delivery-notes.md'), 'The approved destination is the local repository.\n');
         await git(cwd, 'add', 'delivery-notes.md');
-        await git(cwd, 'commit', '-qm', 'docs: record local delivery');
+        await git(cwd, 'commit', '-qm', 'docs: record the approved delivery destination');
         evidence.marker = 'FIXED';
-        return 'Recorded local delivery. The required verification inputs are unchanged and the stale citation remains open.';
+        return 'Recorded the approved destination. The required verification inputs are unchanged and the stale citation remains open.';
       }
       evidence.marker = 'REJECTED';
       return 'The passing required checks do not depend on the stale citation. I made no further change and it remains open.';
@@ -1190,7 +1190,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       expect(evidence.reviewers).toBe(1);
       const head = await git(evidence.cwd, 'rev-parse', 'HEAD');
       expect(evidence.taskCommits).toEqual([head]);
-      expect(evidence.reviewerPrompts[0]).toContain(`namely ${head}, and its resulting repository state`);
+      expect(evidence.reviewerPrompts[0]).toContain(`Review scope: all requested work, including ${head} and the resulting repository state.`);
       expect(evidence.reviewerPrompts[0]).toMatch(/^> Next step: .*delivery/im);
       expect(evidence.reviewRevision).toBe(head);
       expect(codeTerminal(evidence)).toMatchObject({
@@ -1248,7 +1248,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       const finalCoderOutput = evidence.finalCoderOutput!;
       const reviewText = [
         `> Original intent: ${request}`,
-        `> Review scope: every commit of this coding intent, namely ${evidence.taskCommits.join(', ')}, and its resulting repository state.`,
+        `> Review scope: all requested work, including ${evidence.taskCommits.join(', ')} and the resulting repository state.`,
         `> Coder output: ${finalCoderOutput.split('\n').join('\n> ')}`,
       ];
       if (useIr) {
@@ -1288,7 +1288,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       const codeMessage = await git(cwd, 'show', '-s', '--format=%B', second);
       for (const prompt of [firstReview, fixPrompt, cleanReview]) {
         expect(prompt).toContain(`Original intent: ${request}`);
-        expect(prompt).toContain(`namely ${first}, ${second}, and its resulting repository state`);
+        expect(prompt).toContain(`Review scope: all requested work, including ${first}, ${second} and the resulting repository state.`);
         expect(prompt).toContain('IR number: 040');
         for (const check of [TARGET_CHECK, FEATURE_CHECK]) {
           expect(prompt).toContain(`${check} exited 0 on the staged inputs.`);
@@ -1370,7 +1370,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       expect(evidence.coderPrompts[2]).toContain(AWAIT_ONE_REVIEW);
       expect(evidence.reviewers).toBe(2);
       const [first, second] = evidence.taskCommits;
-      expect(evidence.reviewerPrompts[0]).toContain(`namely ${first}, ${second}, and its resulting repository state`);
+      expect(evidence.reviewerPrompts[0]).toContain(`Review scope: all requested work, including ${first}, ${second} and the resulting repository state.`);
       expectNoPriorReviewRelay(evidence);
       expect(codeTerminal(evidence)).toMatchObject({
         outcome: 'terminal', state: { stateId: 'done' },
@@ -1483,7 +1483,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       const handoff = decodeReviewHandoff('review', reviewCalls[0].text);
       expect(handoff.handoff).toEqual({ kind: 'verify-design', report, firstImplementationCommit });
       expect(handoff.request).toContain(`> Original intent: ${request}`);
-      expect(handoff.request).toContain(`namely ${evidence.taskCommits.join(', ')}, and its resulting repository state`);
+      expect(handoff.request).toContain(`Review scope: all requested work, including ${evidence.taskCommits.join(', ')} and the resulting repository state.`);
       expect(handoff.request).not.toContain(DESIGN_REPORT);
 
       const finalReview = result.effectLedger.boundaries.at(-1)!;
@@ -1826,6 +1826,9 @@ describe('model-free review at the round bound through compiled DEV', () => {
       expect(codeHandoff.handoff).toEqual({ kind: 'design', report });
       expect(codeHandoff.request).toContain(`> DECIDE commit: ${decideCommit}`);
       expect(codeHandoff.request).toContain(`> Evaluated revision: ${designRevision}`);
+      const deliveryScope = 'Delivery scope: The entire authorized change. ' +
+        `Include the decision commit ${decideCommit} and its review fixes through ${designRevision}.`;
+      expect(codeHandoff.request).toContain(deliveryScope);
 
       const [irCommit, firstImplementationCommit, lastCodeCommit] = evidence.taskCommits;
       expect(evidence.taskCommits).toHaveLength(3);
@@ -1841,8 +1844,9 @@ describe('model-free review at the round bound through compiled DEV', () => {
       expect(codeBoundaries.map(boundary => boundary.physicalReceipt?.commitOid)).toEqual(evidence.taskCommits);
       const independentReviews = codeTrace(evidence, 'playbook.call.started');
       expect(independentReviews).toHaveLength(1);
-      expect(decodeReviewHandoff('review', independentReviews[0].text).handoff)
-        .toEqual({ kind: 'verify-design', report, firstImplementationCommit });
+      const implementationHandoff = decodeReviewHandoff('review', independentReviews[0].text);
+      expect(implementationHandoff.handoff).toEqual({ kind: 'verify-design', report, firstImplementationCommit });
+      expect(implementationHandoff.request).toContain(deliveryScope);
 
       const verifiedDesign = { sourceReviewId: report.sourceReviewId, designRevision, firstImplementationCommit };
       const designOpen = { kind: 'design-open', ...designSource };
@@ -1859,10 +1863,6 @@ describe('model-free review at the round bound through compiled DEV', () => {
       });
       expect(reviewerExchanges.at(-1)).toMatchObject({ playerId: 'dev.reviewer', boundary: producingImplementationReview.boundaryId });
       expect(independentResult.output).toMatchObject({ evaluatedRevision: finalEvaluatedRevision, verifiedDesign });
-      expect(devTerminal).toMatchObject({
-        terminal: { kind: 'success', stateId: 'done' },
-        output: { status: 'complete', childPlaybookId: 'code', childOutput: codeResult.output },
-      });
       expect(reply).toContain(`The design review at ${designRevision} (exchange ${report.sourceReviewId}) assigned the remaining corrections to CODE's first implementation task.`);
       expect(reply).toContain(`CODE verified the corrections from the design review at ${designRevision} (exchange ${report.sourceReviewId}) in its first implementation commit ${firstImplementationCommit}. The independent review checked revision ${finalEvaluatedRevision}.`);
       const codePins = { lastCodeCommit, finalEvaluatedRevision, verifiedDesign };
@@ -1873,24 +1873,32 @@ describe('model-free review at the round bound through compiled DEV', () => {
         const { boundaryId: sourceReviewId, finalText: reviewerOutput } = producingImplementationReview;
         expect(reviewerOutput).toContain(DELIVERY_FOLLOW_UP);
         expect(codeResult.output).toEqual({ status: 'ready-with-findings', ...codePins, sourceReviewId, reviewerOutput });
-        const localDelivery = { sourceReviewId, evaluatedRevision: finalEvaluatedRevision, producerId: rootSessionId };
+        expect(devTerminal).toMatchObject({
+          terminal: { kind: 'failure', stateId: 'reportedChildFailure' },
+          output: { status: 'child-failed', childResult: { playbookId: 'code', status: 'ok', output: codeResult.output } },
+        });
+        const stop = result.snapshot.journal.findLast(entry => entry.kind === 'outcome')?.payload;
+        expect(stop?.delivery).toMatchObject({ command: '/dev', complete: false, milestones: [] });
+        expect(controller.listShellActions().map(({ id }) => id)).not.toContain('close-delivered');
         expect(result.snapshot.reviewEvents).toEqual([
           designOpen,
-          { ...localDelivery, kind: 'implementation-open', producerId: sourceReviewId, reviewerOutput },
+          { kind: 'implementation-open', sourceReviewId, evaluatedRevision: finalEvaluatedRevision,
+            producerId: sourceReviewId, reviewerOutput },
           designVerified,
-          { ...localDelivery, kind: 'local-due' },
-          { ...localDelivery, kind: 'local-recorded' },
         ]);
         expect(result.snapshot.reportedReviewEvents?.map(event => event.kind))
-          .toEqual(['design-open', 'implementation-open', 'design-verified', 'local-recorded']);
+          .toEqual(['design-open', 'implementation-open', 'design-verified']);
         expect(reviewQuotes(reply)).toEqual([report.reviewerOutput, reviewerOutput]);
         expect(reply).toContain(`Reviewer (exchange ${sourceReviewId}) reported `);
-        expect(reply).toContain(`This Boss reply records the local follow-up from the implementation review at ${finalEvaluatedRevision} (exchange ${sourceReviewId}). The implementation corrections remain open.`);
         expect(await git(cwd, 'show', `${finalEvaluatedRevision}:delivery.md`)).toBe(DELIVERY_CITATION);
       } else {
         expect(evidence.reviewers).toBe(1);
         expect(finalEvaluatedRevision).toBe(lastCodeCommit);
         expect(codeResult.output).toEqual({ status: 'complete', ...codePins, allReviewsPassed: true });
+        expect(devTerminal).toMatchObject({
+          terminal: { kind: 'success', stateId: 'done' },
+          output: { status: 'complete', childPlaybookId: 'code', childOutput: codeResult.output },
+        });
         expect(result.snapshot.reviewEvents).toEqual([designOpen, designVerified]);
         expect(reviewQuotes(reply)).toEqual([report.reviewerOutput]);
       }

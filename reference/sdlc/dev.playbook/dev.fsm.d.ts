@@ -125,7 +125,6 @@ export interface DevContext {
     readonly decideCommit?: string;
     readonly evaluatedRevision?: string;
     readonly designReport?: ReviewReport;
-    readonly implementationReport?: ReviewReport;
     readonly branch?: string;
     readonly baseRevision?: string;
     readonly issueSummary?: string;
