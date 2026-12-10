@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-09-24).
+Accepted (2026-09-24); revised (2026-12-10).
 Amends [DR-055](055-public-workflow-contracts.md).
 Amended by [DR-082](082-retain-input-owned-boss-replies.md).
 
@@ -24,9 +24,10 @@ Amended by [DR-082](082-retain-input-owned-boss-replies.md).
 - DR-055's catalog binds the compiled side of a builtin as well as its callers, and `text2gears` joins `gears2fsm` and `link` in reading it; everything else of that record stands.
 - Where the selected pipeline supplies the catalog and the compiled source's basename is one of its `literalTargetBindings`, the compiled workflow is held to that builtin's declared output interface: callers compiled against the catalog will address the artifact by that id, so the id reserves the interface.
 - `text2gears` reads the catalog as one of its semantic inputs.
-  A result property whose value the declared interface returns takes the interface's property name, whether the value is semantic, presentation, or effect-owned — `evaluatedRevision` for the revision a clean review round observes, `baseRevision` for the commit a branch was created from; only the commit a call itself creates keeps its canonical per-call name `latestCommit`, which the FSM projects into the interface's field (`lastCodeCommit`, `decideCommit`) as before.
+  A result property whose value the declared interface returns takes the interface's property name, whether the value is semantic, presentation, or effect-owned — `evaluatedRevision` for the revision observed by the final REVIEW round's unchanged receipt on any completed assessment and `baseRevision` for the commit a branch was created from.
+  Only the commit a call itself creates keeps its canonical per-call name `latestCommit`, which the FSM projects into the interface's field (`lastCodeCommit`, `decideCommit`) as before.
   A Source placeholder that names such a value otherwise is an inconsistency between the source and the catalog, reported as an incompatible compiler input rather than resolved by renaming.
-- `gears2fsm` declares the terminal output of such a workflow as exactly the interface: its variants, `status` constants, property names, and requiredness, derived from typed context.
+- `gears2fsm` declares the terminal output of such a workflow as exactly the interface: its variants, discriminator values, property names, and requiredness, derived from typed context.
   Authored outcomes the interface cannot express are the same inconsistency, reported the same way; the definition invents no outcome and renames none.
 - A result declares an output property only where some consumer requires it: a later item's placeholder, the workflow's terminal return, or the declared interface.
   A detail the acting agent reports only within its final text travels in the result's verbatim final-text property.

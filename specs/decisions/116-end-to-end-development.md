@@ -34,10 +34,10 @@ On both delivery paths CODE creates or continues an IR, even for one task.
 Standalone CODE keeps its direct path for a one-commit change.
 Before completing implementation, the Coder fixes failures and records passing results for every test the IR's Verification names, using inputs that represent the committed change without depending on unrelated local edits.
 The final phase commit identifies the IR and records the checks.
-CODE calls REVIEW once over all its implementation commits.
+DEV requests one final review through CODE of the entire authorized delivery, including any design and review-fix commits as well as CODE's implementation.
 A review fix that changes test inputs requires fresh evidence within that REVIEW, so the passing results cover the exact revision delivered.
 DEV requests DECIDE's independent design review for the next implementation task and permits that task to take on remaining nonblocking corrections whose intent is settled under [DR-118](118-review-at-the-round-bound.md).
-Default delivery requires a clean implementation assessment and passing verification for the exact revision delivered under [DR-118](118-review-at-the-round-bound.md).
+Local and PR delivery require that clean whole-change assessment and passing verification for the exact revision delivered under [DR-118](118-review-at-the-round-bound.md).
 
 ### Repository entry
 
@@ -67,11 +67,11 @@ When inclusion or displacement requires a choice of scope, ask one question nami
 
 ### Checks and merge
 
-On direct PR entry the attached non-default branch and its HEAD are candidates for publication only after a clean assessment and passing verification for that exact scope and revision are established.
+On every PR entry the attached non-default branch and its HEAD are candidates for publication only after a clean assessment and passing verification cover the entire proposed change at that OID.
 Before pushing, PR resolves the merge method from Boss's instructions and repository requirements, asking one question if they conflict.
 PR opens or reuses the intended pull request and confirms the remote branch and head before waiting for checks.
 The accepted opening result supplies the GitHub destination, branch and merge policy, and its unchanged receipt supplies the head under [DR-045](045-unchanged-receipt-revision-authority.md).
-An actionable check failure goes to CODE with the original verification obligations.
+An actionable check failure goes to CODE with the original delivery scope and verification obligations.
 PR requires a clean implementation assessment and passing verification at CODE's exact `finalEvaluatedRevision` under [DR-118](118-review-at-the-round-bound.md).
 Only that revision, once pushed and confirmed by GitHub, replaces the published head.
 One transient observation may restart the wait per published revision, including across resumption.
