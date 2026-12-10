@@ -25,7 +25,6 @@ export interface ReviewPlaybookRegistryEntry {
     concurrentRoleSets: readonly [];
     readonly repositoryEntry: Readonly<{
         firstReview: 'existing-work';
-        firstReviewUnclassified: 'existing-work';
     }>;
     summaryPolicy: PlaybookSummaryPolicy;
     validateOptions(optionSlice: unknown): ReviewOptions;
@@ -33,7 +32,6 @@ export interface ReviewPlaybookRegistryEntry {
 }
 export declare const reviewStateCountLabels: {
     readonly firstReview: "review round";
-    readonly firstReviewUnclassified: "review round";
     readonly reviewAfterFix: "review round";
     readonly reviewAfterRejection: "rebuttal";
 };

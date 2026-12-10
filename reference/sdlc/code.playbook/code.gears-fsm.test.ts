@@ -4,7 +4,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { encodeReviewHandoff } from '../../../src/review-handoff.js';
 
 import {
   checkSourceGearsContract,
@@ -162,21 +161,19 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     expect(byId.get('code-1')?.prompt[0]).toBe(
       'First determine whether the request starts a new change intent or continues an existing IR with unfinished work.',
     );
-    expect(byId.get('code-1')?.prompt.slice(-3)).toEqual([
+    expect(byId.get('code-1')?.prompt.slice(-2)).toEqual([
       '> Original request: <caller-input>',
-      '> Inherited design findings: <design-findings>',
       '> Run results: <run-results>',
     ]);
     expect(byId.get('code-2')?.prompt[0]).toBe(
       'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.',
     );
-    expect(byId.get('code-2')?.prompt.slice(-4)).toEqual([
+    expect(byId.get('code-2')?.prompt.slice(-3)).toEqual([
       '> Original request: <caller-input>',
       '> IR number: <ir-number>',
-      '> Inherited design findings: <design-findings>',
       '> Run results: <run-results>',
     ]);
-    for (const [id, relays] of [['code-1', 3], ['code-2', 4]] as const) {
+    for (const [id, relays] of [['code-1', 2], ['code-2', 3]] as const) {
       const prompt = byId.get(id)?.prompt ?? [];
       expect(prompt.at(-relays - 1), id).toBe('');
       expect(
@@ -260,19 +257,18 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     ].join('\n');
     expect(review.getInput(legacy).text).toBe(expected);
     expect(review.getInput(current).text).toBe(expected);
-    const declared = { ...current, reviewDeclared: true as const };
-    expect(review.getInput(declared).text).toBe(encodeReviewHandoff('review', expected, { kind: 'review-implementation' }));
     expect(legacy).not.toHaveProperty('codeCommitsText');
   });
 
-  it('pins every authored post-REVIEW outcome to its compiled route', () => {
+  it('matches every authored post-REVIEW outcome to its compiled route', () => {
     expect(source).toContain('When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.');
     expect(source).toContain('call the `review` playbook once over every `code`-owned commit');
-    expect(source).toContain('When the nested `review` call fails outside that authored result contract');
-    expect(gearsSection('code-5')).toContain("{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,sourceReviewId,reviewerOutput}");
-    expect(gearsSection('code-6')).toContain('the last `code`-owned commit');
+    expect(source).toContain('A nested REVIEW control-plane failure parks CODE as failed and retains the error.');
+    expect(gearsSection('code-5')).toContain("{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}");
+    expect(gearsSection('code-5')).toContain("{status:'review-blocked',lastCodeCommit,assessment}");
+    expect(gearsSection('code-6')).toContain("{status:'review-failed',lastCodeCommit,error}");
     expect(gearsSection('code-7')).toContain('retain the control-plane error');
-    expect(gearsSection('code-18')).toContain('the exact `verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit}` witness');
+    expect(gearsSection('code-18')).toContain('`verdict` equal to `clean`, `ready-with-findings` or `blocked`');
     for (const [id, outcome] of PHASE_CONTINUATION_OUTCOMES) {
       expect(gearsSection(id), id).toContain(outcome);
     }
@@ -286,24 +282,30 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     expect({
       approved: route(review?.onDone?.[0]),
       approvedWithFindings: route(review?.onDone?.[1]),
-      invalidApproval: route(review?.onDone?.[2]),
+      blockedAssessment: route(review?.onDone?.[2]),
+      invalidAssessment: route(review?.onDone?.[3]),
       authoredFailure: route(review?.onError?.[0]),
       controlFailure: route(review?.onError?.[1]),
     }).toEqual({
       approved: {
         guard: 'reviewPassed',
         target: 'done',
-        actions: 'rememberReviewPass',
+        actions: 'rememberAssessment',
       },
       approvedWithFindings: {
         guard: 'reviewReadyWithFindings',
         target: 'passedWithFindings',
-        actions: 'rememberReviewPass',
+        actions: 'rememberAssessment',
       },
-      invalidApproval: {
+      blockedAssessment: {
+        guard: 'reviewBlocked',
+        target: 'reviewBlocked',
+        actions: 'rememberAssessment',
+      },
+      invalidAssessment: {
         guard: undefined,
         target: 'reviewFailed',
-        actions: 'rememberReviewNotPassed',
+        actions: 'rememberInvalidAssessment',
       },
       authoredFailure: {
         guard: 'authoredReviewFailure',
@@ -356,7 +358,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       .filter(([, state]) => state.type === 'final')
       .map(([id]) => id)
       .sort();
-    expect(finalIds).toEqual(['done', 'passedWithFindings', 'reviewFailed']);
+    expect(finalIds).toEqual(['done', 'passedWithFindings', 'reviewBlocked', 'reviewFailed']);
 
     const armList = (value: unknown): readonly RawTransition[] =>
       value === undefined
@@ -380,20 +382,17 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
 
     // Every arm entering a terminal state carries that state's own outcome, so
     // the description a host quotes holds however the run arrived there.
-    expect(entering.get('done')).toEqual(['rememberReviewPass']);
-    expect(entering.get('passedWithFindings')).toEqual(['rememberReviewPass']);
+    expect(entering.get('done')).toEqual(['rememberAssessment']);
+    expect(entering.get('passedWithFindings')).toEqual(['rememberAssessment']);
+    expect(entering.get('reviewBlocked')).toEqual(['rememberAssessment']);
     expect(entering.get('reviewFailed')?.sort()).toEqual([
       'rememberAuthoredReviewFailure',
-      'rememberReviewNotPassed',
+      'rememberInvalidAssessment',
     ]);
-    expect(states.done?.description).toContain('no unsettled findings');
-    expect(states.passedWithFindings?.description).toBe('The implementation is ready for delivery with a follow-up to record.');
-    expect(states.reviewFailed?.description).toContain(
-      "review did not pass the intent's commits",
-    );
-    expect(states.reviewFailed?.description).not.toContain(
-      'no unsettled findings',
-    );
+    expect(states.done?.description).toBe('CODE completed with a clean final review.');
+    expect(states.passedWithFindings?.description).toBe('CODE completed with remaining findings that permit the stated use.');
+    expect(states.reviewBlocked?.description).toBe('CODE stopped because the final review found a blocker.');
+    expect(states.reviewFailed?.description).toBe('CODE stopped without a valid final review assessment.');
   });
 
   it('publishes stable descriptions and the correct runtime tags', () => {
@@ -416,6 +415,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     const terminalKinds: Readonly<Record<string, 'success' | 'failure'>> = {
       done: 'success',
       passedWithFindings: 'success',
+      reviewBlocked: 'failure',
       reviewFailed: 'failure',
     };
     expect(

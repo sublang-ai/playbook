@@ -1,4 +1,3 @@
-import { type ReviewReport } from '@sublang/playbook/xstate-runtime';
 import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
@@ -124,7 +123,7 @@ export interface DevContext {
     readonly pullRequestPath?: DevPullRequestPath;
     readonly decideCommit?: string;
     readonly evaluatedRevision?: string;
-    readonly designReport?: ReviewReport;
+    readonly designFindings?: string;
     readonly branch?: string;
     readonly baseRevision?: string;
     readonly issueSummary?: string;

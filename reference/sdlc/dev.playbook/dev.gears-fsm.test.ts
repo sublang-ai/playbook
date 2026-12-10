@@ -82,7 +82,7 @@ const DELIVERY_USE =
 const DESIGN_USE =
   '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
 const DESIGN_CORRECTIONS =
-  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.';
+  '> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
 const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', IMPLEMENTATION_REQUIREMENT, DELIVERY_USE];
 const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, ...CODE_REQUIREMENTS];
 const CODE_AFTER_DECIDE_TEMPLATE = [
@@ -393,7 +393,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
         planningRelay,
         `> DECIDE commit: ${CONTEXT.decideCommit}`,
         `> Evaluated revision: ${CONTEXT.evaluatedRevision}`,
-        DESIGN_CORRECTIONS,
+
         `> Delivery scope: The entire authorized change. Include the decision commit ${CONTEXT.decideCommit} and its review fixes through ${CONTEXT.evaluatedRevision}.`,
         IMPLEMENTATION_REQUIREMENT,
         DELIVERY_USE,
@@ -442,8 +442,8 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-36')).toContain(citation('dev-4'));
     expect(gearsSection('dev-28')).toContain(citation('dev-36'));
     expect(gearsSection('dev-29')).toContain(citation('dev-36'));
-    expect(gearsSection('dev-35')).toContain(`a design report ${citation('dev-36')}`);
-    expect(source).toContain('frame the CODE request with the typed `design` header');
+    expect(gearsSection('dev-36')).toContain('Omit that line on clean success.');
+    expect(source).toContain('Include the design corrections line only for ready-with-findings');
     for (const call of ['dev-2', 'dev-4', 'dev-6']) {
       expect(gearsSection('dev-37')).toContain(citation(call));
     }
@@ -509,7 +509,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-6')).toContain(
       'While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:',
     );
-    expect(gearsSection('dev-35')).toContain('require a `verifiedDesign` witness');
+    expect(gearsSection('dev-35')).toContain('exact clean, verified `complete` shape');
     // Only after `branch` succeeds does `dev` continue with `code`, or with
     // `decide` and then `code`, through the plain path's own call.
     expect(gearsSection('dev-2')).toContain(

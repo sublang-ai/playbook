@@ -43,7 +43,7 @@ Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer 
 Transitions shall accept either player's reply without a fixed presentation format.
 Captain shall take Coder's `decide`-owned commit from the repository-effect receipt.
 
-After synthesis, Captain shall call `review` once with this request framed by the `SDLC-Review/1` header `{kind:'review-design'}`:
+After synthesis, Captain shall call `review` once with this ordinary request:
 
 ```markdown
 Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.
@@ -55,11 +55,11 @@ Apply any criteria and required checks in the original intent and assess readine
 > Coder output: <coder-output>
 ```
 
-Resumption preserves the original declaration. Calls predating it can return clean approval only.
-Both successes take `decideCommit` from the synthesis receipt and `evaluatedRevision` from REVIEW, including any review fixes.
+Captain shall validate the exact `{verdict,evaluatedRevision,reviewerOutput}` assessment, including a full lowercase Git OID and a nonblank report, and route by verdict. Use the synthesis receipt for the owned commit and copy returned evidence verbatim.
 
-- On clean approval, return `{decideCommit,evaluatedRevision,noUnsettledFindings:true}`.
-- On `status:'ready-with-findings'` for `reviewKind:'design'`, return `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}` with the producing review's canonical UUID, full lowercase Git revision and complete nonblank report verbatim.
+- `clean` succeeds with `{status:'complete',decideCommit,evaluatedRevision}`.
+- `ready-with-findings` succeeds with `{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}`.
+- `blocked` fails with `{status:'review-blocked',lastDecideCommit,assessment}` and the complete assessment.
 
-On authored abort, failure or invalid approval, return the failure and last `decide`-owned commit. A conflicting clean flag or implementation witness invalidates approval.
-On a control-plane error outside that result contract, park as failed and retain the error.
+On authored failure, abort or invalid output, return `{status:'review-failed',lastDecideCommit,reviewStatus,error?}`. Use `aborted` for an abort and `error` otherwise. Include a compact error, omitting it for an abort without one.
+Park on control-plane errors and retain the error. Keep only the `review-failed` final resumable.
