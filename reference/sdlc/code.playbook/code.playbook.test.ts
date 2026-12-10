@@ -67,6 +67,16 @@ const childAcceptanceCases: Array<{
 }> = [
   { label: 'complete clean evidence', output: APPROVED, stateId: 'done' },
   { label: 'readiness with findings', output: READY_WITH_FINDINGS, stateId: 'passedWithFindings' },
+  {
+    label: 'the same clean verdict with a quoted blocker',
+    output: { ...APPROVED, reviewerOutput: 'All checks now pass. The old report said “blocked”.' },
+    stateId: 'done',
+  },
+  {
+    label: 'the same readiness verdict with the correction rephrased',
+    output: { ...READY_WITH_FINDINGS, reviewerOutput: 'Proceed with the stated use. Repair the check link before rollout.' },
+    stateId: 'passedWithFindings',
+  },
   { label: 'a blocking assessment', output: BLOCKED, stateId: 'reviewBlocked' },
   { label: 'absent output', stateId: 'reviewFailed' },
   { label: 'null output', output: null, stateId: 'reviewFailed' },
@@ -1716,7 +1726,7 @@ describe('linked CODE runtime', () => {
           status: 'ready-with-findings',
           lastCodeCommit: host.commitOids[0],
           finalEvaluatedRevision: READY_WITH_FINDINGS.evaluatedRevision,
-          reviewerOutput: READY_WITH_FINDINGS.reviewerOutput,
+          reviewerOutput: (output as typeof READY_WITH_FINDINGS).reviewerOutput,
         });
       } else if (stateId === 'reviewBlocked') {
         expect(result.output).toEqual({

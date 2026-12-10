@@ -1159,6 +1159,129 @@ describe('linked REVIEW runtime', () => {
     }
   });
 
+  it.each([
+    ['committed', 'reviewAfterFix'],
+    ['rejectedAll', 'reviewAfterRejection'],
+  ] as const)('redoes a completed second round with the findings behind its %s disposition', async (disposition, reviewerState) => {
+    const playerCalls: PlayerCall[] = [];
+    const firstFindings = 'The first round found a missing retry bound.';
+    const secondFindings = 'The second round found a missing timeout.';
+    const repeatedFindings = 'The redone second round found a missing cancellation check.';
+    const dispositionReport = 'Disposition of the missing retry bound with repository evidence.';
+    const finalReport = 'The third round verified that no findings remain.';
+    const reply = (finalText: string): PlayerFixture => ({ status: 'ok', finalText });
+    const host = await harness({
+      playerCalls,
+      playerResults: [
+        reply(firstFindings),
+        { ...reply(dispositionReport), repositoryEffect: disposition === 'committed' ? 'commit' : 'unchanged' },
+        reply(secondFindings),
+        { ...reply('Which timeout applies to this platform?'), resumeToken: 'coder-question' },
+        reply('Which platform should the review cover?'),
+        reply(repeatedFindings),
+        reply('The checked platform already handles cancellation.'),
+        reply(finalReport),
+      ],
+      judgeReplies: [
+        FINDINGS, JSON.stringify({ guard: disposition }), FINDINGS,
+        '{"guard":"needsBossReply"}',
+        '{"guard":"needsBossReply"}', FINDINGS, '{"guard":"rejectedAll"}', '{"guard":"noFindings"}',
+      ],
+    });
+    const child = nestedSession(host.ports);
+    let runtime = registeredRuntime(host);
+    try {
+      await runtime.init(child);
+      const signal = new AbortController().signal;
+      const request = 'Review the cumulative committed scope for delivery.';
+      const waitingForCoder = await runtime.handleBossInput({ text: request, signal });
+      expect(waitingForCoder).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      expect(playerCalls[3]?.prompt).toContain(`> Reviewer findings: ${secondFindings}`);
+      expect(runtime.describe!().context).toEqual({ round: 2 });
+      const saved = runtime.exportSnapshot!();
+      if (saved === undefined) throw new Error('Expected a parked REVIEW snapshot');
+      await runtime.dispose();
+      runtime = registeredRuntime(host);
+      await runtime.restore!(child, saved);
+      const availableActions = () => runtime.describe!().actions.map(({ id }) => id);
+      expect(availableActions()).toContain('jump:fixFindings');
+
+      const revision = host.commitOids[0] ?? host.baseCommit;
+      const checkRedoPrompt = (call: PlayerCall | undefined) => {
+        expect(call?.playerId).toBe('reviewer');
+        expect(call?.prompt).toContain(`> Original request: ${request}`);
+        expect(call?.prompt).toContain(`> Previous findings: ${firstFindings}\n> Coder output: ${dispositionReport}`);
+        expect(call?.prompt).not.toContain(secondFindings);
+        if (disposition === 'committed') expect(call?.prompt).toContain(`> Latest commit: ${revision}`);
+        else expect(call?.prompt).not.toContain('> Latest commit:');
+      };
+      const redo = () => runtime.apply!({ actionId: `jump:${reviewerState}`, key: randomUUID(), signal });
+      const parked = await redo();
+      expect(parked).toMatchObject({ disposition: 'executed', run: { outcome: 'quiescent', state: { stateId: 'awaitBossReply' } } });
+      expect(runtime.describe!().context).toEqual({ round: 2 });
+      checkRedoPrompt(playerCalls.at(-1));
+      expect(availableActions()).not.toContain('jump:fixFindings');
+      const completed = await redo();
+      expect(completed).toMatchObject({
+        disposition: 'executed',
+        run: {
+          outcome: 'terminal',
+          state: { stateId: 'done' },
+          output: { verdict: 'clean', evaluatedRevision: revision, reviewerOutput: finalReport },
+        },
+      });
+      checkRedoPrompt(playerCalls[5]);
+      expect(playerCalls[6]?.prompt).toContain(`> Reviewer findings: ${repeatedFindings}`);
+      expect(playerCalls[7]?.prompt).toContain(`> Previous findings: ${repeatedFindings}`);
+      closingReviewerBoundary(host, 'reviewAfterRejection', revision);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('continues a legacy later Reviewer wait without offering an unproven redo', async () => {
+    const playerCalls: PlayerCall[] = [];
+    const findings = 'The validation rule appears to be missing.';
+    const rebuttal = 'The committed schema covers the rule.';
+    const finalReport = 'The schema check resolved the finding.';
+    const host = await harness({
+      playerCalls,
+      playerResults: [findings, rebuttal, 'Which schema should I check?', finalReport]
+        .map((finalText) => ({ status: 'ok', finalText })),
+      judgeReplies: [FINDINGS, '{"guard":"rejectedAll"}', '{"guard":"needsBossReply"}', '{"type":"BOSS_REPLY"}', '{"guard":"noFindings"}'],
+    });
+    const child = nestedSession(host.ports);
+    let runtime = registeredRuntime(host);
+    try {
+      await runtime.init(child);
+      const signal = new AbortController().signal;
+      const parked = await runtime.handleBossInput({ text: 'Review the schema.', signal });
+      expect(parked).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      const saved = runtime.exportSnapshot!();
+      if (saved === undefined) throw new Error('Expected a parked REVIEW snapshot');
+      const legacy = JSON.parse(JSON.stringify(saved)) as typeof saved;
+      const { context } = legacy.machine as { context: Record<string, unknown> };
+      expect(context.dispositionFindings).toBe(findings);
+      delete context.dispositionFindings;
+      context.reviewerOutput = findings;
+      context.evaluatedRevision = host.baseCommit;
+      context.verdict = 'blocked';
+      await runtime.dispose();
+      runtime = registeredRuntime(host);
+      await runtime.restore!(child, legacy);
+      expect(runtime.describe!().actions.map(({ id }) => id)).not.toContain('jump:reviewAfterRejection');
+      const completed = await runtime.handleBossInput({ text: 'Check schema.json.', signal });
+      expect(completed).toMatchObject({
+        outcome: 'terminal', state: { stateId: 'done' },
+        output: { verdict: 'clean', evaluatedRevision: host.baseCommit, reviewerOutput: finalReport },
+      });
+      expect(playerCalls.at(-1)?.prompt).toContain(`> Previous findings: ${findings}\n> Coder output: ${rebuttal}`);
+      expect(playerCalls.at(-1)?.prompt).toContain('Boss ⟶\nCheck schema.json.');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('keeps a Reviewer outcome unresolved after any repository change', async () => {
     const playerCalls: PlayerCall[] = [];
     const host = await harness({

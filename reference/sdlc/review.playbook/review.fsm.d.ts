@@ -47,7 +47,7 @@ export interface ReviewAfterFixPlayerInput extends PlayerInputBase {
     readonly stateId: 'reviewAfterFix';
     readonly role: 'reviewer';
     readonly sourceItem: 'REVIEW-3';
-    readonly reviewerOutput?: string;
+    readonly dispositionFindings?: string;
     /** `<latest-commit>`: the receipt-owned latest review-fix commit. */
     readonly latestCommit?: string;
     /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
@@ -57,7 +57,7 @@ export interface ReviewAfterRejectionPlayerInput extends PlayerInputBase {
     readonly stateId: 'reviewAfterRejection';
     readonly role: 'reviewer';
     readonly sourceItem: 'REVIEW-4';
-    readonly reviewerOutput?: string;
+    readonly dispositionFindings?: string;
     /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
     readonly coderOutput?: string;
 }
@@ -102,17 +102,18 @@ export type ReviewInput = Readonly<Record<never, never>>;
 export interface ReviewContext {
     /** `<caller-input>`: the caller's intent, review scope, and context. */
     readonly callerInput?: string;
-    /** `<reviewer-output>`: Reviewer's latest canonical assessment. */
+    /** The current round's completed assessment, when present. */
+    readonly assessment?: ReviewOutput;
+    /** Older checkpoints kept their current or preceding report in this slot. */
     readonly reviewerOutput?: string;
+    /** `<disposition-findings>`: the findings supplied for the accepted disposition. */
+    readonly dispositionFindings?: string;
     /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
     readonly coderOutput?: string;
     /** `<latest-commit>`: the accepted, receipt-owned latest review-fix commit. */
     readonly latestCommit?: string;
     /** Coder's accepted disposition of the latest findings. */
     readonly coderOutcome?: CoderOutcome;
-    /** Revision supplied by the accepted Reviewer’s unchanged receipt. */
-    readonly evaluatedRevision?: string;
-    readonly verdict?: ReviewOutput['verdict'];
     /** The Reviewer round in progress: 1 at the first review, +1 per Coder disposition. */
     readonly round?: number;
     readonly lastError?: ErrorRecord;

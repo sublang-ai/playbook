@@ -133,12 +133,12 @@ const EVALUATED_REVISION = 'd'.repeat(40);
 const CLEAN_ASSESSMENT = {
   verdict: 'clean',
   evaluatedRevision: EVALUATED_REVISION,
-  reviewerOutput: 'The review is complete. No findings remain.',
+  reviewerOutput: 'No findings remain. The earlier report said “blocked” before the correction.',
 } as const;
 const READY_ASSESSMENT = {
   verdict: 'ready-with-findings',
   evaluatedRevision: 'd'.repeat(64),
-  reviewerOutput: 'The stated use may proceed.\n\nCorrect the stale citation.',
+  reviewerOutput: 'The stated use may proceed.\n\nCorrect the stale citation.\n> A previous review said “clean”.',
 } as const;
 const BLOCKED_ASSESSMENT = {
   verdict: 'blocked',
@@ -3462,6 +3462,10 @@ describe('DECIDE terminal settlement from REVIEW', () => {
     [
       'a ready result with an uppercase revision',
       { ...READY_ASSESSMENT, evaluatedRevision: EVALUATED_REVISION.toUpperCase() },
+    ],
+    [
+      'a ready result with a full-length non-hex revision',
+      { ...READY_ASSESSMENT, evaluatedRevision: 'g'.repeat(40) },
     ],
     [
       'a ready result with an abbreviated revision',
