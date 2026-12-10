@@ -72,7 +72,6 @@ import {
   playbookObservedReceiptLabel,
   playbookRequiredDispositionLabel,
   registerPlaybookAbortCleanup,
-  assertPlaybookScriptConfirmation,
   snapshotJsonValue,
   validatePlayerResult,
   type PlaybookSemanticReconciliationReason,
@@ -86,22 +85,8 @@ import createDefaultCaptainRuntime, {
 import type { PlaybookSummaryPolicy } from './code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
-import { decodeReviewHandoff, type ReviewHandoff } from '../../../src/review-handoff.js';
-import { projectReviewReport } from './review-report.js';
 import type { SessionAssetRef } from './session-assets.js';
 import { QUOTED_EVIDENCE_LIMIT, selectedWorkerReports, workerReportExcerpt, workerReportBlock, workerReportEvidence } from './worker-evidence.js';
-import {
-  assertPublicationCheckpoint,
-  compactReviewState,
-  isRecordingStep,
-  mergeReviewEvents,
-  qualifyReviewTerminal,
-  restoredReviewWorkerStep,
-  validateReviewState,
-  type ReviewEvent,
-  type ReviewEventIdentity,
-  type ReviewTerminalEvidence,
-} from './review-events.js';
 import {
   addReportedEvidence,
   assertReportedEvidence,
@@ -210,12 +195,15 @@ interface SavedDeliveryScope {
 export interface ProgressChange {
   priorDelivery?: { readonly ownerSessionId: string; readonly path: readonly SavedDeliveryScope[] };
   snapshot?: PlaybookCaptainShellSnapshot | null;
-  reviewEvents?: readonly ReviewEvent[];
-  step?: Omit<PlaybookStepRecord, 'kind' | 'confirmation'> & { kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer'; runtimeSessionId: string; playbookId: string; workerEvidence?: { boundaryId: string; playerId: string } };
+  step?: Pick<PlaybookStepRecord, 'id' | 'stateId' | 'result' | 'exchange'> & {
+    kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
+    runtimeSessionId: string;
+    playbookId: string;
+    workerEvidence?: { boundaryId: string; playerId: string };
+  };
 }
 export interface InterruptedReport {
   text: string;
-  reviewEvents?: readonly ReviewEvent[];
   delivery?: DeliveryProjection;
   /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
   investigation?: { readonly rootSessionId: string; readonly diagnosis?: string; readonly failure?: string };
@@ -365,7 +353,6 @@ export interface PlaybookCaptainFrameSnapshot {
   readonly attachments?: readonly SessionAssetRef[];
   readonly options: JsonValue;
   readonly roleBindings: Readonly<Record<string, string>>;
-  readonly reviewWorkerEvidence?: { readonly boundaryId: string; readonly playerId: string };
   readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
 }
 
@@ -380,8 +367,6 @@ interface PlaybookCaptainShellSnapshotFields {
    */
   /** DR-115 §3: the identities of reported evidence, each kind kept apart. */
   readonly reportedEvidence: ReportedEvidence;
-  readonly reviewEvents?: readonly ReviewEvent[];
-  readonly reportedReviewEvents?: readonly ReviewEventIdentity[];
   readonly captain: {
     readonly sessionId: string;
     readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
@@ -511,7 +496,6 @@ export interface PlaybookCaptainShell extends Captain {
       Record<string, PlaybookCaptainRetainedGeneration>
     >,
     reported?: PlaybookCaptainShellSnapshot['reportedEvidence'],
-    review?: Pick<PlaybookCaptainShellSnapshot, 'reviewEvents' | 'reportedReviewEvents'>,
   ): Promise<void>;
   exportSnapshot(): PlaybookCaptainShellSnapshot | undefined;
   exportSettlement(): PlaybookCaptainSettlement | undefined;
@@ -654,10 +638,6 @@ type PlayerTransaction =
     });
 
 interface EngagementFrame {
-  reviewTransition?: ReviewTerminalEvidence['acceptedTransition'];
-  reviewWorkerStep?: ReviewTerminalEvidence['workerStep'];
-  verifyDesign?: Extract<ReviewHandoff, { kind: 'verify-design' }>;
-  reviewKind?: 'design' | 'implementation';
   effectOwnerSessionId?: string;
   attachments?: readonly SessionAssetRef[];
   request?: string;
@@ -689,17 +669,6 @@ interface EngagementFrame {
     reason: 'return' | 'abandoned' | 'stack';
     promise: Promise<void>;
   };
-}
-
-function bindReviewCall(parent: EngagementFrame, child: EngagementFrame, call?: PlaybookCallRequest): void {
-  if (child.entry.id !== 'review' || call?.playbookId !== 'review') return;
-  // The receiver owns admission. The shell retains the caller's pins only
-  // as evidence to compare with a later success, including after restore.
-  let handoff: ReviewHandoff | undefined;
-  try { ({ handoff } = decodeReviewHandoff('review', call.text)); }
-  catch { /* An invalid handoff provides no evidence. */ }
-  if (parent.entry.id === 'code') parent.verifyDesign = handoff?.kind === 'verify-design' ? handoff : undefined;
-  if (handoff) child.reviewKind = handoff.kind === 'review-design' ? 'design' : 'implementation';
 }
 
 interface CloseDeliveredBinding {
@@ -934,7 +903,6 @@ interface ActiveTurn {
   startedEngagement?: boolean;
   countedSummary?: ActiveTurnSummary;
   readonly interruptedReport?: InterruptedReport;
-  reviewEvidenceSaveFailed?: boolean;
   readonly progressBase?: PlaybookCaptainShellSnapshot;
   readonly preTurnScopes?: readonly SavedDeliveryScope[];
   /** Pre-turn scopes handed back to this still-live caller during the attempt. */
@@ -1091,7 +1059,6 @@ interface ActiveTurn {
   ledgerFacts?: readonly LedgerFact[];
   /** The evidence of the facts this turn's presented reply carried. */
   carriedEvidence?: readonly LedgerFactEvidence[];
-  reviewDelivery?: ReturnType<typeof projectReviewReport>;
   /** DR-063 §4: set once this turn's failure report has been appended. */
   failureReported?: boolean;
 }
@@ -1328,11 +1295,7 @@ function pendingQuestionIds(pending: unknown): string[] {
 // CAPTAIN-35: catch-up and reseed deterministically render journal records.
 // Keep the exact Boss text, validated replies and actions, and settlement facts.
 // The shell bounds foreign output when quoting it into a payload (`compactEvidence`).
-function renderJournalPayload({ kind, payload }: JournalRecord): string {
-  // The journal retains the entire presentation attempt. Only its ordinary
-  // narrative belongs in a Captain conversation, even after a lost reply.
-  if (kind === 'reply' && payload && typeof payload === 'object' && 'reviewBlock' in payload &&
-      typeof payload.reviewBlock === 'string' && 'text' in payload && typeof payload.text === 'string') return payload.text;
+function renderJournalPayload(payload: JsonValue): string {
   // Investigation, stop, and delivered ending root IDs belong to the shell's
   // history. Omit them at any depth in the model-facing recap (CAPTAIN-9).
   const raw =
@@ -1352,7 +1315,9 @@ function renderJournalDigest(
 ): string {
   const lines = records.map(
     (record) =>
-      `${record.seq}. turn ${record.turnId} ${record.kind}: ${renderJournalPayload(record)}`,
+      `${record.seq}. turn ${record.turnId} ${record.kind}: ${renderJournalPayload(
+        record.payload,
+      )}`,
   );
   return [
     heading,
@@ -3729,8 +3694,6 @@ export function assertPlaybookCaptainShellSnapshot(
     'schemaVersion',
     'effectLedger',
     'reportedEvidence',
-    'reviewEvents',
-    'reportedReviewEvents',
     'presentedEffectPrefix',
     'captain',
     'playerSessions',
@@ -3779,7 +3742,6 @@ export function assertPlaybookCaptainShellSnapshot(
     INTERNAL_CAPTAIN_ID,
   );
   const effectLedger = assertPlaybookEffectLedger(snapshot.effectLedger);
-  const reviewState = validateReviewState(snapshot.reviewEvents, snapshot.reportedReviewEvents, effectLedger);
   // CAPTAIN-41 (DR-115 §3): `reportedEvidence` names complete evidence of
   // its own ledger; a release before it wrote `presentedEffectPrefix`, or
   // neither, read here against the ledger that snapshot's writer left.
@@ -4140,7 +4102,6 @@ export function assertPlaybookCaptainShellSnapshot(
     schemaVersion: 4,
     effectLedger,
     reportedEvidence,
-    ...compactReviewState(reviewState),
     captain: {
       sessionId: captainSessionId,
       runtime: captainRuntime,
@@ -4206,7 +4167,6 @@ export function assertPlaybookCaptainShellSnapshot(
         'attachments',
         'options',
         'roleBindings',
-        'reviewWorkerEvidence',
         'runtime',
       ],
       `Captain shell snapshot.frames[${index}]`,
@@ -4265,10 +4225,8 @@ export function assertPlaybookCaptainShellSnapshot(
       ...(frame.attachments === undefined ? {} : { attachments: validateAssetRefs(frame.attachments) }),
       options,
       roleBindings,
-      ...(frame.reviewWorkerEvidence === undefined ? {} : { reviewWorkerEvidence: frame.reviewWorkerEvidence as PlaybookCaptainFrameSnapshot['reviewWorkerEvidence'] }),
       runtime,
     });
-    restoredReviewWorkerStep(normalizedFrames[index]!);
   }
   let normalizedLastError:
     | {
@@ -5338,7 +5296,6 @@ export function createPlaybookCaptainShell(
   // DR-115 §3: the evidence whose facts a settled reply carried. It changes
   // only at installation, restore, and a turn's settlement decision.
   let reportedEvidence: ReportedEvidence = emptyReportedEvidence();
-  let reviewState: ReturnType<typeof validateReviewState> = { reviewEvents: [], reportedReviewEvents: [] };
   // The turn awaiting its settlement decision, which its first
   // `exportSettlement()` takes once (CAPTAIN-97).
   // CAPTAIN-46: a restored shell takes no transferred reported evidence.
@@ -5348,7 +5305,6 @@ export function createPlaybookCaptainShell(
         readonly signal: AbortSignal;
         readonly returned: boolean;
         readonly evidence: readonly LedgerFactEvidence[];
-        readonly reviewDelivery?: ReturnType<typeof projectReviewReport>;
       }
     | undefined;
   deps = {};
@@ -5931,7 +5887,6 @@ export function createPlaybookCaptainShell(
             'attachments',
             'options',
             'roleBindings',
-            'reviewWorkerEvidence',
             'runtime',
           ],
           framePath,
@@ -6082,10 +6037,8 @@ export function createPlaybookCaptainShell(
           ...(frame.attachments === undefined ? {} : { attachments: validateAssetRefs(frame.attachments) }),
           options,
           roleBindings,
-          ...(frame.reviewWorkerEvidence === undefined ? {} : { reviewWorkerEvidence: frame.reviewWorkerEvidence as PlaybookCaptainFrameSnapshot['reviewWorkerEvidence'] }),
           runtime,
         });
-        restoredReviewWorkerStep(normalizedFrames[index]!);
       }
       const sourceRootSessionId = normalizedFrames[0]!.sessionId;
       for (const [index, frame] of normalizedFrames.entries()) {
@@ -6778,14 +6731,6 @@ export function createPlaybookCaptainShell(
     }
     const ledger = currentEffectLedger();
     const previous = turn.progressBase?.effectLedger;
-    if (frame.entry.id === 'review') {
-      frame.reviewTransition = {
-        runtimeSessionId: frame.sessionId,
-        source: receipt.source,
-        target: receipt.target,
-        acceptedOutcome: receipt.acceptedOutcome,
-      };
-    }
     for (const call of turn.workerCalls.values()) {
       if (call.frame !== frame || call.stateId !== receipt.source) continue;
       const boundary = [...ledger.boundaries].reverse().find((entry) =>
@@ -6824,45 +6769,26 @@ export function createPlaybookCaptainShell(
   ) => Promise<PlaybookCallStart>;
 
   const createPorts = (frame: EngagementFrame): PlaybookPorts => ({
-    ...(!recordProgress && frame.entry.id !== 'review' ? {} : { recordStep: async (recorded: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot) => {
+    ...(recordProgress === undefined ? {} : { recordStep: async ({ id, kind, stateId, result, exchange }: PlaybookStepRecord, position?: PlaybookRuntimeSnapshot) => {
       // call-continuation-16: each exchange of a player's call is its own
       // step, carrying `exchange` through to the journal (recovery-18).
-      const { confirmation, ...step } = recorded;
       journalledFrames.add(frame);
       const turn = activeTurn;
-      if (confirmation !== undefined) {
-        const producingStep = { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id };
-        try {
-          if (!recordProgress || !turn || turn.interruptedReport || !isRecordingStep(producingStep) ||
-              payloadRecord(step.result)?.exitStatus !== 0) {
-            throw new Error('A publication confirmation requires the active PR recording step and its zero exit');
-          }
-          const event = { ...assertPlaybookScriptConfirmation(confirmation), producerId: step.id };
-          // The store validates the pending source and saves both halves
-          // atomically. Only acknowledged events enter the shell's history.
-          await recordProgress({ step: producingStep, reviewEvents: [event] });
-          reviewState = { ...reviewState, reviewEvents: mergeReviewEvents(reviewState.reviewEvents, [event], currentEffectLedger()) };
-        } catch (error) {
-          abortPreparation?.('The publication confirmation could not be saved');
-          throw error;
-        }
-        return;
-      }
-      if (step.kind === 'player' && step.result === undefined) {
-        turn?.workerStepStarts.set(step.id, new Set(turn.workerCalls.keys()));
-        if (turn && step.exchange?.allowance === true) {
-          const { operationId } = step.exchange;
+      if (kind === 'player' && result === undefined) {
+        turn?.workerStepStarts.set(id, new Set(turn.workerCalls.keys()));
+        if (turn && exchange?.allowance === true) {
+          const { operationId } = exchange;
           turn.spentAllowance.set(operationId, (turn.spentAllowance.get(operationId) ?? 0) + 1);
         }
       }
       let workerEvidence: { boundaryId: string; playerId: string } | undefined;
-      const guard = payloadRecord(step.result)?.guard;
-      const before = turn?.workerStepStarts.get(step.id);
-      if (step.kind === 'player' && typeof guard === 'string' && before !== undefined && turn) {
+      const guard = payloadRecord(result)?.guard;
+      const before = turn?.workerStepStarts.get(id);
+      if (kind === 'player' && typeof guard === 'string' && before !== undefined && turn) {
         const candidates = [...turn.workerCalls.entries()].flatMap(([key, call]) => {
-          if (before.has(key) || call.frame !== frame || call.stateId !== step.stateId) return [];
+          if (before.has(key) || call.frame !== frame || call.stateId !== stateId) return [];
           return currentEffectLedger().boundaries.filter((boundary) =>
-            boundary.playbookId === frame.entry.id && boundary.sourceStateId === step.stateId &&
+            boundary.playbookId === frame.entry.id && boundary.sourceStateId === stateId &&
             boundary.runtimeSessionId === (frame.effectOwnerSessionId ?? frame.sessionId) &&
             boundary.callId === call.callId && boundary.roleId === call.roleId && boundary.finalText === call.finalText &&
             !isDeepStrictEqual(boundary, turn.progressBase?.effectLedger.boundaries[boundary.sequence - 1]) &&
@@ -6871,10 +6797,14 @@ export function createPlaybookCaptainShell(
         });
         if (candidates.length === 1) workerEvidence = candidates[0];
       }
-      const producingStep = { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id,
-        ...(workerEvidence === undefined ? {} : { workerEvidence }) };
-      await saveProgress(step.result === undefined ? { frame, position } : undefined, producingStep);
-      if (frame.entry.id === 'review' && step.kind === 'player') frame.reviewWorkerStep = producingStep;
+      await saveProgress(result === undefined ? { frame, position } : undefined, {
+        id, kind, stateId,
+        runtimeSessionId: frame.sessionId,
+        playbookId: frame.entry.id,
+        ...(result === undefined ? {} : { result }),
+        ...(exchange === undefined ? {} : { exchange }),
+        ...(workerEvidence === undefined ? {} : { workerEvidence }),
+      });
     } }),
     // recovery-18: the position a player exchange starts from, saved before
     // its host admits it.
@@ -7287,7 +7217,6 @@ export function createPlaybookCaptainShell(
       enablement,
       runtime,
       sessionId: snapshot.sessionId,
-      reviewWorkerStep: restoredReviewWorkerStep(snapshot),
       effectOwnerSessionId: snapshot.runtime.retainedEffectSourceSessionId ?? snapshot.sessionId,
       rootSessionId: snapshot.rootSessionId,
       depth: snapshot.depth,
@@ -7823,41 +7752,6 @@ export function createPlaybookCaptainShell(
     abandonmentSettlementUnsafe = false;
   };
 
-  function terminalReviewEvents(frame: EngagementFrame, result: Extract<PlaybookRunResult, { outcome: 'terminal' }>): readonly ReviewEvent[] {
-    if (!['review', 'code', 'dev'].includes(frame.entry.id)) return [];
-    return qualifyReviewTerminal({
-      playbookId: frame.entry.id,
-      runtimeSessionId: frame.sessionId,
-      effectOwnerSessionId: frame.effectOwnerSessionId,
-      root: !frame.parent,
-      result,
-      reviewerPlayerId: frame.playerBindings.get('reviewer')?.playerId,
-      reviewKind: frame.reviewKind,
-      acceptedTransition: frame.reviewTransition,
-      workerStep: frame.reviewWorkerStep,
-      verifyDesign: frame.verifyDesign,
-      ledger: currentEffectLedger(),
-      events: reviewState.reviewEvents,
-    });
-  }
-
-  async function acceptReviewEvidence(batch: readonly ReviewEvent[], completion?: ProgressChange['step']): Promise<void> {
-    if (batch.length === 0) return;
-    const reviewEvents = mergeReviewEvents(reviewState.reviewEvents, batch, currentEffectLedger());
-    try {
-      if (completion) {
-        await saveProgress(undefined, completion, true, batch);
-      } else if (reviewEvents.length !== reviewState.reviewEvents.length) {
-        await recordProgress?.({ reviewEvents: batch });
-      }
-    } catch (error) {
-      if (activeTurn) activeTurn.reviewEvidenceSaveFailed = true;
-      if (!completion) abortPreparation?.('Review evidence could not be saved before returning the result');
-      throw error;
-    }
-    reviewState = { ...reviewState, reviewEvents };
-  }
-
   const callResultFor = (
     frame: EngagementFrame,
     result: PlaybookRunResult,
@@ -8029,8 +7923,6 @@ export function createPlaybookCaptainShell(
     error: unknown,
     context: CaptainContext,
   ): Promise<void> {
-    // A refused evidence write leaves this child at its saved boundary.
-    if (activeTurn?.reviewEvidenceSaveFailed) throw error;
     // A programming/transport error is not an authored child outcome. Keep
     // an exportable parked leaf in place so its reply or recovery can resume
     // the same parent call after the defect is repaired.
@@ -8079,48 +7971,16 @@ export function createPlaybookCaptainShell(
       return;
     }
     if (result.outcome === 'terminal') {
-      const description = result.stateDescription ?? result.terminal?.description ?? leafStateDescription(frame);
-      // Retention is a prerequisite for settling a root. A failure here must
-      // leave its frame in place, even when the terminal carries no findings.
-      const update = frame.parent ? undefined : terminalRetentionUpdate(frame, result);
-      let completion: ProgressChange['step'];
-      if (!frame.parent) {
-        const retention = (update ?? pendingRetentionUpdates.get(frame.entry.id))?.kind === 'clear' ? 'clear' : 'keep';
-        completion = {
-          id: randomUUID(), kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed',
-          runtimeSessionId: frame.sessionId, playbookId: frame.entry.id,
-          result: snapshotJsonValue({ state: result.state, retention,
-            ...(description === undefined ? {} : { description }),
-            ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }),
-          }),
-        };
-      }
-      let savedWithCompletion = false;
-      try {
-        const events = terminalReviewEvents(frame, result);
-        savedWithCompletion = completion !== undefined && events.some((event) => event.kind === 'local-due');
-        await acceptReviewEvidence(events, savedWithCompletion ? completion : undefined);
-      } catch (error) {
-        // A final actor cannot be parked for retry. Return a failed call to
-        // a suspended caller, or close a rejected root without claiming its
-        // authored completion. An interrupted save keeps its recovery point.
-        if (context.signal.aborted || activeTurn?.reviewEvidenceSaveFailed) throw error;
-        if (frame.parent) return returnBoundaryFailure(frame, error, context);
-        if (!runtimeRetainsGenerations(frame.runtime) ||
-            retainedGenerationCandidates.get(frame.entry.id)?.status === 'captured') {
-          retainOrClearDisposedRoot(frame);
-        }
-        await runEffect(() => disposeStack('failure'));
-        throw error;
-      }
-      if (update !== undefined) pendingRetentionUpdates.set(frame.entry.id, update);
       if (frame.parent) {
         await resumeParent(frame, callResultFor(frame, result), context);
       } else {
+        recordTerminalRetention(frame, result);
+        const retention = pendingRetentionUpdates.get(frame.entry.id)?.kind === 'clear' ? 'clear' : 'keep';
         // CAPTAIN-20: the root is still alive here, so this is the one
         // authoritative boundary that can retain the Boss-facing meaning its
         // runtime publishes before disposal removes the frame. Raw output
         // does not enter the result-phase prompt (CAPPLAY-10).
+        const description = result.stateDescription ?? result.terminal?.description ?? leafStateDescription(frame);
         activeTurn?.settlementFacts.push(rootCompletionFact(frame, { ...result, ...(description === undefined ? {} : { stateDescription: description }) }));
         // DR-107: beside the failure terminal's authored meaning, what the
         // turn's last script step ran and how it exited — never what it printed.
@@ -8139,10 +7999,8 @@ export function createPlaybookCaptainShell(
         }
         await runEffect(() => disposeStack('final', result.terminal?.kind === 'failure'));
         if (activeTurn && terminalText !== undefined) activeTurn.terminalText = terminalText;
-        if (!savedWithCompletion) {
-          try { await saveProgress(undefined, completion, false); }
-          catch { /* The last acknowledged step result remains available. */ }
-        }
+        try { await saveProgress(undefined, { id: randomUUID(), kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed', runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, result: snapshotJsonValue({ state: result.state, retention, ...(description === undefined ? {} : { description }), ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }) }) }, false); }
+        catch { /* The last acknowledged step result remains available. */ }
       }
       return;
     }
@@ -8259,7 +8117,6 @@ export function createPlaybookCaptainShell(
         frame: parent,
         callId: request.callId,
       });
-      bindReviewCall(parent, child, request);
     } catch (error) {
       pendingChildParents.delete(parent);
       throw error;
@@ -8288,7 +8145,6 @@ export function createPlaybookCaptainShell(
         () => { resumeCancellation = parent.pauseCancellation?.(); childAccepted = true; },
       );
       if (result.outcome === 'terminal' || (result.outcome === 'aborted' && (!childAccepted || child.runtime.exportSnapshot?.() === undefined))) {
-        if (result.outcome === 'terminal') await acceptReviewEvidence(terminalReviewEvents(child, result));
         const callResult = callResultFor(child, result);
         returnStatusHandled = true;
         const returned = await popChild(
@@ -8327,9 +8183,6 @@ export function createPlaybookCaptainShell(
       retainedChild = true;
       return { state: 'suspended', childSessionId: child.sessionId };
     } catch (error) {
-      // The acknowledged player step still owns recovery. Popping a child
-      // here would overwrite that position with an aborted parent call.
-      if (activeTurn?.reviewEvidenceSaveFailed) throw error;
       if (childAccepted && !(error instanceof VisibilityControlError) && !invocationSignal.aborted && leafFrame() === child) {
         try {
           const view = child.runtime.describe?.();
@@ -9091,18 +8944,12 @@ export function createPlaybookCaptainShell(
     const prefix = turn?.deliveryStops.flatMap(renderDelivery).join('\n');
     const summary = prefix ? `${prefix}\n\n${body}` : body;
     const terminalText = turn?.terminalText;
-    const narrative = terminalText === undefined || summary.split(/\r?\n/u).includes(terminalText)
+    const visibleText = terminalText === undefined || summary.split(/\r?\n/u).includes(terminalText)
       ? summary : `${summary.trimEnd()}\n\n${terminalText}`;
-    const review = projectReviewReport(reviewState);
-    const reviewBlock = review.lines.join('\n');
-    const visibleText = reviewBlock ? `${narrative}\n\n${reviewBlock}` : narrative;
-    appendJournal('reply', reviewBlock ? { text: narrative, reviewBlock } : narrative);
+    appendJournal('reply', visibleText);
     try {
       await trackTurnCall(settlement.context.emitReply(visibleText));
-      if (turn) {
-        turn.carriedEvidence = facts.map(({ evidence }) => evidence);
-        if (reviewBlock) turn.reviewDelivery = review;
-      }
+      if (turn) turn.carriedEvidence = facts.map(({ evidence }) => evidence);
     } catch (error) {
       conversation = { kind: 'needsSeeding' };
       const normalized = normalizeErrorCompact(error) ?? {
@@ -10253,7 +10100,6 @@ export function createPlaybookCaptainShell(
         enablement,
         runtime: offer.runtimes[index]!,
         sessionId: targetSessionIds[index]!,
-        reviewWorkerStep: restoredReviewWorkerStep(sourceFrame),
         effectOwnerSessionId: sourceFrame.runtime.retainedEffectSourceSessionId ?? sourceFrame.sessionId,
         rootSessionId: targetRootSessionId,
         depth: index,
@@ -10267,7 +10113,6 @@ export function createPlaybookCaptainShell(
         state: sourceFrame.runtime.state,
         inFlightHostCalls: new Set(),
       });
-      if (parent) bindReviewCall(parent, adoptedFrames[index]!, generation.frames[index - 1]!.runtime.suspendedCall);
     }
 
     retainedGenerationOffers.delete(rootPlaybookId);
@@ -10603,7 +10448,6 @@ export function createPlaybookCaptainShell(
     starting?: { frame: EngagementFrame; position?: PlaybookRuntimeSnapshot },
     step?: ProgressChange['step'],
     required = true,
-    reviewEvents?: readonly ReviewEvent[],
   ): Promise<void> => {
     const turn = activeTurn;
     // A close has no intermediate work position. Until settlement is saved,
@@ -10613,8 +10457,7 @@ export function createPlaybookCaptainShell(
     if (step?.result !== undefined && !['completion', 'answer'].includes(step.kind)) { await recordProgress({ step }); return; }
     const base = turn.progressBase;
     if (!base) throw new Error('Cannot save progress without the turn baseline');
-    const completed = step?.kind === 'completion';
-    const captured = completed || (mode === 'chat' && !starting) ? [] : captureFrameSnapshots(!starting, starting);
+    const captured = mode === 'chat' && !starting ? [] : captureFrameSnapshots(!starting, starting);
     if (!captured && !starting && !step) return;
     if (!captured && step?.kind === 'preparation') throw new Error('Cannot save the paused step before preparation');
     const { pendingBossQuestions: _questions, lastError: _error,
@@ -10624,8 +10467,8 @@ export function createPlaybookCaptainShell(
       mode: captured.length ? 'engaged.parked' : 'chat',
       ...(captured.length ? { frames: captured } : {}),
       effectLedger: currentEffectLedger(), playerSessions: playerLedgerRecord(), issuedSessionIds: [...issuedSessionIds],
-      ...(!completed && !starting && pendingBossQuestions !== undefined ? { pendingBossQuestions } : {}),
-      ...(!completed && !starting && lastError !== undefined ? { lastError } : {}),
+      ...(!starting && pendingBossQuestions !== undefined ? { pendingBossQuestions } : {}),
+      ...(!starting && lastError !== undefined ? { lastError } : {}),
       ...(retainedEffectReconciliation === undefined ? {} : { retainedEffectReconciliation }),
     });
     // Save start/position together. A result never moves the saved position.
@@ -10635,7 +10478,7 @@ export function createPlaybookCaptainShell(
     const path = snapshot === null && step?.kind !== 'investigation' && owner && frames.includes(owner)
       ? matchingPreTurnScopes(turn) : undefined;
     await recordProgress({
-      snapshot, ...(step && { step }), ...(reviewEvents && { reviewEvents }),
+      snapshot, ...(step && { step }),
       ...(owner && path && { priorDelivery: { ownerSessionId: owner.sessionId, path } }),
     });
     for (const update of updates) applyRetentionUpdateToCatalog(update);
@@ -12481,10 +12324,6 @@ export function createPlaybookCaptainShell(
           ...(frame.request === undefined ? {} : { request: frame.request }),
           ...(frame.inputs === undefined ? {} : { inputs: [...frame.inputs] }),
           ...(frame.attachments === undefined ? {} : { attachments: [...frame.attachments] }),
-          ...(frame.reviewWorkerStep?.workerEvidence && runtime.recoveryCheckpoint?.result !== undefined &&
-              runtime.recoveryCheckpoint.id === frame.reviewWorkerStep.id &&
-              payloadRecord(runtime.recoveryCheckpoint.result)?.sourceReviewId !== undefined
-            ? { reviewWorkerEvidence: frame.reviewWorkerStep.workerEvidence } : {}),
           options: frame.enablement.options,
           roleBindings: Object.fromEntries(
             [...frame.playerBindings].map(([role, binding]) => [
@@ -12679,13 +12518,17 @@ export function createPlaybookCaptainShell(
     }
   };
 
-  const terminalRetentionUpdate = (
+  const recordTerminalRetention = (
     root: EngagementFrame,
     result: Extract<PlaybookRunResult, { outcome: 'terminal' }>,
-  ): PlaybookCaptainRetentionUpdate | undefined => {
+  ): void => {
     const rootPlaybookId = root.entry.id;
     if (!runtimeRetainsGenerations(root.runtime)) {
-      return { kind: 'clear', rootPlaybookId };
+      pendingRetentionUpdates.set(rootPlaybookId, {
+        kind: 'clear',
+        rootPlaybookId,
+      });
+      return;
     }
     const terminalStateId = result.state.stateId;
     if (
@@ -12704,9 +12547,13 @@ export function createPlaybookCaptainShell(
       // A root opened and terminated within this turn has no pre-turn,
       // work-bearing generation. Leave any earlier store entry untouched.
       if (!retainedGenerationCandidates.has(rootPlaybookId)) return;
-      return retentionUpdateForPriorGeneration(root);
+      retainOrClearDisposedRoot(root);
+    } else {
+      pendingRetentionUpdates.set(rootPlaybookId, {
+        kind: 'clear',
+        rootPlaybookId,
+      });
     }
-    return { kind: 'clear', rootPlaybookId };
   };
 
   const exportShellSnapshot = (): PlaybookCaptainShellSnapshot | undefined => {
@@ -12735,7 +12582,6 @@ export function createPlaybookCaptainShell(
         schemaVersion: 4 as const,
         effectLedger,
         reportedEvidence,
-        ...compactReviewState(reviewState),
         captain: {
           sessionId: captainSessionId,
           runtime: captainSnapshot,
@@ -12830,17 +12676,10 @@ export function createPlaybookCaptainShell(
     if (
       decision !== undefined &&
       decision.returned &&
-      !decision.signal.aborted
+      !decision.signal.aborted &&
+      decision.evidence.length > 0
     ) {
-      if (decision.evidence.length) reportedEvidence = addReportedEvidence(reportedEvidence, decision.evidence);
-      if (decision.reviewDelivery) {
-        const { localRecorded, reported } = decision.reviewDelivery;
-        reviewState = validateReviewState(
-          [...reviewState.reviewEvents, ...localRecorded],
-          [...reviewState.reportedReviewEvents, ...reported],
-          currentEffectLedger(),
-        );
-      }
+      reportedEvidence = addReportedEvidence(reportedEvidence, decision.evidence);
     }
     const snapshot = exportShellSnapshot();
     if (snapshot === undefined) return undefined;
@@ -12970,7 +12809,6 @@ export function createPlaybookCaptainShell(
     lastAction = undefined;
     lastSettlementStatus = undefined;
     reportedEvidence = emptyReportedEvidence();
-    reviewState = { reviewEvents: [], reportedReviewEvents: [] };
     shuttingDown = false;
     if (cleanupFailures.length > 0) {
       terminallyDisposed = true;
@@ -12994,11 +12832,6 @@ export function createPlaybookCaptainShell(
     lifecycle = 'restoring';
     try {
       const snapshot = assertPlaybookCaptainShellSnapshot(untrusted);
-      if (snapshot.mode === 'engaged.parked') {
-        for (const frame of snapshot.frames) {
-          assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
-        }
-      }
       const built = await buildCurrentEnablements();
       const builtHostCapabilities = new Map(built.hostCapabilitiesById);
       const readEffectLedger = () =>
@@ -13063,7 +12896,6 @@ export function createPlaybookCaptainShell(
             );
           }
           frames.push(frame);
-          if (parentFrame) bindReviewCall(parentFrame, frame, snapshot.frames[index - 1]!.runtime.suspendedCall);
           if (parentFrame) pendingChildParents.add(parentFrame);
         }
       }
@@ -13127,7 +12959,6 @@ export function createPlaybookCaptainShell(
       lastAction = snapshot.lastAction;
       lastSettlementStatus = snapshot.lastSettlementStatus;
       reportedEvidence = snapshot.reportedEvidence;
-      reviewState = { reviewEvents: snapshot.reviewEvents ?? [], reportedReviewEvents: snapshot.reportedReviewEvents ?? [] };
       restoredShell = true;
       mode = snapshot.mode;
       if (snapshot.mode === 'engaged.parked') {
@@ -13158,7 +12989,6 @@ export function createPlaybookCaptainShell(
       Record<string, PlaybookCaptainRetainedGeneration>
     >,
     reported?: PlaybookCaptainShellSnapshot['reportedEvidence'],
-    review?: Pick<PlaybookCaptainShellSnapshot, 'reviewEvents' | 'reportedReviewEvents'>,
   ): Promise<void> => {
     if (lifecycle !== 'ready' || terminallyDisposed) {
       throw new Error(
@@ -13179,19 +13009,6 @@ export function createPlaybookCaptainShell(
     // CAPTAIN-46: a fresh shell takes the reported evidence of the session
     // its ledger was transferred from, validated against the host mirror.
     let installedReported: ReportedEvidence | undefined;
-    let installedReview: typeof reviewState | undefined;
-    if (review !== undefined) {
-      if (restoredShell) throw new Error('a restored Captain shell keeps its own review evidence');
-      const path = 'transferred review evidence';
-      const supplied = snapshotRecord(snapshotJsonValue(review, path), path);
-      rejectSnapshotKeys(supplied, ['reviewEvents', 'reportedReviewEvents'], path);
-      installedReview = validateReviewState(supplied.reviewEvents, supplied.reportedReviewEvents, currentEffectLedger());
-    }
-    for (const generation of normalized.values()) {
-      for (const frame of generation.frames) {
-        assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, (installedReview ?? reviewState).reviewEvents);
-      }
-    }
     if (reported !== undefined) {
       if (restoredShell) {
         throw new Error(
@@ -13216,7 +13033,6 @@ export function createPlaybookCaptainShell(
       await prepareRetainedGenerationOffers();
       retainedGenerationsInstalled = true;
       if (installedReported !== undefined) reportedEvidence = installedReported;
-      if (installedReview !== undefined) reviewState = installedReview;
     } catch (error) {
       const preparationCleanupFailed =
         error instanceof RetainedRuntimeCleanupError;
@@ -13327,12 +13143,7 @@ export function createPlaybookCaptainShell(
         }
         report = { ...report, delivery: captured as unknown as DeliveryProjection };
       }
-      pendingHostSelection = { kind: 'report', text: input, report: {
-        ...report,
-        ...(report.reviewEvents === undefined ? {} : {
-          reviewEvents: snapshotJsonValue(report.reviewEvents, 'interrupted review events') as unknown as readonly ReviewEvent[],
-        }),
-      } };
+      pendingHostSelection = { kind: 'report', text: input, report };
     },
 
     recordMediaEvidence(reference, runtimeSessionId) {
@@ -13378,16 +13189,6 @@ export function createPlaybookCaptainShell(
       if (closeSettlement === 'disposing') {
         throw new Error('Recover the session from its saved stop before continuing.');
       }
-      // A recovery report belongs only to its recorded input. Validate the
-      // recovered evidence before changing the turn or consuming attachments.
-      const selected = pendingHostSelection;
-      const decided = selected?.text === turn.prompt ? selected : undefined;
-      let recoveredReview: typeof reviewState | undefined;
-      if (decided?.kind === 'report' && decided.report.reviewEvents !== undefined) {
-        const ledger = currentEffectLedger();
-        const events = mergeReviewEvents(reviewState.reviewEvents, decided.report.reviewEvents, ledger);
-        recoveredReview = validateReviewState(events, reviewState.reportedReviewEvents, ledger);
-      }
       // Empty or whitespace-only input allocates no call, session, or
       // telemetry (CAPTAIN-7).
       retentionSettlementReady = false;
@@ -13398,7 +13199,6 @@ export function createPlaybookCaptainShell(
       nextTurnAttachments = [];
       if (turn.prompt.trim().length === 0 && attachments.length === 0) return;
       const progressBase = exportShellSnapshot();
-      if (recoveredReview !== undefined) reviewState = recoveredReview;
       settledTurnUnresolvedEffects = undefined;
       retainedGenerationInstallationClosed = true;
       for (const update of pendingRetentionUpdates.values()) {
@@ -13415,7 +13215,12 @@ export function createPlaybookCaptainShell(
       // CAPTAIN-7: one host selection is consumed by one turn. It decides only
       // the turn carrying the exact text the selection was made for; any other
       // turn drops it and resolves normally.
+      const selected = pendingHostSelection;
       pendingHostSelection = undefined;
+      const decided =
+        selected !== undefined && selected.text === turn.prompt
+          ? selected
+          : undefined;
       const hostRuntimeActionId =
         decided?.kind === 'close-delivered' ? CLOSE_DELIVERED_ACTION_ID :
         decided?.kind === 'runtime' ? decided.actionId : undefined;
@@ -13586,7 +13391,6 @@ export function createPlaybookCaptainShell(
           signal: context.signal,
           returned,
           evidence: settlingTurn.carriedEvidence ?? [],
-          reviewDelivery: settlingTurn.reviewDelivery,
         };
         retentionSettlementReady = true;
       }

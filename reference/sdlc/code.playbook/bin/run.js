@@ -10,7 +10,6 @@ import { randomUUID } from "node:crypto";
 import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
 import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
-import { isRecordingStep, mergeReviewEvents, owedReviewEvents, savedPublication } from "../review-events.js";
 import { createSessionMediaProjector } from "./session-media.js";
 import { attachSessionHints, validateSessionContext } from "./portable-codec.js";
 import { homedir } from "node:os";
@@ -1036,9 +1035,6 @@ export function restoreInterruptedProgress(record, ledger) {
     throw new Error('Captain recovery evidence changed incompatibly');
   }
   const steps = progress?.steps ?? [];
-  const acceptedReviews = mergeReviewEvents(base.reviewEvents ?? [], progress?.reviewEvents, current);
-  const owedReviews = owedReviewEvents(acceptedReviews, base.reportedReviewEvents ?? []);
-  const restoredReviews = acceptedReviews.length ? { reviewEvents: acceptedReviews } : {};
   const saved = progress?.snapshot;
   const changedBoundaries = current.boundaries.filter((boundary, index) => !isDeepStrictEqual(boundary, base.effectLedger.boundaries[index]));
   const changedOperations = current.logicalOperations.filter((operation, index) => !isDeepStrictEqual(operation, base.effectLedger.logicalOperations[index]));
@@ -1082,12 +1078,7 @@ export function restoreInterruptedProgress(record, ledger) {
     }
     return `${name} ${step.kind} call: ${step.result === undefined ? 'started; no result was saved' : step.result?.status === undefined ? 'result saved' : `returned ${step.result.status}`}.`;
   });
-  // Qualified findings have their own full quotation and reporting history.
-  // Including that exchange again as a worker excerpt would repeat it in
-  // the recovery reply and put it back in the Captain's conversation recap.
-  const reviewSources = new Set(acceptedReviews.filter((event) => 'reviewerOutput' in event).map((event) => event.sourceReviewId));
   const workerReports = changedBoundaries.flatMap((boundary) => {
-    if (reviewSources.has(boundary.boundaryId)) return [];
     const completedStep = steps.find((step) => step.kind === 'player' &&
       step.workerEvidence?.boundaryId === boundary.boundaryId);
     if (!completedStep) return [];
@@ -1099,7 +1090,6 @@ export function restoreInterruptedProgress(record, ledger) {
   // outcome later investigations of that run read.
   const investigated = steps.findLast((step) => step.kind === 'investigation' && step.result !== undefined);
   const report = {
-    ...(owedReviews.length === 0 ? {} : { reviewEvents: owedReviews }),
     ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
     effects: projectUnresolvedEffects(current, [
@@ -1128,27 +1118,12 @@ export function restoreInterruptedProgress(record, ledger) {
         ? new Set(current.boundaries.filter(({ sequence }) => sequence > priorAttempt.boundaryPrefix).map(({ attemptId }) => attemptId)) : undefined;
       const failedEffectAttempt = attempts === undefined ? priorAttempt : attempts.size > 1 ? undefined
         : { boundaryPrefix: priorAttempt.boundaryPrefix, attemptId: attempts.values().next().value ?? null };
-      let recovered = checkpoint;
-      if (interrupted && isActorResult(step.result)) {
-        if (isRecordingStep(step) && step.result.exitStatus === 0) {
-          const confirmation = savedPublication(progress.reviewEvents ?? [], step.id);
-          const { result: _result, confirmation: _proof, ...start } = checkpoint;
-          recovered = confirmation ? { ...start, result: step.result, confirmation } : start;
-        } else {
-          recovered = { ...checkpoint, result: step.result };
-        }
-      }
-      // The accepted step can precede the findings terminal. Keep its exact
-      // worker reference with the saved result until REVIEW takes that edge.
-      const reviewWorkerEvidence = interrupted && frame.playbookId === 'review' &&
-        step?.workerEvidence && isActorResult(recovered?.result) && recovered.result.sourceReviewId !== undefined
-        ? step.workerEvidence : frame.reviewWorkerEvidence;
-      return { ...frame, ...(reviewWorkerEvidence === undefined ? {} : { reviewWorkerEvidence }), runtime: { ...runtime, effectLedger: current,
+      return { ...frame, runtime: { ...runtime, effectLedger: current,
         ...(failedEffectAttempt === undefined ? {} : { failedEffectAttempt }),
-        ...(recovered === checkpoint ? {} : { recoveryCheckpoint: recovered }),
+        ...(!isActorResult(step?.result) || !interrupted ? {} : { recoveryCheckpoint: { ...checkpoint, result: step.result } }),
       } };
     });
-    return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...restoredReviews, ...(frames ? { frames } : {}) }), report };
+    return { snapshot: assertPlaybookCaptainShellSnapshot({ ...saved, effectLedger: current, ...(frames ? { frames } : {}) }), report };
   }
   // An investigation changes nothing of the run it reached, so it owns no retained generation.
   const owners = new Set([...changedBoundaries, ...changedOperations, ...(progress?.steps ?? []).filter(({ kind }) => kind !== 'investigation')].map((entry) => entry.runtimeSessionId));
@@ -1158,7 +1133,7 @@ export function restoreInterruptedProgress(record, ledger) {
   const delivery = lostDelivery(record, changedBoundaries, changedOperations);
   const { frames, pendingBossQuestions, lastError, retainedEffectReconciliation, ...chat } = base;
   return {
-    snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current, ...restoredReviews }),
+    snapshot: assertPlaybookCaptainShellSnapshot({ ...chat, mode: 'chat', effectLedger: current }),
     report: { ...report, ...(delivery && { delivery }), retentionUpdates: [...completedRoots, ...clears], unresolvedEffects: report.effects },
   };
 }
@@ -1268,21 +1243,7 @@ export async function createCaptainSessionHost({
     hostCapabilities,
     ...(typeof sessionLease.resolveAttachments === 'function' ? { resolveAttachments: (references, signal) => sessionLease.resolveAttachments(references, { signal }) } : {}),
     ...(typeof sessionLease.recordProgress === 'function' ? {
-      recordProgress: async (change) => {
-        try {
-          await sessionLease.recordProgress(change);
-        } catch (error) {
-          const publication = change.reviewEvents?.find((event) => event.kind === 'pr-recorded');
-          if (!publication || !change.step) throw error;
-          // A failed directory sync may leave the complete write visible.
-          // Stop the turn and re-acknowledge only that exact durable pair.
-          host?.abortActiveTurn('The publication confirmation save was interrupted');
-          const progress = (await sessionLease.read?.())?.uncertain?.progress;
-          if (!progress?.steps.some((step) => isDeepStrictEqual(step, change.step)) ||
-              !progress.reviewEvents?.some((event) => isDeepStrictEqual(event, publication))) throw error;
-          await sessionLease.recordProgress(change);
-        }
-      },
+      recordProgress: (change) => sessionLease.recordProgress(change),
     } : {}),
     // troubleshooting-1: the replay record, read-only, where the lease has it.
     ...(typeof sessionLease.readStream === 'function' ? {
@@ -1528,7 +1489,6 @@ export async function installRetainedGenerationsForLaunch({
   // PBCLI-53: a fresh target takes the reported evidence of the record its
   // initialization published, a transferred predecessor's included.
   let reported;
-  let review;
   if (freshBoundary !== undefined) {
     const record = await lease.initializeSettledWithPredecessor({
       ...freshBoundary,
@@ -1537,21 +1497,14 @@ export async function installRetainedGenerationsForLaunch({
     });
     authoritative = record.retainedGenerations ?? {};
     reported = record.snapshot.reportedEvidence;
-    const { reviewEvents, reportedReviewEvents } = record.snapshot;
-    if (reviewEvents !== undefined || reportedReviewEvents !== undefined) {
-      review = {
-        ...(reviewEvents === undefined ? {} : { reviewEvents }),
-        ...(reportedReviewEvents === undefined ? {} : { reportedReviewEvents }),
-      };
-    }
   }
   await reconcileRepositoryEffects?.();
   if (freshBoundary !== undefined) {
     onFreshRecord?.(await lease.read());
   }
-  if (review !== undefined) await shell.installRetainedGenerations(authoritative, reported, review);
-  else if (reported !== undefined) await shell.installRetainedGenerations(authoritative, reported);
-  else await shell.installRetainedGenerations(authoritative);
+  await (reported === undefined
+    ? shell.installRetainedGenerations(authoritative)
+    : shell.installRetainedGenerations(authoritative, reported));
   await lease.assertOwner();
   return authoritative;
 }

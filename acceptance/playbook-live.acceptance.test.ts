@@ -1741,10 +1741,6 @@ async function runRoundBoundReview(
   expect((settlement?.payload as any)?.output).toEqual(fixture.blocker
     ? { ...report, noUnsettledFindings: false }
     : { ...report, status: 'ready-with-findings', reviewKind: 'design' });
-  const reportPrefix = `Reviewer (exchange ${report.sourceReviewId}) reported `;
-  const quotedReports = envelope.reply.split('\n').filter((line) => line.startsWith(reportPrefix));
-  expect(quotedReports).toHaveLength(1);
-  expect(JSON.parse(quotedReports[0].slice(reportPrefix.length))).toBe(reviewerOutput);
   expect(git('remote')).toBe('');
   expect(gitStatus(repo)).toBe('');
 }
