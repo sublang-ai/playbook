@@ -28,7 +28,7 @@ Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-t
 This replaces [DR-004](004-link-code-fsm-to-playbook-runtime.md) §3's review after each commit and [DR-088](088-a-commit-outcome-takes-every-new-commit.md)'s one-commit review request.
 CODE shall run its phases — a direct implementation, or a new-IR phase followed by one phase per IR task, or an existing IR's remaining tasks — each ending with one `code`-owned commit, and shall call REVIEW once after the direct phase or the final IR-task phase.
 A new-IR or nonfinal IR-task phase continues to the next IR-task phase without a review.
-The review request names the original intent, every phase's receipt-owned commit oldest first with the resulting repository state as the scope, the final phase's Coder output, and, for an IR, the IR number.
+The review request names the full scope supplied in the original intent, every phase's receipt-owned commit oldest first, the resulting repository state, the final phase's Coder output and any IR number.
 It states the review criteria, required checks, and intended use under [DR-118](118-review-at-the-round-bound.md).
 One direct implementation commit receives one review.
 An IR with one task also receives one review, after its task commit.

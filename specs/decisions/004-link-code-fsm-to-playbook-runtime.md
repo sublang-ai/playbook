@@ -28,10 +28,11 @@ CODE shall declare only the Coder player because review work belongs to the nest
 
 ### 3. Nested REVIEW boundary
 
-After the direct phase or the final IR-task phase, CODE shall invoke enabled playbook `review` once, over every CODE-owned commit of the run, with the authored request and suspend until the child returns under [DR-011](011-composable-playbook-execution.md) ([DR-102](102-code-reviews-the-intent-once.md)).
+After the direct or final IR-task phase, CODE shall invoke enabled playbook `review` once over the requested scope and every CODE-owned commit of the run, and suspend until the child returns under [DR-011](011-composable-playbook-execution.md) ([DR-102](102-code-reviews-the-intent-once.md)).
 Each child role shall use its explicit role binding under [DR-032](032-explicit-roles-session-players.md), so the child Coder continues CODE's conversation only where both bind the same player id.
-CODE shall apply its own acceptance criteria to the completed review under [DR-118](118-review-at-the-round-bound.md).
-An insufficient assessment, invalid terminal output, or authored child failure ends CODE with the child result and the exact last CODE-owned commit.
+CODE shall route a valid assessment by verdict under [DR-118](118-review-at-the-round-bound.md).
+A blocking verdict ends CODE with the assessment and its last owned commit.
+Failure to obtain a valid assessment ends CODE with the compact error and that commit.
 After REVIEW passes the direct phase or final IR task, CODE shall report its exact last CODE-owned commit rather than a later review-fix commit.
 
 ### 4. Registry boundary

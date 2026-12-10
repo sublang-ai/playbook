@@ -41,13 +41,22 @@ Where a Source's basename is outside the catalog's bindings, the compiler shall 
 
 ### compiler-workflow-contracts-4
 
-When the integration suite checks the published catalog, it shall verify its declared schema and public-interface-only scope, bidirectional structural agreement with the six exported output types, and acceptance of actual maintained runtime terminal outputs with rejection of altered or missing required fields [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)].
-The suite shall exercise all three REVIEW verdicts and both DECIDE and CODE success variants, including rejection of extra properties and of a value outside the declared verdict enum [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)].
+When the integration suite checks the published catalog, it shall verify its declared schema and public-interface-only scope, bidirectional structural agreement with the six exported output types, and acceptance of actual maintained runtime terminal outputs [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)].
+When integration drives the maintained REVIEW, CODE and DECIDE runtimes through correlated calls, the suite shall verify that the catalog accepts REVIEW's exact record for each of the three verdicts and accepts the callers' actual terminal outputs in this matrix [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)]:
+
+| Correlated REVIEW result | Expected CODE and DECIDE outputs |
+| --- | --- |
+| `clean` | `status: 'complete'` with the exact evaluated revision. |
+| `ready-with-findings` | `status: 'ready-with-findings'` with the exact evaluated revision and complete Reviewer report. |
+| `blocked` | `status: 'review-blocked'` with an `assessment` equal to the exact REVIEW record, narrowed to `verdict: 'blocked'`. |
+| Authored abort with or without an error, or execution error | `status: 'review-failed'`. CODE carries a compact `error`. DECIDE copies the child's status, `aborted` or `error`, into `reviewStatus` and includes the compact `error` only when supplied. |
+
+The suite shall verify that the catalog rejects extra fields, missing required fields, assessments and errors exchanged between blocked and failed variants, and wrong discriminators, including an unknown REVIEW verdict and a nonblocked verdict in a blocked variant's assessment [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)].
 
 ### compiler-workflow-contracts-5
 
 When compiler-input integration checks the package and definition closure, it shall verify independent catalog inclusion, reference discovery and changed catalog identity in the declared semantic inputs [[compiler-workflow-contracts-1](#compiler-workflow-contracts-1)], explicit source-owned predicate and invocation-correlation guidance [[compiler-workflow-contracts-2](#compiler-workflow-contracts-2)], and separate missing-interface versus missing-behavior guidance [[compiler-workflow-contracts-3](#compiler-workflow-contracts-3)].
-When integration drives catalog-bound callers that respectively require a clean review and allow deferral, the suite shall verify that an assessment with `ready-with-findings` continues only the latter path and that a `blocked` assessment reaches the caller's output guard through successful delivery and starts neither continuation [[compiler-workflow-contracts-2](#compiler-workflow-contracts-2)].
+When integration drives catalog-bound callers with explicit verdict predicates, one accepting only `clean` and one also accepting `ready-with-findings`, the suite shall verify that `ready-with-findings` continues only the second caller and that `blocked` reaches both callers' output guards through successful delivery and starts neither continuation [[compiler-workflow-contracts-2](#compiler-workflow-contracts-2)].
 
 ### compiler-workflow-contracts-7
 
