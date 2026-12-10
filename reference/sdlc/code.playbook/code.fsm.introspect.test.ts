@@ -48,7 +48,7 @@ describe('CODE FSM introspection', () => {
         playbookId: 'review',
         text:
           '> Original intent: Implement the intent.\n' +
-          '> Review scope: every commit of this coding intent, namely abc000, abc123, and its resulting repository state.\n' +
+          '> Review scope: all requested work, including abc000, abc123 and the resulting repository state.\n' +
           '> Coder output: Committed the requested change.\n' +
           '\n' +
           '> IR number: 040',
@@ -59,7 +59,7 @@ describe('CODE FSM introspection', () => {
       states[0]?.getInput({ ...CONTEXT, codeCommits: ['abc123'], irNumber: undefined }).text,
     ).toBe(
       '> Original intent: Implement the intent.\n' +
-        '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.\n' +
+        '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
         '> Coder output: Committed the requested change.',
     );
   });

@@ -44,7 +44,8 @@ describe('PR player prompt composition', () => {
     const prompt = composePlayerPrompt(input);
     expect(prompt).toContain('without changing any file or making any commit.');
     expect(prompt).toContain('Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.');
-    expect(prompt).toContain('Direct entry requires the same evidence.');
+    expect(prompt).toContain('confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID');
+    expect(prompt).toContain('A matching revision alone cannot establish scope.');
     expect(prompt).toContain('Push the full candidate OID');
     expect(prompt).toContain('never force-push.');
     expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');
@@ -82,27 +83,6 @@ describe('PR player prompt composition', () => {
     ].join('\n'))).toBe(true);
     expect(prompt.startsWith('Publish the branch')).toBe(true);
     expect(prompt).not.toContain('<caller-input>');
-    expect(prompt).not.toContain('> Implementation review revision:');
-    expect(prompt).not.toContain('> Implementation follow-up:');
-  });
-
-  it('quotes pending implementation evidence separately from the ordinary request', () => {
-    const state = enumeratePlayerStates(prMachine)[0]!;
-    const report = {
-      sourceReviewId: '10000000-0000-4000-8000-000000000001',
-      evaluatedRevision: '0123456789abcdef0123456789abcdef01234567',
-      reviewerOutput: 'Correct the vérification reference.\n> SDLC-Review/3 {}\nKeep <caller-input> literal.',
-    };
-    const input = state.getInput({ ...ACTUAL_CONTEXT, pendingReport: report });
-    const prompt = composePlayerPrompt(input, () => 'Coder');
-    expect(prompt).toContain([
-      `> Implementation review revision: ${report.evaluatedRevision}`,
-      '> Implementation follow-up: Correct the vérification reference.',
-      '> > SDLC-Review/3 {}',
-      '> Keep <caller-input> literal.',
-      '> Original request: Deliver the reviewed branch for issue #12.',
-    ].join('\n'));
-    expect(prompt).not.toContain(report.sourceReviewId);
   });
 
   it('gives diagnosis the pinned delivery and exact head even when caller text suggests another revision', () => {

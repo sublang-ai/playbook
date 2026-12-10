@@ -77,12 +77,15 @@ const PLANNING_RELAY_TEMPLATE = [
 ];
 const IMPLEMENTATION_REQUIREMENT =
   '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, IMPLEMENTATION_REQUIREMENT];
+const REVIEW_REQUIREMENT =
+  '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
+const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', IMPLEMENTATION_REQUIREMENT, REVIEW_REQUIREMENT];
+const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, ...CODE_REQUIREMENTS];
 const CODE_AFTER_DECIDE_TEMPLATE = [
   ...PLANNING_RELAY_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
-  IMPLEMENTATION_REQUIREMENT,
+  ...CODE_REQUIREMENTS,
 ];
 
 // One GEARS item's own text, up to the next item or section heading.
@@ -346,16 +349,19 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       '> Issue summary: <issue-summary>',
       '> Branch: <branch>',
       '> Base revision: <base-revision>',
+      '> Delivery scope: <delivery-scope>',
+      REVIEW_REQUIREMENT,
       '> CODE commit: <last-code-commit>',
-      '> CODE review: <code-review>',
-      '> DECIDE review: <design-review>',
+      '> CODE review: passed',
       '> Evaluated revision: <final-evaluated-revision>',
     ]);
 
     const nested = new Map(
       enumerateNestedPlaybookStates(devMachine).map((state) => [
         state.stateId,
-        state.getInput(CONTEXT),
+        state.getInput(state.stateId === 'callCode'
+          ? { ...CONTEXT, decideCommit: undefined, evaluatedRevision: undefined }
+          : CONTEXT),
       ]),
     );
     const planningRelay =
@@ -364,7 +370,12 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       stateId: 'callCode',
       sourceItem: 'DEV-2',
       playbookId: 'code',
-      text: `${planningRelay}\n${IMPLEMENTATION_REQUIREMENT}`,
+      text: [
+        planningRelay,
+        '> Delivery scope: The entire authorized change.',
+        IMPLEMENTATION_REQUIREMENT,
+        REVIEW_REQUIREMENT,
+      ].join('\n'),
     });
     expect(nested.get('callDecide')).toEqual({
       stateId: 'callDecide',
@@ -380,7 +391,9 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
         planningRelay,
         `> DECIDE commit: ${CONTEXT.decideCommit}`,
         `> Evaluated revision: ${CONTEXT.evaluatedRevision}`,
+        `> Delivery scope: The entire authorized change. Include the decision commit ${CONTEXT.decideCommit} and its review fixes through ${CONTEXT.evaluatedRevision}.`,
         IMPLEMENTATION_REQUIREMENT,
+        REVIEW_REQUIREMENT,
       ].join('\n'),
     });
 
@@ -423,33 +436,31 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
   });
 
   it('states the review handoffs in requirements cited by their verification flows', () => {
-    for (const [requirement, call, verification] of [
-      ['dev-36', 'dev-4', ['dev-28', 'dev-29']],
-      ['dev-37', 'dev-6', ['dev-29']],
-    ] as const) {
-      const body = gearsSection(requirement).trim();
-      expect(body, requirement).toContain(citation(call));
-      expect(body, requirement).toMatch(/^[^\n]+:\n\n(?:- [^\n]+(?:\n|$))+$/);
-      expect(source, requirement).toContain(body.replace(/ \[\[dev-\d+\]\(#dev-\d+\)\]/g, ''));
-      for (const test of verification) {
-        expect(gearsSection(test), test).toContain(citation(requirement));
-      }
-    }
+    expect(gearsSection('dev-36')).toContain(citation('dev-4'));
+    expect(gearsSection('dev-28')).toContain(citation('dev-36'));
+    expect(gearsSection('dev-29')).toContain(citation('dev-36'));
     expect(gearsSection('dev-35')).toContain(`a design report ${citation('dev-36')}`);
+    expect(source).toContain('frame the CODE request with the typed `design` header');
+    for (const call of ['dev-2', 'dev-4', 'dev-6']) {
+      expect(gearsSection('dev-37')).toContain(citation(call));
+    }
+    expect(gearsSection('dev-29')).toContain(citation('dev-37'));
+    expect(source).toContain('Use the same scope in both the CODE and PR requests.');
+    expect(source).toContain("CODE's clean result as its sole review evidence");
   });
 
   it('pins every authored child outcome to its compiled route', () => {
     for (const clause of [
       '`dev` completes with the successful result of its final child call.',
-      'If a child returns an authored abort or failure, or a terminal result that does not prove the success required for the selected path, `dev` shall start no later child and shall relay that canonical result; a `branch` or `pr` failure ends `dev` under this same rule.',
-      'If a child call fails outside its authored result contract, `dev` shall park as failed and retain the control-plane error.',
-      "`dev` shall consume commit, revision, branch, and pull-request identities only from each child's canonical structured result, never from player prose.",
-      'Only after `decide` succeeds shall `dev` call playbook `code`',
-      '`dev` shall not separately call `review` for the design scope already reviewed by `decide`.',
+      'An authored child abort, failure or insufficient success stops the path and relays the canonical result.',
+      'An out-of-contract call failure parks `dev` with its control-plane error.',
+      "Use only each child's canonical structured result, with full lowercase Git OIDs for every revision.",
+      'After `decide` succeeds, `dev` shall call playbook `code`',
+      '`dev` makes no separate design review call.',
       'For code via pull request and decide then code via pull request, `dev` shall first call playbook `branch`',
-      'Only after `branch` succeeds shall `dev` continue with the `code` call for code via pull request, or the `decide` call and then the `code` call for decide then code via pull request, each with the same input as its plain path above.',
-      'On a plain path, `code` success completes `dev`.',
-      'On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr`',
+      'After `branch` succeeds, continue with the corresponding calls above.',
+      'Clean, verified CODE success completes a plain path.',
+      'On a PR path it authorizes the call to `pr`',
       'A plain path calls neither `branch` nor `pr`.',
     ]) {
       expect(source).toContain(clause);
@@ -496,7 +507,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-6')).toContain(
       'While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:',
     );
-    expect(gearsSection('dev-35')).toContain('either CODE success requires a `verifiedDesign` witness');
+    expect(gearsSection('dev-35')).toContain('require a `verifiedDesign` witness');
     // Only after `branch` succeeds does `dev` continue with `code`, or with
     // `decide` and then `code`, through the plain path's own call.
     expect(gearsSection('dev-2')).toContain(

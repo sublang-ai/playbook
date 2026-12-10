@@ -45,7 +45,7 @@ export function validatePrOptions(optionSlice) {
 export const prPlaybookRegistryEntry = {
     id: 'pr',
     command: 'pr',
-    intent: 'publish the exact reviewed and verified branch head as a pull request, wait for its checks, diagnose failures and repair actionable checks through code, and merge it',
+    intent: 'publish a branch head with clean independent review and passing verification for the full proposed delivery, wait for its pull request checks, repair actionable failures through code, and merge it',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',

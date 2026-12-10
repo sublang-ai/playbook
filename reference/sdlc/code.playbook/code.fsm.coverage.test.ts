@@ -556,7 +556,7 @@ describe('CODE FSM transition coverage', () => {
     // A direct intent names its one commit and relays no IR block.
     expect(workflow.reviewInputs[0]?.text).toBe(encodeReviewHandoff('review',
       '> Original intent: Fix the bug.\n' +
-        '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.\n' +
+        '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
         '> Coder output: Committed the change.',
       { kind: 'review-implementation' },
     ));
@@ -618,7 +618,7 @@ describe('CODE FSM transition coverage', () => {
     // as the Source's second, separate quote block.
     expect(workflow.reviewInputs[0]?.text).toBe(encodeReviewHandoff('review',
       '> Original intent: Large change.\n' +
-        '> Review scope: every commit of this coding intent, namely ir040, task1, task2, and its resulting repository state.\n' +
+        '> Review scope: all requested work, including ir040, task1, task2 and the resulting repository state.\n' +
         '> Coder output: Completed task 2.\n' +
         '\n' +
         '> IR number: 040',
@@ -667,7 +667,7 @@ describe('CODE FSM transition coverage', () => {
       'reviewIntent',
     ]);
     expect(workflow.reviewInputs[0]?.text).toContain(
-      '> Review scope: every commit of this coding intent, namely task3, task4, and its resulting repository state.',
+      '> Review scope: all requested work, including task3, task4 and the resulting repository state.',
     );
     expect(workflow.reviewInputs[0]?.text).toContain('> IR number: 040');
   });

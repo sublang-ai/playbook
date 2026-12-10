@@ -63,9 +63,19 @@ describe('DEV FSM introspection', () => {
       '> Prior discussion: Analyst question: Narrow or broad?\n' +
       '> Boss reply: Narrow.\n' +
       '> Planning result: Proceed with code.';
-    const implementationRequirement =
-      '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-    expect(states.map((state) => state.getInput(CONTEXT))).toEqual([
+    const scope = '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
+      'from the merge base with the planned target through the candidate, including authorized commits already ' +
+      `present at branch creation (${BASE_REVISION}).`;
+    const designScope = `${scope} Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.`;
+    const reviewRequirement =
+      '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
+    const requirements = [
+      '> Implementation requirement: Create or continue an IR for this change, even for a single task.',
+      reviewRequirement,
+    ];
+    expect(states.map((state) => state.getInput(state.stateId === 'callCode'
+      ? { ...CONTEXT, decideCommit: undefined, evaluatedRevision: undefined }
+      : CONTEXT))).toEqual([
       {
         stateId: 'createBranch',
         sourceItem: 'DEV-5',
@@ -76,7 +86,7 @@ describe('DEV FSM introspection', () => {
         stateId: 'callCode',
         sourceItem: 'DEV-2',
         playbookId: 'code',
-        text: `${planningRelay}\n${implementationRequirement}`,
+        text: [planningRelay, scope, ...requirements].join('\n'),
       },
       {
         stateId: 'callDecide',
@@ -92,7 +102,8 @@ describe('DEV FSM introspection', () => {
           planningRelay,
           `> DECIDE commit: ${DECIDE_COMMIT}`,
           `> Evaluated revision: ${DESIGN_REVISION}`,
-          implementationRequirement,
+          designScope,
+          ...requirements,
         ].join('\n'),
       },
       {
@@ -107,9 +118,10 @@ describe('DEV FSM introspection', () => {
           '> Issue summary: Issue #12: the retry loops forever.',
           '> Branch: issue-12-flaky-retry',
           `> Base revision: ${BASE_REVISION}`,
+          designScope,
+          reviewRequirement,
           `> CODE commit: ${CODE_COMMIT}`,
           '> CODE review: passed',
-          `> DECIDE review: passed for ${DECIDE_COMMIT} at ${DESIGN_REVISION}`,
           `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
         ].join('\n'),
       },

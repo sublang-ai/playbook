@@ -20,13 +20,7 @@ function transitions(value) {
         actions: arm.actions,
     }));
 }
-// Only invocation metadata is read here. Supply empty command operands
-// so even the guarded follow-up recording input can be inspected.
-const INTROSPECTION_CONTEXT = {
-    pullRequest: '', pullRequestUrl: '', pullRequestRepository: '', pullRequestBase: '',
-    deliveryBranch: '', publishedHead: '',
-    pendingReport: { sourceReviewId: '', evaluatedRevision: '', reviewerOutput: '' },
-};
+const EMPTY_CONTEXT = {};
 function enumerateInvokingStates(machine, src) {
     const states = rawConfig(machine).states ?? {};
     return Object.entries(states).flatMap(([stateId, state]) => {
@@ -34,7 +28,7 @@ function enumerateInvokingStates(machine, src) {
         if (invoke?.src !== src || invoke.input === undefined)
             return [];
         const getInput = (context) => invoke.input?.({ context });
-        const { sourceItem } = getInput(INTROSPECTION_CONTEXT);
+        const { sourceItem } = getInput(EMPTY_CONTEXT);
         if (sourceItem === undefined) {
             throw new Error(`PR state ${stateId} invokes ${src} without a sourceItem`);
         }

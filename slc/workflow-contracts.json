@@ -558,25 +558,6 @@
                 "const": "not-merged"
               },
               "reason": {
-                "const": "follow-up-unrecorded"
-              },
-              "pullRequest": {
-                "type": "string"
-              },
-              "pullRequestUrl": {
-                "type": "string"
-              }
-            },
-            "required": ["status", "reason", "pullRequest", "pullRequestUrl"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "const": "not-merged"
-              },
-              "reason": {
                 "const": "checks-failed"
               },
               "pullRequest": {

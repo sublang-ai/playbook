@@ -10,7 +10,6 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { encodeReviewHandoff } from '../../../src/review-handoff.js';
 import { createWorktreeHostCapabilities } from '../code.playbook/host-capabilities.js';
 import createRuntime, {
   type PlaybookPorts,
@@ -36,6 +35,11 @@ const PR = pullRequestPins('12');
 type MergeMethod = 'merge' | 'squash' | 'rebase';
 type MergePolicy = MergeMethod | 'repository';
 type PullRequest = typeof PR & { headRepository: string; head: string };
+type ReviewEvidence = {
+  evaluatedRevision: string;
+  scopeBase: string;
+  verdict: 'clean' | 'ready-with-findings';
+};
 
 const exec = promisify(execFile);
 const temporary: string[] = [];
@@ -85,7 +89,7 @@ function controlledGitHub(delivery: typeof PR) {
   };
 }
 
-async function fixture({ nested = false, dirty = false, delivery = PR, firstScript = 'waitForChecks' } = {}) {
+async function fixture({ nested = false, dirty = false, delivery = PR, withDesign = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pr-opening-'));
   temporary.push(root);
   const repo = join(root, 'work');
@@ -116,6 +120,14 @@ async function fixture({ nested = false, dirty = false, delivery = PR, firstScri
   await git(repo, 'config', `url.${remote}.insteadOf`, origin);
   await git(repo, 'push', '-qu', 'origin', BASE);
   await git(repo, 'switch', '-qc', BRANCH);
+
+  let designRevision = baseRevision;
+  if (withDesign) {
+    await writeFile(join(repo, 'retry-design.md'), 'Retry transient errors with backoff.\n');
+    await git(repo, 'add', 'retry-design.md');
+    await git(repo, 'commit', '-qm', 'Design retry behavior');
+    designRevision = await git(repo, 'rev-parse', 'HEAD');
+  }
 
   await writeFile(join(repo, 'retry.txt'), 'three retries\n');
   await git(repo, 'add', 'retry.txt');
@@ -161,7 +173,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, firstScri
     async callPlaybook() { throw new Error('publication must finish before calling a child'); },
     async recordStep(step, position) {
       if (step.kind !== 'script') return;
-      expect(step.stateId).toBe(firstScript);
+      expect(step.stateId).toBe('waitForChecks');
       waits.push(position);
       controller.abort();
       controller.signal.throwIfAborted();
@@ -184,7 +196,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, firstScri
     playbookId: 'pr',
     sessionId,
     rootSessionId,
-    ...(nested ? { parentSessionId: rootSessionId, parentCallId: 'dev-pr', depth: 1 } : { depth: 0 }),
+    ...(nested ? { parentSessionId: rootSessionId, parentCallId: 'unrelated-caller-pr', depth: 1 } : { depth: 0 }),
     ports,
   };
   await runtime.init(session);
@@ -199,8 +211,11 @@ async function fixture({ nested = false, dirty = false, delivery = PR, firstScri
     await git(repo, 'push', '-q', 'origin', `${head}:refs/heads/${BRANCH}`);
     await git(repo, 'branch', `--set-upstream-to=origin/${BRANCH}`, BRANCH);
   };
-  const requireExactEvidence = async (reviewed: string | undefined, verified: string | undefined) => {
-    if (reviewed !== head) return 'Independent review does not cover the exact evaluated revision.';
+  const cleanReview: ReviewEvidence = { evaluatedRevision: head, scopeBase: baseRevision, verdict: 'clean' };
+  const requireExactEvidence = async (review: ReviewEvidence | undefined, verified: string | undefined) => {
+    if (review?.evaluatedRevision !== head) return 'Independent review does not cover the exact evaluated revision.';
+    if (review.scopeBase !== baseRevision) return 'Independent review omits part of the proposed delivery.';
+    if (review.verdict !== 'clean') return 'Independent review has remaining findings.';
     if (verified !== head) return 'Passing verification does not cover the changed retry inputs at the evaluated revision.';
     expect(await git(repo, 'show', `${head}:retry.txt`)).toBe('three retries with backoff');
     expect(await git(repo, 'log', '-1', '--format=%B', head)).toContain('Verification: retry with backoff PASS');
@@ -209,7 +224,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, firstScri
   const deliver = async (policy: MergePolicy, afterPush?: () => Promise<void>) => {
     const prior = github.findOpen();
     if (prior && !sameTarget(prior)) return 'The existing pull request targets a different branch or repository.';
-    const obstacle = await requireExactEvidence(head, head);
+    const obstacle = await requireExactEvidence(cleanReview, head);
     if (obstacle) return obstacle;
     expect(await git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH);
     expect(await git(repo, 'rev-parse', 'HEAD')).toBe(head);
@@ -234,7 +249,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, firstScri
     ].join('\n');
   };
 
-  return { repo, remote, baseRevision, lastCodeCommit, head, delivery, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, send, branchHeads, addExisting, requireExactEvidence, deliver };
+  return { repo, remote, baseRevision, designRevision, lastCodeCommit, head, cleanReview, delivery, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, send, branchHeads, addExisting, requireExactEvidence, deliver };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -244,10 +259,10 @@ function sameTarget(pr: PullRequest) {
     pr.headRepository === REPOSITORY && pr.deliveryBranch === BRANCH;
 }
 
-function devInput(host: Fixture, supplied: Partial<typeof PR & { finalEvaluatedRevision: string }> = {}) {
+function deliveryInput(host: Fixture, supplied: Partial<typeof PR & { finalEvaluatedRevision: string }> = {}) {
   return [
     `> Original request: ${REQUEST}`,
-    `> Planning result: Deliver to ${supplied.pullRequestRepository ?? REPOSITORY} against ${supplied.pullRequestBase ?? BASE}.`,
+    `> Deliver to ${supplied.pullRequestRepository ?? REPOSITORY} against ${supplied.pullRequestBase ?? BASE}.`,
     '> Issue summary: The first failure should not end the retry loop.',
     `> Branch: ${supplied.deliveryBranch ?? BRANCH}`,
     `> Base revision: ${host.baseRevision}`,
@@ -264,18 +279,13 @@ function accepted(target: string, outcome: string) {
   return { source: 'openPullRequest', target, acceptedOutcome: outcome };
 }
 
-function expectOpening(
-  host: Fixture,
-  policy: MergePolicy,
-  candidate: unknown = opened(policy, host.delivery),
-  firstScript = 'waitForChecks',
-) {
+function expectOpening(host: Fixture, policy: MergePolicy, candidate: unknown = opened(policy, host.delivery)) {
   expect(host.waits).toHaveLength(1);
-  expect(host.accepted.at(-1)).toEqual(accepted(firstScript, 'opened'));
+  expect(host.accepted.at(-1)).toEqual(accepted('waitForChecks', 'opened'));
   expect(host.statuses).toContain('→ opened');
   expect(host.waits[0]).toMatchObject({
     recoveryCheckpoint: {
-      stateId: firstScript,
+      stateId: 'waitForChecks',
       machine: { context: { ...host.delivery, mergePolicy: policy, publishedHead: host.head } },
     },
   });
@@ -373,10 +383,9 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
 
     const prompt = host.calls[0]!.prompt;
     expect(prompt).toContain(`> Original request: ${request}`);
-    expect(prompt).toContain('On direct entry use them as the candidate branch and revision.');
+    expect(prompt).toContain('Use the attached non-default branch and its full HEAD OID as the candidate.');
     expect(prompt).toContain('Ask Boss for a supported remote if either differs');
-    expect(prompt).toContain('Accept canonical review results relayed by DEV');
-    expect(prompt).toContain('Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID');
+    expect(prompt).toContain('Before pushing, confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID');
     expect(prompt).toContain('Resolve the merge policy before pushing or opening anything.');
     expect(prompt).toContain('Push the full candidate OID to the delivery branch ref on the confirmed remote');
     expect(prompt).toContain('never force-push');
@@ -394,7 +403,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expectOpening(host, scenario.policy);
   });
 
-  it('reuses the DEV delivery target only after GitHub advances from the old CODE head', async () => {
+  it('reuses the pinned delivery target only after GitHub advances from the old CODE head', async () => {
     const host = await fixture({ nested: true });
     await host.addExisting();
     const stale = gate();
@@ -410,7 +419,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
       });
     });
     host.judge.push(opened('repository'));
-    const input = devInput(host);
+    const input = deliveryInput(host);
     const running = host.send(input);
     try {
       await Promise.race([stale.wait, running.then(() => { throw new Error('publication settled before the stale observation'); })]);
@@ -424,73 +433,56 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     }
     const prompt = host.calls[0]!.prompt;
     for (const line of input.split('\n')) expect(prompt).toContain(line);
-    expect(prompt).toContain("confirm they occur in that order in the candidate's ancestry");
+    expect(prompt).toContain("in the candidate's ancestry, in that order when both are supplied.");
     expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');
     expect(host.github.observations).toEqual([host.lastCodeCommit, host.head]);
     expect(host.github.creations).toEqual([]);
     expectOpening(host, 'repository');
   });
 
-  it.each(['opened', 'reused'] as const)('hands the exact pending implementation report to recording after the PR is %s', async (opening) => {
-    const host = await fixture({ nested: true, dirty: true, firstScript: 'recordFollowUp' });
-    if (opening === 'reused') await host.addExisting();
-    const report = {
-      sourceReviewId: randomUUID(),
-      evaluatedRevision: host.head,
-      reviewerOutput: 'Remove the stale vérification reference.\n> Keep the scope unchanged.',
-    };
-    const designReport = 'Previously resolved design evidence applies to the first implementation commit.';
-    const request = `${devInput(host)}\n> ${designReport}`;
-    const candidate = opened('repository');
-    host.coder.push(async () => {
-      const prompt = host.calls[0]!.prompt;
-      expect(prompt).toContain(`> Implementation review revision: ${host.head}`);
-      expect(prompt).toContain(`> Implementation follow-up: ${report.reviewerOutput.replaceAll('\n', '\n> ')}`);
-      expect(prompt).toContain('confirm before pushing that it covers the proposed delivery scope');
-      expect(prompt).toContain('Leave publication of any pending implementation follow-up to the dedicated recording step.');
-      return host.deliver('repository', async () => {
-        expect(host.waits).toEqual([]);
-        if (opening === 'reused') host.github.setOpen({ ...PR, headRepository: REPOSITORY, head: host.head });
-      });
-    });
-    host.judge.push(candidate);
+  it.each([false, true])('uses the same ordinary publication request with nested entry = %s', async (nested) => {
+    const host = await fixture({ nested });
+    const input = [
+      'SDLC-Review/1 {',
+      REQUEST,
+      `Clean independent review covered the full delivery from ${host.baseRevision} through ${host.head}.`,
+      `Retry verification passed at ${host.head}.`,
+    ].join('\n');
+    host.coder.push(() => host.deliver('repository'));
+    host.judge.push(opened('repository'));
 
-    await host.send(encodeReviewHandoff('pr', request, { kind: 'implementation', report }));
+    await host.send(input);
 
-    expectOpening(host, 'repository', candidate, 'recordFollowUp');
-    const position = host.waits[0]?.recoveryCheckpoint;
-    expect(position?.machine).toMatchObject({ context: { callerInput: request, pendingReport: report } });
-    expect(position?.prompt).toContain(report.reviewerOutput);
-    expect(position?.prompt).not.toContain(designReport);
-    expect(host.github.creations).toHaveLength(opening === 'opened' ? 1 : 0);
-    for (const { body } of host.github.creations) {
-      expect(body).not.toContain(report.reviewerOutput);
-      expect(body).not.toContain(designReport);
-    }
-    expect(host.github.observations).toEqual([host.head]);
-    expect(await host.branchHeads()).toContain(`${host.head} refs/heads/${BRANCH}`);
+    expect(host.calls).toHaveLength(1);
+    expect(host.calls[0]!.prompt).toContain(`> Original request: ${input.replaceAll('\n', '\n> ')}`);
+    expectOpening(host, 'repository');
   });
 
-  it.each(['stale report revision', 'wrong report scope'] as const)('refuses a nested publication with a %s before pushing', async (mismatch) => {
-    const host = await fixture({ nested: true });
+  it.each([false, true])('refuses a clean review of only the last task at the exact HEAD with nested entry = %s', async (nested) => {
+    const host = await fixture({ nested, withDesign: true });
     const before = await host.branchHeads();
-    const report = {
-      sourceReviewId: randomUUID(),
-      evaluatedRevision: mismatch === 'stale report revision' ? host.lastCodeCommit : host.head,
-      reviewerOutput: mismatch === 'stale report revision' ? 'Retain this finding on the retry implementation.' : 'Reviewed the unrelated logging package.',
-    };
-    const refusal = `Publication evidence has a ${mismatch}.\nNo push was attempted.`;
-    host.coder.push(() => {
-      const prompt = host.calls[0]!.prompt;
-      expect(prompt).toContain(`> Implementation review revision: ${report.evaluatedRevision}`);
-      expect(prompt).toContain(`> Implementation follow-up: ${report.reviewerOutput}`);
-      expect(prompt).toContain('Refuse publication on either mismatch.');
-      return refusal;
+    const review = { ...host.cleanReview, scopeBase: host.designRevision };
+    const input = [
+      deliveryInput(host),
+      `Clean independent review covered the last task from ${review.scopeBase} through ${review.evaluatedRevision}.`,
+      `Retry verification passed at ${host.head}.`,
+    ].join('\n');
+    const report = 'Independent review omits part of the proposed delivery.';
+    host.coder.push(async () => {
+      const { prompt } = host.calls[0]!;
+      expect(prompt).toContain('Compare the review request scope with the proposed delivery and the returned evaluated revision with the candidate.');
+      expect(prompt).toContain('The proposed delivery is the full change from the merge base with the target branch through the candidate.');
+      expect(prompt).toContain(`> Clean independent review covered the last task from ${review.scopeBase} through ${review.evaluatedRevision}.`);
+      expect(await git(host.repo, 'merge-base', `origin/${BASE}`, host.head)).toBe(host.baseRevision);
+      expect(await git(host.repo, 'diff', '--name-only', review.scopeBase, host.head)).toBe('retry.txt');
+      expect(await git(host.repo, 'diff', '--name-only', host.baseRevision, host.head)).toBe('retry-design.md\nretry.txt');
+      return (await host.requireExactEvidence(review, host.head))!;
     });
 
-    await expectRefusal(host, encodeReviewHandoff('pr', devInput(host), { kind: 'implementation', report }), refusal);
+    await expectRefusal(host, input, report);
 
     expect(await host.branchHeads()).toBe(before);
+    expect(host.github.observations).toEqual([]);
   });
 
   it('restores the first wait with the published pins after the local checkout changes', async () => {
@@ -548,10 +540,14 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expect(await host.branchHeads()).toBe(remoteBefore);
   });
 
-  it.each(['missing review', 'stale review', 'missing verification', 'stale verification'] as const)(
+  it.each(['missing review', 'stale review', 'conditional review', 'missing verification', 'stale verification'] as const)(
     'refuses %s for the attached HEAD without publishing', async (evidence) => {
       const host = await fixture();
-      const review = evidence === 'missing review' ? undefined : evidence === 'stale review' ? host.lastCodeCommit : host.head;
+      const review: ReviewEvidence | undefined = evidence === 'missing review' ? undefined : {
+        ...host.cleanReview,
+        evaluatedRevision: evidence === 'stale review' ? host.lastCodeCommit : host.head,
+        verdict: evidence === 'conditional review' ? 'ready-with-findings' : 'clean',
+      };
       const verification = evidence === 'missing verification' ? undefined : evidence === 'stale verification' ? host.lastCodeCommit : host.head;
       const report = (await host.requireExactEvidence(review, verification))!;
       const before = await host.branchHeads();
@@ -560,8 +556,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
       await expectRefusal(host, REQUEST, `${report}\nNo push was attempted.`);
 
       expect(await host.branchHeads()).toBe(before);
-      expect(host.calls[0]!.prompt).toContain('Direct entry requires the same evidence.');
-      expect(host.calls[0]!.prompt).toContain('the review or verification evidence is missing or stale');
+      expect(host.calls[0]!.prompt).toContain('the review has findings, or the review or verification evidence is missing, stale, or narrower than the proposed delivery.');
     },
   );
 
@@ -577,7 +572,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     const host = await fixture({ nested: true });
     if (existing) await host.addExisting(existing);
     const before = await host.branchHeads();
-    const input = devInput(host, supplied);
+    const input = deliveryInput(host, supplied);
     const report = `I found ${target}.\nNo push was attempted.`;
     host.coder.push(async () => {
       if (existing) expect(sameTarget(host.github.findOpen()!)).toBe(false);

@@ -163,7 +163,7 @@ Results:
 When the direct phase [[code-1](#code-1)] or the final IR-task phase [[code-1](#code-1)] [[code-2](#code-2)] ends with its one new commit [[code-8](#code-8)], Captain shall call playbook `review`:
 
 > > Original intent: <caller-input>
-> > Review scope: every commit of this coding intent, namely <code-commits>, and its resulting repository state.
+> > Review scope: all requested work, including <code-commits> and the resulting repository state.
 > > Coder output: <coder-output>
 >
 > > IR number: <ir-number>
@@ -181,7 +181,7 @@ When the direct phase [[code-1](#code-1)] or the final IR-task phase [[code-1](#
 
 ### code-15
 
-`code` shall call `review` [[code-3](#code-3)] once over every `code`-owned commit of this run [[code-19](#code-19)], oldest first.
+`code` shall call `review` [[code-3](#code-3)] once over the requested scope, including every `code`-owned commit of this run [[code-19](#code-19)], oldest first.
 
 ### code-32
 
@@ -248,7 +248,7 @@ While Coder has completed a new change intent in one direct phase, when `review`
 - prompt Coder once with the caller's request [[code-1](#code-1)] [[code-4](#code-4)];
 - relay the executed checks and results in Coder's final report (or the reason none applies), including the original verification and IR reference supplied for a CI repair [[code-1](#code-1)] [[code-3](#code-3)];
 - identify the phase's one new commit from the repository-effect receipt [[code-8](#code-8)] [[code-20](#code-20)];
-- call `review` once, with that commit as the review scope [[code-3](#code-3)] [[code-15](#code-15)] and no IR number [[code-17](#code-17)];
+- call `review` once, including that commit in the requested scope [[code-3](#code-3)] [[code-15](#code-15)] and no IR number [[code-17](#code-17)];
 - return, only once `review` has passed [[code-16](#code-16)], that commit, the evaluated revision `review` returned, and the fact that the review passed with no unsettled findings [[code-5](#code-5)] [[code-18](#code-18)].
 
 ### code-23

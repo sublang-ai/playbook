@@ -246,7 +246,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     const current = { ...legacy, codeCommitsText: commits.join(', ') };
     const expected = [
       '> Original intent: Implement the request.',
-      '> Review scope: every commit of this coding intent, namely first-receipt-oid, second-receipt-oid, and its resulting repository state.',
+      '> Review scope: all requested work, including first-receipt-oid, second-receipt-oid and the resulting repository state.',
       '> Coder output: Completed IR 040 and committed the requested change.',
       '> `pnpm test` passed.',
       '> The CLI exited with status 0 in the fresh-worktree procedure.',

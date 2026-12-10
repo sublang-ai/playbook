@@ -548,7 +548,7 @@ describe('linked CODE runtime', () => {
       text: encodeReviewHandoff('review',
         '> Original intent: Fix the bug.\n' +
         '> Preserve compatibility.\n' +
-        `> Review scope: every commit of this coding intent, namely ${host.commitOids[0]}, and its resulting repository state.\n` +
+        `> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.\n` +
         '> Coder output: Tests passed.',
         { kind: 'review-implementation' },
       ),
@@ -624,7 +624,7 @@ describe('linked CODE runtime', () => {
       expect(host.playerCalls).toHaveLength(1);
       expect(host.judgePrompts).toHaveLength(1);
       expect(host.childRequests).toHaveLength(1);
-      expect(host.childRequests[0]?.text).toContain(`> Review scope: every commit of this coding intent, namely ${host.commitOids[0]}, and its resulting repository state.`);
+      expect(host.childRequests[0]?.text).toContain(`> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.`);
       expect(host.childRequests[0]?.text).toContain(finalText.replace(/\n/g, '\n> '));
       expect(host.effectLedger.snapshot().boundaries[0]?.finalText).toBe(finalText);
       expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt).toMatchObject({ classification: 'one-descendant-commit', commitOid: host.commitOids[0] });
@@ -690,7 +690,7 @@ describe('linked CODE runtime', () => {
       ]);
       // DR-102: both tasks precede the one REVIEW, whose scope names both.
       expect(host.childRequests).toHaveLength(1);
-      expect(host.childRequests[0]?.text).toContain(`> Review scope: every commit of this coding intent, namely ${host.commitOids[0]}, ${host.commitOids[1]}, and its resulting repository state.`);
+      expect(host.childRequests[0]?.text).toContain(`> Review scope: all requested work, including ${host.commitOids[0]}, ${host.commitOids[1]} and the resulting repository state.`);
       expect(host.childRequests[0]?.text).toContain('> IR number: 009');
       expect(result).toMatchObject({ outcome: 'terminal', output: { lastCodeCommit: host.commitOids[1], allReviewsPassed: true } });
     } finally {
@@ -775,7 +775,7 @@ describe('linked CODE runtime', () => {
         expect(host.childRequests[0]?.playbookId).toBe('review');
         expect(host.childRequests[0]?.text.split('\n')).toContain(`> IR number: ${retainedIr}`);
         expect(host.childRequests[0]?.text).toContain(
-          `> Review scope: every commit of this coding intent, namely ${host.commitOids.join(', ')}, and its resulting repository state.`,
+          `> Review scope: all requested work, including ${host.commitOids.join(', ')} and the resulting repository state.`,
         );
 
         const evaluatedRevision = host.commitOids.at(-1)!;
@@ -1030,7 +1030,7 @@ describe('linked CODE runtime', () => {
       // commit, the second phase's taken from its cumulative receipt (DR-088 §1).
       expect(acceptedOutcomes(host).map(({ acceptedOutcome }) => acceptedOutcome)).toEqual(['moreTasks', 'needsBossReply', 'finalTask']);
       expect(host.childRequests).toHaveLength(1);
-      expect(host.childRequests[0]?.text).toContain(`namely ${host.commitOids[0]}, ${host.commitOids[2]}, and its resulting repository state.`);
+      expect(host.childRequests[0]?.text).toContain(`including ${host.commitOids[0]}, ${host.commitOids[2]} and the resulting repository state.`);
       expect(finished).toMatchObject({ output: { lastCodeCommit: host.commitOids[2] } });
     } finally {
       await runtime.dispose();
@@ -1141,7 +1141,7 @@ describe('linked CODE runtime', () => {
           commits: host.commitOids,
         });
       expect(host.childRequests[0]?.text).toContain(
-        `> Review scope: every commit of this coding intent, namely ${host.commitOids[1]}, and its resulting repository state.`,
+        `> Review scope: all requested work, including ${host.commitOids[1]} and the resulting repository state.`,
       );
       expect(host.statuses).toContain('→ directCommit');
       expect(result).toMatchObject({
@@ -1175,7 +1175,7 @@ describe('linked CODE runtime', () => {
       expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt)
         .toMatchObject({ classification: 'unchanged' });
       expect(host.childRequests[0]?.text).toContain(
-        `> Review scope: every commit of this coding intent, namely ${head}, and its resulting repository state.`,
+        `> Review scope: all requested work, including ${head} and the resulting repository state.`,
       );
       expect(result).toMatchObject({
         outcome: 'terminal',
@@ -1357,7 +1357,7 @@ describe('linked CODE runtime', () => {
     expect(host.childRequests.map(({ text }) => text)).toEqual([
       encodeReviewHandoff('review',
         '> Original intent: Implement the large change.\n' +
-          `> Review scope: every commit of this coding intent, namely ${host.commitOids.join(', ')}, and its resulting repository state.\n` +
+          `> Review scope: all requested work, including ${host.commitOids.join(', ')} and the resulting repository state.\n` +
           '> Coder output: Completed task 2.\n' +
           '\n' +
           '> IR number: 040',
@@ -1619,7 +1619,7 @@ describe('linked CODE runtime', () => {
     expect(host.playerCalls).toHaveLength(2);
     expect(host.childRequests).toHaveLength(1);
     expect(host.childRequests[0]?.text).toContain(
-      `namely ${host.commitOids[0]}, ${host.commitOids[1]}, and its resulting repository state.`,
+      `including ${host.commitOids[0]}, ${host.commitOids[1]} and the resulting repository state.`,
     );
     expect(host.childRequests[0]?.text).toContain('> IR number: 041');
     await runtime.dispose();
@@ -1753,7 +1753,7 @@ describe('linked CODE runtime', () => {
       expect(host.playerCalls).toHaveLength(1);
       expect(host.childRequests).toHaveLength(1);
       expect(host.childRequests[0]?.text).toContain(
-        `> Review scope: every commit of this coding intent, namely ${host.commitOids[0]}, and its resulting repository state.`,
+        `> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.`,
       );
       expect(JSON.stringify(child)).toBe(originalChild);
       await runtime.dispose();
@@ -1869,7 +1869,7 @@ describe('linked CODE runtime', () => {
         expect(host.childRequests).toHaveLength(1);
         const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
         expect(review.handoff).toEqual({ kind: 'verify-design', report: DESIGN_REPORT, firstImplementationCommit });
-        expect(review.request).toContain(`namely ${firstImplementationCommit}, and its resulting repository state.`);
+        expect(review.request).toContain(`including ${firstImplementationCommit} and the resulting repository state.`);
 
         const matching = {
           sourceReviewId: DESIGN_REPORT.sourceReviewId,
@@ -2231,7 +2231,7 @@ describe('linked CODE runtime', () => {
       expect(host.childRequests).toHaveLength(1);
       const review = host.childRequests[0];
       expect(review?.playbookId).toBe('review');
-      expect(review?.text).toContain(`namely ${head}, and its resulting repository state`);
+      expect(review?.text).toContain(`including ${head} and the resulting repository state`);
       expect(review?.text).toContain('> Coder output: Repaired offline CI in one commit');
       const message = await git(repo, 'show', '-s', '--format=%B', head);
       for (const line of [irReference, reproducedFailure, ...repairResults]) {

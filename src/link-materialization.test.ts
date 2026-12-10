@@ -601,19 +601,6 @@ void missing;
     ]);
   });
 
-  it('verifies the maintained PR recording declaration in TypeScript and emitted JavaScript (compiler-optimization-5)', () => {
-    const pr = join(packageRoot, 'reference/sdlc/pr.playbook');
-    const gears = join(pr, 'pr.gears.md');
-    const missing = verifyRecording(gears);
-    expect(missing.status, missing.stderr).toBe(1);
-    expect(JSON.parse(missing.stderr).message).toContain('missing declaration for pr-42');
-
-    for (const artifact of ['pr.fsm.ts', 'pr.fsm.js']) {
-      const verified = verifyRecording(gears, cli, join(pr, artifact));
-      expect(verified.status, `${artifact}: ${verified.stderr}`).toBe(0);
-    }
-  });
-
   it('links an unannotated dynamic script with or without optimized GEARS (compiler-optimization-5)', () => {
     writeFileSync(fsm, '// The ordinary script has no confirmOnZero property.\n' + fixture(false).replace(
       "input: () => ({ stateId: 'setup'", "input: ({ context }) => ({ cwd: context.cwd, stateId: 'setup'",

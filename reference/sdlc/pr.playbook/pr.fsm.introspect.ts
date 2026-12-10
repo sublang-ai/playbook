@@ -94,13 +94,7 @@ function transitions(value: unknown): readonly InvokingTransition[] {
   }));
 }
 
-// Only invocation metadata is read here. Supply empty command operands
-// so even the guarded follow-up recording input can be inspected.
-const INTROSPECTION_CONTEXT: PrContext = {
-  pullRequest: '', pullRequestUrl: '', pullRequestRepository: '', pullRequestBase: '',
-  deliveryBranch: '', publishedHead: '',
-  pendingReport: { sourceReviewId: '', evaluatedRevision: '', reviewerOutput: '' },
-};
+const EMPTY_CONTEXT: PrContext = {};
 
 interface InvokingStateInfo<Input extends ActorInput> {
   readonly stateId: string;
@@ -119,7 +113,7 @@ function enumerateInvokingStates<Input extends ActorInput>(
     if (invoke?.src !== src || invoke.input === undefined) return [];
     const getInput = (context: PrContext): Input =>
       invoke.input?.({ context }) as Input;
-    const { sourceItem } = getInput(INTROSPECTION_CONTEXT);
+    const { sourceItem } = getInput(EMPTY_CONTEXT);
     if (sourceItem === undefined) {
       throw new Error(`PR state ${stateId} invokes ${src} without a sourceItem`);
     }
