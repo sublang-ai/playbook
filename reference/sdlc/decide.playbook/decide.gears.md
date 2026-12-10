@@ -28,8 +28,9 @@ When the correlated design review [[decide-4](#decide-4)] approves the supplied 
 
 ### decide-7
 
-When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that establishes neither approval defined by [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller.
-A conflicting clean flag or an implementation verification witness leaves this design's approval unestablished.
+When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that establishes neither approval defined by [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller:
+
+- A conflicting clean flag or an implementation verification witness leaves this design's approval unestablished.
 
 ### decide-8
 
@@ -128,8 +129,10 @@ Neither role's player shall receive the other role's proposal [[decide-1](#decid
 
 ### decide-15
 
-`decide` shall frame the quoted ordinary request (`>`) to `review` [[decide-4](#decide-4)] with the `SDLC-Review/1` header `{kind:'review-design'}`, declaring CODE's first implementation task as the next step.
-A resumed call keeps its original declaration, so a saved call predating the header remains eligible only for clean approval [[decide-6](#decide-6)].
+`decide` shall establish the next-step declaration for its `review` call [[decide-4](#decide-4)] as follows:
+
+- For a fresh call, frame the quoted ordinary request (`>`) with the `SDLC-Review/1` header `{kind:'review-design'}`, declaring CODE's first implementation task as the next step.
+- A resumed call keeps its original declaration, so a saved call predating the header remains eligible only for clean approval [[decide-6](#decide-6)].
 
 ## Verification
 

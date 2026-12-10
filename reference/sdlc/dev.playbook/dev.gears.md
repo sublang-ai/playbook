@@ -121,9 +121,6 @@ When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call
 > > Evaluated revision: <evaluated-revision>
 > > Implementation requirement: Create or continue an IR for this change, even for a single task.
 
-When the accepted DECIDE result is ready with findings, `dev` shall frame the ordinary CODE request with the typed `design` header, copying `sourceReviewId`, `evaluatedRevision` and the verbatim `reviewerOutput` from that result into the report [[dev-26](#dev-26)].
-When the accepted DECIDE result is clean, `dev` shall send the ordinary CODE request.
-
 ### dev-5
 
 When Analyst chooses the code via pull request path or the decide then code via pull request path [[dev-1](#dev-1)], Captain shall call playbook `branch`:
@@ -146,11 +143,6 @@ While the selected path is code via pull request or decide then code via pull re
 > > CODE review: <code-review>
 > > DECIDE review: <design-review>
 > > Evaluated revision: <final-evaluated-revision>
-
-`dev` shall render the CODE review as `passed` or `ready with findings` according to the accepted CODE result [[dev-35](#dev-35)].
-While the selected path includes DECIDE, `dev` shall render its corresponding verdict with the decision commit and design review revision [[dev-26](#dev-26)] [[dev-35](#dev-35)].
-When the accepted CODE result is ready with findings, `dev` shall frame the ordinary PR request with the typed `implementation` header, copying `sourceReviewId`, `finalEvaluatedRevision` as the report's `evaluatedRevision`, and the verbatim `reviewerOutput` from that result [[dev-26](#dev-26)].
-When the accepted CODE result is clean, `dev` shall send the ordinary PR request.
 
 ### dev-16
 
@@ -216,8 +208,24 @@ When `branch` succeeds [[dev-5](#dev-5)] [[dev-35](#dev-35)], `dev` shall contin
 `dev` shall take the terminal result of a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] as proving the success its path requires only where that result is a success under the child's authored result contract and carries each value `dev` takes from it [[dev-26](#dev-26)]:
 
 - DECIDE and CODE require the child's exact clean or ready-with-findings shape and full lowercase Git OIDs. A ready-with-findings result requires a canonical source review UUID and nonblank Reviewer output.
-- When `dev` gave CODE a design report [[dev-4](#dev-4)], either CODE success requires a `verifiedDesign` witness with the report's `sourceReviewId` and `evaluatedRevision` as `designRevision`, and a full `firstImplementationCommit` OID. Otherwise either CODE success requires `verifiedDesign` to be absent.
+- When `dev` gave CODE a design report [[dev-36](#dev-36)], either CODE success requires a `verifiedDesign` witness with the report's `sourceReviewId` and `evaluatedRevision` as `designRevision`, and a full `firstImplementationCommit` OID. Otherwise either CODE success requires `verifiedDesign` to be absent.
 - PR success requires a confirmed merge, the pull request number and URL, and whether the local default branch was updated.
+
+### dev-36
+
+When preparing the `code` request following `decide` [[dev-4](#dev-4)], `dev` shall send it according to the accepted DECIDE result [[dev-3](#dev-3)] [[dev-35](#dev-35)]:
+
+- On ready-with-findings success, frame the ordinary CODE request with the typed `design` header, copying `sourceReviewId`, `evaluatedRevision` and the verbatim `reviewerOutput` from that result into the report [[dev-26](#dev-26)].
+- On clean success, send the ordinary CODE request.
+
+### dev-37
+
+When preparing the `pr` request [[dev-6](#dev-6)], `dev` shall render the review context and send the request according to the accepted child results [[dev-35](#dev-35)]:
+
+- Render the CODE review as `passed` or `ready with findings` according to the accepted CODE result [[dev-2](#dev-2)] [[dev-4](#dev-4)].
+- When DECIDE ran [[dev-3](#dev-3)], render its corresponding verdict with the decision commit and design review revision [[dev-26](#dev-26)].
+- On ready-with-findings CODE success, frame the ordinary PR request with the typed `implementation` header, copying `sourceReviewId`, `finalEvaluatedRevision` as the report's `evaluatedRevision`, and the verbatim `reviewerOutput` from that result [[dev-26](#dev-26)].
+- On clean CODE success, send the ordinary PR request.
 
 ## Verification
 
@@ -239,7 +247,7 @@ While Analyst has chosen the decide then code path and `decide` has succeeded, w
 
 - call `decide` with the request, the discussion context, and the planning note [[dev-3](#dev-3)];
 - call `code` after `decide` succeeds [[dev-4](#dev-4)], requiring an IR and adding the `decide`-owned commit and evaluated revision from the canonical structured result of `decide` [[dev-26](#dev-26)];
-- send the ordinary CODE call on clean DECIDE success and frame it with the exact DECIDE report on ready-with-findings success [[dev-4](#dev-4)];
+- send the ordinary CODE call on clean DECIDE success and frame it with the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
 - make no call of its own to `review` [[dev-25](#dev-25)] and none to `branch` or `pr` [[dev-24](#dev-24)];
 - complete with either exact CODE success, carrying the matching design witness when the design report was sent [[dev-35](#dev-35)] and returning that successful result [[dev-8](#dev-8)].
 
@@ -249,9 +257,10 @@ While Analyst has chosen the code via pull request path or the decide then code 
 
 - call `branch` first [[dev-5](#dev-5)];
 - call `code` on the code via pull request path [[dev-2](#dev-2)], or `decide` and then `code` on the decide then code via pull request path [[dev-3](#dev-3)] [[dev-4](#dev-4)], each with the same input as on its plain path [[dev-34](#dev-34)];
+- when DECIDE ran, send the ordinary CODE request on clean success or frame it with the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
 - call `pr` after `code` succeeds [[dev-6](#dev-6)], with the verbatim planning note carrying the destination, the issue or request summary, branch and base revision from the result of `branch` and the last `code`-owned commit and final evaluated revision from the result of `code` [[dev-26](#dev-26)];
-- render each completed review's clean or ready-with-findings verdict, with the decision commit and design review revision when DECIDE ran [[dev-6](#dev-6)];
-- send the ordinary PR request on clean CODE success and frame it with the exact CODE report on ready-with-findings success [[dev-6](#dev-6)];
+- render each completed review's clean or ready-with-findings verdict, with the decision commit and design review revision when DECIDE ran [[dev-37](#dev-37)];
+- send the ordinary PR request on clean CODE success and frame it with the exact CODE report on ready-with-findings success [[dev-37](#dev-37)];
 - complete with the successful `pr` result [[dev-8](#dev-8)] after it proves a merge with the number, URL and local update status [[dev-35](#dev-35)].
 
 ### dev-30

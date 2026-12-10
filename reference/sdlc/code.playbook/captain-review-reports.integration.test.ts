@@ -135,6 +135,7 @@ interface FixtureOptions {
   interruptClosing?: boolean;
   parkAfterFailure?: boolean;
   relayUnsuppliedText?: boolean;
+  ordinaryNestedReview?: boolean;
 }
 
 async function fixture(options: FixtureOptions = {}) {
@@ -184,7 +185,7 @@ async function fixture(options: FixtureOptions = {}) {
           expectedJudgeResult = { guard: 'noFindings' };
           result = 'The citation now resolves to the intended rule. The review is complete with no unsettled findings.';
         } else {
-          expectedJudgeResult = rounds === 1 && !nestedReview
+          expectedJudgeResult = rounds === 1 && (!nestedReview || options.ordinaryNestedReview)
             ? { guard: 'hasFindings', reviewKind }
             : { guard: rounds < 3 || options.blocked ? 'hasFindings' : 'readyWithFindings' };
           result = rounds === 3 || options.badSource === 'boundary'
@@ -222,7 +223,7 @@ async function fixture(options: FixtureOptions = {}) {
           closingProgress.push((await host.read())?.uncertain?.progress);
           if (options.interruptClosing && nestedReview && !closingInterrupted) {
             closingInterrupted = true;
-            host.host.abortActiveTurn('Interrupted before the closing reply');
+            host.host.abortActiveTurn();
             throw new Error('Interrupted before the closing reply');
           }
           if (options.closingFailure) throw new Error('Injected Captain closing transport failure');
@@ -243,8 +244,8 @@ async function fixture(options: FixtureOptions = {}) {
   const caller = childCaller((request) => publication
     ? { playbookId: 'pr', text: encodeReviewHandoff('pr', request, publication.report === undefined
       ? undefined : { kind: 'implementation', report: publication.report }) }
-    : { playbookId: 'review', text: encodeReviewHandoff('review', request,
-      { kind: reviewKind === 'design' ? 'review-design' : 'review-implementation' }) },
+    : { playbookId: 'review', text: encodeReviewHandoff('review', request, options.ordinaryNestedReview
+      ? undefined : { kind: reviewKind === 'design' ? 'review-design' : 'review-implementation' }) },
   options.parkAfterFailure ?? false);
   const reviewRegistry = options.badSource === undefined ? review : {
     ...review,
@@ -409,13 +410,16 @@ function producingStep(f: Awaited<ReturnType<typeof fixture>>, sourceReviewId: s
 
 describe('complete REVIEW reports through the shared Captain host (playbook-captain-102)', () => {
   it.each([
-    { nested: false, blocked: false, kind: 'design' },
-    { nested: true, blocked: false, kind: 'implementation' },
-    { nested: false, blocked: true, kind: 'design' },
-    { nested: true, blocked: true, kind: 'implementation' },
-  ] as const)('quotes only the accepted final Reviewer exchange (nested=$nested, blocked=$blocked)', async ({ nested, blocked, kind }) => {
+    { entry: 'standalone', blocked: false, kind: 'design' },
+    { entry: 'declared nested', blocked: false, kind: 'implementation' },
+    { entry: 'ordinary nested', blocked: false, kind: 'implementation' },
+    { entry: 'standalone', blocked: true, kind: 'design' },
+    { entry: 'declared nested', blocked: true, kind: 'implementation' },
+  ] as const)('quotes only the accepted final Reviewer exchange ($entry, blocked=$blocked)', async ({ entry, blocked, kind }) => {
+    const nested = entry !== 'standalone';
     const f = await fixture({
       blocked, changeRepository: true, relayUnsuppliedText: true, parkAfterFailure: nested && blocked,
+      ordinaryNestedReview: entry === 'ordinary nested',
     });
     const result = await f.runReview({ nested, kind });
     const head = await git(f.cwd, 'rev-parse', 'HEAD');
@@ -562,22 +566,38 @@ describe('complete REVIEW reports through the shared Captain host (playbook-capt
   }, 45_000);
 
   it.each([
-    { badSource: 'player', nested: true },
-    { badSource: 'boundary', nested: true },
-    { badSource: 'state', nested: true },
-    { badSource: 'missing step', nested: true },
-    { badSource: 'receipt revision', nested: true },
-    { badSource: 'review kind', nested: true },
-    { badSource: 'review kind', nested: false },
-    { badSource: 'presentation', nested: true },
+    { badSource: 'player', entry: 'declared nested' },
+    { badSource: 'boundary', entry: 'declared nested' },
+    { badSource: 'state', entry: 'declared nested' },
+    { badSource: 'missing step', entry: 'declared nested' },
+    { badSource: 'receipt revision', entry: 'declared nested' },
+    { badSource: 'review kind', entry: 'declared nested' },
+    { badSource: 'review kind', entry: 'ordinary nested' },
+    { badSource: 'review kind', entry: 'standalone' },
+    { badSource: 'presentation', entry: 'declared nested' },
   ] as const)(
-    'accepts no report with invalid $badSource evidence (nested=$nested)', async ({ badSource, nested }) => {
-      const f = await fixture({ badSource });
+    'accepts no report with invalid $badSource evidence ($entry)', async ({ badSource, entry }) => {
+      const nested = entry !== 'standalone';
+      const f = await fixture({ badSource, ordinaryNestedReview: entry === 'ordinary nested' });
       const run = f.runReview({ nested });
       if (badSource === 'player') await expect(run).rejects.toThrow('Progress could not be saved');
       else expect((await run).state).toBe('settled');
       const saved = (await f.host.read())!;
       if (!nested) expect(saved.snapshot.lastSettlementStatus).toBe('failed');
+      if (badSource === 'review kind') {
+        expect(saved.effectLedger.boundaries[0]).toMatchObject(entry === 'declared nested' ? {
+          sourceStateId: 'firstReview', semanticCandidate: { guard: 'hasFindings' },
+        } : {
+          sourceStateId: 'firstReviewUnclassified', semanticCandidate: { guard: 'hasFindings', reviewKind: 'design' },
+        });
+        if (nested) {
+          const caller = f.records.find(({ topic, payload }) => topic === 'playbook.trace' &&
+            payload.playbookId === 'caller' && payload.type === 'boss.input.settled');
+          expect(caller?.payload.payload).toMatchObject({
+            outcome: 'terminal', terminal: { kind: 'failure', stateId: 'failed' },
+          });
+        }
+      }
       expect(f.finalReviewerCalls()).toBe(1);
       expect(saved.effectLedger.boundaries.at(-1)).toMatchObject({
         playbookId: 'review', roleId: 'reviewer', sourceStateId: 'reviewAfterRejection',

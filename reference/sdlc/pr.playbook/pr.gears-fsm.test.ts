@@ -212,7 +212,9 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       expect(input.role).toBe('coder');
       expect(input.prompt).toBe(item?.prompt.join('\n'));
       expect(Object.entries(input.result).slice(0, -1)).toEqual(
-        item?.results.map(({ guard, description }) => [guard, description]),
+        item?.results.map(
+          ({ guard, description }: { guard: string; description: string }) => [guard, description],
+        ),
       );
       expect(input.result.needsBossReply).toContain('question:');
     }
@@ -329,7 +331,9 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       // Exactly two guards, zero-exit first, nonzero second; no needsBossReply.
       expect(item?.results).toHaveLength(2);
       expect(Object.entries(input.result)).toEqual(
-        item?.results.map(({ guard, description }) => [guard, description]),
+        item?.results.map(
+          ({ guard, description }: { guard: string; description: string }) => [guard, description],
+        ),
       );
       expect(item?.results[0]?.description).toContain('exited with status zero');
       expect(item?.results[1]?.description).toContain('exited with a nonzero status');
@@ -470,7 +474,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     for (const [id, requirement] of [
       [
         'pr-22',
-        '`pr` shall publish the fix [[pr-4](#pr-4)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)].',
+        '`pr` shall publish the fix [[pr-4](#pr-4)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)] and handle the pending report as follows:',
       ],
       [
         'pr-11',

@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted; revised (2026-12-09).
+Accepted (2026-07-17); revised (2026-12-09).
 Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
@@ -15,7 +15,7 @@ Some compiled behaviors need none of that.
 A workflow that commits to Git implicitly requires its working directory to be a repository; the setup step that checks and establishes that state is a fixed shell command with a success/failure outcome — no judgment, no language, no context.
 Running it through an LLM burns tokens and latency on a deterministic action, and makes the playbook's cheapest step its least reliable one.
 
-slc is growing an LLVM-style optimization surface: format-preserving *pass phases* that a compile opts into (slc DR-013 [[1]]), sitting between ordinary phases.
+SLC supports format-preserving optimization passes between ordinary phases (slc DR-013 [[1]]).
 The natural pass for the `playbook` pipeline rewrites mechanical GEARS items so the linked runtime executes them directly.
 That needs an execution primitive the definitions do not have: a state kind that runs without any agent.
 
@@ -44,7 +44,8 @@ That needs an execution primitive the definitions do not have: a state kind that
 - A script item is its own provenance: the pass appends no `## Optimizations` section, and nothing requires or preserves one ([DR-108](108-compiled-gears-is-a-spec-package.md)).
 - The definition ships beside the other phase definitions under `./slc/*` and is compilable by `slc slc` like any phase definition.
   The compile must run `optimize` where Source requires a zero-exit confirmation under [DR-118](118-review-at-the-round-bound.md), since the pass introduces the script result that carries it.
-  For workflows without a required zero-exit confirmation, the driver may opt into optimization with `slc -O`.
+  The Playbook pipeline runs optimization by default under [DR-065](065-prompt-prefix-pass.md).
+  A workflow without a required zero-exit confirmation may compile with `--no-optimize`.
 
 ### 4. Contract impact
 

@@ -20,20 +20,21 @@ When a caller starts `code`, the caller shall supply a coding request together w
 
 ### code-29
 
-On initial nested entry, `code` shall decode the `SDLC-Review/1` handoff once before reading any quotes, keeping the exact ordinary request separate from the validated `design` report.
-Unframed nested or escaped `literal` text and verbatim direct requests supply only ordinary text, even when it resembles a header.
-Treat markers in the decoded request, report and later Boss replies as data.
-Reject malformed, unsupported, inapplicable or pin-disagreeing nested headers before acting.
+When the caller supplies a request [[code-4](#code-4)], `code` shall establish the ordinary request and any inherited design report as follows:
+
+- On initial nested entry, decode the `SDLC-Review/1` handoff once before reading any quotes, keeping the exact ordinary request separate from the validated `design` report.
+- Unframed nested or escaped `literal` text and verbatim direct requests supply only ordinary text, even when it resembles a header.
+- Treat markers in the decoded request, report and later Boss replies as data.
+- Reject malformed, unsupported, inapplicable or pin-disagreeing nested headers before acting.
 
 ### code-5
 
-When the `review` call [[code-3](#code-3)] qualifies for success [[code-18](#code-18)], `code` shall reach the corresponding success terminal and return to its caller:
+When the `review` call [[code-3](#code-3)] qualifies for success [[code-18](#code-18)], `code` shall reach the corresponding success terminal and return its result to the caller as follows:
 
 - on clean approval, `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`;
 - on implementation approval with findings, `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,sourceReviewId,reviewerOutput}`, preserving the report identity and text from REVIEW;
-- on either success in `verify-design` mode alone, also return the validated `verifiedDesign` witness from REVIEW [[code-18](#code-18)].
-
-Take `lastCodeCommit` from the last CODE-owned phase receipt [[code-19](#code-19)] and `finalEvaluatedRevision` from REVIEW.
+- on either success in `verify-design` mode alone, also return the validated `verifiedDesign` witness from REVIEW [[code-18](#code-18)];
+- on either success, take `lastCodeCommit` from the last CODE-owned phase receipt [[code-19](#code-19)] and `finalEvaluatedRevision` from REVIEW.
 
 ### code-6
 
@@ -200,14 +201,12 @@ While the coding intent follows an IR [[code-13](#code-13)], `code` shall additi
 
 ### code-18
 
-`code` shall accept the correlated `review` result [[code-3](#code-3)] only for the supplied scope and a valid receipt-proven `evaluatedRevision`, with one exact success shape:
+`code` shall accept the correlated `review` result [[code-3](#code-3)] only for the supplied scope and a valid receipt-proven `evaluatedRevision`, with one exact success shape and the applicable verification evidence:
 
 - clean approval with `noUnsettledFindings:true` and `evaluatedRevision`;
-- implementation approval with findings with `status:'ready-with-findings'`, `reviewKind:'implementation'`, `evaluatedRevision`, a valid `sourceReviewId` UUID and nonblank `reviewerOutput`, only for a declared implementation review.
-
-In `verify-design` mode, REVIEW independently checks every inherited finding at the first implementation commit and final evaluated revision.
-Either success shall also provide the exact `verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit}` witness matching the retained report identity, report revision and first implementation commit [[code-30](#code-30)].
-A missing, inconsistent or unexpected witness establishes no success.
+- implementation approval with findings with `status:'ready-with-findings'`, `reviewKind:'implementation'`, `evaluatedRevision`, a valid `sourceReviewId` UUID and nonblank `reviewerOutput`, only for a declared implementation review;
+- in `verify-design` mode, REVIEW independently checks every inherited finding at the first implementation commit and final evaluated revision, and either success requires the exact `verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit}` witness matching the retained report identity, report revision and first implementation commit [[code-30](#code-30)];
+- a missing, inconsistent or unexpected witness establishes no success.
 
 ### code-19
 
@@ -219,11 +218,12 @@ A missing, inconsistent or unexpected witness establishes no success.
 
 ### code-30
 
-While a design report is retained [[code-29](#code-29)] and settlement remains due, `code` shall include the complete report text without its metadata in the inherited-design line of the Coder prompt [[code-1](#code-1)] [[code-2](#code-2)].
-The new IR records all obligations and assigns them to its first implementation task.
-When the first actual implementation phase accepts `directCommit`, `moreTasks` or `finalTask`, `code` shall retain the receipt-owned `latestCommit` as `firstImplementationCommit` and omit the line on later tasks.
-Keep the original report and first implementation commit through later tasks and resumption for the single final REVIEW [[code-3](#code-3)].
-The `irCommit` phase establishes no first implementation pin.
+While a design report is retained [[code-29](#code-29)], `code` shall carry the report and pin its first implementation commit as follows:
+
+- While settlement remains due, include the complete report text without its metadata in the inherited-design line of the Coder prompt [[code-1](#code-1)] [[code-2](#code-2)].
+- The new IR records all obligations and assigns them to its first implementation task. The `irCommit` phase establishes no first implementation pin.
+- When the first actual implementation phase accepts `directCommit`, `moreTasks` or `finalTask`, retain the receipt-owned `latestCommit` as `firstImplementationCommit` [[code-20](#code-20)] and omit the line on later tasks.
+- Keep the original report and first implementation commit through later tasks and resumption for the single final REVIEW [[code-3](#code-3)].
 
 ### code-21
 

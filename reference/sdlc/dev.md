@@ -74,9 +74,6 @@ Only after `decide` succeeds shall `dev` call playbook `code` with the developme
 > Evaluated revision: <evaluated-revision>
 > Implementation requirement: Create or continue an IR for this change, even for a single task.
 
-When DECIDE returns a ready-with-findings success, `dev` shall frame the ordinary CODE request with the typed `design` header, copying `sourceReviewId`, `evaluatedRevision` and the verbatim `reviewerOutput` from the accepted DECIDE result into the report.
-When DECIDE returns a clean success, `dev` shall send the ordinary CODE request.
-
 `dev` shall not separately call `review` for the design scope already reviewed by `decide`.
 
 For code via pull request and decide then code via pull request, `dev` shall first call playbook `branch` with the development request, relevant discussion context, and planning result in quotes (`>`).
@@ -101,11 +98,6 @@ On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr
 > DECIDE review: <design-review>
 > Evaluated revision: <final-evaluated-revision>
 
-`dev` shall render the CODE review as `passed` or `ready with findings` according to CODE's result.
-When DECIDE ran, `dev` shall render its corresponding verdict with the decision commit and design review revision.
-When CODE returns a ready-with-findings success, `dev` shall frame the ordinary PR request with the typed `implementation` header, copying `sourceReviewId`, `finalEvaluatedRevision` as the report's `evaluatedRevision`, and the verbatim `reviewerOutput` from the accepted CODE result.
-When CODE returns a clean success, `dev` shall send the ordinary PR request.
-
 A plain path calls neither `branch` nor `pr`.
 
 `dev` completes with the successful result of its final child call.
@@ -117,3 +109,15 @@ If a child returns an authored abort or failure, or a terminal result that does 
 If a child call fails outside its authored result contract, `dev` shall park as failed and retain the control-plane error.
 `dev` shall consume commit, revision, branch, and pull-request identities only from each child's canonical structured result, never from player prose.
 The issue or request summary, branch, and base revision passed to `pr` come only from the result of `branch`, the `decide`-owned commit and evaluated repository revision passed to `code` only from the result of `decide`, and the last `code`-owned commit and final evaluated repository revision passed to `pr` only from the result of `code`.
+
+When preparing the `code` request following `decide`, `dev` shall send it according to the accepted DECIDE result:
+
+- On ready-with-findings success, frame the ordinary CODE request with the typed `design` header, copying `sourceReviewId`, `evaluatedRevision` and the verbatim `reviewerOutput` from that result into the report.
+- On clean success, send the ordinary CODE request.
+
+When preparing the `pr` request, `dev` shall render the review context and send the request according to the accepted child results:
+
+- Render the CODE review as `passed` or `ready with findings` according to the accepted CODE result.
+- When DECIDE ran, render its corresponding verdict with the decision commit and design review revision.
+- On ready-with-findings CODE success, frame the ordinary PR request with the typed `implementation` header, copying `sourceReviewId`, `finalEvaluatedRevision` as the report's `evaluatedRevision`, and the verbatim `reviewerOutput` from that result.
+- On clean CODE success, send the ordinary PR request.
