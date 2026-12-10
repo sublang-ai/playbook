@@ -11404,23 +11404,16 @@ const withoutKey = (
   return Object.keys(next).length > 0 ? next : undefined;
 };
 
-function pairRegion(role: PairRole, useBoundarySource: boolean) {
+function pairRegion(role: PairRole) {
   const stateId = pairWorkingId(role);
   const waitId = role === 'alpha' ? 'waitAlpha' : 'waitBeta';
-  const result = {
-    proposed: useBoundarySource
-      ? 'The player proposed a design. Output shall include `proposal: <verbatim final text>` and `origin: <accepted physical boundary ID>`.'
-      : 'The player proposed a design. Output shall include `proposal: <verbatim final text>`.',
-    needsBossReply:
-      'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
-  };
   return {
     initial: 'working',
     states: {
       working: {
         id: stateId,
         tags: ['playbook.busy'],
-        meta: { playbook: { ...roleMeta(stateId, role).playbook, ...(useBoundarySource ? { result } : {}) } },
+        meta: roleMeta(stateId, role),
         invoke: {
           src: 'player',
           input: ({ context }: { context: any }) => ({
@@ -11436,7 +11429,12 @@ function pairRegion(role: PairRole, useBoundarySource: boolean) {
                   bossReply: context.bossReplies[stateId],
                 }
               : {}),
-            result,
+            result: {
+              proposed:
+                'The player proposed a design. Output shall include `proposal: <verbatim final text>`.',
+              needsBossReply:
+                'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
+            },
           }),
           onDone: [
             {
@@ -11463,7 +11461,7 @@ function pairRegion(role: PairRole, useBoundarySource: boolean) {
               actions: assign({
                 staged: ({ context, event }: any) => ({
                   ...context.staged,
-                  [role]: useBoundarySource ? event.output.origin : event.output.proposal,
+                  [role]: event.output.proposal,
                 }),
                 pendingBossQuestions: ({ context }: any) =>
                   withoutKey(context.pendingBossQuestions, stateId),
@@ -11513,7 +11511,7 @@ function pairRegion(role: PairRole, useBoundarySource: boolean) {
   };
 }
 
-const makePairMachine = (useBoundarySource = false) => createMachine({
+const pairMachine = createMachine({
   id: 'pair',
   context: () => ({
     task: undefined as string | undefined,
@@ -11559,7 +11557,7 @@ const makePairMachine = (useBoundarySource = false) => createMachine({
       id: 'proposals',
       type: 'parallel',
       meta: meta('proposals'),
-      states: { alpha: pairRegion('alpha', useBoundarySource), beta: pairRegion('beta', useBoundarySource) },
+      states: { alpha: pairRegion('alpha'), beta: pairRegion('beta') },
       onDone: {
         target: 'done',
         actions: assign({
@@ -11589,7 +11587,6 @@ const makePairMachine = (useBoundarySource = false) => createMachine({
   },
   output: ({ context }: any) => ({ proposals: context.proposals }),
 } as any);
-const pairMachine = makePairMachine();
 
 const PAIR_OUTCOMES = {
   proposed: {
@@ -12084,44 +12081,6 @@ describe('parallel profile over the shared factory (DR-067)', () => {
       ).toBe(2);
     }
     await runtime.dispose();
-  });
-
-  it("delivers each cohort member's own acknowledged physical UUID", async () => {
-    const mappedOutcomes = {
-      ...PAIR_OUTCOMES,
-      proposed: {
-        ...PAIR_OUTCOMES.proposed,
-        fields: { ...PAIR_OUTCOMES.proposed.fields, origin: 'runtime' },
-        runtimeFieldSources: { origin: 'acceptedPhysicalBoundaryId' },
-      },
-    } as const;
-    const factory = createXStatePlaybookRuntime(makePairMachine(true), {
-      ...pairSpec,
-      outcomeAuthority: {
-        governedPlayerStates: { askAlpha: mappedOutcomes, askBeta: mappedOutcomes },
-      },
-    });
-    const host = cohortHost({ concurrentRoleSets: [['alpha', 'beta']] });
-    const { ports } = makeRecordingPorts({
-      callPlayer: async (role) => ({ status: 'ok', finalText: `${role} proposal` }),
-      callJudge: async () => '{"guard":"proposed"}',
-    });
-    const runtime = factory(host.construction);
-    await runtime.init(makeSession(ports));
-    try {
-      const result = await runtime.handleBossInput(turn('Pick a cache design.'));
-      const members = host.ledger().boundaries;
-      expect(members.map(({ roleId }) => roleId)).toEqual(['alpha', 'beta']);
-      expect(members[0]!.cohortId).toBeDefined();
-      expect(members[0]!.cohortId).toBe(members[1]!.cohortId);
-      expect(members[0]!.boundaryId).not.toBe(members[1]!.boundaryId);
-      expect(result).toMatchObject({
-        outcome: 'terminal',
-        output: { proposals: { alpha: members[0]!.boundaryId, beta: members[1]!.boundaryId } },
-      });
-    } finally {
-      await runtime.dispose();
-    }
   });
 
   it("spends one member's correction by rewriting every cohort member in one acknowledged batch", async () => {
@@ -13572,25 +13531,32 @@ describe('every role hears the Boss (DR-090)', () => {
 
 
 describe('classified entry lifecycle', () => {
-  it.each(['default', 'override'])('keeps the private nested event out of the %s Boss classifier', async (mode) => {
-    const { ports } = makeRecordingPorts({
-      callJudge: async prompt => {
-        expect(prompt).not.toContain('"type": "START"');
-        return '{"type":"START"}';
-      },
+  it.each(['direct', 'nested'] as const)('uses the same classified entry for %s requests', async (entry) => {
+    const request = 'SDLC-Review/1 {"kind":"review-design"}\n\n> Review « accès » 🧪\n';
+    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(
+      async () => ({ status: 'ok', finalText: 'Complete.' }),
+    );
+    const callJudge = vi.fn(async (prompt: string) => prompt.includes('Classify the following Boss message')
+      ? '{"type":"START","mode":"build"}' : '{"guard":"implemented","summary":"complete"}');
+    const { ports } = makeRecordingPorts({ callPlayer, callJudge });
+    const { runtime } = classifiedEntryFixture(ports);
+    const session = makeSession(ports);
+    const parent = makeSession(ports);
+    await runtime.init(entry === 'direct' ? session : {
+      ...session,
+      depth: 1,
+      rootSessionId: parent.sessionId,
+      parentSessionId: parent.sessionId,
+      parentCallId: 'playbook-1',
     });
-    const factory = createXStatePlaybookRuntime(workflowMachine, {
-      ...workflowSpec,
-      entryEvent: undefined,
-      nestedEntryEvent: { type: 'START', textField: 'task' },
-      ...(mode === 'override' ? { classifyBossText: async () => ({ type: 'START', task: 'private' }) } : {}),
-    });
-    const runtime = factory(governedRuntimeConstruction({}, 'factory-test'));
-    await runtime.init(makeSession(ports));
     try {
-      const result = await runtime.handleBossInput(turn('SDLC-Review/1 {"kind":"review-design"}\nrequest'));
-      expect(result).toMatchObject({ outcome: 'no-action', state: { stateId: 'ready' } });
-    } finally { await runtime.dispose(); }
+      expect(await runtime.handleBossInput(turn(request))).toMatchObject({ outcome: 'terminal' });
+      expect(callJudge.mock.calls.filter(([prompt]) => prompt.includes('Classify the following Boss message'))).toHaveLength(1);
+      expect(callPlayer).toHaveBeenCalledTimes(1);
+      expect(callPlayer.mock.calls[0]?.[1]).toContain(`Implement this task: ${request}`);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('restarts a finished classified workflow with required mode and exact text', async () => {
@@ -13777,11 +13743,9 @@ describe('classified entry lifecycle', () => {
 function deliveryPublicationFixture({
   declareMilestone = true,
   revisionPin = 'revision',
-  producingBoundary = false,
 }: {
   declareMilestone?: boolean;
   revisionPin?: 'revision' | 'missing' | 'playerText';
-  producingBoundary?: boolean;
 } = {}) {
   const publication = {
     type: 'playbook.deliveryMilestone',
@@ -13792,7 +13756,6 @@ function deliveryPublicationFixture({
       identifiers: [
         { name: 'ref', from: 'result', path: ['ref'] },
         { name: 'revision', from: 'context', path: ['pins', revisionPin] },
-        ...(producingBoundary ? [{ name: 'origin', from: 'result', path: ['origin'] }] : []),
       ],
     },
   };
@@ -13822,8 +13785,7 @@ function deliveryPublicationFixture({
             role: 'publisher',
             prompt: 'Publish the requested revision.',
             result: {
-              published: 'Output shall include `ref: <published ref>`, `revision: <observed revision>`, and `playerText: <verbatim final text>`.' +
-                (producingBoundary ? ' Output shall include `origin: <accepted physical boundary ID>`.' : ''),
+              published: 'Output shall include `ref: <published ref>`, `revision: <observed revision>`, and `playerText: <verbatim final text>`.',
             },
           },
           onDone: [
@@ -13914,11 +13876,7 @@ function deliveryPublicationFixture({
       governedPlayerStates: {
         publish: {
           published: {
-            fields: {
-              ref: 'semantic', revision: 'effect', playerText: 'presentation',
-              ...(producingBoundary ? { origin: 'runtime' as const } : {}),
-            },
-            ...(producingBoundary ? { runtimeFieldSources: { origin: 'acceptedPhysicalBoundaryId' as const } } : {}),
+            fields: { ref: 'semantic', revision: 'effect', playerText: 'presentation' },
             repositoryDisposition: 'unchanged',
           },
         },
@@ -13948,13 +13906,15 @@ describe('governed delivery evidence over the shared factory', () => {
   const publicationSession = (ports: PlaybookPorts): PlaybookSession =>
     ({ ...makeSession(ports), playbookId: 'fixture/delivery' });
 
-  it('revalidates a saved result and publishes delivery from its acknowledged producing boundary', async () => {
-    const createRuntime = deliveryPublicationFixture({ producingBoundary: true });
+  it('resumes a saved publication result using its acknowledged receipt', async () => {
+    const createRuntime = deliveryPublicationFixture();
     const source = createRuntime();
     const callPlayer = vi.fn(deliveryPublicationPorts.callPlayer!);
+    const callJudge = vi.fn(deliveryPublicationPorts.callJudge!);
     const { ports } = makeRecordingPorts({
       ...deliveryPublicationPorts,
       callPlayer,
+      callJudge,
       recordStep: async (step) => {
         if (step.kind === 'player' && step.result !== undefined) {
           throw new Error('Lost acknowledgement of the step result.');
@@ -13966,9 +13926,13 @@ describe('governed delivery evidence over the shared factory', () => {
     let snapshot: PlaybookRuntimeSnapshot;
     try {
       await expect(source.handleBossInput(turn('finish'))).resolves.toMatchObject({ outcome: 'failed' });
-      snapshot = source.exportSnapshot!()!;
+      snapshot = JSON.parse(JSON.stringify(source.exportSnapshot!()));
       const [boundary] = snapshot.effectLedger.boundaries;
-      expect(snapshot.recoveryCheckpoint?.result).toMatchObject({ origin: boundary!.boundaryId });
+      expect(snapshot.recoveryCheckpoint?.result).toMatchObject({
+        guard: 'published',
+        ref: 'refs/heads/delivery',
+        revision: CODE_EFFECT_OBSERVATION.head,
+      });
       expect(snapshot.delivery).toMatchObject({ milestones: [], boundaryIds: [boundary!.boundaryId] });
     } finally {
       await source.dispose();
@@ -13978,18 +13942,16 @@ describe('governed delivery evidence over the shared factory', () => {
     try {
       await restored.restore!(session, snapshot);
       const retry = restored.describe!().actions.find(({ id }) => id.startsWith('retry:'))!;
+      expect(retry.label).toContain('saved result');
       await expect(restored.apply!({
         actionId: retry.id, key: 'retry publication', signal: turn('').signal,
       })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
-      const [boundaryId] = snapshot.delivery!.boundaryIds;
       expect(restored.describeDelivery!().record).toEqual({
         ...snapshot.delivery,
-        milestones: [{
-          ...expectedPublication,
-          identifiers: [...expectedPublication.identifiers, { name: 'origin', value: boundaryId }],
-        }],
+        milestones: [expectedPublication],
       });
       expect(callPlayer).toHaveBeenCalledTimes(1);
+      expect(callJudge).toHaveBeenCalledTimes(1);
     } finally {
       await restored.dispose();
     }

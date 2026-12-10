@@ -236,6 +236,12 @@ it("keeps dependency-interface failures distinct from authored behavioral ambigu
     "The shared bridge correlates the invocation and its supplied input scope",
   );
   expect(definition).toContain(
+    "preserve the Source-authored predicates on\nthe declared assessment `{ verdict, evaluatedRevision, reviewerOutput }`",
+  );
+  expect(definition).toContain(
+    "Use its exact `evaluatedRevision`, which may include REVIEW-owned fixes",
+  );
+  expect(definition).toContain(
     "report `BLOCKED` with that missing\ncompiler input",
   );
   expect(definition).toContain(

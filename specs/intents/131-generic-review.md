@@ -5,7 +5,7 @@
 
 ## Status
 
-Tasks 1–4 are complete on `fix/review-bound-does-not-fail-dev`. Task 5 is next.
+Tasks 1–5 are complete on `fix/review-bound-does-not-fail-dev`. Task 6 is next.
 The design commit is `b117de8b`, evaluated with its review fixes at `4f9adc0c`.
 
 ## Intent
@@ -18,7 +18,7 @@ Work stays on the current branch for Boss to publish by hand, with no branch, PR
 ## Deliverables
 
 - [x] One receipt-backed REVIEW result, with matching workflow Sources, catalog, compiled artifacts and callers.
-- [ ] Removal of the caller-specific protocol, its compiler and runtime machinery, and the PR and host reporting paths identified in DR-118.
+- [x] Removal of the caller-specific protocol, its compiler and runtime machinery, and the PR and host reporting paths identified in DR-118.
 - [x] Shorter edited Sources, one simplicity instruction in DECIDE, and a recorded disposition for every Source in the audit.
 - [ ] Composed incident regressions, live acceptance results, per-workflow compiler evidence and measured word counts.
 
@@ -35,7 +35,7 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 2. [x] **Remove the host's review-report channel.** Remove report-specific events, Boss reply projection, save/retry handling and persistence from Captain, the CLI and session recovery, including their package entries and smoke probes. Preserve ordinary worker evidence, receipts, bounded history, saved-machine compatibility and delivered-close behavior. Exercise the real shell and session store across interruption and restore.
 3. [x] **Put instructions with the workflow that owns them.** Have DECIDE and CODE send their criteria and checks in the ordinary request text, and DEV state how it will use the design and assign any settled correction. Put the simplicity instruction once in DECIDE's shared proposal prompt. Consolidate repeated CODE and DEV instructions. Simplify BRANCH's destination input and the draft DOC's repeated commit and review instructions. Audit CAPTAIN, INSPECT and the DOC format guide too. Record any remaining case-specific duplication with its proposed simpler form.
 4. [x] **Switch REVIEW and its callers together.** Replace framed entry and mode-specific prompts with one ordinary request and the exact `{verdict,evaluatedRevision,reviewerOutput}` result. Implement the rounds, final states, four CODE and DECIDE result statuses, and retention declarations in the workflow contract [[playbook-41](../packages/playbook.md#playbook-41)]. Update the public catalog and dependent guards in the same commit. Remove the typed relay and design witness from DEV and the matching predicates in PR. Carry the design report to the first task in ordinary text and rely on CODE's single review of the entire scope. Update registry and catalog descriptions with the new interface. Exercise real direct and nested calls, including restored waits, malformed results and control-plane failures.
-5. [ ] **Remove the unused compiler and runtime protocol.** Remove the handoff codec and exports, private nested-entry event, physical-boundary field mapping, and script confirmation and checkpoint fields. Reconcile the four SLC definitions, materializer modes, definition closure inputs, package files, declarations and release smoke probes with DR-118. Preserve generic call correlation, effect reconciliation, script exit handling and unrelated fixes. Test what the installed package exports and what the compiler and linker accept.
+5. [x] **Remove the unused compiler and runtime protocol.** Remove the handoff codec and exports, private nested-entry event, physical-boundary field mapping, and script confirmation and checkpoint fields. Reconcile the four SLC definitions, materializer modes, definition closure inputs, package files, declarations and release smoke probes with DR-118. Preserve generic call correlation, effect reconciliation, script exit handling and unrelated fixes. Test what the installed package exports and what the compiler and linker accept.
 6. [ ] **Prove both incidents end to end.** Implement the composed regression cases below and rewrite the installed live fixtures for the new contract. Execute Verification on the final inputs and record actual results in this IR and the task commit.
 
 ## Verification
@@ -307,3 +307,26 @@ Initial concurrent runs hit existing deadlines or stopped early in repository-en
 
 Two `pnpm build` runs passed on the final TypeScript. After staging, the second build left `git diff --exit-code -- ':(glob)**/*.js' ':(glob)**/*.d.ts'` empty. `git ls-files --others --exclude-standard` found no missed outputs. `node scripts/check-slc-definition-closure.mjs ../slc slc` passed.
 The 27 cross-reference cases passed. `pnpm check:links` resolved 6,160 relative links, and `bash scripts/check-spdx.sh` verified 662 files. `spex lint` reported 0 errors and 329 warnings. `npm run prepush` and `git diff --cached --check` passed.
+
+## Task 5 verification
+
+Direct and nested calls enter with the same request text. The shared runtime gets declared runtime-owned fields from explicit evidence. It still reconciles the full call receipt, and a restored script boundary delivers the saved exit result without executing the command again. The handoff codec, private entry event, accepted-boundary field mapping and script confirmation are retired across runtime, declarations, compiler definitions and materializer.
+
+Packed with `npm pack --pack-destination <scratch> --json` and installed the tarball with `npm install --offline --prefix <consumer> --no-save --no-package-lock` after priming the scratch dependency cache. All 193 installed files matched the candidate bytes. The release-smoke construction probe loaded all eight workflows and checked the installed JavaScript exports. A strict NodeNext TypeScript consumer resolved the ordinary API and verified the removed codec, types and checkpoint field were unavailable. The temporary installation was deleted.
+
+`node scripts/check-slc-definition-closure.mjs ../slc slc` passed. Using the same compiler's `deriveClosure`, optimize depends only on its own definition, gears2fsm keeps its definition, link, text2gears and the catalog, and link keeps its definition, the materializer, the catalog and the three preceding definitions. The materializer, optimize definition and pin-input sidecar match their versions on `origin/main`.
+
+The following 1,097 distinct tests passed with `pnpm exec vitest run --maxWorkers 1`. Compiler-gated checks used `PLAYBOOK_EXPERIMENT_COMPILER="$PWD/../slc"`.
+
+| Suite selection | Result |
+| --- | --- |
+| `src/{runtime,xstate-runtime,xstate-playbook-runtime,call-continuation.integration,nested-playbook.integration,durable-step.integration,step-recovery.integration,script-output.integration}.test.ts` | 724 passed. The three tests that write through `/dev/stdout` and `/dev/stderr` passed with device access after the sandbox denied those writes. Seven Windows code-page cases skipped on macOS. |
+| `src/{link-materialization,link-materialization-labelled,compiler-results,compiler-nested-calls,compiler-workflow-contracts,optimization-predicates}.test.ts` | 87 passed. The linker executed zero and nonzero scripts and rejected both retired descriptor members and CLI modes without replacing the existing target. The emitted CODE, DEV and DECIDE passed their maintained suites. |
+| `src/{package-surface,release-smoke,compact-link-definition,fsm-scaffolding,compiler-prompt-prefix}.test.ts` | 168 passed. The optional 12.3 archive reconstruction skipped without its historical package and source. The three packed-document cases passed again against the final linker text. |
+| `reference/sdlc/review.playbook`, `reference/sdlc/code.playbook/review-assessment-routing.integration.test.ts`, `src/cross-references.test.ts` | 118 passed, including an ordinary header-like request, restored assessments, different caller decisions on the same result and all 27 cross-reference tests. |
+
+The labelled-link, compiler workflow contracts and scaffolding suites exceeded their original deadlines under load. One retry passed its assertions but failed Vitest's worker update. The three complete suites passed with the stock `--pool threads --maxWorkers 1`, the same Apple Git executable selected directly, and their original time limits.
+
+Two `pnpm build` runs passed. The second reproduced staged JavaScript and declarations (`git diff --exit-code -- ':(glob)**/*.js' ':(glob)**/*.d.ts'`), and `git ls-files --others --exclude-standard` found no missed siblings. A search of shipping sources, definitions and the catalog found no retired entry event, field mapping, handoff or confirmation API. Workflow Sources and their compiled artifacts have no Task 5 changes.
+
+`pnpm check:links` resolved 6,160 relative links. `bash scripts/check-spdx.sh` verified 659 files. `spex lint` reported 0 errors and 329 warnings. `npm run prepush` and `git diff --cached --check` passed.

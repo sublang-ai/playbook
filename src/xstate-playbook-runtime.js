@@ -24,18 +24,8 @@ import { ACCEPTED_OUTCOME_ACTION_TYPE, createAcceptedOutcomeConsumer, } from './
 import { closeScriptOutputPipe, createScriptOutputTail, openScriptOutputPipe, readSystemCodePage, } from './script-output.js';
 import { compileDeliveryMilestones, mergeDeliveryMilestones, mergeDeliveryRecords, } from './delivery-milestone.js';
 import { assertPlaybookFailureCause } from './runtime.js';
-import { readScriptConfirmationPins } from './review-handoff.js';
 import { baselineWithAdmittedEntries, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
-import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, assertPlaybookScriptConfirmation, attachPlaybookFailureCause, combineAbortSignals, createNestedPlaybookBridge, describePlaybookSemanticValueShape, detachPersistedMachineSnapshot, normalizeError, normalizePlaybookSnapshot, snapshotJsonValue, snapshotPlaybookSession, isPlaybookEffectLedgerMonotonicExtension, PlaybookSemanticCandidateStructureError, playbookObservedReceiptLabel, playbookRepositoryFailureCause, playbookRequiredDispositionLabel, reconcilePlaybookSemanticEvidence, validateCaptainResult, validatePlayerResult, waitForPlaybookQuiescence, } from './xstate-runtime.js';
-function declaredScriptConfirmation(input) {
-    if (!('confirmOnZero' in input))
-        return undefined;
-    const descriptor = Object.getOwnPropertyDescriptor(input, 'confirmOnZero');
-    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) {
-        throw new TypeError('script confirmOnZero must be an own enumerable data property');
-    }
-    return readScriptConfirmationPins(descriptor.value);
-}
+import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, attachPlaybookFailureCause, combineAbortSignals, createNestedPlaybookBridge, describePlaybookSemanticValueShape, detachPersistedMachineSnapshot, normalizeError, normalizePlaybookSnapshot, snapshotJsonValue, snapshotPlaybookSession, isPlaybookEffectLedgerMonotonicExtension, PlaybookSemanticCandidateStructureError, playbookObservedReceiptLabel, playbookRepositoryFailureCause, playbookRequiredDispositionLabel, reconcilePlaybookSemanticEvidence, validateCaptainResult, validatePlayerResult, waitForPlaybookQuiescence, } from './xstate-runtime.js';
 /** call-continuation-12: exchanges the Captain's side may start in a turn. */
 export const PLAYER_CALL_ALLOWANCE = 2;
 /** call-continuation-6: the fixed request after an empty reply. */
@@ -1812,15 +1802,14 @@ function collectInvokeSources(machine) {
     visit(machine.config);
     return sources;
 }
-function collectPlayerStateDeclarations(machine) {
-    const declarations = new Map();
+function collectPlayerStateRoles(machine) {
+    const roles = new Map();
     const visit = (stateDef, stateKey) => {
         if (!isPlainObject(stateDef))
             return;
         const invoke = stateDef.invoke;
         const invokes = Array.isArray(invoke) ? invoke : invoke ? [invoke] : [];
-        const player = invokes.find((entry) => isPlainObject(entry) && entry.src === 'player');
-        if (player !== undefined) {
+        if (invokes.some((entry) => isPlainObject(entry) && entry.src === 'player')) {
             const playbookMeta = isPlainObject(stateDef.meta)
                 ? stateDef.meta.playbook
                 : undefined;
@@ -1839,10 +1828,7 @@ function collectPlayerStateDeclarations(machine) {
             if (typeof role !== 'string' || role.trim().length === 0) {
                 throw new TypeError(`player state ${stateId} meta.playbook.role must be a non-empty string`);
             }
-            const result = isPlainObject(player.input)
-                ? player.input.result
-                : isPlainObject(playbookMeta) ? playbookMeta.result : undefined;
-            declarations.set(stateId, { role, result });
+            roles.set(stateId, role);
         }
         if (isPlainObject(stateDef.states)) {
             for (const [childKey, child] of Object.entries(stateDef.states)) {
@@ -1856,7 +1842,7 @@ function collectPlayerStateDeclarations(machine) {
             visit(stateDef, stateKey);
         }
     }
-    return declarations;
+    return roles;
 }
 function transitionTargets(transition) {
     const arms = Array.isArray(transition) ? transition : [transition];
@@ -2373,7 +2359,7 @@ function makeDefaultNormalizeTransitionEvent(transitionEventFields) {
         return snapshotJsonValue(out, 'FSM event');
     };
 }
-function snapshotRoleStateStatuses(value, label, declared, stateDescriptions) {
+function snapshotRoleStateStatuses(value, label, machine, stateDescriptions) {
     if (value === undefined) {
         throw new TypeError(`${label} roleStates must be supplied for schema 3`);
     }
@@ -2381,6 +2367,7 @@ function snapshotRoleStateStatuses(value, label, declared, stateDescriptions) {
     if (!isPlainObject(captured)) {
         throw new TypeError(`${label} roleStates must be an object`);
     }
+    const declared = collectPlayerStateRoles(machine);
     const statuses = new Map();
     for (const [stateId, candidate] of Object.entries(captured)) {
         if (!declared.has(stateId)) {
@@ -2403,7 +2390,7 @@ function snapshotRoleStateStatuses(value, label, declared, stateDescriptions) {
         if (candidate.label !== expectedLabel) {
             throw new TypeError(`${label} roleStates.${stateId}.label must equal its FSM description`);
         }
-        if (candidate.role !== declared.get(stateId)?.role) {
+        if (candidate.role !== declared.get(stateId)) {
             throw new TypeError(`${label} roleStates.${stateId}.role must equal its FSM role`);
         }
         statuses.set(stateId, {
@@ -2489,9 +2476,7 @@ function snapshotOutcomeAuthority(descriptor, label, playerStates, verbatimPaylo
             if (!isPlainObject(rawSpec)) {
                 throw new TypeError(`${outcomePath} must be an object`);
             }
-            requireExactObjectKeys(rawSpec, Object.hasOwn(rawSpec, 'runtimeFieldSources')
-                ? ['fields', 'repositoryDisposition', 'runtimeFieldSources']
-                : ['fields', 'repositoryDisposition'], outcomePath);
+            requireExactObjectKeys(rawSpec, ['fields', 'repositoryDisposition'], outcomePath);
             if (!isPlainObject(rawSpec.fields)) {
                 throw new TypeError(`${outcomePath}.fields must be an object`);
             }
@@ -2537,22 +2522,7 @@ function snapshotOutcomeAuthority(descriptor, label, playerStates, verbatimPaylo
                 Object.values(fields).includes('effect')) {
                 throw new TypeError(`${outcomePath} may not declare effect-owned fields for deferred`);
             }
-            let sources;
-            if (rawSpec.runtimeFieldSources !== undefined) {
-                if (!isPlainObject(rawSpec.runtimeFieldSources) ||
-                    Object.keys(rawSpec.runtimeFieldSources).length === 0) {
-                    throw new TypeError(`${outcomePath}.runtimeFieldSources must be a nonempty record`);
-                }
-                sources = Object.create(null);
-                for (const [field, source] of Object.entries(rawSpec.runtimeFieldSources)) {
-                    if (fields[field] !== 'runtime' || source !== 'acceptedPhysicalBoundaryId') {
-                        throw new TypeError(`${outcomePath}.runtimeFieldSources.${field} requires runtime authority and acceptedPhysicalBoundaryId`);
-                    }
-                    sources[field] = source;
-                }
-            }
             outcomes[outcome] = Object.freeze({
-                ...(sources === undefined ? {} : { runtimeFieldSources: Object.freeze(sources) }),
                 fields: Object.freeze(fields),
                 repositoryDisposition: disposition,
             });
@@ -2600,7 +2570,6 @@ const SEMANTIC_SHAPE_SAMPLES = [
     ['number', SHAPE_PROBE_NUMBER],
     ['boolean', true],
 ];
-const SHAPE_PROBE_UUID = '00000000-0000-4000-8000-000000000001';
 const SHAPE_PROBE_TEXT = 'sample';
 const SHAPE_PROBE_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const SHAPE_PROBE_FIELD_LIMIT = 4;
@@ -2688,9 +2657,7 @@ export function inferSemanticValueShapes(machine, authority) {
             }
             const base = { guard };
             for (const [field, fieldAuthority] of Object.entries(outcome.fields)) {
-                if (Object.hasOwn(outcome.runtimeFieldSources ?? {}, field))
-                    base[field] = SHAPE_PROBE_UUID;
-                else if (fieldAuthority === 'effect')
+                if (fieldAuthority === 'effect')
                     base[field] = SHAPE_PROBE_COMMIT;
                 else if (fieldAuthority !== 'semantic')
                     base[field] = SHAPE_PROBE_TEXT;
@@ -2747,24 +2714,6 @@ function sameStringSet(left, right) {
     const expected = new Set(right);
     return left.every((value) => expected.has(value));
 }
-function matchesRuntimeFieldSources(description, outcome) {
-    if (typeof description !== 'string')
-        return false;
-    const { clause } = splitOutputClause(description);
-    const annotated = new Set();
-    for (const match of (clause ?? '').matchAll(PAYLOAD_FIELD_PATTERN)) {
-        if (match[2]?.trim() === '<accepted physical boundary ID>')
-            annotated.add(match[1]);
-    }
-    return sameStringSet([...annotated], Object.keys(outcome.runtimeFieldSources ?? {}));
-}
-/** Before the host acknowledges completion, only the other fields can settle. */
-function withoutBoundaryFields(values, outcome) {
-    const sources = outcome.runtimeFieldSources;
-    if (sources === undefined)
-        return values;
-    return Object.fromEntries(Object.entries(values).filter(([field]) => !Object.hasOwn(sources, field)));
-}
 function assertGovernedPlayerInput(authority, input, extractFields, label) {
     if (authority === undefined)
         return;
@@ -2782,9 +2731,6 @@ function assertGovernedPlayerInput(authority, input, extractFields, label) {
         const description = input.result[outcome];
         if (typeof description !== 'string') {
             throw new TypeError(`${label} player outcome ${input.stateId}.${outcome} must have a string description`);
-        }
-        if (!matchesRuntimeFieldSources(description, state[outcome])) {
-            throw new TypeError(`${label} runtimeFieldSources for ${input.stateId}.${outcome} must match its result annotations`);
         }
         const describedFields = [...new Set(extractFields(description))];
         const candidateFields = Object.keys(state[outcome].fields);
@@ -3329,8 +3275,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
         !Object.prototype.hasOwnProperty.call(roleStatesDescriptor, 'value')) {
         throw new TypeError(`${label} roleStates must be an own data property`);
     }
-    const playerDeclarations = collectPlayerStateDeclarations(machine);
-    const roleStates = snapshotRoleStateStatuses(roleStatesDescriptor?.value, label, playerDeclarations, stateDescriptions);
+    const roleStates = snapshotRoleStateStatuses(roleStatesDescriptor?.value, label, machine, stateDescriptions);
     const declaredRoleIds = Object.freeze([
         ...new Set([...roleStates.values()].map(({ role }) => role)),
     ]);
@@ -3378,29 +3323,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
         verbatimPayloadFields,
     };
     const outcomeAuthority = snapshotOutcomeAuthority(specDescriptors.outcomeAuthority, label, roleStates, verbatimPayloadFields);
-    // The host needs the disposition to persist a completion. It can validate
-    // the other fields before that write, then supply the UUID from its receipt.
-    const provisionalOutcomes = new Map();
-    for (const [stateId, { result }] of playerDeclarations) {
-        const outcomes = outcomeAuthority.governedPlayerStates[stateId];
-        const hasBindings = Object.values(outcomes).some((arm) => arm.runtimeFieldSources !== undefined);
-        if (hasBindings) {
-            provisionalOutcomes.set(stateId, Object.fromEntries(Object.entries(outcomes).map(([guard, arm]) => [guard, {
-                    fields: withoutBoundaryFields(arm.fields, arm),
-                    repositoryDisposition: arm.repositoryDisposition,
-                }])));
-        }
-        if (result === undefined && !hasBindings)
-            continue;
-        if (!isPlainObject(result) || !sameStringSet(Object.keys(outcomes), Object.keys(result))) {
-            throw new TypeError(`${label} expected compiled result declarations for ${stateId}`);
-        }
-        for (const [guard, arm] of Object.entries(outcomes)) {
-            if (!matchesRuntimeFieldSources(result[guard], arm)) {
-                throw new TypeError(`${label} runtimeFieldSources for ${stateId}.${guard} must match its result annotations`);
-            }
-        }
-    }
     const deliveryDeclarations = compileDeliveryMilestones(machine, outcomeAuthority);
     const semanticValueShapes = inferSemanticValueShapes(machine, outcomeAuthority);
     for (const [stateId, outcomes] of Object.entries(outcomeAuthority.governedPlayerStates)) {
@@ -3424,21 +3346,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
     // Initial-state-owned events describe new runs independently of whether
     // their payload is deterministic. Root interrupts are deliberately absent.
     const initialEntryEventTypes = new Set((machine.root.initial.target ?? []).flatMap((node) => Object.keys(node.config.on ?? {}).filter((type) => type !== 'BOSS_REPLY' && type !== 'NO_ACTION')));
-    let nestedEntryEvent;
-    if (spec.nestedEntryEvent !== undefined) {
-        const entry = snapshotJsonValue(spec.nestedEntryEvent, `${label} nestedEntryEvent`);
-        if (!isPlainObject(entry) || Object.keys(entry).length !== 2 ||
-            typeof entry.type !== 'string' || !entry.type.trim() ||
-            typeof entry.textField !== 'string' || !entry.textField.trim() ||
-            ['type', '__proto__', 'constructor', 'prototype'].includes(entry.textField) ||
-            !initialEntryEventTypes.has(entry.type) || entry.type === '*' ||
-            entry.type.startsWith('xstate.') || entry.type === 'BOSS_INTERRUPT' ||
-            entry.type === spec.entryEvent?.type ||
-            spec.bossEvents?.some(contract => contract.type === entry.type)) {
-            throw new TypeError(`${label} nestedEntryEvent must name a distinct private initial text event`);
-        }
-        nestedEntryEvent = { type: entry.type, textField: entry.textField };
-    }
     const normalizeTransitionEvent = spec.normalizeTransitionEvent ??
         makeDefaultNormalizeTransitionEvent(spec.transitionEventFields ?? []);
     const statusesForState = spec.statusesForState ??
@@ -3799,9 +3706,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
         let suppressInspectionEmissions = false;
         let traceSequence = 0;
         let turnSequence = 0;
-        // Only init can arm the nested entry. Restore/adopt may reset turn
-        // counters and even resume at ready, but already own their saved input.
-        let pendingNestedEntry;
         let judgeCallSequence = 0;
         let playerCallSequence = 0;
         let playbookCallSequence = 0;
@@ -3948,7 +3852,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 return undefined;
             }
             for (const [guard, description] of Object.entries(candidate.sourceOutcomeSchema)) {
-                if (typeof description !== 'string' || !matchesRuntimeFieldSources(description, outcomes[guard]))
+                if (typeof description !== 'string')
                     return undefined;
                 const describedFields = [...new Set(extractFields(description))];
                 if (!sameStringSet(describedFields, Object.keys(outcomes[guard].fields))) {
@@ -3962,15 +3866,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 return undefined;
             }
             return outcomes;
-        }
-        function producingBoundaryEvidence(expected, ledger) {
-            if (!provisionalOutcomes.has(expected.sourceStateId))
-                return undefined;
-            const boundary = (ledger ?? currentEffectLedger()).boundaries[expected.sequence - 1];
-            if (boundary === undefined || !runtimeBoundaryIsOwned(boundary) ||
-                !isDeepStrictEqual(boundary, expected))
-                return undefined;
-            return { expectedBoundaryId: expected.boundaryId, boundary };
         }
         function persistedBoundaryReconciliation(candidate, ledger) {
             const outcomes = governedOutcomesForBoundary(candidate);
@@ -4009,7 +3904,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     outcomes,
                     semanticCandidate: candidate.semanticCandidate,
                     finalText: candidate.finalText,
-                    producingBoundary: producingBoundaryEvidence(candidate, ledger),
                     receipt,
                     ...(candidate.check === undefined ? {} : { check: candidate.check }),
                     semanticValueShapes: semanticValueShapes.get(candidate.sourceStateId),
@@ -5062,7 +4956,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 !isDeepStrictEqual(completion.boundary.sourceOutcomeSchema, input.result)) {
                 throw new TypeError(`${label} governed semantic reconciliation source schema changed`);
             }
-            const provisional = provisionalOutcomes.get(input.stateId) ?? outcomes;
             const readingEvidence = governedReadingEvidence(outcomes, completion.outcomeReceipt, reading.call?.exchanges ?? [], reading.call?.allowance ?? 0, reading.backgroundTasks, bossExchanges, reading.call);
             let raw;
             try {
@@ -5096,7 +4989,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 candidate = parseGovernedSemanticCandidate(raw);
                 retainSemanticCandidate(candidate);
                 reconciliation = reconcilePlaybookSemanticEvidence({
-                    outcomes: provisional,
+                    outcomes,
                     semanticCandidate: candidate,
                     finalText,
                     receipt: completion.outcomeReceipt,
@@ -5144,7 +5037,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     candidate = parseGovernedSemanticCandidate(correctiveRaw);
                     retainSemanticCandidate(candidate);
                     reconciliation = reconcilePlaybookSemanticEvidence({
-                        outcomes: provisional,
+                        outcomes,
                         semanticCandidate: candidate,
                         finalText,
                         receipt: completion.outcomeReceipt,
@@ -5269,7 +5162,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             }
             return remember(keepBaseline(await reconcileGovernedCompletion(input, roleId, continuation.playerId, result.finalText, signal, continuation.operationId, completion, { call: continuation.call, backgroundTasks: result.backgroundTasks })));
         }
-        function acknowledgedGovernedSettlement(invocation, completed, settlement, ledger) {
+        function assertAcknowledgedGovernedEvidence(completed, settlement, ledger) {
             const expected = governedCompletionEvidenceByBoundaryId.get(completed.boundaryId);
             if (expected === undefined ||
                 (Object.prototype.hasOwnProperty.call(expected.boundaryEvidence, 'finalText')
@@ -5281,26 +5174,15 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 throw new TypeError(`${label} repository did not acknowledge the exact governed semantic evidence`);
             }
             if (settlement?.status !== 'resolved')
-                return settlement;
-            const arm = outcomeAuthority.governedPlayerStates[invocation.sourceStateId]?.[settlement.output.guard];
-            if (arm === undefined)
-                throw new TypeError(`${label} completed an undeclared outcome`);
-            if (arm.runtimeFieldSources !== undefined && (completed.boundaryId !== invocation.boundaryId ||
-                completed.runtimeSessionId !== invocation.runtimeSessionId ||
-                completed.turnId !== invocation.turnId || completed.callId !== invocation.callId ||
-                completed.roleId !== invocation.roleId || completed.sourceStateId !== invocation.sourceStateId ||
-                !isDeepStrictEqual(completed.sourceOutcomeSchema, invocation.sourceOutcomeSchema))) {
-                throw new TypeError(`${label} producing boundary does not match its player invocation`);
-            }
-            const persisted = persistedBoundaryReconciliation(completed, arm.runtimeFieldSources === undefined ? ledger : currentEffectLedger());
+                return;
+            const persisted = persistedBoundaryReconciliation(completed, ledger);
             if (persisted === undefined ||
                 persisted.historicalDeferred ||
                 persisted.reconciliation.status !== expected.reconciliationStatus ||
-                !isDeepStrictEqual(withoutBoundaryFields(persisted.reconciliation.output, arm), expected.output) ||
+                !isDeepStrictEqual(persisted.reconciliation.output, expected.output) ||
                 !isDeepStrictEqual(expected.output, settlement.output)) {
                 throw new TypeError(`${label} repository did not acknowledge the exact governed semantic evidence`);
             }
-            return { ...settlement, output: persisted.reconciliation.output };
         }
         function recordActiveGovernedAttempt(boundary) {
             if (activeGovernedAttemptId !== undefined &&
@@ -5359,8 +5241,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 reconstructedAcceptancePending = next;
             }
         }
-        function acknowledgeGovernedPlayerResult(value, invocation, source = 'runExclusive') {
-            const { boundaryId } = invocation;
+        function acknowledgeGovernedPlayerResult(value, boundaryId, source = 'runExclusive') {
             if (!isPlainObject(value) || !isPlainObject(value.operation)) {
                 throw new TypeError(`${label} repository ${source} returned an invalid settlement`);
             }
@@ -5398,7 +5279,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 !isEmptyFinalText(result.finalText)) {
                 governedSettlement = unresolvedGovernedSettlement('host omitted governed semantic settlement');
             }
-            governedSettlement = acknowledgedGovernedSettlement(invocation, completed, governedSettlement, ledger);
+            assertAcknowledgedGovernedEvidence(completed, governedSettlement, ledger);
             governedCompletionEvidenceByBoundaryId.delete(boundaryId);
             let governedOutput = governedSettlement?.status === 'resolved'
                 ? governedSettlement.output
@@ -5784,7 +5665,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     semanticCandidate: saved.semanticCandidate,
                     finalText: saved.finalText,
                     receipt: saved.physicalReceipt,
-                    producingBoundary: producingBoundaryEvidence(saved),
                     ...(saved.check === undefined ? {} : { check: saved.check }),
                     semanticValueShapes: semanticValueShapes.get(saved.sourceStateId),
                 });
@@ -5802,7 +5682,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             const candidate = saved.semanticCandidate ??
                 parseGovernedSemanticCandidate(await boundary.callJudge('player-output-adjudication', saved.sourceStateId, buildGovernedJudgePrompt(actorInput, saved.finalText, outcomes, undefined, semanticValueShapes.get(saved.sourceStateId), governedReadingEvidence(outcomes, saved.physicalReceipt, [], 0, undefined, bossExchanges)), signal));
             const result = reconcilePlaybookSemanticEvidence({
-                outcomes: provisionalOutcomes.get(saved.sourceStateId) ?? outcomes,
+                outcomes,
                 semanticCandidate: candidate,
                 finalText: saved.finalText,
                 receipt: saved.physicalReceipt,
@@ -5877,12 +5757,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 actor.start();
                 throw error;
             }
-            const recovered = provisionalOutcomes.has(saved.sourceStateId)
-                ? persistedBoundaryReconciliation(next, acknowledged)?.reconciliation : result;
-            if (recovered?.status !== 'resolved') {
-                throw new Error(`${label} completed boundary does not prove the recovered result`);
-            }
-            await resumeCheckpoint({ ...checkpoint, result: snapshotJsonValue(recovered.output) });
+            await resumeCheckpoint({ ...checkpoint, result: snapshotJsonValue(result.output) });
         }
         async function resumeCheckpoint(checkpoint) {
             acceptedStepResult = checkpoint;
@@ -6033,39 +5908,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 acceptedStepResult = undefined;
                 recoveryCheckpoint = saved;
                 output = snapshotJsonValue(saved.result);
-                if (kind === 'script' && output.exitStatus === 0) {
-                    const declared = declaredScriptConfirmation(input);
-                    if (!isDeepStrictEqual(saved.confirmation, declared)) {
-                        throw new TypeError(`${label} saved script confirmation does not match its invocation`);
-                    }
-                    if (declared !== undefined) {
-                        signal.throwIfAborted();
-                        activeSignal?.throwIfAborted();
-                    }
-                }
-                const hasRuntimeFields = provisionalOutcomes.has(input.stateId);
-                if (kind === 'player' && (hasRuntimeFields || deliveryDeclarations.hasMilestones)) {
-                    const ledger = hasRuntimeFields ? currentEffectLedger() : effectLedgerMirror;
-                    const boundaries = ledger.boundaries.slice(saved.boundaryPrefix).reverse();
-                    // Reuse the same producing boundary for runtime-owned fields and delivery.
-                    const source = hasRuntimeFields
-                        ? boundaries.find(runtimeBoundaryIsOwned)
-                        : boundaries.find(item => item.sourceStateId === saved.stateId && delivery.boundaryIds.includes(item.boundaryId));
-                    const proved = source && persistedBoundaryReconciliation(source, ledger);
-                    const accepted = proved?.reconciliation;
-                    const matchesOutput = (accepted?.status === 'resolved' || accepted?.status === 'deferred') &&
-                        isDeepStrictEqual(accepted.output, output);
-                    if (hasRuntimeFields && (source?.sourceStateId !== input.stateId ||
-                        source.roleId !== roleStates.get(input.stateId)?.role ||
-                        !isDeepStrictEqual(source.sourceOutcomeSchema, input.result) ||
-                        proved?.historicalDeferred ||
-                        !matchesOutput)) {
-                        throw new Error(`${label} saved result does not match its producing boundary`);
-                    }
-                    if (deliveryDeclarations.hasMilestones && source &&
-                        delivery.boundaryIds.includes(source.boundaryId) &&
-                        accepted?.status === 'resolved' && matchesOutput) {
-                        deliveryOutputBoundaries.set(output, source.boundaryId);
+                if (kind === 'player' && deliveryDeclarations.hasMilestones) {
+                    const boundary = effectLedgerMirror.boundaries.slice(saved.boundaryPrefix).reverse().find((item) => item.sourceStateId === saved.stateId && delivery.boundaryIds.includes(item.boundaryId));
+                    const accepted = boundary && persistedBoundaryReconciliation(boundary, effectLedgerMirror)?.reconciliation;
+                    if (boundary && accepted?.status === 'resolved' && isDeepStrictEqual(accepted.output, output)) {
+                        deliveryOutputBoundaries.set(output, boundary.boundaryId);
                     }
                 }
             }
@@ -6074,10 +5921,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 try {
                     await drainEmissions();
                     signal.throwIfAborted();
-                    const declared = kind === 'script' ? declaredScriptConfirmation(input) : undefined;
-                    if (declared !== undefined && record === undefined) {
-                        throw new TypeError(`${label} script confirmOnZero requires a step recorder`);
-                    }
                     try {
                         captureRecoveryCheckpoint(input.stateId, 'command' in input ? input.command : 'role' in input ? composeBoundPlayerPrompt(input) : composeCaptainPrompt(input));
                     }
@@ -6112,29 +5955,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         const step = { id, kind, stateId: input.stateId };
                         await record(step, exportRuntimeSnapshot({ interrupted: true }));
                         signal.throwIfAborted();
-                        const executed = await execute();
-                        const confirmation = declared !== undefined && executed.exitStatus === 0
-                            ? assertPlaybookScriptConfirmation(declared)
-                            : undefined;
-                        const result = snapshotJsonValue(executed);
-                        if (confirmation === undefined) {
-                            // Keep the known ordinary output even if its save loses acknowledgement.
-                            if (recoveryCheckpoint?.id === id)
-                                recoveryCheckpoint = { ...recoveryCheckpoint, result };
-                            await record({ ...step, result });
-                        }
-                        else {
-                            signal.throwIfAborted();
-                            activeSignal?.throwIfAborted();
-                            // The host acknowledges the result and its event together. Only then
-                            // may a drained failure retain the pair for replay.
-                            await record({ ...step, result, confirmation });
-                            if (recoveryCheckpoint?.id === id) {
-                                recoveryCheckpoint = Object.freeze({ ...recoveryCheckpoint, result, confirmation });
-                            }
-                            signal.throwIfAborted();
-                            activeSignal?.throwIfAborted();
-                        }
+                        const result = snapshotJsonValue(await execute());
+                        // Keep the known output if its save loses acknowledgement. A drained
+                        // failure can then preserve it without treating the call as unexecuted.
+                        if (recoveryCheckpoint?.id === id)
+                            recoveryCheckpoint = { ...recoveryCheckpoint, result };
+                        await record({ ...step, result });
                         output = result;
                     }
                     else {
@@ -6154,7 +5980,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
             }
             if (recoveryCheckpoint?.stateId === input.stateId) {
-                const { result: _result, confirmation: _confirmation, ...start } = recoveryCheckpoint;
+                const { result: _result, ...start } = recoveryCheckpoint;
                 recoveryCheckpoint = { ...start, delivered: true };
             }
             return output;
@@ -6198,7 +6024,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     },
             });
         }
-        function checkedRecoveryCheckpoint(checkpoint) {
+        function validateRecoveryCheckpoint(checkpoint) {
             if (!checkpoint)
                 return;
             const node = machine.root.states[checkpoint.stateId];
@@ -6223,20 +6049,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 child.snapshot.input.stateId !== checkpoint.stateId) {
                 throw new TypeError(`${label} recovery checkpoint invocation is incompatible`);
             }
-            const script = node.invoke[0].src === 'script';
-            const input = child.snapshot.input;
-            const declared = script ? declaredScriptConfirmation(input) : undefined;
-            if (declared !== undefined && input.command !== checkpoint.prompt) {
-                throw new TypeError(`${label} recovery checkpoint script command does not match its invocation`);
-            }
-            if (checkpoint.confirmation !== undefined && !isDeepStrictEqual(checkpoint.confirmation, declared)) {
-                throw new TypeError(`${label} saved script confirmation does not match its invocation`);
-            }
             if (checkpoint.result !== undefined) {
                 const output = checkpoint.result;
+                const input = child.snapshot.input;
                 if (!isPlainObject(output) || typeof output.guard !== 'string' ||
                     !isPlainObject(input.result) || !Object.hasOwn(input.result, output.guard) ||
-                    (script &&
+                    (node.invoke[0].src === 'script' &&
                         (!Number.isInteger(output.exitStatus) || Object.keys(output).sort().join(',') !== 'exitStatus,guard' ||
                             output.guard !== Object.keys(input.result)[output.exitStatus === 0 ? 0 : Math.min(1, Object.keys(input.result).length - 1)]))) {
                     throw new TypeError(`${label} saved step result is incompatible with its invocation`);
@@ -6245,12 +6063,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     if (output[field] === undefined || output[field] === null)
                         throw new TypeError(`${label} saved step result is missing ${field}`);
                 }
-                if (declared !== undefined && output.exitStatus === 0 && checkpoint.confirmation === undefined) {
-                    const { result: _result, ...start } = checkpoint;
-                    return Object.freeze(start);
-                }
             }
-            return checkpoint;
         }
         function captureEffectLedgerPrefixSequence() {
             if (!hasGovernedPlayerStates)
@@ -6534,7 +6347,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             ? settled.receipts[member.roleId]
                             : undefined,
                         effectLedger: settled.effectLedger,
-                    }, member.effectBoundary, 'runCohort');
+                    }, member.effectBoundary.boundaryId, 'runCohort');
                     acknowledged.set(member, result);
                     const settlement = governedPlayerSettlements.get(result);
                     if (settlement?.status === 'unresolved') {
@@ -7056,7 +6869,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 ? markFsmResultFailure(new Error(`${label} deferred continuation remains unresolved`))
                                 : heldBeforeExchangeFailure(held);
                         }
-                        const acknowledged = acknowledgeGovernedPlayerResult(continued, effectBoundary, 'runDeferred');
+                        const acknowledged = acknowledgeGovernedPlayerResult(continued, effectBoundary.boundaryId, 'runDeferred');
                         noteCallOperation(call, effectBoundary.boundaryId);
                         return acknowledged;
                     }
@@ -7224,7 +7037,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             },
                             completeEffectBoundary: completionEvidenceFor(input, roleId, playerId, signal, undefined, exchange?.call),
                         });
-                        const acknowledged = acknowledgeGovernedPlayerResult(exclusive, effectBoundary);
+                        const acknowledged = acknowledgeGovernedPlayerResult(exclusive, effectBoundary.boundaryId);
                         noteCallOperation(exchange?.call, effectBoundary.boundaryId);
                         return acknowledged;
                     }
@@ -8734,7 +8547,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
             initialized = false;
             traceSequence = 0;
             turnSequence = 0;
-            pendingNestedEntry = undefined;
             judgeCallSequence = 0;
             playerCallSequence = 0;
             playbookCallSequence = 0;
@@ -9380,7 +9192,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             }
             const boundSession = bindSession(nextSession);
             const boundSnapshot = assertPlaybookRuntimeSnapshot(snapshot, boundSession.playbookId, { allowSuspendedCall: true });
-            const checkedCheckpoint = checkedRecoveryCheckpoint(boundSnapshot.recoveryCheckpoint);
+            validateRecoveryCheckpoint(boundSnapshot.recoveryCheckpoint);
             if (kind === 'adopt' &&
                 effectLedgerCapability !== undefined &&
                 (boundSnapshot.retainedEffectReconciliation?.checkpoint ??
@@ -9450,7 +9262,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 const restoredDelivery = boundSnapshot.delivery;
                 delivery = restoredDelivery && (restoredDelivery.milestones.length || restoredDelivery.boundaryIds.length)
                     ? restoredDelivery : freshDelivery();
-                recoveryCheckpoint = legacyCheckpointCall(checkedCheckpoint, effectLedgerMirror);
+                recoveryCheckpoint = legacyCheckpointCall(boundSnapshot.recoveryCheckpoint, effectLedgerMirror);
                 syncDeferredReconciliationOverlay();
                 refreshUnresolvedSemanticReconciliation(effectLedgerMirror);
                 prepareReconstructedGovernedDelivery(boundSnapshot.state, effectLedgerMirror);
@@ -9789,7 +9601,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     !isEmptyFinalText(continuation.result.finalText)) {
                     settlement = unresolvedGovernedSettlement('host omitted governed semantic settlement');
                 }
-                settlement = acknowledgedGovernedSettlement(effectBoundary, completed, settlement, effectLedgerMirror);
+                assertAcknowledgedGovernedEvidence(completed, settlement, effectLedgerMirror);
                 governedSettlementsByBoundaryId.delete(effectBoundary.boundaryId);
                 governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
                 // call-continuation-1: an answered call that stays open, bound again
@@ -9988,10 +9800,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 initInFlight = initialization;
                 const initTask = (async () => {
                     session = boundSession;
-                    if (boundSession.depth > 0 && boundSession.parentSessionId !== undefined &&
-                        boundSession.parentCallId !== undefined) {
-                        pendingNestedEntry = nestedEntryEvent;
-                    }
                     syncDeferredReconciliationOverlay();
                     refreshUnresolvedSemanticReconciliation(effectLedgerMirror);
                     savedPorts = boundSession.ports;
@@ -10517,8 +10325,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
                 assertDeferredSettlementOpen('handleBossInput');
                 refreshRetainedEffectFenceFromHost();
-                const firstChildEntry = pendingNestedEntry;
-                pendingNestedEntry = undefined;
                 const turnId = ++turnSequence;
                 activeTurnId = turnId;
                 publicBoundarySequence += 1;
@@ -10601,10 +10407,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 !failedAttemptAllowsReplay()) {
                                 event = undefined;
                             }
-                            else if (firstChildEntry !== undefined && !terminal &&
-                                machine.root.initial.target?.some(node => node.key === stateId)) {
-                                event = { type: firstChildEntry.type, [firstChildEntry.textField]: text };
-                            }
                             else if (spec.entryEvent !== undefined &&
                                 (stateId === 'ready' || stateId === 'failed' || terminal)) {
                                 event = {
@@ -10630,11 +10432,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 event = spec.classifyBossText !== undefined
                                     ? await spec.classifyBossText(text, runtimePorts, signal, classificationSnapshot, boundary, boundOptions)
                                     : await derivedClassifyBossText(text, runtimePorts, signal, classificationSnapshot, boundary, terminal ? initialEntryEventTypes : undefined);
-                                if (event !== undefined && event.type === nestedEntryEvent?.type) {
-                                    await runtimePorts.emitStatus('Classifier selected a private nested entry event');
-                                    event = undefined;
-                                }
-                                else if (terminal &&
+                                if (terminal &&
                                     event !== undefined &&
                                     (!initialEntryEventTypes.has(event.type) ||
                                         (spec.classifyBossText !== undefined &&
