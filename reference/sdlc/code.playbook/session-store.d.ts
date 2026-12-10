@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import type { AssetAbortSignal, AssetId, AssetImport, AssetFile, AssetReader, SessionAssetRef } from './asset-types.js';
-import type { ReviewEvent, ReviewEventIdentity } from './review-event-types.js';
 export type { AssetId, AssetImport, AssetFile, AssetReader, SessionAssetRef, SessionTurnInput } from './asset-types.js';
 
 export interface SessionBundle {
@@ -95,10 +94,7 @@ export interface PlaybookSessionLease {
 }
 
 /** Recovery data is interpreted by the version-aware codec, not by live runtimes. */
-export type SessionSnapshot = Readonly<Record<string, any>> & {
-  readonly reviewEvents?: readonly ReviewEvent[];
-  readonly reportedReviewEvents?: readonly ReviewEventIdentity[];
-};
+export type SessionSnapshot = Readonly<Record<string, any>>;
 export interface SessionEffectLedger {
   readonly schemaVersion: 1;
   readonly revision: number;
@@ -152,14 +148,6 @@ export interface SessionProgressChange {
   readonly step?: SessionStep;
   /** Loss attribution for a write with an explicit null snapshot. */
   readonly priorDelivery?: SessionPriorDelivery;
-  readonly reviewEvents?: readonly ReviewEvent[];
-}
-interface SessionProgress {
-  readonly snapshot: SessionSnapshot | null;
-  readonly steps: readonly SessionStep[];
-  readonly positionStepId?: string | null;
-  readonly reviewEvents?: readonly ReviewEvent[];
-  readonly priorDelivery?: SessionPriorDelivery;
 }
 export interface SessionRecovery {
   readonly schemaVersion: 6;
@@ -184,7 +172,12 @@ export interface SessionRecovery {
     readonly markedAt: string;
     readonly attemptedExecutionProjection: SessionExecutionProjection;
     readonly abandonment?: Readonly<Record<string, any>>;
-    readonly progress?: SessionProgress;
+    readonly progress?: {
+      readonly snapshot: SessionSnapshot | null;
+      readonly steps: readonly SessionStep[];
+      readonly positionStepId?: string | null;
+      readonly priorDelivery?: SessionPriorDelivery;
+    };
   };
 }
 export interface SessionReplayCheckpoint {

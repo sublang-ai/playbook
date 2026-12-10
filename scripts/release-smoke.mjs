@@ -3138,7 +3138,6 @@ function stepPackedSessionStore(root, state) {
     artifacts: [
       'reference/sdlc/code.playbook/session-store.js',
       'reference/sdlc/code.playbook/session-store.d.ts',
-      'reference/sdlc/code.playbook/review-event-types.d.ts',
       'reference/sdlc/code.playbook/session-assets.js',
       'reference/sdlc/code.playbook/session-assets.d.ts',
       'reference/sdlc/code.playbook/asset-types.d.ts',

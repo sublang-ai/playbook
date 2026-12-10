@@ -8,7 +8,6 @@ import { type CaptainControllerPort } from '../captain.playbook/captain.playbook
 import type { PlaybookSummaryPolicy } from './code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import type { SessionAssetRef } from './session-assets.js';
-import { type ReviewEvent, type ReviewEventIdentity } from './review-events.js';
 import { type DeliveryProjection, type ReportedEvidence } from './ledger-facts.js';
 import { type RunRecordRead } from './run-record.js';
 interface SessionAgent {
@@ -65,8 +64,7 @@ export interface ProgressChange {
         readonly path: readonly SavedDeliveryScope[];
     };
     snapshot?: PlaybookCaptainShellSnapshot | null;
-    reviewEvents?: readonly ReviewEvent[];
-    step?: Omit<PlaybookStepRecord, 'kind' | 'confirmation'> & {
+    step?: Pick<PlaybookStepRecord, 'id' | 'stateId' | 'result' | 'exchange'> & {
         kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
         runtimeSessionId: string;
         playbookId: string;
@@ -78,7 +76,6 @@ export interface ProgressChange {
 }
 export interface InterruptedReport {
     text: string;
-    reviewEvents?: readonly ReviewEvent[];
     delivery?: DeliveryProjection;
     /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
     investigation?: {
@@ -218,10 +215,6 @@ export interface PlaybookCaptainFrameSnapshot {
     readonly attachments?: readonly SessionAssetRef[];
     readonly options: JsonValue;
     readonly roleBindings: Readonly<Record<string, string>>;
-    readonly reviewWorkerEvidence?: {
-        readonly boundaryId: string;
-        readonly playerId: string;
-    };
     readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
 }
 interface PlaybookCaptainShellSnapshotFields {
@@ -234,8 +227,6 @@ interface PlaybookCaptainShellSnapshotFields {
      */
     /** DR-115 §3: the identities of reported evidence, each kind kept apart. */
     readonly reportedEvidence: ReportedEvidence;
-    readonly reviewEvents?: readonly ReviewEvent[];
-    readonly reportedReviewEvents?: readonly ReviewEventIdentity[];
     readonly captain: {
         readonly sessionId: string;
         readonly runtime: DeepReadonly<PlaybookRuntimeSnapshot>;
@@ -309,7 +300,7 @@ export interface PlaybookCaptainShell extends Captain {
     /** Bind already-owned evidence to the next visible Boss turn without changing its text. */
     setTurnAttachments(references: readonly SessionAssetRef[]): void;
     recordMediaEvidence(reference: SessionAssetRef, runtimeSessionId?: string): void;
-    installRetainedGenerations(generations: Readonly<Record<string, PlaybookCaptainRetainedGeneration>>, reported?: PlaybookCaptainShellSnapshot['reportedEvidence'], review?: Pick<PlaybookCaptainShellSnapshot, 'reviewEvents' | 'reportedReviewEvents'>): Promise<void>;
+    installRetainedGenerations(generations: Readonly<Record<string, PlaybookCaptainRetainedGeneration>>, reported?: PlaybookCaptainShellSnapshot['reportedEvidence']): Promise<void>;
     exportSnapshot(): PlaybookCaptainShellSnapshot | undefined;
     exportSettlement(): PlaybookCaptainSettlement | undefined;
     restore(session: CaptainSession, snapshot: PlaybookCaptainShellSnapshot): Promise<void>;

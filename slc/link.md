@@ -1851,8 +1851,7 @@ confirmation and requires an installed step recorder before starting the
 command. It records the detached confirmation against the original step ID
 with an accepted zero exit and waits for the recorder's acknowledgement
 before delivering the unchanged actor result. A start, nonzero exit, or
-abort before acceptance carries no confirmation. This is host-port evidence
-under [playbook-runtime-116](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-runtime.md#playbook-runtime-116).
+abort before acceptance carries no confirmation.
 
 ## Typed nested entry
 
