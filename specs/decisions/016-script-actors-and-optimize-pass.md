@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted; revised (2026-12-09).
 Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
@@ -39,10 +39,12 @@ That needs an execution primitive the definitions do not have: a state kind that
 ### 3. The `optimize` pass definition
 
 - A new definition `slc/optimize.md` (gears → gears, format-preserving) rewrites eligible items into script items: mechanical, static-command, environment-only effects, two-way exit-status outcome.
-  Uncertain items stay unchanged — the pass is conservative by construction, and an unoptimized playbook has identical observable behavior.
+  Uncertain items stay unchanged.
   A rewrite preserves the source's exact environmental predicate and effect, including resource location: being inside an ancestor's Git working tree does not satisfy an explicit requirement for the current directory to be its own repository root.
 - A script item is its own provenance: the pass appends no `## Optimizations` section, and nothing requires or preserves one ([DR-108](108-compiled-gears-is-a-spec-package.md)).
-- The definition ships in the package beside the other three (`./slc/*` export) and is compilable by `slc slc` like any phase definition; whether and when a compile runs it is the driver's concern (slc `-O`), not the definitions'.
+- The definition ships beside the other phase definitions under `./slc/*` and is compilable by `slc slc` like any phase definition.
+  The compile must run `optimize` where Source requires a zero-exit confirmation under [DR-118](118-review-at-the-round-bound.md), since the pass introduces the script result that carries it.
+  For workflows without a required zero-exit confirmation, the driver may opt into optimization with `slc -O`.
 
 ### 4. Contract impact
 
@@ -55,7 +57,6 @@ That needs an execution primitive the definitions do not have: a state kind that
 - Deterministic setup steps stop costing agent calls; a compiled workflow's Git bootstrap runs in milliseconds with a mechanical outcome.
 - Hosts and trace consumers need no changes; a checker can observe scripted execution through the `playbook.script` telemetry topic and the status line.
 - The GEARS item-syntax contract now has four behavior kinds; conformance tooling that parses acting clauses adds one literal form (`Captain shall run:`).
-- Optimization is opt-in per compile: pipelines and hosts that never request the pass see byte-identical behavior to today.
 
 ## References
 

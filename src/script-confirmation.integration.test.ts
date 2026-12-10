@@ -218,7 +218,7 @@ it.each([
   ['bad review ID', { ...pins, sourceReviewId: 'review-output' }],
   ['short OIDs', { ...pins, evaluatedRevision: 'abc123', publishedHead: 'abc123' }],
   ['non-hex OIDs', { ...pins, evaluatedRevision: 'x'.repeat(40), publishedHead: 'x'.repeat(40) }],
-  ['unequal OIDs', { ...pins, publishedHead: 'f'.repeat(40) }],
+  ['short published head', { ...pins, publishedHead: 'abc123' }],
   ['blank URL', { ...pins, pullRequestUrl: ' \t ' }],
 ])('refuses an invalid declaration (%s) before spawning the script', async (_name, confirmation) => {
   const script = await recordingScript({ confirmation });
@@ -251,6 +251,51 @@ it('records a nonzero exit with its guard and without confirmation', async () =>
   const nonzero = { guard: 'refused', exitStatus: 5 };
   expect(result).toStrictEqual({ ...start, result: nonzero });
   expect(script.actorResult.mock.calls).toStrictEqual([[nonzero]]);
+  expect(await script.calls()).toBe('called\n');
+});
+
+it('rejects a zero result when the declared revisions differ', async () => {
+  const script = await recordingScript({ confirmation: { ...pins, publishedHead: 'f'.repeat(40) } });
+  expect(await script.run()).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+  expect(await script.calls()).toBe('called\n');
+  expect(script.steps).toStrictEqual([
+    { id: expect.any(String), kind: 'script', stateId: 'record' },
+  ]);
+  expect(script.actorResult).not.toHaveBeenCalled();
+  const checkpoint = script.runtime.exportSnapshot!()?.recoveryCheckpoint;
+  expect(checkpoint?.id).toBe(script.steps[0].id);
+  expect(checkpoint?.result).toBeUndefined();
+  expect(checkpoint?.confirmation).toBeUndefined();
+});
+
+it('records and replays a nonzero exit when the declared revisions differ', async () => {
+  const script = await recordingScript({
+    confirmation: { ...pins, publishedHead: 'f'.repeat(40) },
+    command: `${markCall}; exit 5`,
+    recordStep: async (step) => {
+      if (step.result !== undefined) throw new Error('Lost acknowledgement of the nonzero result');
+    },
+  });
+  expect(await script.run()).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+  const [start, result] = script.steps;
+  const nonzero = { guard: 'refused', exitStatus: 5 };
+  expect(result).toStrictEqual({ ...start, result: nonzero });
+  expect(script.actorResult).not.toHaveBeenCalled();
+
+  const saved = script.runtime.exportSnapshot!()!;
+  expect(saved.recoveryCheckpoint).toMatchObject({ id: start.id, result: nonzero });
+  expect(saved.recoveryCheckpoint?.confirmation).toBeUndefined();
+  await script.runtime.dispose();
+  const restored = script.newRuntime();
+  await restored.restore!(script.session, saved);
+  const retry = restored.describe!().actions.find(({ id }) => id.startsWith('retry:'));
+  expect(retry?.label).toContain('saved result');
+  const replayed = await restored.apply!({
+    actionId: retry!.id, key: 'retry recording', signal: new AbortController().signal,
+  });
+  expect(replayed).toMatchObject({ disposition: 'failed', run: { outcome: 'failed', state: { stateId: 'failed' } } });
+  expect(script.actorResult.mock.calls).toStrictEqual([[nonzero]]);
+  expect(script.steps).toHaveLength(2);
   expect(await script.calls()).toBe('called\n');
 });
 

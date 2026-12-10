@@ -1761,6 +1761,80 @@ describe('linked CODE runtime', () => {
   );
 
   it.each([
+    { phase: 'direct one-commit implementation', guard: 'directCommit', request: 'Implement this change in one commit.' },
+    { phase: 'nonfinal task of an existing IR', guard: 'moreTasks', request: 'Continue IR-009.md with its next unfinished task.' },
+    { phase: 'final task of an existing IR', guard: 'finalTask', request: 'Complete the final task of IR-009.md.' },
+  ])('stops $phase when the commit omits an inherited design finding', async ({ guard, request }) => {
+    const host = await harness();
+    const { repo } = host;
+    const verification = 'git grep -q ready -- base.txt';
+    const ir = [
+      '# IR-009',
+      '',
+      '1. [x] Commit the design.',
+      '2. [ ] Implement the change and settle its inherited findings.',
+      ...(guard === 'moreTasks' ? ['3. [ ] Add integration examples.'] : []),
+      '',
+      '## Verification',
+      '',
+      `Run \`${verification}\`.`,
+    ].join('\n');
+    if (guard !== 'directCommit') {
+      await writeFile(join(repo, 'IR-009.md'), ir);
+      await git(repo, 'add', 'IR-009.md');
+      await git(repo, 'commit', '-qm', 'Plan IR-009');
+    }
+    const report = {
+      sourceReviewId: DESIGN_REPORT.sourceReviewId,
+      evaluatedRevision: await git(repo, 'rev-parse', 'HEAD'),
+      reviewerOutput: 'C-1: Mark base.txt ready and verify the marker.\nC-2: Record the build procedure in instructions.txt.',
+    };
+    const finalText = `C-1: base.txt is ready. ${verification} passed. I committed the change.`;
+    const reading = { reading: 'not-yet', account: 'The implementation commit accounts for C-1 but omits C-2.' };
+    host.players.push(async () => {
+      await writeFile(join(repo, 'base.txt'), 'ready\n');
+      if (guard !== 'directCommit') await writeFile(join(repo, 'IR-009.md'), ir.replace('2. [ ]', '2. [x]'));
+      await git(repo, 'add', '--all');
+      await git(repo, 'grep', '-q', 'ready', '--', 'base.txt');
+      await git(repo, 'commit', '-qm', guard === 'directCommit' ? 'Implement the change' : 'Implement IR-009 task 2', '-m', finalText);
+      return { status: 'ok', finalText };
+    });
+    host.judges.push(reading);
+
+    const runtime = linkedRuntime(host);
+    await runtime.init(nestedSession(host.ports));
+    try {
+      const result = await runtime.handleBossInput({
+        text: encodeReviewHandoff('code', request, { kind: 'design', report }),
+        signal: new AbortController().signal,
+      });
+      const head = await git(repo, 'rev-parse', 'HEAD');
+      expect(await git(repo, 'show', `${head}:base.txt`)).toBe('ready');
+      expect(await git(repo, 'ls-tree', head, '--', 'instructions.txt')).toBe('');
+      expect(host.playerCalls).toHaveLength(1);
+      expect(host.playerCalls[0]?.prompt).toContain(`> Inherited design findings: ${report.reviewerOutput.replaceAll('\n', '\n> ')}`);
+      expect(host.judgePrompts).toHaveLength(1);
+      const offeredOutcome = host.judgePrompts[0]?.split('\n').find(line => line.startsWith(`- \`${guard}\` — `));
+      expect(offeredOutcome).toContain('its commit accounts for every finding with the correction\'s location or evidence that the stated condition already holds, and Coder\'s result reports every disposition.');
+      expect(host.judgePrompts[0]).toContain(finalText);
+      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(runtime.describe?.().lastError?.message).toContain(reading.account);
+      expect(host.effectLedger.snapshot().boundaries).toMatchObject([{
+        sourceStateId: 'firstPhase', finalText, semanticCandidate: reading, check: 'passed',
+        physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, baseline: { head: report.evaluatedRevision } },
+      }]);
+      expect(acceptedOutcomes(host)).toEqual([]);
+      expect(host.childRequests).toEqual([]);
+      const machine = runtime.exportSnapshot?.()?.machine;
+      expect(machine).toMatchObject({ context: { designReport: report, codeCommits: [] } });
+      expect(machine).not.toHaveProperty('context.firstImplementationCommit');
+      expect(machine).not.toHaveProperty('context.verifiedDesign');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
     { mode: 'matching', expected: true, witness: (matching: JsonValue) => ({ verifiedDesign: matching }) },
     { mode: 'missing', expected: false, witness: () => ({}) },
     { mode: 'malformed', expected: false, witness: () => ({ verifiedDesign: ['not a witness'] }) },

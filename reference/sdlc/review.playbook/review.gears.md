@@ -42,7 +42,10 @@ On the initial nested request, REVIEW shall decode the SDLC-Review/1 header once
 
 - Accept `review-design` for design and CODE’s first implementation task, `review-implementation` for implementation and delivery, or `verify-design` for implementation and delivery with the validated report and first implementation commit. Reject malformed or inapplicable headers before acting.
 - A direct request preserves its text verbatim. It imports no declaration, as with an ordinary unframed or escaped literal nested request.
-- A declared review enters `firstReview`; an undeclared review enters `firstReviewUnclassified`. Both require a committed HEAD. On the latter state's first findings, specialize the same action's hasFindings contract [[review-1](#review-1)]: Output shall include `reviewKind: <design or implementation>` from Reviewer's assessment and `reviewerOutput: <verbatim final text>`. The declared entry requires only the report text. An unresolved next step requires a question. Retain the kind through all remaining rounds, questions and recovery.
+- A declared review enters `firstReview`; an undeclared review enters `firstReviewUnclassified`. Both require a committed HEAD. For the undeclared state's `hasFindings` contract [[review-1](#review-1)], keep the declared state's verdict criteria and specialize its description as follows:
+  - Add before the output sentence: Reviewer resolved the next step as design for implementation or implementation for delivery.
+  - Replace the output sentence with: Output shall include `reviewKind: <design or implementation>` and `reviewerOutput: <verbatim final text>`.
+- For an undeclared review, Judge takes the kind from Reviewer's assessment. Reviewer asks for clarification when the next step is unresolved. Retain the established kind through later rounds, questions and resumption, subject to first-round restart [[review-10](#review-10)].
 - Relay the applicable next step to both roles. Omit the inherited design findings and first implementation commit lines unless supplied by verify-design. Both roles receive the ordinary request, and later Reviewer rounds receive the previous report in addition to Coder's disposition.
 
 ### review-24
@@ -250,7 +253,10 @@ Results:
 
 ### review-10
 
-`review` shall continue through at most three review rounds: the first review [[review-1](#review-1)] and one further round after each of at most two Coder dispositions [[review-3](#review-3)] [[review-4](#review-4)].
+`review` shall continue through at most three review rounds: the first review [[review-1](#review-1)] and one further round after each of at most two Coder dispositions [[review-3](#review-3)] [[review-4](#review-4)], with Boss interruptions handled as follows:
+
+- On restarting the first round, reset its count to one and clear the prior inference, findings and Coder disposition. Retain the original request and any declaration and inherited design obligations. Use the declared or undeclared first-round state according to the original entry [[review-23](#review-23)].
+- On redoing a later round, retain its count, established kind, findings and Coder disposition.
 
 ### review-11
 
@@ -327,3 +333,7 @@ When either declared or inferred kind reaches the bound with a ready verdict, th
 ### review-27
 
 When the entry requests independent verification of a design report, both clean and ready successes shall identify the source checked in its first implementation commit and at the evaluated revision, while a missing check or reversed correction shall prevent either success [[review-25](#review-25)].
+
+### review-28
+
+When Boss redoes a later round and then restarts the first round, a `review` run shall keep the kind, findings, Coder disposition and count for the redo, clear the old inference and disposition on restart, and use the original entry's declared or undeclared first-round contract at count one [[review-10](#review-10)] [[review-23](#review-23)].

@@ -1388,7 +1388,7 @@ const machineSetup = setup({
     validStartPr: ({ event }) =>
       event.type === 'START_PR' && isNonEmptyString(event.callerInput),
     isOpenedWithReport: ({ context, event }) => context.pendingReport !== undefined &&
-      openedDelivery(event)?.publishedHead === context.pendingReport.evaluatedRevision,
+      openedDelivery(event) !== undefined,
     isOpened: ({ context, event }) => context.pendingReport === undefined && openedDelivery(event) !== undefined,
     isNotPublished,
     isActionable: ({ event }) => playerGuard(event, 'actionable') && !!outputString(event, 'coderOutput'),

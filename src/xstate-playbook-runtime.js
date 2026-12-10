@@ -23,6 +23,7 @@ import { createActor, fromPromise, getNextSnapshot, initialTransition } from 'xs
 import { ACCEPTED_OUTCOME_ACTION_TYPE, createAcceptedOutcomeConsumer, } from './accepted-outcome.js';
 import { closeScriptOutputPipe, createScriptOutputTail, openScriptOutputPipe, readSystemCodePage, } from './script-output.js';
 import { assertPlaybookFailureCause } from './runtime.js';
+import { readScriptConfirmationPins } from './review-handoff.js';
 import { baselineWithAdmittedEntries, preparationAdmittedEntries, preparationChangeAdmitted, } from './preparation-change.js';
 import { assertPlaybookRuntimeSnapshot, assertPlaybookEffectLedger, assertPlaybookScriptConfirmation, attachPlaybookFailureCause, combineAbortSignals, createNestedPlaybookBridge, describePlaybookSemanticValueShape, detachPersistedMachineSnapshot, normalizeError, normalizePlaybookSnapshot, snapshotJsonValue, snapshotPlaybookSession, isPlaybookEffectLedgerMonotonicExtension, PlaybookSemanticCandidateStructureError, playbookObservedReceiptLabel, playbookRepositoryFailureCause, playbookRequiredDispositionLabel, reconcilePlaybookSemanticEvidence, validateCaptainResult, validatePlayerResult, waitForPlaybookQuiescence, } from './xstate-runtime.js';
 function declaredScriptConfirmation(input) {
@@ -32,7 +33,7 @@ function declaredScriptConfirmation(input) {
     if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) {
         throw new TypeError('script confirmOnZero must be an own enumerable data property');
     }
-    return assertPlaybookScriptConfirmation(descriptor.value);
+    return readScriptConfirmationPins(descriptor.value);
 }
 /** call-continuation-12: exchanges the Captain's side may start in a turn. */
 export const PLAYER_CALL_ALLOWANCE = 2;
@@ -5987,7 +5988,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         await record(step, exportRuntimeSnapshot({ interrupted: true }));
                         signal.throwIfAborted();
                         const executed = await execute();
-                        const confirmation = declared !== undefined && executed.exitStatus === 0 ? declared : undefined;
+                        const confirmation = declared !== undefined && executed.exitStatus === 0
+                            ? assertPlaybookScriptConfirmation(declared)
+                            : undefined;
                         const result = snapshotJsonValue(executed);
                         if (confirmation === undefined) {
                             // Keep the known ordinary output even if its save loses acknowledgement.

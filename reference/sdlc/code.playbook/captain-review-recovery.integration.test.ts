@@ -455,18 +455,45 @@ it('installs guarded predecessor review history in a new SDK shell and preserves
     }],
   });
   await original.dispose();
-  const adopted = await harness.open({ mode: 'new' });
+  const replies: string[] = [];
+  const adopted = await harness.open({
+    mode: 'new',
+    observers: [{ onRecord(record) { if (record.type === 'captain_reply') replies.push(record.text); } }],
+  });
   const sessionId = adopted.sessionId;
   const expected = { reviewEvents: [previous.event, due], reportedReviewEvents: [previous.reported], effectLedger: base.effectLedger };
   expect(adopted.shell.exportSnapshot()).toMatchObject(expected);
   expect(adopted.shell.exportSnapshot()?.captain.runtime.effectLedger.boundaries).toEqual([]);
   expect((await adopted.read())?.retainedGenerations).toHaveProperty('review');
   expect(await harness.store.read(originalId)).toMatchObject({ snapshot: expected, retainedGenerations: {} });
+  harness.responses.push(JSON.stringify({ action: 'respond', text: 'The previous review is available.' }));
+  const firstReply = await adopted.handleBossTurn('What follow-up is due?');
+  expect(replies).toHaveLength(1);
+  expect(quotedReviews(replies[0])).toEqual([{ sourceReviewId: previous.event.sourceReviewId, reviewerOutput: previous.event.reviewerOutput }]);
+  expect(replies[0]).toContain('This Boss reply records the local follow-up');
+  const recorded = { ...due, kind: 'local-recorded' } as const;
+  const delivered = { reviewEvents: [...expected.reviewEvents, recorded], reportedReviewEvents: [previous.reported, reviewIdentity(recorded)] };
+  expect(firstReply.snapshot).toMatchObject(delivered);
   await adopted.dispose();
 
   const lease = await harness.store.acquire(sessionId);
   try {
     const record = (await lease.read())!;
+    const fresh = await createCaptainSessionHost({
+      ...harness.hostOptions, sessionId, sessionLease: lease, observers: [],
+    });
+    try {
+      for (const [review, reason] of [
+        [{ reviewEvents: [previous.event, previous.event] }, /repeats or conflicts/],
+        [{ reviewEvents: [due] }, /requires a prior implementation report/],
+        [{ reviewEvents: [previous.event], reportedReviewEvents: [{ ...previous.reported, producerId: randomUUID() }] }, /distinct existing reportable event/],
+      ] as const) {
+        await expect(fresh.shell.installRetainedGenerations({}, undefined, review)).rejects.toThrow(reason);
+        expect(fresh.shell.exportSnapshot()?.reviewEvents ?? []).toEqual([]);
+      }
+    } finally {
+      await fresh.host.dispose();
+    }
     const reopened = await createCaptainSessionHost({
       ...harness.hostOptions,
       sessionId,
@@ -475,18 +502,18 @@ it('installs guarded predecessor review history in a new SDK shell and preserves
       observers: [],
     });
     try {
-      expect(reopened.shell.exportSnapshot()).toMatchObject(expected);
+      expect(reopened.shell.exportSnapshot()).toMatchObject(delivered);
       await expect(reopened.shell.installRetainedGenerations({}, undefined, {
         reviewEvents: [], reportedReviewEvents: [],
       })).rejects.toThrow('a restored Captain shell keeps its own review evidence');
-      expect(reopened.shell.exportSnapshot()).toMatchObject(expected);
+      expect(reopened.shell.exportSnapshot()).toMatchObject(delivered);
     } finally {
       await reopened.host.dispose();
     }
   } finally {
     await lease.release();
   }
-  expect(harness.calls).toEqual([]);
+  expect(harness.calls).toHaveLength(1);
 });
 
 it('recovers an acknowledged PR script result and its publication event without rerunning the command', async () => {
