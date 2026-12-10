@@ -6,7 +6,10 @@
 ## Status
 
 Task 1 merged the branch tip `2ae27c54` (the plan over `f563b39d`) with the fetched `origin/main` tip `1eeff496` on `fix/review-bound-does-not-fail-dev`, from merge base `296712a2`.
-Task 2 traced all five findings to the released checker's synthetic context. Both Coder tasks are complete. One independent REVIEW of the merge and diagnosis, including the external note, remains pending.
+Task 2 traced all five findings to the released checker's synthetic context.
+Both Coder tasks are complete.
+The independent REVIEW covered the plan `2ae27c54`, merge `82f99525`, diagnosis `12e06287`, their resulting tree and the external note.
+Coder accepted both findings and corrected the Task 2 record and note.
 
 ## Intent
 
@@ -18,7 +21,7 @@ Boss retains publication; this work uses the current branch without a rebase, pu
 
 - [x] A two-parent merge preserving both changes, main’s numbering and every citation’s intended target.
 - [x] A code-backed disposition for all five REVIEW states, with a linked-machine regression and fix for any real throw, or the requested SLC probe note for a checker limitation.
-- [ ] One independent review of the merge and the diagnosis outcome together.
+- [x] One independent review of the merge and the diagnosis outcome together.
 
 ## Tasks
 
@@ -35,7 +38,10 @@ Boss retains publication; this work uses the current branch without a rebase, pu
 
 ## Task 2 evidence
 
-Published `@sublang/slc@0.24.0` ran on isolated Git exports with Node 25.8.0 and the same dependencies (lockfile blob `a0f63354046b36876a3d05b7b1c83979ab4a0f74`). Each `slc --version` exited 0 with stdout `slc 0.24.0`. All version and check stderr streams were empty. The REVIEW-only check in Verification produced these results.
+Published `@sublang/slc@0.24.0` ran on isolated Git exports with Node 25.8.0 and the same dependencies (lockfile blob `a0f63354046b36876a3d05b7b1c83979ab4a0f74`).
+Each `slc --version` exited 0 with stdout `slc 0.24.0`.
+All version and check stderr streams were empty.
+The REVIEW-only check in Verification produced these results.
 
 | Revision | REVIEW GEARS blob | REVIEW FSM blob | Check exit and stdout |
 | --- | --- | --- | --- |
@@ -55,8 +61,59 @@ Branch and merge stdout
 {"schema":"sublang.slc.check.v1","status":"failed","category":"artifact","findings":["firstReview: invoke.input threw on a continuation turn: Cannot read properties of undefined (reading 'reviewerOutput')","firstReviewUnclassified: invoke.input threw on a continuation turn: Cannot read properties of undefined (reading 'reviewerOutput')","fixFindings: invoke.input threw on a continuation turn: Cannot read properties of undefined (reading 'reviewerOutput')","reviewAfterFix: invoke.input threw on a continuation turn: Cannot read properties of undefined (reading 'reviewerOutput')","reviewAfterRejection: invoke.input threw on a continuation turn: Cannot read properties of undefined (reading 'reviewerOutput')"]}
 ```
 
-Each of the five mappers calls `reviewRelays`. SLC's `ordinaryTurnContext` turns a read of the initially absent `verifyDesign` into the string `"«verifyDesign»"`. The released `probeContinuationInput` passes it to the mapper alongside the schema-3 question and answer. Its missing `report` causes the exception at `context.verifyDesign?.report.reviewerOutput`. Replaying each captured call with just `verifyDesign` restored to undefined preserved both question and answer.
+Each of the five mappers calls `reviewRelays`.
+SLC's `ordinaryTurnContext` turns a read of the initially absent `verifyDesign` into the string `"«verifyDesign»"`.
+The released `probeContinuationInput` passes it to the mapper alongside the schema-3 question and answer.
+Its missing `report` causes the exception at `context.verifyDesign?.report.reviewerOutput`.
+Replaying each captured call with just `verifyDesign` restored to undefined preserved both question and answer.
 
-On the linked machine, an ordinary start reaches `firstReviewUnclassified` and a declared nested start reaches `firstReview`. Findings reach `fixFindings`. A committed fix or a rejection reaches `reviewAfterFix` or `reviewAfterRejection`, respectively. Scripted players and Judge parked each reachable state on its own question and resumed it with the matching Boss reply. Every resumed mapper passed the exact parked record and answer to the correct role. Entries without a report produced empty design relays. With a valid `verify-design` handoff, the verbatim inherited report and first implementation commit reached the resumed player together. The linked entries and resume actions never assign a string to `verifyDesign`.
+On the linked machine, an ordinary start reaches `firstReviewUnclassified` and a declared nested start reaches `firstReview`.
+Findings reach `fixFindings`.
+A committed fix or a rejection reaches `reviewAfterFix` or `reviewAfterRejection`, respectively.
+Scripted players and Judge parked each reachable state on its own question and resumed it with the matching Boss reply.
+Every resumed mapper passed the exact parked record and answer to the correct role.
+Entries without a report produced empty design relays.
+With a valid `verify-design` handoff, the verbatim inherited report and first implementation commit reached the resumed player together.
+The linked entries and resume actions never assign a string to `verifyDesign`.
 
-The compiler change and its positive and negative regression cases are recorded in `/Users/basicthinker/Projects/SubLang/.spex-rsi/slc-review-continuation-probe.md`. It specifies how to distinguish a reached mapper exception or dropped question/answer from an unverified path. The diagnosis requires no Playbook runtime or shipping change.
+The compiler change and its positive and negative regression cases are recorded in `/Users/basicthinker/Projects/SubLang/.spex-rsi/slc-review-continuation-probe.md`.
+It specifies how to distinguish a reached mapper exception or dropped question/answer from an unverified path.
+The five reported continuation exceptions require a checker correction only.
+
+### What the released command checks next
+
+On the branch and merge, `fsmConformanceFindings` returns the five continuation findings before calling `checkGearsFsmArtifact`, which in turn runs bounded coverage only after GEARS-to-FSM mapping succeeds.
+Run the following command from each of the three isolated exports above, with `SLC_DIST` exported as the absolute `dist` directory of the published 0.24.0 package.
+It checks mapping and runs coverage independently on the same TypeScript FSM and source text, with the released default limits of eight invocations, 64 attempts and 300,000 ms.
+
+```sh
+node --input-type=module <<'JS'
+import { readFileSync } from 'node:fs'
+const slc = await import(process.env.SLC_DIST + '/verify.js')
+const base = './reference/sdlc/review.playbook/review'
+const fsm = await slc.loadFsmModule(base + '.fsm.ts')
+const config = slc.findMachineConfig(fsm)
+const options = { artifactSchema: 3, sourceText: readFileSync(base + '.fsm.ts', 'utf8') }
+const { findings: mapping } = slc.prepareGearsFsmConformance(
+  readFileSync(base + '.gears.md', 'utf8'), config,
+  { ...options, concurrentRoleSets: slc.findConcurrentRoleSets(fsm) })
+const coverage = await slc.checkFsmCoverage(fsm, options)
+console.log(JSON.stringify({ mapping, coverage, witnesses: Object.hasOwn(fsm, 'coverageWitnesses') }, null, 2))
+JS
+```
+
+| Revision | Mapping findings | Coverage findings | Exported `coverageWitnesses` |
+| --- | ---: | ---: | --- |
+| Branch `f563b39d` | 1 | 41 | absent |
+| Main `1eeff496` | 0 | 0 | absent |
+| Merge `82f99525` | 1 | 41 | absent |
+
+The mapping finding is `GEARS item review-1 maps to 2 FSM states (expected exactly one: firstReview, firstReviewUnclassified)`.
+Both states cite `REVIEW-1`, and the declared and undeclared entries require their distinct first states under [[playbook-34](../packages/playbook.md#playbook-34)].
+[DR-108](../decisions/108-compiled-gears-is-a-spec-package.md) and the [GEARS-to-FSM definition](../../slc/gears2fsm.md) require exactly one implementing state per action item, while [[playbook-1](../packages/playbook.md#playbook-1)] fixes REVIEW's four action items.
+These Playbook requirements conflict even with a correct continuation probe.
+
+Of the 41 coverage findings, four concern `BOSS_INTERRUPT` targets and 37 concern results or transition arms across the five acting states.
+For example, `BOSS_INTERRUPT target firstReview: exhausted 8-invocation path depth; exhausted 64-attempt path budget` and `state firstReviewUnclassified: onDone arm 0 remains unproved: exhausted 64-attempt path budget`.
+The cause of these unproved paths remains unclassified.
+Boss retains the decision on follow-up for the mapping conflict and coverage findings.
