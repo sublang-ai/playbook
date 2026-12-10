@@ -106,7 +106,6 @@ describe('CODE player prompt composition', () => {
           .replace('<caller-input>', `${intent}\n> ${irRequirement}`)
           .replace('<ir-number>', '048')
           .replace('<run-results>', 'tests passed')
-          .replace('> Inherited design findings: <design-findings>\n', '')
           .replace('<coder-llm>', 'GPT-5.6 Sol'),
       );
       expect(prompt).toContain(
@@ -133,7 +132,7 @@ describe('CODE player prompt composition', () => {
         'ask one question naming the affected paths and the alternatives before acting on them',
         'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions.',
         'In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.',
-        'In a new IR, record the requested obligations and follow their task assignments.',
+        'In a new IR, record the requested obligations and their task assignments.',
         'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result.',
         'Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.',
       ]) {

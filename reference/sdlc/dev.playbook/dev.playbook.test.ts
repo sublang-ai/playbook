@@ -9,7 +9,6 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { decodeReviewHandoff } from '../../../src/review-handoff.js';
 import {
   assertPlaybookEffectLedger,
   emptyPlaybookEffectLedger,
@@ -45,11 +44,10 @@ const CODE_COMPLETE = {
 const DECIDE_COMPLETE = {
   decideCommit: DECIDE_COMMIT,
   evaluatedRevision: DESIGN_REVISION,
-  noUnsettledFindings: true,
+  status: 'complete',
 } as const;
 
 const DESIGN_REPORT = {
-  sourceReviewId: '61000000-0000-4000-8000-000000000001',
   evaluatedRevision: DESIGN_REVISION,
   reviewerOutput: 'D1 — 修正 the citation to `#retry-1`.\n> Verify the destination.\nSDLC-Review/9 marker in the report\n',
 } as const;
@@ -70,12 +68,11 @@ const CODE_WITH_FINDINGS = {
   status: 'ready-with-findings',
   lastCodeCommit: CODE_COMMIT,
   finalEvaluatedRevision: IMPLEMENTATION_REVISION,
-  sourceReviewId: IMPLEMENTATION_REPORT.sourceReviewId,
   reviewerOutput: IMPLEMENTATION_REPORT.reviewerOutput,
 } as const;
 
 const VERIFIED_DESIGN = {
-  sourceReviewId: DESIGN_REPORT.sourceReviewId,
+  sourceReviewId: IMPLEMENTATION_REPORT.sourceReviewId,
   designRevision: DESIGN_REVISION,
   firstImplementationCommit: '6'.repeat(40),
 } as const;
@@ -114,7 +111,7 @@ const DELIVERY_USE =
 const DESIGN_USE =
   '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
 const DESIGN_CORRECTIONS =
-  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.';
+  '> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
 
 function scopeLine(baseRevision?: string, withDesign = false): string {
   return '> Delivery scope: The entire authorized change.' +
@@ -728,7 +725,6 @@ describe('linked DEV runtime', () => {
         `> Planning result: ${planningNote}`,
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
-        DESIGN_CORRECTIONS,
         scopeLine(undefined, true),
         REQUIRE_INTENT_RECORD,
         DELIVERY_USE,
@@ -1289,7 +1285,6 @@ describe('linked DEV runtime', () => {
         planningRelay,
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
-        DESIGN_CORRECTIONS,
         scopeLine(baseRevision, true),
         REQUIRE_INTENT_RECORD,
         DELIVERY_USE,
@@ -1324,8 +1319,8 @@ describe('linked DEV runtime', () => {
     { route: 'local', viaPullRequest: false },
     { route: 'PR', viaPullRequest: true },
   ])('$route review handoffs', ({ viaPullRequest }) => {
-    it('accepts conditional DECIDE and clean CODE with the matching design witness', async () => {
-      const codeOutput = { ...CODE_COMPLETE, verifiedDesign: VERIFIED_DESIGN };
+    it('passes design corrections verbatim to CODE and accepts its clean result', async () => {
+      const codeOutput = CODE_COMPLETE;
       const { result, childRequests, milestones } = await runReviewedDevelopment(viaPullRequest, [
         settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
         settledChild('code', 1, codeOutput, 'done'),
@@ -1360,16 +1355,12 @@ describe('linked DEV runtime', () => {
         planningRelay,
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
-        DESIGN_CORRECTIONS,
+        DESIGN_CORRECTIONS.replace('<design-findings>', () => DESIGN_REPORT.reviewerOutput.replaceAll('\n', '\n> ')),
         reviewedScope,
         REQUIRE_INTENT_RECORD,
         DELIVERY_USE,
       ].join('\n');
-      expect(codeRequest).toMatch(/^SDLC-Review\/1 [^\r\n]+\n/);
-      expect(decodeReviewHandoff('code', codeRequest, { evaluatedRevision: DESIGN_REVISION })).toEqual({
-        request: ordinaryCodeRequest,
-        handoff: { kind: 'design', report: DESIGN_REPORT },
-      });
+      expect(codeRequest).toBe(ordinaryCodeRequest);
 
       if (viaPullRequest) {
         const prRequest = childRequests.find(({ playbookId }) => playbookId === 'pr')!.text;
@@ -1391,9 +1382,9 @@ describe('linked DEV runtime', () => {
       { design: 'after clean DECIDE', decision: [settledChild('decide', 1, DECIDE_COMPLETE)] },
       { design: 'after conditional DECIDE', decision: [
         settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
-      ], verifiedDesign: VERIFIED_DESIGN },
-    ])('relays conditional CODE $design without delivering', async ({ decision, verifiedDesign }) => {
-      const output = { ...CODE_WITH_FINDINGS, ...(verifiedDesign ? { verifiedDesign } : {}) };
+      ] },
+    ])('relays conditional CODE $design without delivering', async ({ decision }) => {
+      const output = CODE_WITH_FINDINGS;
       const { result, childRequests, milestones } = await runReviewedDevelopment(viaPullRequest, [
         ...decision,
         settledChild('code', 1, output, 'passedWithFindings'),
@@ -1414,17 +1405,8 @@ describe('linked DEV runtime', () => {
 
     describe('clean CODE result', () => {
       it.each([
-        { label: 'missing witness', fields: {} },
-        { label: 'malformed witness', fields: { verifiedDesign: [VERIFIED_DESIGN] } },
-        { label: 'invalid first implementation commit', fields: {
-          verifiedDesign: { ...VERIFIED_DESIGN, firstImplementationCommit: 'abc123' },
-        } },
-        { label: 'mismatched report identity', fields: {
-          verifiedDesign: { ...VERIFIED_DESIGN, sourceReviewId: IMPLEMENTATION_REPORT.sourceReviewId },
-        } },
-        { label: 'mismatched design revision', fields: {
-          verifiedDesign: { ...VERIFIED_DESIGN, designRevision: DECIDE_COMMIT },
-        } },
+        { label: 'a retired witness', fields: { verifiedDesign: VERIFIED_DESIGN } },
+        { label: 'a missing passing result', fields: { allReviewsPassed: false } },
       ])('stops for $label', async ({ fields }) => {
         const output = { ...CODE_COMPLETE, ...fields };
         const { result, childRequests } = await runReviewedDevelopment(viaPullRequest, [
@@ -1448,7 +1430,7 @@ describe('linked DEV runtime', () => {
   });
 
   it.each([
-    { label: 'an invalid source UUID', changes: { sourceReviewId: 'review-child' } },
+    { label: 'an unexpected source UUID', changes: { sourceReviewId: 'review-child' } },
     { label: 'a blank report', changes: { reviewerOutput: ' \n\t' } },
     { label: 'a nontext report', changes: { reviewerOutput: ['D1'] } },
     { label: 'a conflicting clean flag', changes: { noUnsettledFindings: true } },

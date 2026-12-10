@@ -6,7 +6,7 @@
 ## Intent
 
 `code` has Coder carry out a coding request in phases of one commit each, either directly or task by task through an IR. Coder verifies the completed implementation and hands the results and all phase commits to one `review`.
-It ends with clean approval, implementation approval with findings, or an authored review failure.
+It finishes with the final assessment or an authored review failure.
 
 Roles:
 
@@ -20,25 +20,23 @@ When `code` starts, its coding request shall supply the work, relevant context a
 
 ### code-29
 
-When `code` receives a request [[code-4](#code-4)], `code` shall establish the ordinary request and any inherited design report as follows:
-
-- On initial nested entry, decode the `SDLC-Review/1` handoff once before reading any quotes, keeping the exact ordinary request separate from the validated `design` report.
-- Unframed nested or escaped `literal` text and verbatim direct requests supply only ordinary text, even when it resembles a header.
-- Treat markers in the decoded request, report and later Boss replies as data.
-- Reject malformed, unsupported, inapplicable or pin-disagreeing nested headers before acting.
+When `code` receives a request [[code-4](#code-4)], it shall preserve the request as ordinary text on direct and nested entry.
 
 ### code-5
 
-When the `review` call [[code-3](#code-3)] qualifies for success [[code-18](#code-18)], `code` shall reach the corresponding success terminal and return its result as follows:
+When the correlated `review` result qualifies as an assessment [[code-18](#code-18)], `code` shall route on its verdict:
 
-- on clean approval, `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`;
-- on implementation approval with findings, `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,sourceReviewId,reviewerOutput}`, preserving the report identity and text from REVIEW;
-- on either success in `verify-design` mode alone, also return the validated `verifiedDesign` witness from REVIEW [[code-18](#code-18)];
-- on either success, take `lastCodeCommit` from the last CODE-owned phase receipt [[code-19](#code-19)] and `finalEvaluatedRevision` from REVIEW.
+- `clean` reaches `done` with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`.
+- `ready-with-findings` reaches `passedWithFindings` with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}`.
+- `blocked` reaches the failure terminal `reviewBlocked` with `{status:'review-blocked',lastCodeCommit,assessment}`, preserving the entire assessment.
+
+Take `lastCodeCommit` from the last CODE-owned phase receipt [[code-19](#code-19)] and copy the evaluated revision and report from REVIEW verbatim where returned.
 
 ### code-6
 
-When `review` [[code-3](#code-3)] returns an authored abort or failure, or a terminal result that does not establish an applicable success [[code-18](#code-18)], `code` shall start no further phase and report the failure and the last `code`-owned commit [[code-19](#code-19)].
+When `review` [[code-3](#code-3)] returns an invalid assessment [[code-18](#code-18)] or an authored abort or failure, `code` shall enter `reviewFailed` with `{status:'review-failed',lastCodeCommit,error}`.
+Take the last commit from the last CODE-owned phase receipt [[code-19](#code-19)] and report the compact error.
+Retain this unfinished final for resumption.
 
 ### code-7
 
@@ -91,7 +89,7 @@ When the first phase begins for the coding request [[code-4](#code-4)], Captain 
 > Keep to the original intent and follow what it asks.
 > Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 >
-> In a new IR, record the requested obligations and follow their task assignments. Assign any inherited design findings to the first implementation task. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
+> In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 >
 > For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
 > In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.
@@ -106,14 +104,13 @@ When the first phase begins for the coding request [[code-4](#code-4)], Captain 
 > Credit every AI that contributed to this commit: Coder <coder-llm>.
 >
 > > Original request: <caller-input>
-> > Inherited design findings: <design-findings>
 > > Run results: <run-results>
 
 Results:
-- `directCommit`: Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including all required checks and any original IR reference supplied in the request. The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.
-- `irCommit`: Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. The IR records the requested obligations, follows their task assignments, and assigns any inherited design findings to its first implementation task. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.
-- `moreTasks`: Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
-- `finalTask`: Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
+- `directCommit`: Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including all required checks and any original IR reference supplied in the request. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.
+- `irCommit`: Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. The IR records the requested obligations and their task assignments. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.
+- `moreTasks`: Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
+- `finalTask`: Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
 
 ### code-2
 
@@ -129,7 +126,7 @@ When the first phase completes as a new-IR phase or a nonfinal IR-task phase [[c
 > Keep to the original intent and follow what it asks.
 > Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 >
-> In a new IR, record the requested obligations and follow their task assignments. Assign any inherited design findings to the first implementation task. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
+> In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 >
 > For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
 > In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.
@@ -145,12 +142,11 @@ When the first phase completes as a new-IR phase or a nonfinal IR-task phase [[c
 >
 > > Original request: <caller-input>
 > > IR number: <ir-number>
-> > Inherited design findings: <design-findings>
 > > Run results: <run-results>
 
 Results:
-- `moreTasks`: Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
-- `finalTask`: Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
+- `moreTasks`: Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
+- `finalTask`: Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.
 
 ### code-3
 
@@ -182,17 +178,9 @@ When the direct phase [[code-1](#code-1)] or the final IR-task phase [[code-1](#
 
 `code` shall call `review` [[code-3](#code-3)] once over the requested scope, including every `code`-owned commit of this run [[code-19](#code-19)], oldest first.
 
-### code-32
-
-`code` shall supply the ordinary request to `review` [[code-3](#code-3)] by invocation case:
-
-- For a fresh invocation without inherited findings, prepend the typed `SDLC-Review/1` header with `review-implementation` for delivery to the exact ordinary request.
-- For a fresh invocation with inherited findings, prepend the typed `SDLC-Review/1` header with `verify-design` for delivery to the exact ordinary request, carrying the original validated report and `firstImplementationCommit` [[code-30](#code-30)] and preserving the report's original revision and presentation.
-- For an already suspended legacy unframed invocation, keep its original request and require clean approval [[code-18](#code-18)].
-
 ### code-16
 
-`code` shall wait for the result of the `review` call [[code-3](#code-3)] and apply the success checks [[code-18](#code-18)].
+`code` shall wait for the result of the `review` call [[code-3](#code-3)] and apply the assessment validation [[code-18](#code-18)].
 
 ### code-17
 
@@ -200,12 +188,11 @@ While the coding intent follows an IR [[code-13](#code-13)], `code` shall additi
 
 ### code-18
 
-`code` shall accept the correlated `review` result [[code-3](#code-3)] only for the supplied scope and a valid receipt-proven `evaluatedRevision`, with one exact success shape and the applicable verification evidence:
+When the correlated `review` call [[code-3](#code-3)] resolves, `code` shall validate that its result contains exactly these fields:
 
-- clean approval with `noUnsettledFindings:true` and `evaluatedRevision`;
-- implementation approval with findings with `status:'ready-with-findings'`, `reviewKind:'implementation'`, `evaluatedRevision`, a valid `sourceReviewId` UUID and nonblank `reviewerOutput`, only for a declared implementation review;
-- in `verify-design` mode, REVIEW independently checks every inherited finding at the first implementation commit and final evaluated revision, and either success requires the exact `verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit}` witness matching the retained report identity, report revision and first implementation commit [[code-30](#code-30)];
-- a missing, inconsistent or unexpected witness establishes no success.
+- `verdict` equal to `clean`, `ready-with-findings` or `blocked`;
+- receipt-proven `evaluatedRevision` as a full lowercase Git OID of 40 or 64 hexadecimal digits;
+- `reviewerOutput` as the complete nonblank text.
 
 ### code-19
 
@@ -215,15 +202,6 @@ While the coding intent follows an IR [[code-13](#code-13)], `code` shall additi
 
 `code` shall use the repository-effect receipt as the authoritative identity of each phase's new commit [[code-8](#code-8)].
 
-### code-30
-
-While a design report is retained [[code-29](#code-29)], `code` shall carry the report and pin its first implementation commit as follows:
-
-- While settlement remains due, include the complete report text without its metadata in the inherited-design line of the Coder prompt [[code-1](#code-1)] [[code-2](#code-2)].
-- The new IR records all obligations and assigns them to its first implementation task. The `irCommit` phase establishes no first implementation pin.
-- When the first actual implementation phase accepts `directCommit`, `moreTasks` or `finalTask`, retain the receipt-owned `latestCommit` as `firstImplementationCommit` [[code-20](#code-20)] and omit the line on later tasks.
-- Keep the original report and first implementation commit through later tasks and resumption for the single final REVIEW [[code-3](#code-3)].
-
 ### code-21
 
 `code` shall require affirmative support in Coder's result for each semantic outcome of a phase [[code-1](#code-1)] [[code-2](#code-2)]:
@@ -231,7 +209,7 @@ While a design report is retained [[code-29](#code-29)], `code` shall carry the 
 - what follows a phase depends on no fixed presentation format of Coder's reply;
 - a commit statement alone does not establish semantic completion;
 - a direct or final-task result with a missing check, unresolved failure or pass dependent on uncommitted content does not establish completion;
-- a result with missing accounting for any obligation due in the phase does not establish completion [[code-30](#code-30)];
+- a result with missing accounting for any obligation due in the phase does not establish completion;
 - contradictory or insufficient evidence supports no forced commit outcome.
 
 ### code-28
@@ -276,11 +254,12 @@ While Coder has asked Boss a question in a phase, when Boss answers, a `code` ru
 
 ### code-26
 
-When the `review` call [[code-3](#code-3)] does not pass, a `code` run shall end by case:
+When the `review` call [[code-3](#code-3)] does not return a clean assessment, a `code` run shall end by case:
 
-- on an authored abort or failure, start no further phase and report the failure and the last `code`-owned commit [[code-6](#code-6)];
-- on a terminal result that fails the applicable success checks, report in the same way [[code-6](#code-6)] [[code-18](#code-18)];
-- on a failure outside the authored result contract, park as failed with the control-plane error retained and no review outcome reported [[code-7](#code-7)].
+- on a valid readiness assessment with findings, complete with the full report and the evaluated revision from REVIEW [[code-5](#code-5)];
+- on a valid blocking assessment, enter the distinct failure terminal with the complete assessment and the last CODE-owned commit [[code-5](#code-5)];
+- on an authored abort or failure or an invalid assessment, end with the compact error and the last CODE-owned commit [[code-6](#code-6)];
+- on a failure outside the authored result contract, park as failed with the control-plane error retained [[code-7](#code-7)].
 
 ### code-27
 
@@ -291,9 +270,6 @@ When Coder replies at the end of a phase, a `code` run shall settle the phase ou
 
 ### code-31
 
-When a nested CODE run receives a design report [[code-29](#code-29)], a `code` run shall establish these facts:
-
-- A new IR assigns every obligation to its first implementation task. Direct implementation and continuation of an existing IR settle the report in their first implementation commit [[code-30](#code-30)].
-- After any later tasks or resumption, REVIEW receives the original report and the receipt-owned first implementation commit [[code-3](#code-3)] [[code-30](#code-30)] [[code-32](#code-32)].
-- Both successful results return the matching verification witness, the last CODE-owned commit and the revision REVIEW evaluated. A conditional result also preserves the independent implementation report [[code-5](#code-5)] [[code-18](#code-18)].
-- A missing correction, reversal or mismatched witness prevents completion [[code-6](#code-6)] [[code-18](#code-18)].
+When a coding request assigns correction of quoted findings to the first implementation task, a `code` run shall relay the whole request to each phase [[code-1](#code-1)] [[code-2](#code-2)] and its one final REVIEW [[code-3](#code-3)].
+The first implementation commit accounts for each finding and REVIEW checks the requested settlement at that commit and at the final evaluated revision.
+An omitted or reverted correction leaves a blocking finding when the request requires the correction for its intended use [[code-5](#code-5)] [[code-18](#code-18)].

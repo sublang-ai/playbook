@@ -6,13 +6,8 @@
 // linked runtime supplies the `player` and `playbook` actor implementations.
 
 import { assign, fromPromise, setup } from 'xstate';
-import {
-  encodeReviewHandoff,
-  validatePlaybookCallResult,
-  type ReviewHandoff,
-  type ReviewReport,
-} from '@sublang/playbook/xstate-runtime';
-import type { PlaybookCallResult } from '@sublang/playbook/runtime';
+import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
+import type { PlaybookCallResult, PlaybookTerminalOutcome } from '@sublang/playbook/runtime';
 
 // ---------------------------------------------------------------------------
 // Shared JSON and error shapes (exact readonly variance of the shared boundary)
@@ -261,16 +256,23 @@ export interface PlaybookInput {
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
 
-/** REVIEW successes applicable to DECIDE's declared design scope. */
-type CleanReview = {
-  readonly noUnsettledFindings: true;
+type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
+
+/** A completed assessment returned by REVIEW, including its full report. */
+export type ReviewOutput = {
+  readonly [Verdict in ReviewVerdict]: {
+    readonly verdict: Verdict;
+    readonly evaluatedRevision: string;
+    readonly reviewerOutput: string;
+  };
+}[ReviewVerdict];
+
+type BlockedAssessment = Extract<ReviewOutput, { verdict: 'blocked' }>;
+
+type CompletedDecision = {
+  readonly decideCommit: string;
   readonly evaluatedRevision: string;
 };
-type ReadyDesign = ReviewReport & {
-  readonly status: 'ready-with-findings';
-  readonly reviewKind: 'design';
-};
-export type ReviewOutput = CleanReview | ReadyDesign;
 
 /** Sanitized completed-result evidence of the `review` call that ended DECIDE. */
 export type CompletedReviewResult =
@@ -278,11 +280,12 @@ export type CompletedReviewResult =
       readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
       readonly status: 'ok';
       readonly output?: JsonValue;
+      readonly terminal?: PlaybookTerminalOutcome;
     }
   | {
       readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
       readonly status: 'aborted' | 'error';
-      readonly error: CompactError;
+      readonly error?: CompactError;
     };
 
 // ---------------------------------------------------------------------------
@@ -312,9 +315,7 @@ export interface DecideContext {
   readonly coderOutput: string;
   /** `<decide-commit>`: DECIDE-3's accepted, receipt-owned `latestCommit`. */
   readonly decideCommit: string;
-  /** Absent in snapshots suspended at REVIEW before design declarations. */
-  readonly reviewHandoff?: Extract<ReviewHandoff, { kind: 'review-design' }> | null;
-  /** Revision evaluated by the passing `review`. */
+  /** Revision from the completed assessment. */
   readonly evaluatedRevision: string;
   /** Reported status when `review` did not pass the commit. */
   readonly reviewStatus: ReviewStatus | null;
@@ -347,15 +348,16 @@ export type DecideEvent =
 
 /** Exactly the catalog's public `decide` output interface. */
 export type DecideOutput =
+  | (CompletedDecision & { readonly status: 'complete' })
+  | (CompletedDecision & { readonly status: 'ready-with-findings'; readonly reviewerOutput: string })
   | {
-      readonly decideCommit: string;
-      readonly evaluatedRevision: string;
-      readonly noUnsettledFindings: true;
-    }
-  | (ReviewReport & { readonly status: 'ready-with-findings'; readonly decideCommit: string })
-  | {
+      readonly status: 'review-blocked';
       readonly lastDecideCommit: string;
-      readonly noUnsettledFindings: false;
+      readonly assessment: BlockedAssessment;
+    }
+  | {
+      readonly status: 'review-failed';
+      readonly lastDecideCommit: string;
       readonly reviewStatus: ReviewStatus;
       readonly error?: CompactError;
     };
@@ -388,9 +390,10 @@ const STATE_DESCRIPTIONS = {
   failed:
     'DECIDE parked after a control-plane failure and waits for Boss to restart or resume it.',
   reportedReviewFailure:
-    "DECIDE reported review's abort, failure, or unestablished result to its caller with the last decide-owned commit.",
-  done: 'DECIDE completed: review established no unsettled findings for the decide-owned commit at the reported evaluated revision.',
-  passedWithFindings: 'The design review established readiness with findings and returned the remaining corrections.',
+    'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
+  reviewBlocked: 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.',
+  done: 'The decision review completed with no remaining findings at the reported evaluated revision.',
+  passedWithFindings: 'The decision review established readiness for the stated use and returned the remaining findings.',
 } as const;
 
 type DescribedStateId = keyof typeof STATE_DESCRIPTIONS;
@@ -406,7 +409,7 @@ function playbookMeta(stateId: DescribedStateId, role?: DecideRoleId) {
 }
 
 function terminalMeta(
-  stateId: 'reportedReviewFailure' | 'done' | 'passedWithFindings',
+  stateId: 'reportedReviewFailure' | 'reviewBlocked' | 'done' | 'passedWithFindings',
   terminal: 'success' | 'failure',
 ) {
   return {
@@ -644,32 +647,27 @@ export function authoredChildResult(
 }
 
 const GIT_REVISION = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const REVIEW_SOURCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** The bridge correlates the call. REVIEW's receipt owns the evaluated revision. */
-function hasDesignRevision(output: unknown): output is Readonly<Record<string, unknown>> & { evaluatedRevision: string } {
-  return isPlainRecord(output) && !('verifiedDesign' in output) &&
-    typeof output.evaluatedRevision === 'string' && GIT_REVISION.test(output.evaluatedRevision);
-}
-
-function isCleanDesignReview(output: unknown): output is CleanReview {
-  return hasDesignRevision(output) && output.noUnsettledFindings === true &&
-    !('status' in output) && !('reviewKind' in output) &&
-    !('sourceReviewId' in output) && !('reviewerOutput' in output);
-}
-
-function isReadyDesignReview(output: unknown): output is ReadyDesign {
-  return hasDesignRevision(output) && !('noUnsettledFindings' in output) &&
-    output.status === 'ready-with-findings' && output.reviewKind === 'design' &&
-    typeof output.sourceReviewId === 'string' && REVIEW_SOURCE_ID.test(output.sourceReviewId) &&
+function isReviewAssessment(output: unknown): output is ReviewOutput {
+  return isPlainRecord(output) && Reflect.ownKeys(output).length === 3 &&
+    Object.hasOwn(output, 'verdict') && Object.hasOwn(output, 'evaluatedRevision') &&
+    Object.hasOwn(output, 'reviewerOutput') && isJsonValue(output) &&
+    (output.verdict === 'clean' || output.verdict === 'ready-with-findings' || output.verdict === 'blocked') &&
+    typeof output.evaluatedRevision === 'string' && GIT_REVISION.test(output.evaluatedRevision) &&
     isNonEmptyString(output.reviewerOutput);
+}
+
+function hasReviewVerdict(event: unknown, verdict: ReviewVerdict): boolean {
+  const output = actorOutput(event);
+  return isReviewAssessment(output) && output.verdict === verdict;
 }
 
 /** Reported status, compact error, and evidence of an authored review failure. */
 function authoredReviewFailureOf(event: unknown):
   | {
       readonly status: ReviewStatus;
-      readonly error: CompactError;
+      readonly error: CompactError | null;
       readonly evidence: CompletedReviewResult;
     }
   | undefined {
@@ -691,24 +689,27 @@ function authoredReviewFailureOf(event: unknown):
         playbookId: REVIEW_PLAYBOOK_ID,
         status: 'ok',
         ...(result.output === undefined ? {} : { output: result.output }),
+        ...(result.terminal === undefined ? {} : { terminal: result.terminal }),
       },
     };
   }
-  const error: CompactError =
-    result.error !== undefined
-      ? { name: result.error.name, message: result.error.message }
-      : { name: 'AbortError', message: 'The review call was aborted.' };
+  const error = result.error === undefined
+    ? null
+    : { name: result.error.name, message: result.error.message };
   return {
     status: result.status,
     error,
-    evidence: { playbookId: REVIEW_PLAYBOOK_ID, status: result.status, error },
+    evidence: {
+      playbookId: REVIEW_PLAYBOOK_ID,
+      status: result.status,
+      ...(error === null ? {} : { error }),
+    },
   };
 }
 
 const REVIEW_NOT_ESTABLISHED: CompactError = {
   name: 'ReviewNotEstablished',
-  message:
-    'The design review established neither clean approval nor a complete findings handoff for the evaluated revision.',
+  message: 'The review returned an invalid assessment.',
 };
 
 // ---------------------------------------------------------------------------
@@ -804,7 +805,6 @@ const FAILURE_RESET = {
 const SYNTHESIS_RESTART = {
   coderOutput: '',
   decideCommit: '',
-  reviewHandoff: null,
   evaluatedRevision: '',
   reviewStatus: null,
   reviewError: null,
@@ -971,11 +971,9 @@ export const decideMachine = setup({
       isNonEmptyString(context.callerTopic) &&
       isNonEmptyString(context.coderProposal),
     needsBossReply: ({ event }: EventArgs) => isNeedsBossReply(event),
-    reviewApproved: ({ context, event }: ContextEventArgs) =>
-      isNonEmptyString(context.decideCommit) && isCleanDesignReview(actorOutput(event)),
-    reviewReadyWithFindings: ({ context, event }: ContextEventArgs) =>
-      context.reviewHandoff?.kind === 'review-design' &&
-      isNonEmptyString(context.decideCommit) && isReadyDesignReview(actorOutput(event)),
+    reviewClean: ({ event }: EventArgs) => hasReviewVerdict(event, 'clean'),
+    reviewReadyWithFindings: ({ event }: EventArgs) => hasReviewVerdict(event, 'ready-with-findings'),
+    reviewHasBlocker: ({ event }: EventArgs) => hasReviewVerdict(event, 'blocked'),
     authoredReviewFailure: ({ context, event }: ContextEventArgs) =>
       isNonEmptyString(context.decideCommit) &&
       authoredReviewFailureOf(event) !== undefined,
@@ -1050,7 +1048,6 @@ export const decideMachine = setup({
     rememberCommit: assign(({ context, event }) => ({
       coderOutput: outputString(event, 'coderOutput') ?? '',
       decideCommit: outputString(event, 'latestCommit') ?? '',
-      reviewHandoff: { kind: 'review-design' } as const,
       lastError: null,
       pendingBossQuestions: withoutKey(
         context.pendingBossQuestions,
@@ -1129,7 +1126,7 @@ export const decideMachine = setup({
       lastError: errorRecord(actorError(event)),
       ...FAILURE_RESET,
     })),
-    rememberReviewApproval: assign(({ event }) => {
+    rememberReviewAssessment: assign(({ event }) => {
       const output = actorOutput(event);
       const reviewEvidence: CompletedReviewResult = {
         playbookId: REVIEW_PLAYBOOK_ID,
@@ -1145,7 +1142,7 @@ export const decideMachine = setup({
       };
     }),
     rememberUnestablishedReview: assign(({ event }) => {
-      const output = actorOutput(event);
+      const output = isObject(event) ? event.output : undefined;
       const reviewEvidence: CompletedReviewResult = {
         playbookId: REVIEW_PLAYBOOK_ID,
         status: 'ok',
@@ -1187,22 +1184,26 @@ export const decideMachine = setup({
     }
     if (context.reviewStatus !== null) {
       return {
+        status: 'review-failed',
         lastDecideCommit: commit,
-        noUnsettledFindings: false,
         reviewStatus: context.reviewStatus,
         ...(context.reviewError === null ? {} : { error: context.reviewError }),
       };
     }
     const evidence = context.reviewEvidence;
-    const approval = evidence?.status === 'ok' ? evidence.output : undefined;
-    if (isReadyDesignReview(approval)) {
-      const { status, evaluatedRevision, sourceReviewId, reviewerOutput } = approval;
-      return { status, decideCommit: commit, evaluatedRevision, sourceReviewId, reviewerOutput };
+    const assessment = evidence?.status === 'ok' ? evidence.output : undefined;
+    if (!isReviewAssessment(assessment)) {
+      throw new Error('DECIDE reached a final state without a valid review assessment');
     }
-    if (isCleanDesignReview(approval)) {
-      return { decideCommit: commit, evaluatedRevision: approval.evaluatedRevision, noUnsettledFindings: true };
+    const { verdict, evaluatedRevision, reviewerOutput } = assessment;
+    switch (verdict) {
+      case 'clean':
+        return { status: 'complete', decideCommit: commit, evaluatedRevision };
+      case 'ready-with-findings':
+        return { status: verdict, decideCommit: commit, evaluatedRevision, reviewerOutput };
+      case 'blocked':
+        return { status: 'review-blocked', lastDecideCommit: commit, assessment };
     }
-    throw new Error('DECIDE completed without an accepted design review');
   },
   on: {
     BOSS_INTERRUPT: bossInterrupts([
@@ -1433,18 +1434,23 @@ export const decideMachine = setup({
           stateId: 'reviewCommit',
           sourceItem: 'DECIDE-4',
           playbookId: REVIEW_PLAYBOOK_ID,
-          text: encodeReviewHandoff(REVIEW_PLAYBOOK_ID, reviewCallText(context), context.reviewHandoff ?? undefined),
+          text: reviewCallText(context),
         }),
         onDone: [
           {
-            guard: 'reviewApproved',
+            guard: 'reviewClean',
             target: 'done',
-            actions: 'rememberReviewApproval',
+            actions: 'rememberReviewAssessment',
           },
           {
             guard: 'reviewReadyWithFindings',
             target: 'passedWithFindings',
-            actions: 'rememberReviewApproval',
+            actions: 'rememberReviewAssessment',
+          },
+          {
+            guard: 'reviewHasBlocker',
+            target: 'reviewBlocked',
+            actions: 'rememberReviewAssessment',
           },
           {
             target: 'reportedReviewFailure',
@@ -1474,6 +1480,12 @@ export const decideMachine = setup({
       id: 'reportedReviewFailure',
       description: STATE_DESCRIPTIONS.reportedReviewFailure,
       meta: terminalMeta('reportedReviewFailure', 'failure'),
+      type: 'final',
+    },
+    reviewBlocked: {
+      id: 'reviewBlocked',
+      description: STATE_DESCRIPTIONS.reviewBlocked,
+      meta: terminalMeta('reviewBlocked', 'failure'),
       type: 'final',
     },
     done: {

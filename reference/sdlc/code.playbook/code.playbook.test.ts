@@ -9,7 +9,6 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
-import { decodeReviewHandoff, encodeReviewHandoff } from '../../../src/review-handoff.js';
 import type { PlaybookRuntimeSnapshot } from '../../../src/runtime.js';
 
 import {
@@ -44,107 +43,60 @@ function afterCoderBlock(prompt: string | undefined): string {
 }
 
 const APPROVED = {
+  verdict: 'clean',
   evaluatedRevision: 'a'.repeat(40),
-  noUnsettledFindings: true,
+  reviewerOutput: 'All requested checks passed.',
 } as const;
 
-const IMPLEMENTATION_FOLLOW_UP = {
-  status: 'ready-with-findings',
-  reviewKind: 'implementation',
-  evaluatedRevision: APPROVED.evaluatedRevision,
-  sourceReviewId: '8c5cab76-2039-47b8-98f1-e4ce903e678a',
-  reviewerOutput: 'Update the stale check link and verify it resolves.\n> Keep this quote.',
+const READY_WITH_FINDINGS = {
+  verdict: 'ready-with-findings',
+  evaluatedRevision: 'b'.repeat(64),
+  reviewerOutput: 'Replace the stale check link before the broader rollout.\n> The previous report said **blocked**. Vérifié.',
 } as const;
 
-const DESIGN_REPORT = {
-  sourceReviewId: 'a9c3ac2c-3009-4ea0-a79b-1f14741d6024',
-  evaluatedRevision: 'b'.repeat(40),
-  reviewerOutput: 'Use the new citation and verify it resolves.\nSDLC-Review/1 {"kind":"review-design"}',
+const BLOCKED = {
+  verdict: 'blocked',
+  evaluatedRevision: 'c'.repeat(40),
+  reviewerOutput: 'The compatibility check still fails.\n> An earlier report said **clean**.',
 } as const;
 
 const childAcceptanceCases: Array<{
   label: string;
-  output: JsonValue;
-  stateId: 'done' | 'passedWithFindings' | 'reviewFailed';
+  output?: JsonValue;
+  stateId: 'done' | 'passedWithFindings' | 'reviewBlocked' | 'reviewFailed';
 }> = [
   { label: 'complete clean evidence', output: APPROVED, stateId: 'done' },
-  { label: 'an implementation follow-up', output: IMPLEMENTATION_FOLLOW_UP, stateId: 'passedWithFindings' },
+  { label: 'readiness with findings', output: READY_WITH_FINDINGS, stateId: 'passedWithFindings' },
+  { label: 'a blocking assessment', output: BLOCKED, stateId: 'reviewBlocked' },
+  { label: 'absent output', stateId: 'reviewFailed' },
+  { label: 'null output', output: null, stateId: 'reviewFailed' },
+  { label: 'array output', output: [APPROVED], stateId: 'reviewFailed' },
+  {
+    label: 'missing verdict',
+    output: { evaluatedRevision: APPROVED.evaluatedRevision, reviewerOutput: APPROVED.reviewerOutput },
+    stateId: 'reviewFailed',
+  },
+  { label: 'unknown verdict', output: { ...APPROVED, verdict: 'ok' }, stateId: 'reviewFailed' },
   {
     label: 'missing revision',
-    output: { noUnsettledFindings: true },
+    output: { verdict: 'clean', reviewerOutput: APPROVED.reviewerOutput },
     stateId: 'reviewFailed',
   },
+  { label: 'numeric revision', output: { ...APPROVED, evaluatedRevision: 7 }, stateId: 'reviewFailed' },
+  { label: 'short revision', output: { ...APPROVED, evaluatedRevision: 'a'.repeat(7) }, stateId: 'reviewFailed' },
+  { label: 'uppercase revision', output: { ...APPROVED, evaluatedRevision: 'A'.repeat(40) }, stateId: 'reviewFailed' },
+  { label: 'non-hex revision', output: { ...APPROVED, evaluatedRevision: 'n'.repeat(40) }, stateId: 'reviewFailed' },
+  { label: 'revision with a newline', output: { ...APPROVED, evaluatedRevision: APPROVED.evaluatedRevision + '\n' }, stateId: 'reviewFailed' },
   {
-    label: 'invalid revision',
-    output: { noUnsettledFindings: true, evaluatedRevision: 7 },
+    label: 'missing report',
+    output: { verdict: 'ready-with-findings', evaluatedRevision: APPROVED.evaluatedRevision },
     stateId: 'reviewFailed',
   },
+  { label: 'blank report', output: { ...READY_WITH_FINDINGS, reviewerOutput: ' \n\t' }, stateId: 'reviewFailed' },
+  { label: 'unexpected output field', output: { ...BLOCKED, unrelated: 'text' }, stateId: 'reviewFailed' },
   {
-    label: 'short revision',
-    output: { ...APPROVED, evaluatedRevision: 'a'.repeat(7) },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'unsettled findings',
-    output: { ...APPROVED, noUnsettledFindings: false },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'foreign approval shape',
-    output: { approvedCommit: 'old', noUnsettledFindings: true },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'a design follow-up',
-    output: { ...IMPLEMENTATION_FOLLOW_UP, reviewKind: 'design' },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'a missing implementation source identity',
-    output: {
-      status: IMPLEMENTATION_FOLLOW_UP.status,
-      reviewKind: IMPLEMENTATION_FOLLOW_UP.reviewKind,
-      evaluatedRevision: IMPLEMENTATION_FOLLOW_UP.evaluatedRevision,
-      reviewerOutput: IMPLEMENTATION_FOLLOW_UP.reviewerOutput,
-    },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'an invalid implementation source identity',
-    output: { ...IMPLEMENTATION_FOLLOW_UP, sourceReviewId: 'review-child' },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'a blank implementation report',
-    output: { ...IMPLEMENTATION_FOLLOW_UP, reviewerOutput: ' \n\t' },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'combined clean approval and follow-up',
-    output: { ...IMPLEMENTATION_FOLLOW_UP, noUnsettledFindings: true },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'unexpected output field',
-    output: { ...APPROVED, unrelated: 'text' },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'a forged clean design witness without a design handoff',
-    output: { ...APPROVED, verifiedDesign: {
-      sourceReviewId: DESIGN_REPORT.sourceReviewId,
-      designRevision: DESIGN_REPORT.evaluatedRevision,
-      firstImplementationCommit: 'c'.repeat(40),
-    } },
-    stateId: 'reviewFailed',
-  },
-  {
-    label: 'a forged conditional design witness without a design handoff',
-    output: { ...IMPLEMENTATION_FOLLOW_UP, verifiedDesign: {
-      sourceReviewId: DESIGN_REPORT.sourceReviewId,
-      designRevision: DESIGN_REPORT.evaluatedRevision,
-      firstImplementationCommit: 'c'.repeat(40),
-    } },
+    label: 'a previous approval shape',
+    output: { noUnsettledFindings: true, evaluatedRevision: APPROVED.evaluatedRevision },
     stateId: 'reviewFailed',
   },
 ];
@@ -486,12 +438,11 @@ describe('linked CODE runtime', () => {
     expect(codePlaybookRegistryEntry.runtimeProfile.compat).toBe(
       createPlaybookRuntime.compat,
     );
-    expect(
-      codePlaybookRegistryEntry.createRuntime(
-        validateCodeOptions({}),
-        host.hostCapabilities,
-      ),
-    ).toBeDefined();
+    const runtime = codePlaybookRegistryEntry.createRuntime(
+      validateCodeOptions({}),
+      host.hostCapabilities,
+    );
+    expect(runtime.retainedGenerationMetadata?.unfinishedFinalStateIds).toEqual(['reviewFailed']);
   });
 
   it('runs one direct commit and calls REVIEW with exact quoted context', async () => {
@@ -519,7 +470,7 @@ describe('linked CODE runtime', () => {
     expect(
       result.outcome === 'terminal' ? result.stateDescription : undefined,
     ).toBe(
-      "CODE completed: the intent's review passed with no unsettled findings.",
+      'CODE completed with a clean final review.',
     );
     expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
       status: 'complete',
@@ -544,9 +495,8 @@ describe('linked CODE runtime', () => {
     expect(host.playerCalls[0]?.prompt).not.toContain('`Commit: `');
     expect(host.childRequests).toHaveLength(1);
     expect(host.childRequests[0]?.playbookId).toBe('review');
-    const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
-    expect(review.handoff).toEqual({ kind: 'review-implementation' });
-    expect(review.request.endsWith(
+    const reviewRequest = host.childRequests[0]!.text;
+    expect(reviewRequest.endsWith(
         '\n\n> Original intent: Fix the bug.\n' +
         '> Preserve compatibility.\n' +
         `> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.\n` +
@@ -561,7 +511,7 @@ describe('linked CODE runtime', () => {
     const view = runtime.describe!();
     expect(view.state.stateId).toBe('done');
     expect(view.stateDescription).toBe(
-      "CODE completed: the intent's review passed with no unsettled findings.",
+      'CODE completed with a clean final review.',
     );
     await runtime.dispose();
   });
@@ -1318,7 +1268,7 @@ describe('linked CODE runtime', () => {
     expect(
       result.outcome === 'terminal' ? result.stateDescription : undefined,
     ).toBe(
-      "CODE completed: the intent's review passed with no unsettled findings.",
+      'CODE completed with a clean final review.',
     );
     expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
       status: 'complete',
@@ -1354,9 +1304,8 @@ describe('linked CODE runtime', () => {
     // first and relays the IR number; the reentered IR-task leaf ran the
     // second task as its own governed player call before it.
     expect(host.childRequests).toHaveLength(1);
-    const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
-    expect(review.handoff).toEqual({ kind: 'review-implementation' });
-    expect(review.request.endsWith(
+    const reviewRequest = host.childRequests[0]!.text;
+    expect(reviewRequest.endsWith(
       '\n\n> Original intent: Implement the large change.\n' +
         `> Review scope: all requested work, including ${host.commitOids.join(', ')} and the resulting repository state.\n` +
         '> Coder output: Completed task 2.\n' +
@@ -1431,9 +1380,11 @@ describe('linked CODE runtime', () => {
   });
 
   it.each([
-    ['clean approval', APPROVED, 'done'],
-    ['an implementation follow-up', IMPLEMENTATION_FOLLOW_UP, 'reviewFailed'],
-  ] as const)('restores a historical plain REVIEW and settles %s without replay', async (_label, output, stateId) => {
+    ['a clean assessment', APPROVED, 'done', 'done', 'success'],
+    ['readiness with findings', READY_WITH_FINDINGS, 'passedWithFindings', 'passedWithFindings', 'success'],
+    ['a blocking assessment', BLOCKED, 'unsettled', 'reviewBlocked', 'failure'],
+    ['an invalid assessment', { ...BLOCKED, evaluatedRevision: 'short' }, 'unsettled', 'reviewFailed', 'failure'],
+  ] as const)('restores a historical plain REVIEW and settles %s without replay', async (_label, output, childStateId, stateId, kind) => {
     const host = await harness({
       players: [{ status: 'ok', finalText: 'Committed.' }],
       judges: [{ guard: 'directCommit' }],
@@ -1453,17 +1404,12 @@ describe('linked CODE runtime', () => {
 
       const historical = JSON.parse(JSON.stringify(snapshot)) as PlaybookRuntimeSnapshot;
       const savedCall = historical.suspendedCall!;
-      const { request, handoff } = decodeReviewHandoff('review', savedCall.text);
-      expect(handoff).toEqual({ kind: 'review-implementation' });
-      const historicalRequest = request.slice(request.indexOf('> Original intent:'));
+      const historicalRequest = savedCall.text.slice(savedCall.text.indexOf('> Original intent:'));
       const machine = historical.machine as unknown as {
-        context: { reviewDeclared?: true; firstImplementationCommit?: string };
         children: Record<string, { snapshot: { input?: { text?: string } } }>;
       };
       const invocation = Object.values(machine.children).find(({ snapshot }) => snapshot.input?.text === savedCall.text);
       if (invocation?.snapshot.input === undefined) throw new Error('Expected the persisted REVIEW invocation');
-      delete machine.context.reviewDeclared;
-      delete machine.context.firstImplementationCommit;
       invocation.snapshot.input.text = historicalRequest;
       historical.suspendedCall = { ...savedCall, text: historicalRequest };
 
@@ -1473,14 +1419,25 @@ describe('linked CODE runtime', () => {
       const resumed = await restored.resumePlaybookCall({
         callId: savedCall.callId,
         signal,
-        result: { status: 'ok', playbookId: 'review', childSessionId: 'review-historical', output },
+        result: {
+          status: 'ok', playbookId: 'review', childSessionId: 'review-historical',
+          terminal: { stateId: childStateId, kind: 'success' }, output,
+        },
       });
       assertWorkflowTerminal('code', resumed);
       expect(resumed).toMatchObject({
         outcome: 'terminal',
-        terminal: { stateId, kind: stateId === 'done' ? 'success' : 'failure' },
+        terminal: { stateId, kind },
         output: { lastCodeCommit: host.commitOids[0] },
       });
+      if (stateId === 'reviewBlocked') {
+        expect(resumed).toMatchObject({ output: { assessment: output } });
+      }
+      if (stateId === 'passedWithFindings') {
+        expect(resumed).toMatchObject({
+          output: { finalEvaluatedRevision: output.evaluatedRevision, reviewerOutput: output.reviewerOutput },
+        });
+      }
       expect(host.playerCalls).toHaveLength(1);
       expect(host.childRequests).toHaveLength(1);
     } finally {
@@ -1489,7 +1446,26 @@ describe('linked CODE runtime', () => {
     }
   });
 
-  it('reports valid REVIEW abort/error results with the last CODE evidence', async () => {
+  it.each([
+    {
+      case: 'execution error',
+      result: { status: 'error', error: { name: 'ReviewError', message: 'Reviewer unavailable.' } },
+      error: { name: 'ReviewError', message: 'Reviewer unavailable.' },
+    },
+    {
+      case: 'abort',
+      result: { status: 'aborted' },
+      error: { name: 'AbortError', message: 'The review call was aborted.' },
+    },
+    {
+      case: 'failure terminal',
+      result: {
+        status: 'ok',
+        terminal: { stateId: 'failedToAssess', kind: 'failure', description: 'The requested scope could not be assessed.' },
+      },
+      error: { name: 'ReviewFailed', message: 'review ended at its authored failure terminal: The requested scope could not be assessed.' },
+    },
+  ] as const)('reports an authored REVIEW $case with the last CODE evidence', async ({ result: childResult, error }) => {
     const host = await harness({
       players: [{ status: 'ok', finalText: 'Committed.' }],
       judges: [{ guard: 'directCommit' }],
@@ -1497,10 +1473,9 @@ describe('linked CODE runtime', () => {
         {
           state: 'settled',
           result: {
-            status: 'error',
+            ...childResult,
             playbookId: 'review',
             childSessionId: 'review-error',
-            error: { name: 'ReviewError', message: 'Reviewer unavailable.' },
           },
         },
       ],
@@ -1516,12 +1491,12 @@ describe('linked CODE runtime', () => {
     expect(
       result.outcome === 'terminal' ? result.stateDescription : undefined,
     ).toBe(
-      "CODE stopped because review did not pass the intent's commits and reports the failure with its last code-owned commit.",
+      'CODE stopped without a valid final review assessment.',
     );
     expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
       status: 'review-failed',
       lastCodeCommit: host.commitOids[0],
-      error: { name: 'ReviewError', message: 'Reviewer unavailable.' },
+      error,
     });
     expect(host.playerCalls).toHaveLength(1);
     // A host with no access to the run output quotes this published meaning to
@@ -1529,7 +1504,7 @@ describe('linked CODE runtime', () => {
     const view = runtime.describe!();
     expect(view.state.stateId).toBe('reviewFailed');
     expect(view.stateDescription).toBe(
-      "CODE stopped because review did not pass the intent's commits and reports the failure with its last code-owned commit.",
+      'CODE stopped without a valid final review assessment.',
     );
     await runtime.dispose();
   });
@@ -1700,12 +1675,13 @@ describe('linked CODE runtime', () => {
           ...(declaredTerminal
             ? {
                 terminal: {
-                  stateId: output && typeof output === 'object' && 'status' in output ? 'passedWithFindings' : 'done',
+                  stateId: stateId === 'passedWithFindings' ? 'passedWithFindings'
+                    : stateId === 'reviewBlocked' ? 'unsettled' : 'done',
                   kind: 'success' as const,
                 },
               }
             : {}),
-          output,
+          ...(output === undefined ? {} : { output }),
         },
       };
       const originalChild = JSON.stringify(child);
@@ -1726,7 +1702,7 @@ describe('linked CODE runtime', () => {
         throw new Error('Expected CODE terminal result');
       expect(result.terminal).toMatchObject({
         stateId,
-        kind: stateId === 'reviewFailed' ? 'failure' : 'success',
+        kind: stateId === 'reviewFailed' || stateId === 'reviewBlocked' ? 'failure' : 'success',
       });
       if (stateId === 'done') {
         expect(result.output).toEqual({
@@ -1739,15 +1715,20 @@ describe('linked CODE runtime', () => {
         expect(result.output).toEqual({
           status: 'ready-with-findings',
           lastCodeCommit: host.commitOids[0],
-          finalEvaluatedRevision: IMPLEMENTATION_FOLLOW_UP.evaluatedRevision,
-          sourceReviewId: IMPLEMENTATION_FOLLOW_UP.sourceReviewId,
-          reviewerOutput: IMPLEMENTATION_FOLLOW_UP.reviewerOutput,
+          finalEvaluatedRevision: READY_WITH_FINDINGS.evaluatedRevision,
+          reviewerOutput: READY_WITH_FINDINGS.reviewerOutput,
+        });
+      } else if (stateId === 'reviewBlocked') {
+        expect(result.output).toEqual({
+          status: 'review-blocked',
+          lastCodeCommit: host.commitOids[0],
+          assessment: BLOCKED,
         });
       } else {
-        expect(result.output).toMatchObject({
+        expect(result.output).toEqual({
           status: 'review-failed',
           lastCodeCommit: host.commitOids[0],
-          error: { name: 'ReviewNotPassed' },
+          error: { name: 'MalformedReviewAssessment', message: 'REVIEW returned an invalid assessment.' },
         });
       }
       expect(host.playerCalls).toHaveLength(1);
@@ -1764,7 +1745,7 @@ describe('linked CODE runtime', () => {
     { phase: 'direct one-commit implementation', guard: 'directCommit', request: 'Implement this change in one commit.' },
     { phase: 'nonfinal task of an existing IR', guard: 'moreTasks', request: 'Continue IR-009.md with its next unfinished task.' },
     { phase: 'final task of an existing IR', guard: 'finalTask', request: 'Complete the final task of IR-009.md.' },
-  ])('stops $phase when the commit omits an inherited design finding', async ({ guard, request }) => {
+  ])('stops $phase when the commit omits a finding assigned in the request', async ({ guard, request }) => {
     const host = await harness();
     const { repo } = host;
     const verification = 'git grep -q ready -- base.txt';
@@ -1784,11 +1765,13 @@ describe('linked CODE runtime', () => {
       await git(repo, 'add', 'IR-009.md');
       await git(repo, 'commit', '-qm', 'Plan IR-009');
     }
-    const report = {
-      sourceReviewId: DESIGN_REPORT.sourceReviewId,
-      evaluatedRevision: await git(repo, 'rev-parse', 'HEAD'),
-      reviewerOutput: 'C-1: Mark base.txt ready and verify the marker.\nC-2: Record the build procedure in instructions.txt.',
-    };
+    const designRevision = await git(repo, 'rev-parse', 'HEAD');
+    const assignedRequest = [
+      request,
+      'Settle both quoted findings in the first implementation commit and verify both there and at the final revision.',
+      '> C-1: Mark base.txt ready and verify the marker.',
+      '> C-2: Record the build procedure in instructions.txt.',
+    ].join('\n');
     const finalText = `C-1: base.txt is ready. ${verification} passed. I committed the change.`;
     const reading = { reading: 'not-yet', account: 'The implementation commit accounts for C-1 but omits C-2.' };
     host.players.push(async () => {
@@ -1805,119 +1788,35 @@ describe('linked CODE runtime', () => {
     await runtime.init(nestedSession(host.ports));
     try {
       const result = await runtime.handleBossInput({
-        text: encodeReviewHandoff('code', request, { kind: 'design', report }),
+        text: assignedRequest,
         signal: new AbortController().signal,
       });
       const head = await git(repo, 'rev-parse', 'HEAD');
       expect(await git(repo, 'show', `${head}:base.txt`)).toBe('ready');
       expect(await git(repo, 'ls-tree', head, '--', 'instructions.txt')).toBe('');
       expect(host.playerCalls).toHaveLength(1);
-      expect(host.playerCalls[0]?.prompt).toContain(`> Inherited design findings: ${report.reviewerOutput.replaceAll('\n', '\n> ')}`);
+      expect(host.playerCalls[0]?.prompt).toContain(`> Original request: ${assignedRequest.replaceAll('\n', '\n> ')}`);
       expect(host.judgePrompts).toHaveLength(1);
       const offeredOutcome = host.judgePrompts[0]?.split('\n').find(line => line.startsWith(`- \`${guard}\` — `));
-      expect(offeredOutcome).toContain("The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition.");
+      expect(offeredOutcome).toContain("The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition.");
       expect(host.judgePrompts[0]).toContain(finalText);
       expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
       expect(runtime.describe?.().lastError?.message).toContain(reading.account);
       expect(host.effectLedger.snapshot().boundaries).toMatchObject([{
         sourceStateId: 'firstPhase', finalText, semanticCandidate: reading, check: 'passed',
-        physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, baseline: { head: report.evaluatedRevision } },
+        physicalReceipt: { classification: 'one-descendant-commit', commitOid: head, baseline: { head: designRevision } },
       }]);
       expect(acceptedOutcomes(host)).toEqual([]);
       expect(host.childRequests).toEqual([]);
       const machine = runtime.exportSnapshot?.()?.machine;
-      expect(machine).toMatchObject({ context: { designReport: report, codeCommits: [] } });
-      expect(machine).not.toHaveProperty('context.firstImplementationCommit');
-      expect(machine).not.toHaveProperty('context.verifiedDesign');
+      expect(machine).toMatchObject({ context: { callerInput: assignedRequest, codeCommits: [] } });
+      expect(machine).not.toHaveProperty('context.assessment');
     } finally {
       await runtime.dispose();
     }
   });
 
-  it.each([
-    { mode: 'matching', expected: true, witness: (matching: JsonValue) => ({ verifiedDesign: matching }) },
-    { mode: 'missing', expected: false, witness: () => ({}) },
-    { mode: 'malformed', expected: false, witness: () => ({ verifiedDesign: ['not a witness'] }) },
-    { mode: 'extra field', expected: false, witness: (matching: object) => ({ verifiedDesign: { ...matching, status: 'verified' } }) },
-    { mode: 'forged source', expected: false, witness: (matching: object) => ({ verifiedDesign: { ...matching, sourceReviewId: IMPLEMENTATION_FOLLOW_UP.sourceReviewId } }) },
-    { mode: 'wrong design revision', expected: false, witness: (matching: object) => ({ verifiedDesign: { ...matching, designRevision: APPROVED.evaluatedRevision } }) },
-    { mode: 'wrong first implementation commit', expected: false, witness: (matching: object) => ({ verifiedDesign: { ...matching, firstImplementationCommit: APPROVED.evaluatedRevision } }) },
-  ].flatMap((row) => (['clean', 'conditional'] as const).map((verdict) => ({ ...row, verdict }))))(
-    'checks a $mode inherited design witness on $verdict approval',
-    async ({ witness, expected, verdict }) => {
-      const host = await harness({
-        players: [{ status: 'ok', finalText: 'Updated the citation and checked the link.' }],
-        judges: [{ guard: 'directCommit' }],
-        children: [{ state: 'suspended', childSessionId: 'review-design-witness' }],
-      });
-      const runtime = linkedRuntime(host);
-      try {
-        await runtime.init(nestedSession(host.ports));
-        const signal = new AbortController().signal;
-        const request = 'Make the one-commit change.\n> Keep the scope narrow.';
-        const suspended = await runtime.handleBossInput({
-          text: encodeReviewHandoff('code', request, { kind: 'design', report: DESIGN_REPORT }),
-          signal,
-        });
-        if (suspended.outcome !== 'suspended') throw new Error('Expected suspended REVIEW');
-
-        const receipt = host.effectLedger.snapshot().boundaries[0]?.physicalReceipt;
-        expect(receipt).toMatchObject({ classification: 'one-descendant-commit', commitOid: host.commitOids[0] });
-        const firstImplementationCommit = host.commitOids[0];
-        expect(host.playerCalls[0]?.prompt).toContain('> Original request: Make the one-commit change.\n> > Keep the scope narrow.');
-        expect(host.playerCalls[0]?.prompt).toContain(`> Inherited design findings: ${DESIGN_REPORT.reviewerOutput.replace(/\n/g, '\n> ')}`);
-        expect(host.childRequests).toHaveLength(1);
-        const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
-        expect(review.handoff).toEqual({ kind: 'verify-design', report: DESIGN_REPORT, firstImplementationCommit });
-        expect(review.request).toContain(`including ${firstImplementationCommit} and the resulting repository state.`);
-
-        const matching = {
-          sourceReviewId: DESIGN_REPORT.sourceReviewId,
-          designRevision: DESIGN_REPORT.evaluatedRevision,
-          firstImplementationCommit,
-        };
-        const approval = verdict === 'clean' ? APPROVED : IMPLEMENTATION_FOLLOW_UP;
-        const result = await runtime.resumePlaybookCall({
-          callId: suspended.pendingCall.callId,
-          result: {
-            status: 'ok', playbookId: 'review', childSessionId: 'review-design-witness',
-            output: { ...approval, ...witness(matching) },
-          },
-          signal,
-        });
-        assertWorkflowTerminal('code', result);
-        if (result.outcome !== 'terminal') throw new Error('Expected terminal CODE');
-        if (expected) {
-          expect(result.state.stateId).toBe(verdict === 'clean' ? 'done' : 'passedWithFindings');
-          expect(result.output).toEqual({
-            lastCodeCommit: firstImplementationCommit,
-            finalEvaluatedRevision: approval.evaluatedRevision,
-            verifiedDesign: matching,
-            ...(verdict === 'clean'
-              ? { status: 'complete', allReviewsPassed: true }
-              : {
-                  status: 'ready-with-findings',
-                  sourceReviewId: IMPLEMENTATION_FOLLOW_UP.sourceReviewId,
-                  reviewerOutput: IMPLEMENTATION_FOLLOW_UP.reviewerOutput,
-                }),
-          });
-        } else {
-          expect(result.state.stateId).toBe('reviewFailed');
-          expect(result.output).toMatchObject({
-            status: 'review-failed',
-            lastCodeCommit: firstImplementationCommit,
-            error: { name: 'ReviewNotPassed' },
-          });
-        }
-        expect(host.playerCalls).toHaveLength(1);
-        expect(host.childRequests).toHaveLength(1);
-      } finally {
-        await runtime.dispose();
-      }
-    },
-  );
-
-  const apparentHeader = encodeReviewHandoff('code', 'This is ordinary request text.', { kind: 'design', report: DESIGN_REPORT });
+  const apparentHeader = 'SDLC-Review/1 {"kind":\nThis is ordinary request text.';
   const ordinaryRequest = [
     'Add the flag and keep the existing default. Review the full parser change since the merge base.',
     'Require `pnpm test` at the final revision and verify the default at the first implementation commit.',
@@ -1927,7 +1826,7 @@ describe('linked CODE runtime', () => {
     ['a direct request with an apparent header', false, apparentHeader, apparentHeader],
     ['an ordinary direct request', false, ordinaryRequest, ordinaryRequest],
     ['an ordinary nested request', true, ordinaryRequest, ordinaryRequest],
-    ['an escaped nested request', true, encodeReviewHandoff('code', apparentHeader), apparentHeader],
+    ['a nested request with an apparent header', true, apparentHeader, apparentHeader],
   ] as const)('preserves %s as ordinary text', async (_label, nested, text, request) => {
     const host = await harness({
       players: [{ status: 'ok', finalText: 'Committed.' }],
@@ -1941,38 +1840,14 @@ describe('linked CODE runtime', () => {
       expect(result).toMatchObject({ outcome: 'terminal', terminal: { stateId: 'done', kind: 'success' } });
       const quotedRequest = request.replace(/\n/g, '\n> ');
       expect(host.playerCalls[0]?.prompt).toContain(`> Original request: ${quotedRequest}`);
-      expect(host.playerCalls[0]?.prompt).not.toContain('> Inherited design findings:');
       expect(host.childRequests).toHaveLength(1);
-      const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
-      expect(review.handoff).toEqual({ kind: 'review-implementation' });
-      expect(review.request).toContain(`> Original intent: ${quotedRequest}`);
-      expect(review.request).toContain(`> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.`);
-      expect(review.request).toContain('meets the stated acceptance and review criteria.');
-      expect(review.request).toContain('Count a pass only while the check definition and repository inputs match the evaluated revision.');
-      expect(review.request).toContain('When making a review fix, rerun required checks whose definitions or inputs changed');
-      expect(review.request).toContain('Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.');
-    } finally {
-      await runtime.dispose();
-    }
-  });
-
-  it.each([
-    ['a corrupt header', 'SDLC-Review/1 {"kind":\nImplement the request.'],
-    ['an unknown version', apparentHeader.replace('SDLC-Review/1', 'SDLC-Review/2')],
-    ['a design report missing its receipt pin', 'SDLC-Review/1 {"kind":"design","report":{"sourceReviewId":"a9c3ac2c-3009-4ea0-a79b-1f14741d6024","reviewerOutput":"Fix this."}}\nImplement the request.'],
-    ['a REVIEW declaration', encodeReviewHandoff('review', 'Review the implementation.', { kind: 'review-implementation' })],
-    ['a delivery report', encodeReviewHandoff('pr', 'Deliver the implementation.', { kind: 'implementation', report: DESIGN_REPORT })],
-  ])('rejects %s on nested entry before any acting call', async (_label, text) => {
-    const host = await harness();
-    const runtime = linkedRuntime(host);
-    try {
-      await runtime.init(nestedSession(host.ports));
-      const result = await runtime.handleBossInput({ text, signal: new AbortController().signal });
-      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
-      expect(host.playerCalls).toEqual([]);
-      expect(host.judgePrompts).toEqual([]);
-      expect(host.childRequests).toEqual([]);
-      expect(host.effectLedger.snapshot().boundaries).toEqual([]);
+      const reviewRequest = host.childRequests[0]!.text;
+      expect(reviewRequest).toContain(`> Original intent: ${quotedRequest}`);
+      expect(reviewRequest).toContain(`> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.`);
+      expect(reviewRequest).toContain('meets the stated acceptance and review criteria.');
+      expect(reviewRequest).toContain('Count a pass only while the check definition and repository inputs match the evaluated revision.');
+      expect(reviewRequest).toContain('When making a review fix, rerun required checks whose definitions or inputs changed');
+      expect(reviewRequest).toContain('Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.');
     } finally {
       await runtime.dispose();
     }

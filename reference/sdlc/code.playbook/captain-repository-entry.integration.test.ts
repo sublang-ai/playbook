@@ -56,9 +56,9 @@ const markers = {
   diagnosis: 'Diagnose the check wait on the pinned pull request',
   proposals: 'Propose a concise design',
   synthesis: 'Synthesize your independent proposal',
-  review: 'A new review begins for the review scope.',
-  reviewDisposition: 'For each review item, accept or reject it.',
-  reviewAgain: 'No new commit was made because Coder rejected every finding.',
+  review: 'Begin the review.',
+  reviewDisposition: 'Accept or rebut each finding against the request.',
+  reviewAgain: 'Review the same committed scope',
   pr: 'Publish the branch and open its pull request',
 } as const;
 type Step = keyof typeof markers;
@@ -477,7 +477,7 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
       if (id === 'review') {
         expect(turn.saved.snapshot.frames?.at(-1)?.runtime).toMatchObject({
           state: { stateId: 'failed' },
-          recoveryCheckpoint: { stateId: 'firstReviewUnclassified', call: { exchanges: 0 } },
+          recoveryCheckpoint: { stateId: 'firstReview', call: { exchanges: 0 } },
         });
       }
       expect(turn.saved.effectLedger.boundaries).toEqual([]);
@@ -492,7 +492,7 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
       const turn = await f.turn(`/${id} ${caller}`);
       expect(f.head()).toBe(head);
       expect(turn.setup).toEqual([]);
-      const stateId = { branch: 'createBranch', review: 'firstReviewUnclassified', pr: 'openPullRequest' }[id];
+      const stateId = { branch: 'createBranch', review: 'firstReview', pr: 'openPullRequest' }[id];
       expect(turn.saved.effectLedger.boundaries.findLast(({ playbookId }) => playbookId === id))
         .toMatchObject({ sourceStateId: stateId, baseline: { head } });
     }
@@ -574,7 +574,7 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
       .toMatchObject({ sourceStateId: 'firstReview', baseline: { head: f.head() } });
     expect(turn.replay.find(({ type, prompt }) =>
       type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.review)))
-      .toMatchObject({ prompt: expect.stringContaining("> Next step: Design for CODE's first implementation task.") });
+      .toMatchObject({ prompt: expect.stringContaining("Independently assess whether the decision meets the original intent") });
   });
 });
 
@@ -1193,7 +1193,7 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
     });
     const codeOutput = {
       status: 'ready-with-findings', lastCodeCommit: head, finalEvaluatedRevision: head,
-      sourceReviewId: finalReview.boundaryId, reviewerOutput: delivery.conditionalReport,
+      reviewerOutput: delivery.conditionalReport,
     };
     const terminal = (playbookId: string) => records.findLast(({ topic, payload }) =>
       topic === 'playbook.trace' && payload.playbookId === playbookId && payload.type === 'boss.input.settled',

@@ -5,7 +5,6 @@ import { createActor, fromPromise, waitFor } from 'xstate';
 import { describe, expect, it } from 'vitest';
 
 import { ACCEPTED_OUTCOME_ACTION_TYPE } from '../../../src/accepted-outcome.js';
-import { decodeReviewHandoff } from '../../../src/review-handoff.js';
 import {
   codeMachine,
   type CodeContext,
@@ -41,32 +40,34 @@ interface TransitionFixture {
 }
 
 const APPROVED = {
+  verdict: 'clean',
   evaluatedRevision: 'a'.repeat(40),
-  noUnsettledFindings: true,
+  reviewerOutput: 'All checks passed.',
 } as const;
 
-const IMPLEMENTATION_FOLLOW_UP = {
-  status: 'ready-with-findings',
-  reviewKind: 'implementation',
+const READY_WITH_FINDINGS = {
+  verdict: 'ready-with-findings',
   evaluatedRevision: APPROVED.evaluatedRevision,
-  sourceReviewId: '8c5cab76-2039-47b8-98f1-e4ce903e678a',
-  reviewerOutput: 'Replace the stale test link and check that it resolves.',
+  reviewerOutput: 'The requested use can proceed. Replace the stale test link before rollout.',
 } as const;
 
-// A terminal REVIEW result without the DR-045 evaluated revision does not
-// establish the evaluated scope, so CODE must not accept it as approval.
-const APPROVED_WITHOUT_REVISION = { noUnsettledFindings: true } as const;
-// The compact error CODE reports when REVIEW's terminal result does not
-// establish the evaluated scope; the offending output stays in the
-// review evidence rather than in the reported message.
-const REVIEW_NOT_PASSED = {
-  name: 'ReviewNotPassed',
-  message:
-    'The implementation review did not establish readiness for delivery with the required evidence.',
+const BLOCKED = {
+  verdict: 'blocked',
+  evaluatedRevision: APPROVED.evaluatedRevision,
+  reviewerOutput: 'The required compatibility check failed.',
+} as const;
+
+const APPROVED_WITHOUT_REVISION = {
+  verdict: APPROVED.verdict,
+  reviewerOutput: APPROVED.reviewerOutput,
+} as const;
+const INVALID_REVIEW_ASSESSMENT = {
+  name: 'MalformedReviewAssessment',
+  message: 'REVIEW returned an invalid assessment.',
 } as const;
 const APPROVED_TASK4 = {
+  ...APPROVED,
   evaluatedRevision: 'b'.repeat(40),
-  noUnsettledFindings: true,
 } as const;
 
 const CONTEXT: CodeContext = {
@@ -125,20 +126,6 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       target: '#irTaskPhase',
       context: CONTEXT,
       event: { type: 'BOSS_INTERRUPT', targetId: 'irTaskPhase' },
-    },
-  ],
-  'checkEntry.always': [
-    {
-      guard: '<inline>',
-      target: 'failed',
-      context: { ...CONTEXT, lastError: { name: 'TypeError', message: 'Malformed nested request.' } },
-      event: { type: 'START_NESTED_CODE', wire: 'SDLC-Review/2 {}\nFix it.' },
-    },
-    {
-      guard: '<fallback>',
-      target: 'firstPhase',
-      context: CONTEXT,
-      event: { type: 'START_NESTED_CODE', wire: 'Fix it.' },
     },
   ],
   'firstPhase.invoke.onDone': [
@@ -240,20 +227,26 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
     {
       guard: 'reviewPassed',
       target: 'done',
-      context: { ...CONTEXT, phaseOutcome: 'finalTask', reviewDeclared: true },
+      context: { ...CONTEXT, phaseOutcome: 'finalTask' },
       event: done(APPROVED),
     },
     {
       guard: 'reviewReadyWithFindings',
       target: 'passedWithFindings',
-      context: { ...CONTEXT, phaseOutcome: 'directCommit', reviewDeclared: true },
-      event: done(IMPLEMENTATION_FOLLOW_UP),
+      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
+      event: done(READY_WITH_FINDINGS),
+    },
+    {
+      guard: 'reviewBlocked',
+      target: 'reviewBlocked',
+      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
+      event: done(BLOCKED),
     },
     {
       guard: '<fallback>',
       target: 'reviewFailed',
       context: { ...CONTEXT, phaseOutcome: 'directCommit' },
-      event: done({ ...APPROVED, noUnsettledFindings: false }),
+      event: done({ ...APPROVED, verdict: 'unknown' }),
     },
   ],
   'reviewIntent.invoke.onError': [
@@ -554,9 +547,8 @@ describe('CODE FSM transition coverage', () => {
       allReviewsPassed: true,
     });
     // A direct intent names its one commit and relays no IR block.
-    const review = decodeReviewHandoff('review', workflow.reviewInputs[0]!.text);
-    expect(review.handoff).toEqual({ kind: 'review-implementation' });
-    expect(review.request.endsWith(
+    const reviewRequest = workflow.reviewInputs[0]!.text;
+    expect(reviewRequest.endsWith(
       '\n\n> Original intent: Fix the bug.\n' +
         '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
         '> Coder output: Committed the change.',
@@ -617,9 +609,8 @@ describe('CODE FSM transition coverage', () => {
     ]);
     // CODE-3 names every phase commit oldest first and relays the IR number
     // as the Source's second, separate quote block.
-    const review = decodeReviewHandoff('review', workflow.reviewInputs[0]!.text);
-    expect(review.handoff).toEqual({ kind: 'review-implementation' });
-    expect(review.request.endsWith(
+    const reviewRequest = workflow.reviewInputs[0]!.text;
+    expect(reviewRequest.endsWith(
       '\n\n> Original intent: Large change.\n' +
         '> Review scope: all requested work, including ir040, task1, task2 and the resulting repository state.\n' +
         '> Coder output: Completed task 2.\n' +
@@ -756,7 +747,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'review-failed',
       lastCodeCommit: 'abc123',
-      error: REVIEW_NOT_PASSED,
+      error: INVALID_REVIEW_ASSESSMENT,
     });
     expect(snapshot.context.reviewEvidence).toEqual({
       playbookId: 'review',
@@ -785,7 +776,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'review-failed',
       lastCodeCommit: 'abc123',
-      error: REVIEW_NOT_PASSED,
+      error: INVALID_REVIEW_ASSESSMENT,
     });
     expect(snapshot.context.reviewEvidence).toEqual({
       playbookId: 'review',

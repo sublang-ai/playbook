@@ -103,7 +103,6 @@ describe('DEV FSM introspection', () => {
           planningRelay,
           `> DECIDE commit: ${DECIDE_COMMIT}`,
           `> Evaluated revision: ${DESIGN_REVISION}`,
-          '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.',
           designScope,
           ...requirements,
         ].join('\n'),

@@ -5691,13 +5691,17 @@ describe('nested playbook actor over the shared factory', () => {
         playbookId: 'review',
         childSessionId: snapshot.suspendedCall.childSessionId,
         output: {
-          noUnsettledFindings: true,
+          verdict: 'clean',
+          reviewerOutput: 'All requested checks passed.',
           evaluatedRevision: '5'.repeat(40),
         },
       },
       signal: new AbortController().signal,
     });
-    expect(resumed.outcome).toBe('terminal');
+    expect(resumed).toMatchObject({
+      outcome: 'terminal', terminal: { kind: 'success', stateId: 'done' },
+      output: { status: 'complete', finalEvaluatedRevision: '5'.repeat(40), allReviewsPassed: true },
+    });
     const traces = telemetry.map(
       ({ payload }) => payload as PlaybookTraceEvent,
     );

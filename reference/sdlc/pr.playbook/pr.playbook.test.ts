@@ -1940,12 +1940,11 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('relays a resolved CODE result that does not prove success', async () => {
-    const insufficient = {
-      status: 'review-failed',
-      lastCodeCommit: 'fix123',
-      error: { name: 'Error', message: 'unsettled findings' },
-    };
+  it.each(['review-blocked', 'review-failed'] as const)('relays a resolved %s CODE result', async (status) => {
+    const lastCodeCommit = 'f'.repeat(40);
+    const insufficient = status === 'review-blocked'
+      ? { status, lastCodeCommit, assessment: { verdict: 'blocked', evaluatedRevision: lastCodeCommit, reviewerOutput: 'The required check failed.' } }
+      : { status, lastCodeCommit, error: { name: 'AbortError', message: 'Review interrupted.' } };
     const host = await harness({
       ...diagnose(actionable),
       children: [settledCode(1, insufficient)],
@@ -1984,7 +1983,6 @@ describe('linked PR runtime', () => {
             status: 'ready-with-findings',
             lastCodeCommit: repairHead,
             finalEvaluatedRevision: repairHead,
-            sourceReviewId: '10000000-0000-4000-8000-000000000001',
             reviewerOutput: 'A remaining finding needs a correction.',
           } : scenario === 'unsolicited design witness' ? {
             ...codeComplete(repairHead),

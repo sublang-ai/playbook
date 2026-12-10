@@ -34,7 +34,6 @@ export interface ReviewPlaybookRegistryEntry {
   concurrentRoleSets: readonly [];
   readonly repositoryEntry: Readonly<{
     firstReview: 'existing-work';
-    firstReviewUnclassified: 'existing-work';
   }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): ReviewOptions;
@@ -49,7 +48,6 @@ export interface ReviewPlaybookRegistryEntry {
 
 export const reviewStateCountLabels = {
   firstReview: 'review round',
-  firstReviewUnclassified: 'review round',
   reviewAfterFix: 'review round',
   reviewAfterRejection: 'rebuttal',
 } as const;
@@ -114,7 +112,7 @@ export const reviewPlaybookRegistryEntry: ReviewPlaybookRegistryEntry = {
   id: 'review',
   command: 'review',
   intent:
-    'review committed changes against their intent, verify implementation checks and resolve findings',
+    'assess committed changes against the requested intent, criteria, required checks and intended use',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
@@ -124,7 +122,6 @@ export const reviewPlaybookRegistryEntry: ReviewPlaybookRegistryEntry = {
   concurrentRoleSets: [],
   repositoryEntry: Object.freeze({
     firstReview: 'existing-work',
-    firstReviewUnclassified: 'existing-work',
   }),
   summaryPolicy: reviewSummaryPolicy,
   validateOptions: validateReviewOptions,

@@ -360,7 +360,7 @@ describe('prefix-first prompts share their instructions as a cache prefix (compi
       const before = prompts(gears).get('review-2')!;
       const after = prompts(text).get('review-2')!;
       const instructions = after.filter((line) => !line.startsWith('>')).join('\n').trimEnd();
-      expect(instructions).toContain('For each review item, accept or reject it.');
+      expect(instructions).toContain('Accept or rebut each finding against the request.');
 
       const shared = commonPrefix(compose(after, 'Add a flag.'), compose(after, 'Remove a flag.'));
       expect(shared.startsWith(instructions)).toBe(true);

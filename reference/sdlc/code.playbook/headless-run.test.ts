@@ -5842,7 +5842,8 @@ function approvingReviewEntry(repositoryCwd: string) {
             outcome: 'terminal' as const,
             state,
             output: {
-              noUnsettledFindings: true,
+              verdict: 'clean',
+              reviewerOutput: 'All requested checks passed.',
               evaluatedRevision: stdout.trim(),
             },
           };

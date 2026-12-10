@@ -6,7 +6,7 @@
 ## Intent
 
 `decide` settles a caller's topic as decision records (DRs) and/or spec items: Coder and Reviewer each propose a design without seeing the other's, Coder synthesizes both proposals into one commit, and `review` examines that commit.
-It returns the reviewed revision and any remaining design findings, or reports the review's failure.
+It returns the reviewed revision on success, a complete blocking assessment when readiness is blocked, or a failure to obtain an assessment.
 
 Roles:
 
@@ -21,20 +21,20 @@ When a caller starts `decide`, the caller shall supply the topic including any s
 
 ### decide-6
 
-When the correlated design review [[decide-4](#decide-4)] approves the supplied scope, `decide` shall return its receipt-owned `decideCommit` [[decide-14](#decide-14)] and REVIEW's exact `evaluatedRevision`, which may include review-fix commits, in one of two distinct successes:
+When `review` [[decide-4](#decide-4)] returns the exact `{verdict,evaluatedRevision,reviewerOutput}` assessment with a full lowercase Git OID and a nonblank report, `decide` shall route by `verdict`, using its receipt-owned commit [[decide-14](#decide-14)] and copying returned review evidence verbatim:
 
-- Clean approval returns `{decideCommit,evaluatedRevision,noUnsettledFindings:true}`.
-- A `ready-with-findings` design result with the producing Reviewer's canonical UUID, a full lowercase Git revision and a nonblank report returns `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}`. Carry the complete report verbatim.
+- `clean` succeeds with `{status:'complete',decideCommit,evaluatedRevision}`.
+- `ready-with-findings` succeeds with `{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}`.
+- `blocked` fails with `{status:'review-blocked',lastDecideCommit,assessment}` and the complete assessment.
 
 ### decide-7
 
-When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that establishes neither approval defined by [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller:
-
-- A conflicting clean flag or an implementation verification witness leaves this design's approval unestablished.
+When `review` [[decide-4](#decide-4)] aborts, returns an authored failure or returns invalid output [[decide-6](#decide-6)], `decide` shall return `{status:'review-failed',lastDecideCommit,reviewStatus,error?}` with its receipt-owned commit [[decide-14](#decide-14)] and a compact error, omitting the error for an abort without one.
+The `reviewStatus` shall be `aborted` for a child abort and `error` otherwise.
 
 ### decide-8
 
-When the nested `review` call [[decide-4](#decide-4)] fails outside its authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.
+When the nested `review` call [[decide-4](#decide-4)] fails outside its authored result contract, `decide` shall park as failed and retain the control-plane error.
 
 ### decide-9
 
@@ -128,22 +128,19 @@ Neither role's player shall receive the other role's proposal [[decide-1](#decid
 
 ### decide-15
 
-`decide` shall establish the design declaration for its `review` call [[decide-4](#decide-4)] as follows:
-
-- For a fresh call, frame the ordinary request with the `SDLC-Review/1` header `{kind:'review-design'}`.
-- A resumed call keeps its original declaration, so a saved call predating the header remains eligible only for clean approval [[decide-6](#decide-6)].
+`decide` shall declare only the `review-failed` final [[decide-7](#decide-7)] as unfinished for retained resumption.
 
 ## Verification
 
 ### decide-16
 
-While both players have provided complete proposals and Coder has committed the synthesis, when `review` returns a qualifying approval for the supplied scope, a `decide` run shall:
+While both players have provided complete proposals and Coder has committed the synthesis, when `review` returns a valid assessment, a `decide` run shall:
 
 - relay the caller's complete topic to Coder and to Reviewer [[decide-5](#decide-5)] [[decide-1](#decide-1)] [[decide-2](#decide-2)], requesting each proposal without waiting for the other [[decide-10](#decide-10)];
 - give neither player the other's proposal before both proposals are complete [[decide-11](#decide-11)];
 - prompt Coder to synthesize with the topic and Reviewer's complete proposal [[decide-3](#decide-3)];
-- call `review` once with the design declaration and a request naming the receipt-owned commit and relaying any criteria, checks and intended use in the caller's topic [[decide-4](#decide-4)] [[decide-14](#decide-14)] [[decide-15](#decide-15)];
-- return that commit with the evaluated revision on clean approval, or with the evaluated revision, exact source ID and complete report on conditional design approval [[decide-6](#decide-6)].
+- call `review` once with the ordinary request naming the receipt-owned commit and relaying any criteria, checks and intended use in the caller's topic [[decide-4](#decide-4)] [[decide-14](#decide-14)];
+- return the commit and evaluated revision for `clean`, add the complete report for `ready-with-findings`, or return the commit and complete blocking assessment for `blocked`, including after a restored wait [[decide-6](#decide-6)].
 
 ### decide-17
 
@@ -158,12 +155,7 @@ When a player replies, a `decide` run shall treat the reply as follows:
 
 ### decide-19
 
-When `review` returns any of the following, a `decide` run shall report the failure and the last `decide`-owned commit to its caller [[decide-7](#decide-7)] without completing [[decide-6](#decide-6)]:
-
-- an authored abort or failure;
-- a blocking result or an incomplete, contradictory or implementation-only approval;
-- a terminal result that gives no evaluated revision;
-- a terminal result that does not apply to the supplied scope.
+When `review` returns an authored failure, abort or invalid assessment, a `decide` run shall return the failure status, last decision commit and error when available [[decide-7](#decide-7)], reaching its only unfinished final [[decide-15](#decide-15)].
 
 ### decide-20
 

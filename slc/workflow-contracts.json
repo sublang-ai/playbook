@@ -46,28 +46,28 @@
         }
       ]
     },
-    "verifiedDesign": {
+    "evaluatedRevision": {
+      "type": "string",
+      "description": "Full lowercase Git OID observed in the final review round’s unchanged repository receipt."
+    },
+    "reviewerOutput": {
+      "type": "string",
+      "description": "Complete nonblank canonical final Reviewer report, preserved verbatim."
+    },
+    "blockedAssessment": {
       "type": "object",
-      "description": "Witness produced only for successful verify-design entry, after independent review verifies every inherited design finding at the first implementation commit and the final evaluated revision.",
       "properties": {
-        "sourceReviewId": {
-          "type": "string",
-          "description": "UUID of the accepted Reviewer effect boundary that produced the inherited design report."
+        "verdict": {
+          "const": "blocked"
         },
-        "designRevision": {
-          "type": "string",
-          "description": "Exact receipt-proven repository revision evaluated by the design review."
+        "evaluatedRevision": {
+          "$ref": "#/$defs/evaluatedRevision"
         },
-        "firstImplementationCommit": {
-          "type": "string",
-          "description": "Exact receipt-proven commit for the first implementation phase accounting for the inherited design findings."
+        "reviewerOutput": {
+          "$ref": "#/$defs/reviewerOutput"
         }
       },
-      "required": [
-        "sourceReviewId",
-        "designRevision",
-        "firstImplementationCommit"
-      ],
+      "required": ["verdict", "evaluatedRevision", "reviewerOutput"],
       "additionalProperties": false
     },
     "completedCodeResult": {
@@ -111,134 +111,21 @@
     "review": {
       "callInput": "text",
       "output": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "noUnsettledFindings": {
-                "const": true
-              },
-              "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the final clean review round; it can include REVIEW-owned fixes after the caller's original commit."
-              },
-              "verifiedDesign": {
-                "$ref": "#/$defs/verifiedDesign"
-              }
-            },
-            "required": ["noUnsettledFindings", "evaluatedRevision"],
-            "additionalProperties": false
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "enum": ["clean", "ready-with-findings", "blocked"],
+            "description": "Whether no findings remain, all remaining findings permit the requested use, or a finding blocks it."
           },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "const": "ready-with-findings"
-              },
-              "reviewKind": {
-                "const": "design",
-                "description": "Caller-declared or standalone design review. Its remaining findings permit CODE's first implementation task."
-              },
-              "sourceReviewId": {
-                "type": "string",
-                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
-              },
-              "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the third review round."
-              },
-              "reviewerOutput": {
-                "type": "string",
-                "description": "Complete canonical third-round Reviewer report, preserved verbatim."
-              }
-            },
-            "required": [
-              "status",
-              "reviewKind",
-              "sourceReviewId",
-              "evaluatedRevision",
-              "reviewerOutput"
-            ],
-            "additionalProperties": false
+          "evaluatedRevision": {
+            "$ref": "#/$defs/evaluatedRevision"
           },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "const": "ready-with-findings"
-              },
-              "reviewKind": {
-                "const": "implementation",
-                "description": "Caller-declared or standalone implementation review. Its remaining findings permit delivery."
-              },
-              "sourceReviewId": {
-                "type": "string",
-                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
-              },
-              "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the third review round."
-              },
-              "reviewerOutput": {
-                "type": "string",
-                "description": "Complete canonical third-round Reviewer report, preserved verbatim."
-              },
-              "verifiedDesign": {
-                "$ref": "#/$defs/verifiedDesign"
-              }
-            },
-            "required": [
-              "status",
-              "reviewKind",
-              "sourceReviewId",
-              "evaluatedRevision",
-              "reviewerOutput"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "noUnsettledFindings": {
-                "const": false
-              },
-              "sourceReviewId": {
-                "type": "string",
-                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
-              },
-              "reviewerOutput": {
-                "type": "string",
-                "description": "Complete canonical third-round Reviewer report whose remaining findings blocked the next step."
-              },
-              "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the third review round."
-              }
-            },
-            "required": [
-              "noUnsettledFindings",
-              "sourceReviewId",
-              "reviewerOutput",
-              "evaluatedRevision"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "description": "Historical blocked review recorded before failure outputs included a source boundary and evaluated revision.",
-            "properties": {
-              "noUnsettledFindings": {
-                "const": false
-              },
-              "reviewerOutput": {
-                "type": "string",
-                "description": "Reviewer's report of the unsettled findings at the third round."
-              }
-            },
-            "required": ["noUnsettledFindings", "reviewerOutput"],
-            "additionalProperties": false
+          "reviewerOutput": {
+            "$ref": "#/$defs/reviewerOutput"
           }
-        ]
+        },
+        "required": ["verdict", "evaluatedRevision", "reviewerOutput"],
+        "additionalProperties": false
       }
     },
     "decide": {
@@ -248,23 +135,18 @@
           {
             "type": "object",
             "properties": {
+              "status": {
+                "const": "complete"
+              },
               "decideCommit": {
                 "type": "string",
-                "description": "Exact DECIDE-owned commit."
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
               "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact repository revision evaluated by the final passing review."
-              },
-              "noUnsettledFindings": {
-                "const": true
+                "$ref": "#/$defs/evaluatedRevision"
               }
             },
-            "required": [
-              "decideCommit",
-              "evaluatedRevision",
-              "noUnsettledFindings"
-            ],
+            "required": ["status", "decideCommit", "evaluatedRevision"],
             "additionalProperties": false
           },
           {
@@ -275,39 +157,44 @@
               },
               "decideCommit": {
                 "type": "string",
-                "description": "Exact DECIDE-owned commit."
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
               "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the design review."
-              },
-              "sourceReviewId": {
-                "type": "string",
-                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+                "$ref": "#/$defs/evaluatedRevision"
               },
               "reviewerOutput": {
-                "type": "string",
-                "description": "Complete Reviewer report assigning the remaining design findings to CODE's first implementation task, preserved verbatim."
+                "$ref": "#/$defs/reviewerOutput"
               }
             },
-            "required": [
-              "status",
-              "decideCommit",
-              "evaluatedRevision",
-              "sourceReviewId",
-              "reviewerOutput"
-            ],
+            "required": ["status", "decideCommit", "evaluatedRevision", "reviewerOutput"],
             "additionalProperties": false
           },
           {
             "type": "object",
             "properties": {
+              "status": {
+                "const": "review-blocked"
+              },
               "lastDecideCommit": {
                 "type": "string",
-                "description": "Exact last DECIDE-owned commit."
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
-              "noUnsettledFindings": {
-                "const": false
+              "assessment": {
+                "$ref": "#/$defs/blockedAssessment"
+              }
+            },
+            "required": ["status", "lastDecideCommit", "assessment"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "review-failed"
+              },
+              "lastDecideCommit": {
+                "type": "string",
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
               "reviewStatus": {
                 "enum": ["aborted", "error"]
@@ -316,11 +203,7 @@
                 "$ref": "#/$defs/compactError"
               }
             },
-            "required": [
-              "lastDecideCommit",
-              "noUnsettledFindings",
-              "reviewStatus"
-            ],
+            "required": ["status", "lastDecideCommit", "reviewStatus"],
             "additionalProperties": false
           }
         ]
@@ -338,25 +221,16 @@
               },
               "lastCodeCommit": {
                 "type": "string",
-                "description": "Exact last CODE-owned commit; excludes REVIEW-owned fix commits."
+                "description": "Last commit owned by CODE, taken from its phase receipt."
               },
               "finalEvaluatedRevision": {
-                "type": "string",
-                "description": "Exact repository revision evaluated by the final passing review; it may differ from lastCodeCommit."
+                "$ref": "#/$defs/evaluatedRevision"
               },
               "allReviewsPassed": {
                 "const": true
-              },
-              "verifiedDesign": {
-                "$ref": "#/$defs/verifiedDesign"
               }
             },
-            "required": [
-              "status",
-              "lastCodeCommit",
-              "finalEvaluatedRevision",
-              "allReviewsPassed"
-            ],
+            "required": ["status", "lastCodeCommit", "finalEvaluatedRevision", "allReviewsPassed"],
             "additionalProperties": false
           },
           {
@@ -367,31 +241,33 @@
               },
               "lastCodeCommit": {
                 "type": "string",
-                "description": "Exact last CODE-owned commit; excludes REVIEW-owned fix commits."
+                "description": "Last commit owned by CODE, taken from its phase receipt."
               },
               "finalEvaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the final implementation review."
-              },
-              "sourceReviewId": {
-                "type": "string",
-                "description": "Runtime-owned UUID of the accepted third-round Reviewer effect boundary."
+                "$ref": "#/$defs/evaluatedRevision"
               },
               "reviewerOutput": {
-                "type": "string",
-                "description": "Complete Reviewer report assigning the remaining implementation findings to delivery, preserved verbatim."
-              },
-              "verifiedDesign": {
-                "$ref": "#/$defs/verifiedDesign"
+                "$ref": "#/$defs/reviewerOutput"
               }
             },
-            "required": [
-              "status",
-              "lastCodeCommit",
-              "finalEvaluatedRevision",
-              "sourceReviewId",
-              "reviewerOutput"
-            ],
+            "required": ["status", "lastCodeCommit", "finalEvaluatedRevision", "reviewerOutput"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "review-blocked"
+              },
+              "lastCodeCommit": {
+                "type": "string",
+                "description": "Last commit owned by CODE, taken from its phase receipt."
+              },
+              "assessment": {
+                "$ref": "#/$defs/blockedAssessment"
+              }
+            },
+            "required": ["status", "lastCodeCommit", "assessment"],
             "additionalProperties": false
           },
           {
@@ -402,7 +278,7 @@
               },
               "lastCodeCommit": {
                 "type": "string",
-                "description": "Exact last CODE-owned commit."
+                "description": "Last commit owned by CODE, taken from its phase receipt."
               },
               "error": {
                 "$ref": "#/$defs/compactError"

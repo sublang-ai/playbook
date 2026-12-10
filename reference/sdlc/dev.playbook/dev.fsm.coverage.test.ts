@@ -55,7 +55,7 @@ const CODE_COMPLETE = {
 const DECIDE_COMPLETE = {
   decideCommit: DECIDE_COMMIT,
   evaluatedRevision: DESIGN_REVISION,
-  noUnsettledFindings: true,
+  status: 'complete',
 } as const;
 
 // BRANCH's canonical success output (DR-050): `baseRevision` is the
@@ -87,8 +87,6 @@ const DELIVERY_USE =
   '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
 const DESIGN_USE =
   '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
-const DESIGN_CORRECTIONS =
-  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.';
 
 const CONTEXT: DevContext = {
   runResults: '',
@@ -803,7 +801,7 @@ describe('DEV FSM transition coverage', () => {
       text: [
         ...planningRelay,
         ...(needsDecision
-          ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`, DESIGN_CORRECTIONS]
+          ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`]
           : []),
         plainScope,
         IMPLEMENTATION_REQUIREMENT,

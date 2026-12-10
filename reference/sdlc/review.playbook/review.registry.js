@@ -3,7 +3,6 @@
 import createPlaybookRuntime from './review.playbook.js';
 export const reviewStateCountLabels = {
     firstReview: 'review round',
-    firstReviewUnclassified: 'review round',
     reviewAfterFix: 'review round',
     reviewAfterRejection: 'rebuttal',
 };
@@ -49,7 +48,7 @@ export function validateReviewOptions(optionSlice) {
 export const reviewPlaybookRegistryEntry = {
     id: 'review',
     command: 'review',
-    intent: 'review committed changes against their intent, verify implementation checks and resolve findings',
+    intent: 'assess committed changes against the requested intent, criteria, required checks and intended use',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
@@ -59,7 +58,6 @@ export const reviewPlaybookRegistryEntry = {
     concurrentRoleSets: [],
     repositoryEntry: Object.freeze({
         firstReview: 'existing-work',
-        firstReviewUnclassified: 'existing-work',
     }),
     summaryPolicy: reviewSummaryPolicy,
     validateOptions: validateReviewOptions,

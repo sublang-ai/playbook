@@ -62,11 +62,11 @@ For decide then code, `dev` calls `decide` and adds this use in quotes (`>`):
 
 > Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.
 
-After `decide` succeeds, prepend these design details to the CODE delivery requirements in quotes (`>`):
+After `decide` succeeds, relay its revisions in quotes (`>`). Include the design corrections line only for ready-with-findings, with the complete report:
 
 > DECIDE commit: <decide-commit>
 > Evaluated revision: <evaluated-revision>
-> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.
+> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>
 
 For code, or after any required decision succeeds, `dev` calls `code` with the common context, any design details, and these shared delivery requirements in quotes (`>`):
 
@@ -89,8 +89,8 @@ Clean, verified CODE success completes a plain path. On a PR path, call `pr` wit
 `dev` shall use each child's canonical structured result as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision:
 
 - BRANCH gives the issue or request summary, branch and branch base.
-- DECIDE gives the sole design assessment before implementation, with the decision commit and evaluated revision in its exact clean or ready-with-findings shape. On clean success, send the ordinary CODE request. On ready-with-findings success, frame the CODE request with the typed `design` header using DECIDE's canonical `sourceReviewId` UUID, `evaluatedRevision` and nonblank verbatim `reviewerOutput`.
-- CODE gives the implementation commit and final evaluated revision in its exact `complete` result with `allReviewsPassed: true` on both routes. Require `verifiedDesign` only when CODE received a design report. Its `sourceReviewId` and `designRevision` match the report's ID and evaluated revision, and its `firstImplementationCommit` is a full Git OID. Otherwise require the witness to be absent.
+- DECIDE gives the sole design assessment before implementation, with the decision commit and evaluated revision in its exact clean or ready-with-findings shape. Its status is `complete` or `ready-with-findings`. The latter carries nonblank `reviewerOutput`.
+- CODE gives the implementation commit and final evaluated revision in its exact `complete` result with `allReviewsPassed: true` on both routes.
 - PR proves the merge, the pull request number and URL, and whether the local default branch was updated.
 
 `dev` completes with its final child's successful result. An authored child abort, failure or insufficient success stops the path and relays its canonical result. An out-of-contract call failure parks `dev` with its control-plane error.

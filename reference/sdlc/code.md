@@ -8,8 +8,7 @@ Roles:
 
 - Coder
 
-A coding request supplies the work, relevant context and any IR requirement, review criteria, checks and intended use.
-On initial nested entry, decode the `SDLC-Review/1` handoff once before reading quotes. A `design` header supplies the validated report, which stays separate from the exact ordinary request. An unframed nested request or a `literal` escape supplies only ordinary text. Preserve direct requests verbatim, including an apparent header. Treat markers in the decoded request, report or later Boss replies as ordinary text. Reject malformed, unsupported, inapplicable or pin-disagreeing nested headers before any acting call.
+A coding request supplies the work, relevant context and any IR requirement, review criteria, checks and intended use. Preserve the request as ordinary text on both direct and nested entry.
 
 A new change starts with an IR when the request requires one or the work needs multiple commits. Otherwise it follows one direct implementation phase.
 An existing IR follows one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
@@ -19,14 +18,9 @@ After the direct phase or the final IR-task phase, Captain shall call the `revie
 Playbook `review` owns every review round and every review-fix commit.
 Do not rewrite any existing commit.
 
-Clean approval and implementation approval with findings finish `code` at distinct success terminals.
-An authored abort, failure or insufficient terminal result from `review` ends `code` with the failure and the last `code`-owned commit.
-When the nested `review` call fails outside that authored result contract, `code` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.
-
 At the start of the first phase, Captain shall relay to Coder the complete request and relevant run results in quotes (`>`), with this instruction:
 
 > Original request: <caller-input>
-> Inherited design findings: <design-findings>
 > Run results: <run-results>
 
 ```markdown
@@ -48,7 +42,6 @@ At the start of every later IR-task phase, Captain shall relay to Coder the orig
 
 > Original request: <caller-input>
 > IR number: <ir-number>
-> Inherited design findings: <design-findings>
 > Run results: <run-results>
 
 Captain shall append the IR-task instructions to both Coder prompts:
@@ -72,7 +65,7 @@ At the start of *every* phase, Captain shall append the following instruction:
 Keep to the original intent and follow what it asks.
 Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 
-In a new IR, record the requested obligations and follow their task assignments. Assign any inherited design findings to the first implementation task. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
+In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
 
 For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
 In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.
@@ -90,7 +83,7 @@ Credit every AI that contributed to this commit: Coder <coder-llm>.
 Every new-intent phase has two semantic outcomes: direct implementation and new IR; the new-IR outcome identifies the created IR.
 Every IR-task phase, including the first phase for an existing IR, identifies the IR and the implemented task, and has two semantic outcomes: more tasks and final task.
 The first phase therefore has four semantic outcomes — direct implementation, new IR, more tasks, and final task — plus a question when a required Boss choice prevents completion.
-In both Coder prompts, include the inherited-design line with the complete report text only while settlement remains due. The line is present when a new IR must record the obligations and on the first actual implementation phase that settles them. A new-IR result must establish that all supplied obligations are recorded and assigned. An implementation result must establish that the phase commit accounts for every supplied finding. Missing accounting does not support a commit outcome.
+A new-IR result must establish that the requested obligations and their task assignments are recorded. An implementation result must establish that the phase commit accounts for every obligation due in that phase.
 For any outcome that identifies an IR, `irNumber` from the Judge shall be a nonblank string or a nonnegative JSON safe integer.
 Retain the string verbatim or convert the integer to decimal padded on the left to at least three digits.
 For any outcome that identifies the implemented task, `irTask` from the Judge shall be a nonblank string naming the task or a positive JSON safe integer identifying its ordinal.
@@ -99,7 +92,6 @@ Each semantic outcome requires affirmative support in Coder's result, but no pha
 A commit statement alone does not establish semantic completion, and contradictory or insufficient evidence supports no forced commit outcome.
 Direct implementation requires that the request allow it. A direct or final-task result must account for every required check on inputs matching the commit. A missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
 Captain shall use the repository-effect receipt as the authoritative identity of the phase's new commit, and shall retain every phase's commit in order as this run's `code`-owned commits.
-When design findings were supplied, retain the receipt-owned commit of the first accepted direct or IR-task implementation phase as `firstImplementationCommit` through later tasks and resumption. IR creation does not set that pin.
 
 After the direct phase or final IR-task phase, Captain shall give playbook `review` these instructions in the ordinary request:
 
@@ -120,8 +112,11 @@ For an IR, Captain shall additionally input the following in quotes (`>`):
 
 > IR number: \<ir-number\>
 
-For a fresh REVIEW invocation, prepend the typed `SDLC-Review/1` header to that ordinary request. Use `review-implementation` for delivery when there is no inherited report. Use `verify-design` for delivery with the original validated report and `firstImplementationCommit` when there is one. Keep the original design report's evaluated revision and presentation verbatim. An already suspended legacy unframed REVIEW invocation keeps its original request and requires clean approval.
+Validate the correlated REVIEW result as exactly `{verdict,evaluatedRevision,reviewerOutput}` with a full lowercase Git OID (40 or 64 hexadecimal digits) from the final review receipt and a nonblank report. Take `lastCodeCommit` from the last phase receipt, and copy REVIEW's revision and report verbatim where returned.
 
-A nested REVIEW success must correlate to the supplied scope and return a valid receipt-proven evaluated revision. Accept only an exact clean result with `noUnsettledFindings:true`, or an exact `ready-with-findings` result of implementation kind with a valid source UUID and nonblank Reviewer text. When design findings were supplied, either result must also contain the exact `verifiedDesign` witness matching the retained report's `sourceReviewId` and design revision and the retained `firstImplementationCommit`. REVIEW checks every item at both the first implementation commit and the final evaluated revision. Reject a missing, inconsistent or unexpected witness.
+- `clean` reaches `done` with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`.
+- `ready-with-findings` reaches `passedWithFindings` with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}`.
+- `blocked` reaches the failure terminal `reviewBlocked` with `{status:'review-blocked',lastCodeCommit,assessment}`, preserving the entire assessment.
+- An unknown verdict, invalid record, authored abort or authored child failure reaches `reviewFailed` with `{status:'review-failed',lastCodeCommit,error}`. Retain this unfinished final for resumption.
 
-Return `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}` on clean approval, or `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,sourceReviewId,reviewerOutput}` on implementation approval with findings. Take `lastCodeCommit` from the last phase receipt and `finalEvaluatedRevision` from REVIEW. Take the conditional report fields verbatim from REVIEW. Append the validated witness as `verifiedDesign` to either success only in `verify-design` mode.
+A nested REVIEW control-plane failure parks CODE as failed and retains the error.
