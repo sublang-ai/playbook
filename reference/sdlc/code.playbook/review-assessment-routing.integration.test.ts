@@ -121,8 +121,10 @@ it.each([
   ['blocked', true, 'clean-only', 'stop'],
   ['ready-with-findings', false, 'clean-only', 'stop'],
   ['ready-with-findings', false, 'accept-findings', 'continueWork'],
+  ['ready-with-findings', true, 'accept-findings', 'continueWork'],
   ['clean', false, 'clean-only', 'continueWork'],
   ['clean', false, 'accept-findings', 'continueWork'],
+  ['clean', true, 'clean-only', 'continueWork'],
 ] as const)('routes %s from maintained REVIEW (restore %s, caller %s) to %s', async (verdict, restore, id, destination) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'review-routing-')));
   const hosts: SessionHostController[] = [];
@@ -239,15 +241,16 @@ it.each([
     let host = await open('new');
     let settled = await host.handleBossTurn(`/${id} ${request}`);
     if (restore) {
+      const exchangesBeforeRestore = steps.length - 1;
       expect(settled.snapshot.frames?.map((frame) => [frame.playbookId, frame.runtime.state.stateId])).toEqual([
         [id, 'assess'], ['review', 'awaitBossReply'],
       ]);
-      expect(playerPrompts).toHaveLength(5);
+      expect(playerPrompts).toHaveLength(exchangesBeforeRestore);
       expect(childResults).toEqual([]);
       const { sessionId } = host;
       await host.dispose();
       host = await open('continue', sessionId);
-      expect(playerPrompts).toHaveLength(5);
+      expect(playerPrompts).toHaveLength(exchangesBeforeRestore);
       settled = await host.handleBossTurn(answer);
       expect(playerPrompts).toHaveLength(steps.length);
       expect(playerPrompts.at(-1)).toContain(answer);

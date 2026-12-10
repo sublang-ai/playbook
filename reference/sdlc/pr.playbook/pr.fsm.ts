@@ -1056,9 +1056,10 @@ function bindDeliveryCommand(
     'reviewed-fix-head': context.reviewedFixHead,
     'merge-policy': context.mergePolicy,
   };
-  return template.replace(/'<([a-z-]+)>'/g, (_, name: string) => {
+  return template.replace(/'<([a-z-]+)>'/g, (token, name: string) => {
     const value = pins[name];
-    return shellLiteral(value === undefined || value.includes('\0') ? '' : value);
+    if (value === undefined) return token;
+    return shellLiteral(value.includes('\0') ? '' : value);
   });
 }
 

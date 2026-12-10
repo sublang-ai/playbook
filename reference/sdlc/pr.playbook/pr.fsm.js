@@ -788,9 +788,11 @@ function bindDeliveryCommand(template, context, head) {
         'reviewed-fix-head': context.reviewedFixHead,
         'merge-policy': context.mergePolicy,
     };
-    return template.replace(/'<([a-z-]+)>'/g, (_, name) => {
+    return template.replace(/'<([a-z-]+)>'/g, (token, name) => {
         const value = pins[name];
-        return shellLiteral(value === undefined || value.includes('\0') ? '' : value);
+        if (value === undefined)
+            return token;
+        return shellLiteral(value.includes('\0') ? '' : value);
     });
 }
 function checkWaitCommand(context, head) {

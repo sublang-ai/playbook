@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { _internal as branchInternal } from '../reference/sdlc/branch.playbook/branch.playbook.js';
@@ -178,6 +178,38 @@ describe('SLC Source -> GEARS prompt contract', () => {
       );
     },
   );
+
+  it('names only the workflow itself and its outgoing calls in Sources, rendered prompts and public descriptions (playbook-67)', async () => {
+    const directory = new URL('../reference/sdlc/', import.meta.url);
+    const ids = readdirSync(directory).filter(name => name.endsWith('.md') && name !== 'doc-meta.md')
+      .map(name => name.slice(0, -3));
+    const catalog = JSON.parse(readFileSync(new URL('../slc/workflow-contracts.json', import.meta.url), 'utf8'));
+    for (const id of ids) {
+      const source = readFileSync(new URL(`${id}.md`, directory), 'utf8');
+      const surfaces = [source];
+      const allowed = new Set([id]);
+      // DOC is an uncompiled draft. The session Captain selects targets from its enabled catalog.
+      if (id !== 'doc' && id !== 'captain') {
+        const bundle = new URL(`${id}.playbook/`, directory);
+        const gears = readFileSync(new URL(`${id}.gears.md`, bundle), 'utf8');
+        for (const call of gears.matchAll(/Captain shall call playbook `([a-z-]+)`/g)) allowed.add(call[1]);
+        const { default: registry } = await import(new URL(`${id}.registry.js`, bundle).href);
+        const { _internal } = await import(new URL(`${id}.playbook.js`, bundle).href);
+        surfaces.push(registry.intent, JSON.stringify(catalog.workflows[id] ?? {}));
+        for (const item of parseGearsContract(gears)) {
+          if (!item.delegated || !item.player) continue;
+          surfaces.push(_internal.composePlayerPrompt({
+            sourceItem: item.id, stateId: item.id, role: item.player.toLowerCase(),
+            prompt: item.prompt.join('\n'), result: {},
+          }, () => 'model'));
+        }
+      }
+      for (const other of ids.filter(name => !allowed.has(name))) {
+        const mention = new RegExp('\\b' + other.toUpperCase() + '\\b|`' + other + '`');
+        for (const surface of surfaces) expect(surface, `${id} refers to ${other}`).not.toMatch(mention);
+      }
+    }
+  });
 
   it('preserves instruction fragments, literal relayed quotes, and verbatim fields', () => {
     expect(checkSourceGearsContract(SOURCE, GEARS)).toEqual([]);
