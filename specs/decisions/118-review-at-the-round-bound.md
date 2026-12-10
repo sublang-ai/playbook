@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-12-09); revised (2026-12-10).
-Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
+Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-050](050-pull-request-delivery.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 

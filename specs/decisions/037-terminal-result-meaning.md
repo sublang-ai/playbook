@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-08-26); revised (2026-12-10).
 Amends [DR-035](035-truthful-terminal-meaning.md).
 Amended by [DR-040](040-outcome-authority-effect-reconciliation.md).
 
