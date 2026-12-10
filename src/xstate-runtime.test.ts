@@ -9,7 +9,6 @@ import type {
   JsonValue,
   PlaybookCallResult,
   PlaybookCallStart,
-  PlaybookEffectBoundary,
   PlaybookPendingCall,
   PlaybookRuntimeSnapshot,
   PlaybookStateValue,
@@ -2127,93 +2126,6 @@ describe('semantic outcome reconciliation', () => {
       repositoryDisposition: 'unchanged',
     },
   } as const;
-
-  it('requires matching complete producing evidence and keeps legacy exact runtime fields', () => {
-    const semanticCandidate = { guard: 'complete' };
-    const finalText = 'Review complete.';
-    const description = 'The review is complete. Output shall include `origin: <accepted physical boundary ID>`.';
-    const boundary: PlaybookEffectBoundary = {
-      ...EFFECT_BOUNDARY,
-      dispositions: ['unchanged'],
-      cohortId: '10000000-0000-4000-8000-000000000005',
-      sourceOutcomeSchema: { complete: description },
-      after: EFFECT_BASELINE,
-      physicalReceipt: unchangedReceipt,
-      finalText,
-      semanticCandidate,
-    };
-    const producingBoundary = { expectedBoundaryId: boundary.boundaryId, boundary };
-    const mapped = {
-      outcomes: {
-        complete: {
-          fields: { origin: 'runtime' },
-          repositoryDisposition: 'unchanged',
-          runtimeFieldSources: { origin: 'acceptedPhysicalBoundaryId' },
-        },
-      },
-      semanticCandidate,
-      finalText,
-      receipt: unchangedReceipt,
-      producingBoundary,
-    } as const;
-    expect(reconcilePlaybookSemanticEvidence(mapped)).toMatchObject({
-      status: 'resolved',
-      output: { guard: 'complete', origin: boundary.boundaryId },
-    });
-
-    const { after: _after, physicalReceipt: _receipt, ...incomplete } = boundary;
-    const { semanticCandidate: _candidate, ...unjudged } = boundary;
-    const sibling = {
-      ...boundary,
-      sequence: 2,
-      boundaryId: '10000000-0000-4000-8000-000000000004',
-      callId: 'player-2',
-      roleId: 'secondReviewer',
-      sourceStateId: 'run-second-reviewer',
-    };
-    expect(reconcilePlaybookSemanticEvidence({
-      ...mapped,
-      producingBoundary: { expectedBoundaryId: sibling.boundaryId, boundary: sibling },
-    })).toMatchObject({ status: 'resolved', output: { origin: sibling.boundaryId } });
-    const otherHead = effectObservation({}, '2'.repeat(40));
-    const wrongReceipt = {
-      ...boundary,
-      baseline: otherHead,
-      after: otherHead,
-      physicalReceipt: { ...unchangedReceipt, baseline: otherHead, after: otherHead },
-    };
-    const invalidBoundaries = [
-      incomplete,
-      sibling,
-      wrongReceipt,
-      { ...boundary, finalText: 'Another reply.' },
-      unjudged,
-      { ...boundary, semanticCandidate: { guard: 'another' } },
-      { ...boundary, sourceOutcomeSchema: { another: description } },
-    ];
-    for (const input of [
-      { ...mapped, producingBoundary: undefined },
-      { ...mapped, runtimeFields: { origin: boundary.boundaryId } },
-      ...invalidBoundaries.map((boundary) => ({ ...mapped, producingBoundary: { ...producingBoundary, boundary } })),
-    ]) {
-      const result = reconcilePlaybookSemanticEvidence(input);
-      expect(result.status).toBe('unresolved');
-      expect(result).not.toHaveProperty('output');
-    }
-
-    const legacy = {
-      ...mapped,
-      outcomes: { complete: { fields: { sourceReviewId: 'runtime' }, repositoryDisposition: 'unchanged' } },
-    } as const;
-    expect(reconcilePlaybookSemanticEvidence(legacy)).toMatchObject({
-      status: 'unresolved', reason: 'missing-runtime-evidence',
-    });
-    expect(reconcilePlaybookSemanticEvidence({
-      ...legacy, runtimeFields: { sourceReviewId: 'legacy-evidence' },
-    })).toMatchObject({
-      status: 'resolved', output: { guard: 'complete', sourceReviewId: 'legacy-evidence' },
-    });
-  });
 
   it('assembles exact detached output without interpreting presentation prose', () => {
     const semanticCandidate = { guard: 'complete', irNumber: '048' };

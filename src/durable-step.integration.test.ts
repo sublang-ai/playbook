@@ -9,13 +9,28 @@ import { expect, it } from 'vitest';
 import { createXStatePlaybookRuntime, emptyPlaybookEffectLedger, assertPlaybookRuntimeSnapshot } from './xstate-runtime.js';
 import type { PlaybookPorts, PlaybookRuntimeSnapshot, PlaybookStepRecord } from './runtime.js';
 
-it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure'])('preserves script progress across %s', async (failure) => {
+it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure', 'nonzero-result'])('preserves script progress across %s', async (failure) => {
   const dir = await mkdtemp(join(tmpdir(), 'durable-step-'));
+  const nonzero = failure === 'nonzero-result';
+  const authoredFailure = failure === 'authored-failure';
+  const command = nonzero ? 'echo work >> calls; exit 5' : 'echo work >> calls';
   const meta = (stateId: string) => ({ playbook: { stateId, description: stateId } });
   const factory = createXStatePlaybookRuntime(createMachine({
     initial: 'ready', context: {}, states: {
       ready: { meta: meta('ready'), tags: ['playbook.parked'], on: { START: 'work' } },
-      work: { meta: meta('work'), tags: ['playbook.busy'], invoke: { src: 'script', input: { stateId: 'work', sourceItem: 'TEST-1', command: 'echo work >> calls', result: { done: 'Done', failed: 'Failed' } }, onDone: failure === 'authored-failure' ? 'failed' : 'done', onError: 'failed' } },
+      work: {
+        meta: meta('work'),
+        tags: ['playbook.busy'],
+        invoke: {
+          src: 'script',
+          input: { stateId: 'work', sourceItem: 'TEST-1', command, result: { done: 'Done', failed: 'Failed' } },
+          onDone: [
+            { guard: ({ event }) => authoredFailure || event.output.guard === 'failed', target: 'failed' },
+            { target: 'done' },
+          ],
+          onError: 'failed',
+        },
+      },
       failed: { meta: meta('failed'), tags: ['playbook.parked'], on: { START: 'work' } },
       done: { meta: meta('done'), type: 'final' },
     },
@@ -44,7 +59,12 @@ it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure']
       await expect(readFile(join(dir, 'calls'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       return;
     }
-    expect(result?.result).toEqual({ guard: 'done', exitStatus: 0 });
+    expect(result).toStrictEqual({
+      id: saved?.recoveryCheckpoint?.id,
+      kind: 'script',
+      stateId: 'work',
+      result: nonzero ? { guard: 'failed', exitStatus: 5 } : { guard: 'done', exitStatus: 0 },
+    });
     expect(await readFile(join(dir, 'calls'), 'utf8')).toBe('work\n');
     const stopped = first.exportSnapshot!();
     await first.dispose();
@@ -71,8 +91,9 @@ it.each(['result', 'unacknowledged-result', 'refused-start', 'authored-failure']
     expect(action.label).toContain('saved result');
     expect((second.exportSnapshot as any)({ interrupted: true })).toBeDefined();
     const outcome = await second.apply!({ actionId: action.id, key: 'Boss accepts', signal: new AbortController().signal });
-    expect(outcome.disposition).toBe(failure === 'authored-failure' ? 'failed' : 'executed');
-    if (failure === 'authored-failure') {
+    expect(outcome.disposition).toBe(authoredFailure || nonzero ? 'failed' : 'executed');
+    if (authoredFailure || nonzero) {
+      expect(second.exportSnapshot!()?.recoveryCheckpoint).toMatchObject({ delivered: true });
       const retry = second.describe!().actions.find((action) => action.id.startsWith('retry:'));
       expect(retry?.label).not.toContain('saved result');
       expect(retry).toBeDefined();

@@ -40,7 +40,6 @@ import type {
   PlaybookRepositoryDisposition,
   PlaybookRepositoryReceipt,
   PlaybookRuntimeSnapshot,
-  PlaybookScriptConfirmation,
   PlaybookSession,
   PlaybookState,
   PlaybookStateValue,
@@ -52,9 +51,6 @@ import type {
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
 export * from './xstate-playbook-runtime.js';
-import { readScriptConfirmationPins } from './review-handoff.js';
-export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
-export type { ReviewHandoff, ReviewReport } from './review-handoff.js';
 
 const BUSY_TAG = 'playbook.busy';
 const SUSPENDED_TAG = 'playbook.suspended';
@@ -1006,18 +1002,6 @@ function effectUuid(value: unknown, path: string): string {
   return id;
 }
 
-/** Validate and detach evidence carried by an accepted recording result. */
-export function assertPlaybookScriptConfirmation(
-  value: unknown,
-  path = 'script confirmOnZero',
-): PlaybookScriptConfirmation {
-  const confirmation = readScriptConfirmationPins(value, path);
-  if (confirmation.publishedHead !== confirmation.evaluatedRevision) {
-    throw new TypeError(`${path}.publishedHead must equal evaluatedRevision`);
-  }
-  return confirmation;
-}
-
 function effectInteger(value: unknown, path: string, minimum = 0): number {
   if (!Number.isSafeInteger(value) || (value as number) < minimum) {
     throw new TypeError(`${path} must be an integer greater than or equal to ${minimum}`);
@@ -1414,7 +1398,6 @@ export type PlaybookSemanticFieldAuthority =
 export interface PlaybookSemanticOutcomeSpec {
   readonly fields: Readonly<Record<string, PlaybookSemanticFieldAuthority>>;
   readonly repositoryDisposition: PlaybookRepositoryDisposition;
-  readonly runtimeFieldSources?: Readonly<Record<string, 'acceptedPhysicalBoundaryId'>>;
 }
 
 /**
@@ -1496,11 +1479,6 @@ export interface PlaybookSemanticEvidenceInput {
   readonly finalText?: unknown;
   readonly receipt?: unknown;
   readonly runtimeFields?: unknown;
-  /** The expected exchange and its independently acknowledged ledger entry. */
-  readonly producingBoundary?: {
-    readonly expectedBoundaryId: string;
-    readonly boundary: PlaybookEffectBoundary;
-  };
   /**
    * What the repository check found at the exchange's end
    * (call-continuation-2): a `deferred` arm beside a commit arm matches
@@ -1967,32 +1945,6 @@ function finalTextNamesCommit(finalText: string, oid: string): boolean {
   return false;
 }
 
-function acknowledgedPhysicalBoundaryId(
-  input: PlaybookSemanticEvidenceInput,
-  receipt: PlaybookRepositoryReceipt,
-  candidate: Readonly<Record<string, JsonValue>>,
-): string | undefined {
-  try {
-    const source = snapshotJsonValue(input.producingBoundary, 'producing boundary evidence');
-    if (!isRecord(source) || !isRecord(source.boundary)) return undefined;
-    const sequence = effectInteger(source.boundary.sequence, 'producing boundary sequence', 1);
-    const boundary = effectBoundary(source.boundary, sequence - 1);
-    if (
-      boundary.boundaryId !== source.expectedBoundaryId ||
-      boundary.physicalReceipt === undefined ||
-      boundary.check === 'failed' ||
-      !isRecord(boundary.sourceOutcomeSchema) ||
-      !own(boundary.sourceOutcomeSchema, String(candidate.guard)) ||
-      boundary.finalText !== input.finalText ||
-      !isDeepStrictEqual(boundary.semanticCandidate, candidate) ||
-      !isDeepStrictEqual(boundary.callReceipt ?? boundary.physicalReceipt, receipt)
-    ) return undefined;
-    return boundary.boundaryId;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Reconcile one exact semantic candidate with host-owned effect evidence.
  * Presentation prose remains opaque: it is retained verbatim and only its
@@ -2120,8 +2072,7 @@ export function reconcilePlaybookSemanticEvidence(
     }
   }
   const declaredRuntimeFields = Object.entries(outcome.fields)
-    .filter(([field, authority]) =>
-      authority === 'runtime' && !Object.hasOwn(outcome.runtimeFieldSources ?? {}, field))
+    .filter(([, authority]) => authority === 'runtime')
     .map(([field]) => field);
   if (
     Object.keys(runtimeFields).some(
@@ -2129,18 +2080,6 @@ export function reconcilePlaybookSemanticEvidence(
     )
   ) {
     return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-  }
-
-  const sources = outcome.runtimeFieldSources;
-  let producingId: string | undefined;
-  if (sources !== undefined) {
-    if (input.producingBoundary === undefined) {
-      return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
-    }
-    producingId = acknowledgedPhysicalBoundaryId(input, receipt, candidate);
-    if (producingId === undefined) {
-      return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-    }
   }
 
   const output: Record<string, JsonValue> = {};
@@ -2171,8 +2110,6 @@ export function reconcilePlaybookSemanticEvidence(
       if (value === undefined) {
         return unresolvedSemanticEvidence('missing-effect-evidence', evidence);
       }
-    } else if (sources !== undefined && Object.hasOwn(sources, field)) {
-      value = producingId!;
     } else {
       const runtimeValue = Object.hasOwn(runtimeFields, field) ? runtimeFields[field] : undefined;
       if (runtimeValue === undefined) {
@@ -3510,7 +3447,7 @@ export function assertPlaybookRuntimeSnapshot(
     if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
       throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
     }
-    rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'confirmation', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
+    rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
     const stateId = requireNonEmptyString(checkpoint.stateId, 'recoveryCheckpoint.stateId');
     const prompt = requireNonEmptyString(checkpoint.prompt, 'recoveryCheckpoint.prompt');
     const boundaryPrefix = checkpoint.boundaryPrefix;
@@ -3522,14 +3459,6 @@ export function assertPlaybookRuntimeSnapshot(
     }
     if (own(checkpoint, 'delivered') && checkpoint.delivered !== true) {
       throw new TypeError('recoveryCheckpoint.delivered must be true');
-    }
-    const id = own(checkpoint, 'id') ? effectUuid(checkpoint.id, 'recoveryCheckpoint.id') : undefined;
-    const confirmation = own(checkpoint, 'confirmation')
-      ? assertPlaybookScriptConfirmation(checkpoint.confirmation, 'recoveryCheckpoint.confirmation')
-      : undefined;
-    if (confirmation !== undefined && (id === undefined || checkpoint.delivered === true ||
-        !isRecord(checkpoint.result) || checkpoint.result.exitStatus !== 0)) {
-      throw new TypeError('recoveryCheckpoint.confirmation requires an undelivered zero result under a step ID');
     }
     // recovery-2: a player invocation's call — its stable UUID and the
     // count of its exchanges started, zero until its host admits the first.
@@ -3555,9 +3484,8 @@ export function assertPlaybookRuntimeSnapshot(
     }
     recoveryCheckpoint = Object.freeze({
       stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine),
-      ...(id === undefined ? {} : { id }),
+      ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}),
       ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}),
-      ...(confirmation === undefined ? {} : { confirmation }),
       ...(checkpoint.delivered === true ? { delivered: true as const } : {}),
       ...(call === undefined ? {} : { call }),
     });

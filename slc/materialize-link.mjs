@@ -5,7 +5,7 @@
 // Optional compiler tool, not an interpreter. The complete link.md contract
 // and emitted conformance checks still govern every generated artifact.
 import { createRequire } from 'node:module';
-import { lstat, open, readFile, realpath, rename, unlink } from 'node:fs/promises';
+import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -78,7 +78,9 @@ const DESCRIPTOR_KEYS = [
   'transitionEventFields', 'verbatimPayloadFields', 'resumableStateIds',
   'unfinishedFinalStateIds', 'controlContextFields',
 ];
-const OPTIONAL_KEYS = ['fsmSpecifier', 'nestedEntryEvent'];
+// Optional: the runtime specifier of the FSM's emitted JavaScript sibling, for
+// a module inside a package that compiles and ships `.js` beside its sources.
+const OPTIONAL_KEYS = ['fsmSpecifier'];
 const JS_SPECIFIER = /^\.\.?\/.+\.js$/;
 const LABELLED_KEYS = ['playerInputExport', 'omitEmptyRelayLines', 'identityPlaceholders'];
 const TOKEN = /^(#|[A-Za-z_$][A-Za-z0-9_$-]*)$/;
@@ -91,271 +93,6 @@ const CONTRACT_TYPES = [
   'PlaybookPorts', 'PlaybookTraceEvent', 'PlaybookTraceType',
   'PlaybookControlReceipt', 'PlaybookControlView',
 ];
-
-const CONFIRMATION_FIELDS = ['sourceReviewId', 'evaluatedRevision', 'pullRequestUrl', 'publishedHead'];
-const CONFIRMATION_MARKER = /\x60confirmOnZero(?=\s*[:={])/g;
-const CONFIRMATION = new RegExp(
-  "\x60confirmOnZero: \\{kind: 'pr-recorded', " +
-  CONFIRMATION_FIELDS.map((field) => `${field}: <([A-Za-z_$][A-Za-z0-9_$-]*)>`).join(', ') + '\\}\\x60',
-);
-const SHELL_QUOTE_ESCAPE = "'\\''";
-
-function requireConfirmation(condition, where, message) {
-  if (!condition) throw new TypeError(`confirmOnZero ${where}: ${message}`);
-}
-
-function confirmationAnnotation(text, where) {
-  const count = [...text.matchAll(CONFIRMATION_MARKER)].length;
-  if (count === 0) return undefined;
-  const match = CONFIRMATION.exec(text);
-  requireConfirmation(count === 1 && match && new Set(match.slice(1)).size === CONFIRMATION_FIELDS.length,
-    where, 'expected one canonical pr-recorded annotation with four distinct bindings');
-  return Object.fromEntries(CONFIRMATION_FIELDS.map((field, index) => [field, match[index + 1]]));
-}
-
-function gearsConfirmations(gears) {
-  const requirements = [];
-  const scripts = new Map();
-  const items = gears?.replaceAll('\r\n', '\n').split(/^(#{1,3}[ \t]+[^\n]*)$/m) ?? [];
-  requireConfirmation(![...(items.shift() ?? '').matchAll(CONFIRMATION_MARKER)].length,
-    'in GEARS', 'annotation must belong to an item');
-  for (let index = 0; index < items.length; index += 2) {
-    const heading = items[index].trimEnd();
-    const where = `under ${heading} in GEARS`;
-    const annotation = confirmationAnnotation(items[index + 1], where);
-    if (!annotation) continue;
-    const id = /^### ([a-z][a-z0-9-]*-\d+)$/.exec(heading)?.[1];
-    requireConfirmation(id, where, 'annotation must belong to an item');
-    const [statement, ...lines] = items[index + 1].trim().split('\n');
-    if (!/\bCaptain shall run:\s*$/.test(statement)) {
-      const citations = [...items[index + 1].matchAll(/\[\[([A-Za-z][\w-]*-\d+)\]\(#\1\)\]/gi)]
-        .map(([, citation]) => citation.toLowerCase());
-      requireConfirmation(citations.length > 0 && !lines.some((line) => /^(?:Results:|>)/.test(line)),
-      where, 'expected a requirement citing the recording action');
-      requirements.push({ id, citations, annotation });
-      continue;
-    }
-    const label = lines.indexOf('Results:');
-    const command = lines.slice(0, label).filter((line) => line.trim());
-    const bullets = lines.slice(label + 1).filter((line) => line.trim())
-      .map((line) => /^- `([A-Za-z_$][\w$]*)`: (.+)$/.exec(line));
-    requireConfirmation(label > 0 && command.length && command.every((line) => line.startsWith('>')) &&
-      bullets.length === 2 && bullets.every(Boolean) && bullets[0][1] !== bullets[1][1] &&
-      confirmationAnnotation(bullets[0][2], where) && !scripts.has(id),
-    where, 'expected exactly two script results with the annotation on the first');
-    scripts.set(id, {
-      annotation,
-      command: command.map((line) => line.replace(/^> ?/, '').replace(/\\([<>])/g, '$1')).join('\n'),
-      results: bullets.map(([, guard, description]) => [guard, description]),
-    });
-  }
-  for (const [id, script] of scripts) {
-    const declarations = requirements.filter(({ citations }) => citations.includes(id));
-    requireConfirmation(declarations.length === 1 && CONFIRMATION_FIELDS.every((field) =>
-      declarations[0].annotation[field] === script.annotation[field]),
-      `in GEARS item ${id}`, 'zero-exit annotation disagrees with the recording requirement');
-  }
-  for (const { id, citations } of requirements) {
-    requireConfirmation([...new Set(citations)].filter((citation) => scripts.has(citation)).length === 1,
-      `in GEARS item ${id}`, 'expected one cited script with an annotated zero-exit result');
-  }
-  return scripts;
-}
-
-function astKey(node) {
-  return node?.type === 'Identifier' ? node.name : node?.type === 'StringLiteral' ? node.value : undefined;
-}
-
-function astProperties(node, where) {
-  requireConfirmation(node?.type === 'ObjectExpression', where, 'expected an inline object');
-  const fields = new Map();
-  for (const property of node.properties) {
-    const key = astKey(property.key);
-    requireConfirmation(property.type === 'ObjectProperty' && !property.computed &&
-      key !== undefined && !fields.has(key), where, 'expected unique literal data properties');
-    fields.set(key, property);
-  }
-  return fields;
-}
-
-function astLocal(statement, name) {
-  if (statement?.type !== 'VariableDeclaration' || statement.kind !== 'const' ||
-      statement.declarations.length !== 1 || statement.declarations[0].id.name !== name) return undefined;
-  return statement.declarations[0].init;
-}
-
-function contextPath(expression) {
-  if (expression?.type === 'TSNonNullExpression') return contextPath(expression.expression);
-  if (expression?.type === 'Identifier' && expression.name === 'context') return [];
-  if (expression?.type !== 'MemberExpression' || expression.computed) return undefined;
-  const parent = contextPath(expression.object);
-  return parent && [...parent, expression.property.name];
-}
-
-function rawToken(node) {
-  if (node?.type === 'MemberExpression' && node.object.name === 'raw' &&
-      node.computed && node.property.type === 'StringLiteral') return node.property.value;
-  return undefined;
-}
-
-function isShellQuote(node) {
-  if (node?.type !== 'ArrowFunctionExpression' || node.async ||
-      node.params.length !== 1 || node.params[0].name !== 'value') return false;
-  const { left, right, operator } = node.body;
-  const call = left?.right;
-  return operator === '+' && right?.value === "'" &&
-    left?.operator === '+' && left.left?.value === "'" &&
-    call?.type === 'CallExpression' && call.arguments.length === 2 &&
-    call.callee.type === 'MemberExpression' && !call.callee.computed &&
-    call.callee.object.name === 'value' && call.callee.property.name === 'replaceAll' &&
-    call.arguments[0].value === "'" && call.arguments[1].value === SHELL_QUOTE_ESCAPE;
-}
-
-function walkAst(node, visit) {
-  if (!node || typeof node !== 'object' || typeof node.type !== 'string') return;
-  visit(node);
-  for (const child of Object.values(node)) {
-    if (Array.isArray(child)) child.forEach((value) => walkAst(value, visit));
-    else walkAst(child, visit);
-  }
-}
-
-function astMember(object, name) {
-  if (object?.type !== 'ObjectExpression') return undefined;
-  return object.properties.find((property) => property.type === 'ObjectProperty' &&
-    !property.computed && astKey(property.key) === name)?.value;
-}
-
-function* stateInvocations(state, key, inParallel = false) {
-  const invoke = astMember(state, 'invoke');
-  if (invoke) {
-    const playbookMeta = astMember(astMember(state, 'meta'), 'playbook');
-    const stateId = inParallel ? astMember(playbookMeta, 'stateId')?.value ?? astMember(state, 'id')?.value : key;
-    for (const invocation of invoke.type === 'ArrayExpression' ? invoke.elements : [invoke]) {
-      yield { invocation, stateId };
-    }
-  }
-  const children = astMember(state, 'states');
-  if (children?.type === 'ObjectExpression') {
-    const childInParallel = inParallel || astMember(state, 'type')?.value === 'parallel';
-    for (const child of children.properties) {
-      yield* stateInvocations(child.value, astKey(child.key), childInParallel);
-    }
-  }
-}
-
-async function confirmationParser(fsm) {
-  try {
-    return await import('@babel/parser');
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    // A phase set may be copied outside the installed package. Resolve its
-    // shipped parser using the same artifact package as the shared engine.
-    const artifactRequire = createRequire(resolve(fsm));
-    const engine = artifactRequire.resolve('@sublang/playbook/xstate-runtime');
-    return createRequire(engine)('@babel/parser');
-  }
-}
-
-/** Check emitted script bindings without evaluating a callback or running a command. */
-export async function verifyScriptConfirmations(fsm, gears) {
-  const source = await readFile(fsm, 'utf8');
-  const scripts = gearsConfirmations(gears === undefined ? undefined : await readFile(gears, 'utf8'));
-  if (!source.includes('confirmOnZero') && !scripts.size) return;
-  const { parse } = await confirmationParser(fsm);
-  const tree = parse(source, { sourceType: 'unambiguous', plugins: ['typescript'] });
-  const claims = new Set();
-  const declarations = new Set();
-  const machines = [];
-  walkAst(tree, (node) => {
-    if ((node.type === 'ObjectProperty' || node.type === 'ObjectMethod') && astKey(node.key) === 'confirmOnZero') {
-      declarations.add(node);
-    } else if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
-      if (confirmationAnnotation(typeof node.value === 'string' ? node.value : node.value.cooked ?? '', 'in FSM')) {
-        declarations.add(node);
-      }
-    }
-    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
-      !node.callee.computed && node.callee.property.name === 'createMachine') {
-      machines.push(node.arguments[0]);
-    }
-  });
-  if (!scripts.size && !declarations.size) return;
-  requireConfirmation(gears !== undefined, 'in FSM', 'supply the optimized GEARS to verify the declaration');
-  requireConfirmation(machines.length === 1 && machines[0]?.type === 'ObjectExpression',
-    'in FSM', 'expected one inline machine configuration');
-  for (const { invocation, stateId } of stateInvocations(machines[0])) {
-    if (invocation?.type !== 'ObjectExpression') continue;
-    const input = invocation.properties.find((property) => astKey(property.key) === 'input')?.value;
-    let declared = false;
-    walkAst(input, (node) => { if (declarations.has(node)) declared = true; });
-    if (!declared) continue;
-    const fields = astProperties(invocation, 'in FSM invocation');
-    requireConfirmation(fields.get('src')?.value.value === 'script' && !input.async &&
-      input.type === 'ArrowFunctionExpression' && input.body.type === 'BlockStatement',
-    'in FSM invocation', 'expected an inline script input callback');
-    const parameter = input.params[0];
-    requireConfirmation(input.params.length === 1 && parameter.type === 'ObjectPattern' &&
-      parameter.properties.length === 1 && parameter.properties[0].shorthand &&
-      parameter.properties[0].value?.name === 'context',
-    'in FSM invocation', 'expected the retained context binding');
-    const [raw, quote, result] = input.body.body;
-    requireConfirmation(input.body.body.length === 3 && result?.type === 'ReturnStatement' &&
-      isShellQuote(astLocal(quote, 'quote')), 'in FSM invocation', 'expected raw values and the literal shell quoting helper');
-    const values = astProperties(result.argument, 'in FSM script input');
-    const sourceItem = values.get('sourceItem')?.value.value;
-    const where = `in FSM item ${String(sourceItem)}`;
-    const expected = typeof sourceItem === 'string' ? scripts.get(sourceItem.toLowerCase()) : undefined;
-    requireConfirmation(expected, where, 'extra confirmation on an unannotated invocation');
-    requireConfirmation(typeof stateId === 'string' && stateId === values.get('stateId')?.value.value,
-      where, 'invocation stateId must equal its containing script state id');
-    const pins = astProperties(astLocal(raw, 'raw'), where);
-    const binding = astProperties(values.get('confirmOnZero')?.value, where);
-    requireConfirmation(binding.size === CONFIRMATION_FIELDS.length + 1 && binding.get('kind')?.value.value === 'pr-recorded',
-      where, 'expected the closed pr-recorded confirmation');
-    const paths = new Map([...pins].map(([token, property]) => [token, contextPath(property.value)]));
-    requireConfirmation([...paths.values()].every((path) => path?.length),
-      where, 'raw values must be retained context properties');
-    for (const field of CONFIRMATION_FIELDS) {
-      const token = expected.annotation[field];
-      requireConfirmation(rawToken(binding.get(field)?.value) === token && paths.has(token),
-        where, `${field} must use the declared raw context binding <${token}>`);
-    }
-    const reportId = paths.get(expected.annotation.sourceReviewId);
-    const reportRevision = paths.get(expected.annotation.evaluatedRevision);
-    const report = reportId.slice(0, -1);
-    requireConfirmation(report.length && reportId.at(-1) === 'sourceReviewId' &&
-      reportRevision.at(-1) === 'evaluatedRevision' && report.join('.') === reportRevision.slice(0, -1).join('.'),
-    where, 'review identity and revision must come from the same retained report');
-
-    const command = values.get('command')?.value;
-    requireConfirmation(command?.type === 'TemplateLiteral', where, 'expected the compiled command template');
-    const tokens = command.expressions.map((expression) => {
-      const token = expression.type === 'CallExpression' && expression.callee.name === 'quote' &&
-        expression.arguments.length === 1 && rawToken(expression.arguments[0]);
-      requireConfirmation(token && paths.has(token), where, 'command substitution must quote a raw context binding');
-      return token;
-    });
-    const reportText = [...report, 'reviewerOutput'].join('.');
-    requireConfirmation(tokens.includes(expected.annotation.pullRequestUrl) && tokens.includes(expected.annotation.publishedHead) &&
-      tokens.some((token) => paths.get(token).join('.') === reportText),
-    where, 'command must use the same URL, head and retained Reviewer text');
-    const template = command.quasis.map(({ value }, index) =>
-      value.cooked + (index < tokens.length ? `'<${tokens[index]}>'` : '')).join('');
-    requireConfirmation(template === expected.command, where, 'command template or bindings disagree with GEARS');
-
-    const results = [...astProperties(values.get('result')?.value, where)];
-    requireConfirmation(results.length === 2 && expected.results.every(([key, description], index) =>
-      results[index][0] === key && results[index][1].value.value === description),
-    where, 'script results must preserve the annotated zero exit and unannotated nonzero exit');
-    claims.add(results[0][1].value);
-    claims.add(values.get('confirmOnZero'));
-    scripts.delete(sourceItem.toLowerCase());
-  }
-  requireConfirmation(scripts.size === 0, 'in FSM', `missing declaration for ${[...scripts.keys()].join(', ')}`);
-  requireConfirmation([...declarations].every((node) => claims.has(node)), 'in FSM',
-    'misplaced or extra annotation or declaration');
-}
 
 function record(value, path, allowed, required = []) {
   if (value === null || typeof value !== 'object' || Array.isArray(value) ||
@@ -437,12 +174,6 @@ function validateDescriptor(value, engine) {
     record(descriptor.entryEvent, 'entryEvent', ['type', 'textField', 'contextField'], ['type', 'textField']);
     for (const [key, value] of Object.entries(descriptor.entryEvent)) nonempty(value, `entryEvent.${key}`);
   }
-  if (descriptor.nestedEntryEvent !== undefined) {
-    record(descriptor.nestedEntryEvent, 'nestedEntryEvent', ['type', 'textField'], ['type', 'textField']);
-    if (typeof engine.encodeReviewHandoff !== 'function' || typeof engine.decodeReviewHandoff !== 'function') {
-      throw new UnsupportedLinkProfile('typed nested entry requires a handoff-capable shared engine');
-    }
-  }
   if (!Array.isArray(descriptor.bossEvents)) throw new TypeError('bossEvents must be an array');
   const eventTypes = new Set();
   for (const event of descriptor.bossEvents) {
@@ -470,28 +201,13 @@ function validateDescriptor(value, engine) {
     record(outcomes, `outcomeAuthority.${state}`);
     for (const [outcome, declaration] of Object.entries(outcomes)) {
       nonempty(outcome, 'outcome');
-      const path = `outcomeAuthority.${state}.${outcome}`;
-      const required = ['fields', 'repositoryDisposition'];
-      record(declaration, path, [...required, 'runtimeFieldSources'], required);
-      record(declaration.fields, `${path}.fields`);
+      record(declaration, `outcomeAuthority.${state}.${outcome}`, ['fields', 'repositoryDisposition'], ['fields', 'repositoryDisposition']);
+      record(declaration.fields, `outcomeAuthority.${state}.${outcome}.fields`);
       for (const authority of Object.values(declaration.fields)) {
-        if (!['presentation', 'semantic', 'effect', 'runtime'].includes(authority)) throw new TypeError(`${path} has an unknown field authority`);
+        if (!['presentation', 'semantic', 'effect', 'runtime'].includes(authority)) throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown field authority`);
       }
       if (!['unchanged', 'one-descendant-commit', 'deferred'].includes(declaration.repositoryDisposition)) {
-        throw new TypeError(`${path} has an unknown repository disposition`);
-      }
-      if (Object.hasOwn(declaration, 'runtimeFieldSources')) {
-        const sourcesPath = `${path}.runtimeFieldSources`;
-        const sources = Object.entries(record(declaration.runtimeFieldSources, sourcesPath));
-        if (!sources.length) throw new TypeError(`${sourcesPath} must not be empty`);
-        for (const [field, source] of sources) {
-          if (!IDENTIFIER.test(field) || field === 'guard' || !Object.hasOwn(declaration.fields, field) || declaration.fields[field] !== 'runtime') {
-            throw new TypeError(`${sourcesPath}.${field} must name a declared runtime-owned payload field`);
-          }
-          if (source !== 'acceptedPhysicalBoundaryId') {
-            throw new TypeError(`${sourcesPath}.${field} must equal acceptedPhysicalBoundaryId`);
-          }
-        }
+        throw new TypeError(`outcomeAuthority.${state}.${outcome} has an unknown repository disposition`);
       }
     }
   }
@@ -614,7 +330,6 @@ export function materializeLink({ machine, descriptor: value, fsmSpecifier, engi
     machineInput: (options) => Object.fromEntries(Object.entries(descriptor.inputMapping)
       .filter(([, key]) => options[key] !== undefined).map(([field, key]) => [field, options[key]])),
     ...(descriptor.entryEvent === null ? {} : { entryEvent: descriptor.entryEvent }),
-    ...(descriptor.nestedEntryEvent === undefined ? {} : { nestedEntryEvent: descriptor.nestedEntryEvent }),
     bossEvents: descriptor.bossEvents,
     roleStates,
     outcomeAuthority: descriptor.outcomeAuthority,
@@ -710,32 +425,25 @@ export default createPlaybookRuntime;
 `;
 }
 
-function argumentsOf(argv, verify = false) {
-  const keys = verify ? ['--fsm', '--gears'] : ['--fsm', '--out', '--gears'];
+function argumentsOf(argv) {
+  if (argv.length !== 4) throw new TypeError('Usage: node materialize-link.mjs --fsm <.fsm.ts|.fsm.js> --out <.playbook.ts> < descriptor.json');
   const fields = {};
   for (let index = 0; index < argv.length; index += 2) {
     const key = argv[index];
-    if (!keys.includes(key) || Object.hasOwn(fields, key)) throw new TypeError(`Unknown or repeated argument ${key}`);
+    if (!['--fsm', '--out'].includes(key) || Object.hasOwn(fields, key)) throw new TypeError(`Unknown or repeated argument ${key}`);
     fields[key] = resolve(nonempty(argv[index + 1], key));
   }
-  const { '--fsm': fsm, '--out': out, '--gears': gears } = fields;
-  if (!fsm || !(verify ? gears : out)) {
-    throw new TypeError(verify
-      ? 'Usage: node materialize-link.mjs --verify-script-confirmations --fsm <.fsm.ts|.fsm.js> --gears <.gears.md>'
-      : 'Usage: node materialize-link.mjs --fsm <.fsm.ts|.fsm.js> --out <.playbook.ts> [--gears <.gears.md>] < descriptor.json');
-  }
-  return { fsm, out, gears };
+  return { fsm: fields['--fsm'], out: fields['--out'] };
 }
 
 export async function runMaterializer(argv, input) {
-  const { fsm, out, gears } = argumentsOf(argv);
+  const { fsm, out } = argumentsOf(argv);
   if (!['.js', '.ts'].includes(extname(fsm))) throw new UnsupportedLinkProfile('FSM loading supports only .js or native-stripped .ts');
   if (extname(fsm) === '.ts' && !process.features.typescript) {
     throw new UnsupportedLinkProfile('Loading .fsm.ts requires Node native type stripping (Node >=23.6 or >=22.18); use a compiled .fsm.js on Node 20');
   }
   if (extname(out) !== '.ts') throw new TypeError('declared target must be a TypeScript module');
   const source = await realpath(fsm);
-  await verifyScriptConfirmations(source, gears);
   const targetInfo = await lstat(out).catch((error) => { if (error.code !== 'ENOENT') throw error; });
   if (targetInfo?.isSymbolicLink()) throw new TypeError('declared target must not be a symbolic link');
   if (source === out || (targetInfo && source === await realpath(out))) throw new TypeError('declared target must not replace the FSM');
@@ -774,20 +482,13 @@ export async function runMaterializer(argv, input) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    const argv = process.argv.slice(2);
-    if (argv[0] === '--verify-script-confirmations') {
-      const { fsm, gears } = argumentsOf(argv.slice(1), true);
-      await verifyScriptConfirmations(fsm, gears);
-      process.stdout.write(`${JSON.stringify({ status: 'ok', fsm })}\n`);
-    } else {
-      argumentsOf(argv);
-      let input = '';
-      for await (const chunk of process.stdin) {
-        input += chunk;
-        if (Buffer.byteLength(input, 'utf8') > 1024 * 1024) throw new TypeError('descriptor exceeds 1 MiB');
-      }
-      process.stdout.write(`${JSON.stringify(await runMaterializer(argv, input))}\n`);
+    argumentsOf(process.argv.slice(2));
+    let input = '';
+    for await (const chunk of process.stdin) {
+      input += chunk;
+      if (Buffer.byteLength(input, 'utf8') > 1024 * 1024) throw new TypeError('descriptor exceeds 1 MiB');
     }
+    process.stdout.write(`${JSON.stringify(await runMaterializer(process.argv.slice(2), input))}\n`);
   } catch (error) {
     const unsupported = error instanceof UnsupportedLinkProfile;
     process.stderr.write(`${JSON.stringify({ status: unsupported ? 'unsupported' : 'error', message: error.message,

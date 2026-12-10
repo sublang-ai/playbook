@@ -1360,7 +1360,14 @@ import devFactory from '@sublang/playbook/dev/playbook';
 import branchFactory from '@sublang/playbook/branch/playbook';
 import prFactory from '@sublang/playbook/pr/playbook';
 import inspectFactory from '@sublang/playbook/inspect/playbook';
-import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
+import * as xstateRuntime from '@sublang/playbook/xstate-runtime';
+
+const { emptyPlaybookEffectLedger } = xstateRuntime;
+for (const name of ['assertPlaybookScriptConfirmation', 'decodeReviewHandoff', 'encodeReviewHandoff']) {
+  if (Object.hasOwn(xstateRuntime, name)) {
+    throw new Error('the installed XState runtime still exports ' + name);
+  }
+}
 
 const enabledPlaybooks = [
   { id: 'code', command: 'code', intent: 'implement a coding intent' },
@@ -1620,6 +1627,10 @@ function stepPack(root, state) {
   run('tar', ['-xzf', state.tarball, '-C', state.packedRoot]);
   state.packedPackage = join(state.packedRoot, 'package');
   state.packedManifest = readJson(join(state.packedPackage, 'package.json'));
+  const runtimeFiles = readdirSync(join(state.packedPackage, 'src'));
+  if (runtimeFiles.some((name) => name.startsWith('review-handoff.'))) {
+    fail('the packed runtime still ships the retired review handoff module');
+  }
   return [
     `packed ${filename}`,
     `${state.packedManifest.name}@${state.packedManifest.version}`,

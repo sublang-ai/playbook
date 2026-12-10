@@ -81,7 +81,6 @@ node "<definition-directory>/materialize-link.mjs" --fsm "<source.fsm.ts>" --out
     "governedPlayerStates": {
       "work": {
         "done": { "fields": {}, "repositoryDisposition": "one-descendant-commit" },
-        "reviewed": { "fields": { "origin": "runtime" }, "repositoryDisposition": "unchanged", "runtimeFieldSources": { "origin": "acceptedPhysicalBoundaryId" } },
         "needsBossReply": { "fields": { "question": "presentation" }, "repositoryDisposition": "deferred" }
       }
     }
@@ -96,11 +95,6 @@ node "<definition-directory>/materialize-link.mjs" --fsm "<source.fsm.ts>" --out
 JSON
 ```
 
-Supply `--gears "<optimized.gears.md>"` for script publication confirmation
-conformance whenever the optimized GEARS is available, and require it for a
-workflow that declares a confirmation as described in
-[Zero-exit publication confirmation](#zero-exit-publication-confirmation).
-
 This descriptor is an example shape, not default workflow semantics.
 Select `flat-defaults` for the unchanged shared player composer, or
 `flat-quoted-relays` when the source requires standalone `> <token>` relay lines.
@@ -113,7 +107,7 @@ The emitted composer preserves the installed shared fresh/resumed Q&A prefix
 and does not modify the original input. Labelled relays, identity-specific
 composition, structured renderers, and other custom strategies require
 ordinary linking; do not select either profile for those requirements.
-Every top-level member shown is required; unknown members are errors.
+Every top-level member shown is required. Unknown members are errors.
 `options` maps each configured option to `{ "type": "string" | "number" |
 "boolean", "required": true | false }`; `inputMapping` maps each FSM input
 field to its supplying option name.
@@ -130,15 +124,9 @@ NodeNext rule under Output; omit it for a source-only host, where the tool
 derives the specifier from the `--fsm` path.
 An explicit `entryEvent: null` selects the shared classifier only where this
 definition permits no deterministic entry; it does not relax entry rules.
-When the FSM has a [typed nested entry](#typed-nested-entry), supply the
-optional `nestedEntryEvent: { type, textField }` descriptor member with its exact
-event name and raw text field. The emitted spec passes this metadata to the
-shared factory for any otherwise supported profile. A nested entry requires an
-engine with typed nested-entry support. The helper checks the installed engine's
-review handoff codec exports and reports `unsupported` when they are absent.
 `bossEvents` retains the exact additional erased event fields, source ownership,
 requiredness, and closed values specified under Output.
-The state/outcome/field authority and runtime field source maps, placeholder exceptions, transition and
+The state/outcome/field authority map, placeholder exceptions, transition and
 verbatim fields, resumable states, unfinished finals, and safe ordered context
 projection retain their exact obligations under Output.
 The tool copies role labels and identities from the machine and never guesses
@@ -516,7 +504,6 @@ interface PlaybookRecoveryCheckpoint {
   readonly machine: JsonValue;
   readonly boundaryPrefix: number;
   readonly result?: JsonValue;
-  readonly confirmation?: PlaybookScriptConfirmation;
   readonly delivered?: true;
   readonly call?: {
     readonly operationId: string;
@@ -525,20 +512,11 @@ interface PlaybookRecoveryCheckpoint {
   };
 }
 
-interface PlaybookScriptConfirmation {
-  readonly kind: 'pr-recorded';
-  readonly sourceReviewId: string;
-  readonly evaluatedRevision: string;
-  readonly pullRequestUrl: string;
-  readonly publishedHead: string;
-}
-
 interface PlaybookStepRecord {
   readonly id: string;
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
-  readonly confirmation?: PlaybookScriptConfirmation;
   readonly exchange?: {
     readonly operationId: string;
     readonly ordinal: number;
@@ -711,16 +689,9 @@ Every replace command's exact `{ expected, next }` pair shall compare-and-swap o
 After a governed operation settles, the host shall retain any exact proposed completion batch only in live memory until it is acknowledged and the cooperative claim retires; an indeterminate same-process write shall retry or recognize that batch under the still-owned claim, while recovery after process death shall reconstruct only evidence provable from the durable baseline and current repository observation before source restoration.
 
 `governedPlayerStates` shall name every delegated-player state declared by `roleStates`, or shall be exactly empty for an artifact with no delegated-player state; it shall name no other state.
-Each state shall name exactly the outcomes in that state's `invoke.input.result`, and each outcome shall contain exactly `fields`, `repositoryDisposition`, and `runtimeFieldSources` where required below.
+Each state shall name exactly the outcomes in that state's `invoke.input.result`, and each outcome shall contain exactly `fields` and `repositoryDisposition`.
 The outcome key owns the semantic discriminator, so `guard` shall not appear in `fields`; the `fields` keys shall equal every additional payload field named by that outcome's result description.
 Each field shall have exactly one authority from `presentation`, `semantic`, `effect`, or `runtime`; every linker-declared verbatim payload field and `question` shall be `presentation`, `latestCommit` shall be `effect`, and the payload fields `irNumber` and `irTask` shall be `semantic`, while outcome keys such as `moreTasks` and `finalTask` remain semantic discriminators.
-For each field declared with the exact marker `<accepted physical boundary ID>` in its `Output shall include` clause, emit `fields[fieldName] = 'runtime'` and `runtimeFieldSources[fieldName] = 'acceptedPhysicalBoundaryId'` on that state and outcome, using the declared field name.
-`runtimeFieldSources` shall be an own nonempty plain-JSON data record containing exactly the annotated field keys and their source values, excluding `guard` and fields of any other authority.
-Omit `runtimeFieldSources` from an outcome with no such annotation and preserve its existing runtime-field evidence contract.
-Link conformance shall compare the emitted field authorities and source maps against the exact compiled result annotations before artifact acceptance, with or without the materializer.
-Read the result map directly from a static `invoke.input`.
-For an annotated delegated player with dynamic `invoke.input`, verify that `meta.playbook.result` and `invoke.input.result` both use the same complete constant result map so the shared factory can validate the binding before execution.
-Reject missing or additional mappings, unknown source values, and mappings on fields of another authority.
 Each repository disposition shall be exactly `unchanged`, `one-descendant-commit`, or `deferred`; an effect-owned field is valid on `one-descendant-commit` and `unchanged` and never on `deferred`, and `deferred` is valid only on `needsBossReply` with presentation-owned `question` and another outcome in that state declaring `one-descendant-commit`.
 The linker shall derive each disposition from the source-derived operation and the outcome's required repository effect, independently of whether its result description declares an effect-owned payload field.
 A completion that requires committing the result to Git shall declare `one-descendant-commit` even when its outcome is simply `done` with `fields: {}`; its eligible `needsBossReply` arm shall declare `deferred` under the rule above.
@@ -1471,13 +1442,9 @@ field shall receive only the qualifying receipt's repository fact selected by
 the accepted outcome's declared disposition — the exact new-descendant commit
 OID on `one-descendant-commit`, or the matching `unchanged` receipt's
 observed HEAD OID on `unchanged` — never a value keyed on the field's name.
-A runtime-owned field mapped to `acceptedPhysicalBoundaryId` shall receive the exact `boundaryId` UUID of the physical exchange that produced the candidate.
-The shared engine reads that source from the complete, host-acknowledged ledger boundary for the exact live invocation and exchange, or from the complete boundary of the retained envelope at its verified source state and lineage.
-For a cumulative receipt, use the producing exchange's physical boundary; for a cohort, use the producing member's own boundary.
-Reject missing or inconsistent boundary evidence and any attempt to supply a mapped field in the semantic candidate or in `runtimeFields`.
-Unmapped runtime-owned fields continue to require their exact string values in `runtimeFields`, which contains only those fields.
-The mapped value remains part of the reconciled output until the FSM accepts that outcome.
-No authority may supply, overwrite, or contradict another authority's field.
+Every runtime-owned field shall receive its exact string only from explicit
+`runtimeFields` evidence. No authority may supply, overwrite, or contradict
+another authority's field.
 It shall reject an absent required field, an undeclared or extra field, a
 field supplied by the wrong authority, an invalid value, or any mutually
 inconsistent candidate before FSM delivery.
@@ -1825,59 +1792,6 @@ place them in the actor's result, machine context, a saved step result,
 prompts, status lines, or trace payloads. Guard selection reads the exit
 status alone.
 
-### Zero-exit publication confirmation
-
-Pass the [compiled script invocation](gears2fsm.md#zero-exit-publication-confirmation)
-to the shared factory unchanged, including its `confirmOnZero` when present.
-Before emitting a linked artifact for an annotated workflow, verify the FSM
-against the optimized GEARS which carries its preserved requirement and
-zero-exit annotation. Use the materializer with `--gears` or, for an ordinary
-link, run the same conformance check directly:
-
-```sh
-node "<definition-directory>/materialize-link.mjs" --verify-script-confirmations --fsm "<source.fsm.ts>" --gears "<optimized.gears.md>"
-```
-
-Reject a missing, extra, misplaced, malformed or differently bound
-confirmation. Compare the command's raw URL, head and report bindings, its
-compiled template, and both result descriptions with the optimized action and
-its preserved requirement. An unannotated invocation shall omit
-`confirmOnZero`. The linker shall never repair a mismatch by changing the
-FSM, passing substitute values, or assigning a confirmation to the nonzero
-exit.
-
-On the annotated invocation, the shared runtime checks the typed
-confirmation and requires an installed step recorder before starting the
-command. It records the detached confirmation against the original step ID
-with an accepted zero exit and waits for the recorder's acknowledgement
-before delivering the unchanged actor result. A start, nonzero exit, or
-abort before acceptance carries no confirmation.
-
-## Typed nested entry
-
-Where the FSM declares a [typed text handoff](gears2fsm.md#typed-text-handoffs),
-supply `nestedEntryEvent: { type, textField }` in the shared-factory spec. Its
-event type is distinct from the ordinary `entryEvent` and the `bossEvents` and
-shall never be offered to or accepted from the Boss classifier. Omit this
-metadata for an FSM with only ordinary Boss input.
-
-The shared runtime uses this mapping only for the first text delivery to a
-freshly initialized child whose host-bound `PlaybookSession` has both
-`parentSessionId` and `parentCallId` and a positive `depth`. The event carries
-the exact full input string in `textField`. The runtime routes this delivery
-by session identity and startup position independently of the text's contents,
-without invoking the classifier. Root deliveries and later Boss turns on the
-child use the ordinary Boss-event mapping. Restored and adopted children
-continue from their saved position and do not receive this initial event.
-
-The shared bridge and host shall carry the entire text unchanged and shall
-never parse the frame for routing, admission, or mutation. The FSM owns those
-decisions, quote processing, validation against typed pins, and accepted
-handoff state. The linker supplies event metadata and the runtime delivers
-the text without inspecting the wire format. The host may decode
-caller-declared fields solely to retain evidence for comparison with a later
-typed result.
-
 ## Nested playbook bridge
 
 Where the FSM declares the typed `playbook` actor from
@@ -2136,9 +2050,7 @@ The `PlaybookRuntime` shall:
 - Per `handleBossInput`:
   1. Allocate a runtime-local turn id and trace the exact Boss text.
   2. Map `turn.text` through the Boss-event mapping, using deterministic exact
-     entry where applicable and classification otherwise. When the first
-     delivery qualifies for the [typed nested entry](#typed-nested-entry), use
-     that mapping instead.
+     entry where applicable and classification otherwise.
      If mapping produces no event, return after draining any port emissions.
      If the classifier port rejects, emit and drain the Boss-settled error
      boundary, send no event, leave the actor unchanged (including a terminal
@@ -2152,7 +2064,7 @@ The `PlaybookRuntime` shall:
      `final` state, dispose and reconstruct it — `final` is terminal and cannot
      accept new events. `NO_ACTION`, classifier rejection, invalid initial guards, and malformed
      classification shall leave a terminal actor untouched.
-  4. Bind the active public-boundary signal and send the mapped event to
+  4. Bind the active public-boundary signal and send the classified event to
      the actor.
   5. **Drive to quiescence**: provide each invoked actor according to its
      declared kind. For `player`, build a player prompt, call `callPlayer`,
@@ -2876,9 +2788,7 @@ The thin emitted module:
   §Boss-event mapping prescribes deterministic entry, naming with it the FSM
   context member that event's own transition action copies the exact Boss
   text into wherever the machine keeps one, so the failure-state retry of
-  §Control surface survives a restore; optional `nestedEntryEvent` with the
-  separate event name and exact raw text field for §Typed nested entry;
-  compact `bossEvents`
+  §Control surface survives a restore; compact `bossEvents`
   metadata for each additional Boss-union arm whose exact required/optional
   judge fields, runtime-owned text fields, or closed string values disappear
   under TypeScript erasure; `placeholderFields` only for authored token/field
@@ -2890,7 +2800,7 @@ The thin emitted module:
   source-derived `meta.playbook.role` (an empty map when there is no such
   state); the exact schema-3 `outcomeAuthority` map derived
   from every such state's `invoke.input.result` contract and its linked field
-  authorities, repository dispositions, and annotated runtime field sources (an explicit empty governed map
+  authorities and repository dispositions (an explicit empty governed map
   when there is no such state); the
   `verbatimPayloadFields` set derived from annotated result fields above; the
   explicitly empty or populated `unfinishedFinalStateIds` set declared above;

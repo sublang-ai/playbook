@@ -938,8 +938,6 @@ export interface PlaybookRecoveryCheckpoint {
   readonly boundaryPrefix: number;
   /** Completed actor output supplied by the execution journal on restore. */
   readonly result?: JsonValue;
-  /** The matching event acknowledged with a declared script's saved zero result. */
-  readonly confirmation?: PlaybookScriptConfirmation;
   readonly delivered?: true;
   /**
    * call-continuation-16 / recovery-1: a player invocation's call — its
@@ -959,21 +957,11 @@ export interface PlaybookRecoveryCheckpoint {
   };
 }
 
-export interface PlaybookScriptConfirmation {
-  readonly kind: 'pr-recorded';
-  readonly sourceReviewId: string;
-  readonly evaluatedRevision: string;
-  readonly pullRequestUrl: string;
-  readonly publishedHead: string;
-}
-
 export interface PlaybookStepRecord {
   readonly id: string;
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
-  /** Runtime-issued evidence carried only by a declared script's accepted zero result. */
-  readonly confirmation?: PlaybookScriptConfirmation;
   /**
    * call-continuation-16: the exchange of a player step's call this record
    * starts, and whether the Captain's side spent its allowance on it.
