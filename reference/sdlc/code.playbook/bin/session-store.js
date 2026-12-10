@@ -44,7 +44,6 @@ import {
   assertPlaybookCaptainShellSnapshot,
   assertPlaybookCaptainUnresolvedEffects,
 } from '../playbook-captain.js';
-import { assertPublicationCheckpoint, isRecordingStep, mergeReviewEvents, restoredReviewWorkerStep, savedPublication, validateReviewState } from '../review-events.js';
 import {
   classifyOwnerMachine,
   describeOwnerMachine,
@@ -1985,7 +1984,6 @@ async function createLease({
   let released = false;
   let operationTail = Promise.resolve();
   let indeterminateEffectLedgerWrite;
-  let indeterminateProgressWrite = false;
   let releasing = false;
   const ownerChecks = new Set();
 
@@ -2398,9 +2396,9 @@ async function createLease({
             retainedGenerations,
             nextTimestamp(now(), targetTimestampFloor),
             source.effectLedger,
-            // PBCLI-53: the rebased mirror carries accepted evidence and its
-            // reported identities from the predecessor.
-            source.snapshot,
+            // PBCLI-53: the target's turn-zero mirror names the evidence a
+            // reply of the source reported.
+            source.snapshot.reportedEvidence,
           );
 
           const inheritedAssets = new Map(Object.values(retainedGenerations).flatMap((generation) => generation.frames.flatMap((frame) => frame.attachments ?? [])).map((reference) => [reference.assetId, reference]));
@@ -2807,13 +2805,9 @@ async function createLease({
         lastError: _lastError,
         ...snapshotCommon
       } = prior.snapshot;
-      const reviewEvents = prior.uncertain.progress?.reviewEvents;
       const snapshot = assertPlaybookCaptainShellSnapshot({
         ...snapshotCommon,
         effectLedger: prior.effectLedger,
-        ...(reviewEvents?.length
-          ? { reviewEvents: [...(prior.snapshot.reviewEvents ?? []), ...reviewEvents] }
-          : {}),
         mode: 'chat',
         lastAction: 'runtime',
         lastSettlementStatus: 'ok',
@@ -2893,7 +2887,6 @@ async function createLease({
         retainedGenerations: rawRetained,
       });
       const settledSnapshot = assertPlaybookCaptainShellSnapshot(projected.snapshot);
-      assertSettlementPreservesReviewEvidence(current, settledSnapshot);
       const updates = rawUpdates.map((update) => update.kind === 'retain'
         ? { ...update, generation: projected.retainedGenerations[update.rootPlaybookId] }
         : update);
@@ -3103,7 +3096,7 @@ async function createLease({
 
   const recordProgress = (value) => runExclusive(async () => {
     const change = requireRecord(snapshotJsonValue(value, 'Captain progress change'), 'Captain progress change');
-    exactOptionalKeys(change, [], ['snapshot', 'step', 'reviewEvents', 'priorDelivery'], 'Captain progress change');
+    exactOptionalKeys(change, [], ['snapshot', 'step', 'priorDelivery'], 'Captain progress change');
     const writesSnapshot = Object.hasOwn(change, 'snapshot');
     const hasPriorDelivery = Object.hasOwn(change, 'priorDelivery');
     if (hasPriorDelivery && (!writesSnapshot || change.snapshot !== null)) {
@@ -3114,19 +3107,11 @@ async function createLease({
     if (prior?.state !== 'uncertain' || prior.uncertain.abandonment) {
       throw new Error('Saving progress requires an active uncertain turn');
     }
-    const priorProgress = prior.uncertain.progress ?? { snapshot: null, steps: [], positionStepId: null };
-    const progress = structuredClone(priorProgress);
+    const progress = structuredClone(prior.uncertain.progress ?? { snapshot: null, steps: [], positionStepId: null });
     const newStepStart = change.step && !Object.hasOwn(change.step, 'result') && !progress.steps.some(({ id }) => id === change.step.id);
     if (writesSnapshot) {
-      if (change.snapshot !== null) {
-        if (!isDeepStrictEqual(change.snapshot.effectLedger, prior.effectLedger)) {
-          throw new Error('Saved progress must contain the current effect ledger');
-        }
-        const { reviewEvents, reportedReviewEvents } = change.snapshot;
-        if (reviewEvents !== undefined || reportedReviewEvents !== undefined) {
-          // Validate closed review evidence before projecting away provider fields.
-          validateReviewState(reviewEvents, reportedReviewEvents, prior.effectLedger);
-        }
+      if (change.snapshot !== null && !isDeepStrictEqual(change.snapshot.effectLedger, prior.effectLedger)) {
+        throw new Error('Saved progress must contain the current effect ledger');
       }
       progress.snapshot = change.snapshot;
       progress.positionStepId = change.snapshot !== null && newStepStart ? change.step.id : null;
@@ -3155,46 +3140,11 @@ async function createLease({
         progress.steps[index] = step;
       }
     }
-    if (Object.hasOwn(change, 'reviewEvents')) {
-      const settledEvents = prior.snapshot.reviewEvents ?? [];
-      const savedEvents = progress.reviewEvents ?? [];
-      const merged = mergeReviewEvents(
-        [...settledEvents, ...savedEvents],
-        change.reviewEvents,
-        prior.effectLedger,
-      );
-      if (merged.length > settledEvents.length + savedEvents.length) {
-        for (const event of merged.slice(settledEvents.length + savedEvents.length)) {
-          if (event.kind === 'pr-recorded' && (change.step?.id !== event.producerId ||
-              priorProgress.steps.find(({ id }) => id === event.producerId)?.result !== undefined)) {
-            throw new Error('A new publication event must be saved with its producing result');
-          }
-        }
-        progress.reviewEvents = merged.slice(settledEvents.length);
-      }
-    }
-    if (change.step && isRecordingStep(change.step) && change.step.result?.exitStatus === 0 &&
-        !savedPublication(progress.reviewEvents ?? [], change.step.id)) {
-      throw new Error('A recording step zero requires its publication event in the same save');
-    }
     const record = validateCaptainSessionRecord(projectRecovery({
       ...prior, uncertain: { ...prior.uncertain, progress },
     }));
     await assertOwnerUnchecked();
-    if (Object.hasOwn(change, 'reviewEvents') && isDeepStrictEqual(record.uncertain.progress, priorProgress)) {
-      if (indeterminateProgressWrite) {
-        // A visible replacement whose directory sync failed is not yet acknowledged.
-        await syncRecordDirectory();
-        await assertOwnerUnchecked();
-        indeterminateProgressWrite = false;
-      }
-      return;
-    }
-    await writeRecord(record, {
-      noReplace: false,
-      onPublished: () => { indeterminateProgressWrite = true; },
-    });
-    indeterminateProgressWrite = false;
+    await writeRecord(record, { noReplace: false });
     await assertOwnerUnchecked();
   });
 
@@ -3633,14 +3583,6 @@ function validateCanonicalCaptainSessionRecord(
       effectLedger,
       artifactSchemas,
     );
-    for (const generation of Object.values(record.retainedGenerations)) {
-      for (const frame of generation.frames) {
-        assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
-      }
-    }
-  }
-  for (const frame of snapshot.frames ?? []) {
-    assertPublicationCheckpoint(frame.playbookId, frame.runtime.recoveryCheckpoint, snapshot.reviewEvents ?? []);
   }
   if (
     snapshot.captain.sessionId === record.sessionId ||
@@ -3739,18 +3681,7 @@ function validateCanonicalCaptainSessionRecord(
     );
     if (uncertain.progress !== undefined) {
       const progress = requireRecord(uncertain.progress, 'Captain progress');
-      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId', 'reviewEvents', 'priorDelivery'], 'Captain progress');
-      if (Object.hasOwn(progress, 'reviewEvents')) {
-        if (!Array.isArray(progress.reviewEvents)) throw new Error('Captain progress reviewEvents must be an array');
-        if (progress.reviewEvents.some((event) => event?.kind === 'local-recorded')) {
-          throw new Error('A local-recorded review event requires a settled reply');
-        }
-        validateReviewState(
-          [...(snapshot.reviewEvents ?? []), ...progress.reviewEvents],
-          snapshot.reportedReviewEvents,
-          effectLedger,
-        );
-      }
+      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId', 'priorDelivery'], 'Captain progress');
       if (Object.hasOwn(progress, 'priorDelivery')) {
         if (progress.snapshot !== null) {
           throw new Error('Captain progress priorDelivery requires snapshot: null');
@@ -3759,7 +3690,7 @@ function validateCanonicalCaptainSessionRecord(
       }
       if (!Array.isArray(progress.steps)) throw new Error('Captain steps must be an array');
       const ids = new Set();
-      const workerStepsByBoundary = new Map();
+      const workerBoundaryIds = new Set();
       const exchangeOrdinals = new Map();
       for (const step of progress.steps) {
         exactOptionalKeys(requireRecord(step, 'Captain step'), ['id', 'kind', 'stateId', 'runtimeSessionId', 'playbookId'], ['result', 'workerEvidence', 'exchange'], 'Captain step');
@@ -3814,13 +3745,13 @@ function validateCanonicalCaptainSessionRecord(
           const boundary = record.effectLedger.boundaries.find((entry) => entry.boundaryId === evidence.boundaryId);
           if (step.kind !== 'player' || !step.result || typeof step.result !== 'object' || Array.isArray(step.result) ||
               !boundary || boundary.playbookId !== step.playbookId || boundary.sourceStateId !== step.stateId ||
-              workerStepsByBoundary.has(evidence.boundaryId) || isDeepStrictEqual(boundary, record.snapshot.effectLedger.boundaries[boundary.sequence - 1]) ||
+              workerBoundaryIds.has(evidence.boundaryId) || isDeepStrictEqual(boundary, record.snapshot.effectLedger.boundaries[boundary.sequence - 1]) ||
               !boundary.physicalReceipt || !boundary.finalText?.trim() ||
               boundary.semanticCandidate?.guard !== step.result.guard || typeof step.result.guard !== 'string' || step.result.guard === 'needsBossReply' ||
               structural.catalog[step.playbookId]?.roles?.[boundary.roleId]?.playerId !== evidence.playerId) {
             throw new Error('Worker evidence must name its accepted player boundary');
           }
-          workerStepsByBoundary.set(evidence.boundaryId, { step, boundary });
+          workerBoundaryIds.add(evidence.boundaryId);
         }
         if (step.exchange !== undefined) {
           // recovery-18 / call-continuation-16: a player exchange names its
@@ -3843,45 +3774,11 @@ function validateCanonicalCaptainSessionRecord(
           }
         }
       }
-      for (const event of progress.reviewEvents ?? []) {
-        if (event.kind === 'pr-recorded') {
-          const step = progress.steps.find((entry) => entry.id === event.producerId);
-          if (!step || !isRecordingStep(step) || step.result?.exitStatus !== 0 ||
-              typeof step.result.guard !== 'string' || !step.result.guard.trim() || Object.keys(step.result).length !== 2) {
-            throw new Error('A publication event requires its matching successful PR script step');
-          }
-        }
-        if (!Object.hasOwn(event, 'reviewerOutput')) continue;
-        let worker = workerStepsByBoundary.get(event.sourceReviewId);
-        if (!worker) {
-          const frame = snapshot.frames?.find(({ reviewWorkerEvidence }) => reviewWorkerEvidence?.boundaryId === event.sourceReviewId);
-          const step = frame && restoredReviewWorkerStep(frame);
-          const boundary = effectLedger.boundaries.find(({ boundaryId }) => boundaryId === event.sourceReviewId);
-          if (step && boundary && !progress.steps.some(({ id }) => id === step.id)) worker = { step, boundary };
-        }
-        if (!worker) throw new Error('A review source requires its accepted Reviewer step');
-        const { step, boundary } = worker;
-        // Adoption settles before work resumes, so the immutable baseline
-        // still proves the source identity after the active position is lost.
-        const adoptedFrame = snapshot.frames?.find((frame) =>
-          frame.sessionId === step.runtimeSessionId && frame.playbookId === step.playbookId);
-        const effectOwner = adoptedFrame?.runtime.retainedEffectSourceSessionId ?? step.runtimeSessionId;
-        if (boundary.runtimeSessionId !== effectOwner ||
-            step.result.sourceReviewId !== event.sourceReviewId ||
-            step.result.evaluatedRevision !== event.evaluatedRevision ||
-            step.result.reviewerOutput !== event.reviewerOutput) {
-          throw new Error('A review source must match its accepted Reviewer step result and runtime');
-        }
-      }
       if (progress.positionStepId !== undefined && progress.positionStepId !== null && !ids.has(progress.positionStepId)) throw new Error('Captain progress positionStepId must name a recorded step');
       if (progress.snapshot === null && progress.positionStepId != null) throw new Error('Captain progress positionStepId requires a saved position');
       if (progress.snapshot !== null) {
         const prepared = assertPlaybookCaptainShellSnapshot(progress.snapshot);
         assertSnapshotMatchesStructure(prepared, structural, artifactSchemas);
-        if (!isDeepStrictEqual(prepared.reviewEvents ?? [], snapshot.reviewEvents ?? []) ||
-            !isDeepStrictEqual(prepared.reportedReviewEvents ?? [], snapshot.reportedReviewEvents ?? [])) {
-          throw new Error('Saved progress must retain the settled review evidence and reported identities');
-        }
         if (!isDeepStrictEqual(prepared.reportedEvidence, snapshot.reportedEvidence) ||
             !isDeepStrictEqual(prepared.captain, snapshot.captain) ||
             !isDeepStrictEqual(prepared.journal, snapshot.journal) ||
@@ -4013,23 +3910,6 @@ function validateCanonicalCaptainSessionRecord(
   }
 
   return record;
-}
-
-function assertSettlementPreservesReviewEvidence(record, snapshot) {
-  const accepted = [
-    ...(record.snapshot.reviewEvents ?? []),
-    ...(record.uncertain?.progress?.reviewEvents ?? []),
-  ];
-  const reported = record.snapshot.reportedReviewEvents ?? [];
-  if (!isDeepStrictEqual(accepted, (snapshot.reviewEvents ?? []).slice(0, accepted.length))) {
-    throw new Error('Captain session settlement must preserve the ordered accepted review events');
-  }
-  if (snapshot.reviewEvents?.slice(accepted.length).some((event) => event.kind === 'pr-recorded')) {
-    throw new Error('A publication event must be acknowledged with its script result before settlement');
-  }
-  if (!isDeepStrictEqual(reported, (snapshot.reportedReviewEvents ?? []).slice(0, reported.length))) {
-    throw new Error('Captain session settlement must preserve the ordered reported review identities');
-  }
 }
 
 function validatePriorDelivery(value, frames) {
@@ -5685,9 +5565,6 @@ function assertFreshAdoptionTarget(record) {
       'Captain session adoption target already retains generations',
     );
   }
-  if ((record.snapshot.reviewEvents?.length ?? 0) !== 0) {
-    throw new Error('Captain session adoption target already carries review evidence');
-  }
   if (record.snapshot.mode !== 'chat') {
     throw new Error(
       'Captain session adoption target must have no live engagement',
@@ -5760,7 +5637,7 @@ function settledRecordWithRetainedGenerations(
   retainedGenerations,
   updatedAt,
   effectLedger = record.effectLedger,
-  sourceSnapshot,
+  reportedEvidence = record.snapshot.reportedEvidence,
 ) {
   if (record.state !== 'settled') {
     throw new Error('Captain session adoption exchange requires settled records');
@@ -5775,15 +5652,9 @@ function settledRecordWithRetainedGenerations(
     cwd: record.cwd,
     structuralProjection: record.structuralProjection,
     lastAppliedExecutionProjection: record.lastAppliedExecutionProjection,
-    snapshot: sourceSnapshot === undefined
+    snapshot: isDeepStrictEqual(record.snapshot.effectLedger, effectLedger)
       ? record.snapshot
-      : {
-          ...record.snapshot,
-          effectLedger,
-          reportedEvidence: sourceSnapshot.reportedEvidence,
-          ...(sourceSnapshot.reviewEvents === undefined ? {} : { reviewEvents: sourceSnapshot.reviewEvents }),
-          ...(sourceSnapshot.reportedReviewEvents === undefined ? {} : { reportedReviewEvents: sourceSnapshot.reportedReviewEvents }),
-        },
+      : { ...record.snapshot, effectLedger, reportedEvidence },
     effectLedger,
     unresolvedEffects: record.unresolvedEffects,
     retainedGenerations,
@@ -5947,7 +5818,7 @@ function validateRetainedGenerationFrame(
       'roleBindings',
       'runtime',
     ],
-    ['parentSessionId', 'parentCallId', 'request', 'inputs', 'attachments', 'reviewWorkerEvidence'],
+    ['parentSessionId', 'parentCallId', 'request', 'inputs', 'attachments'],
     path,
   );
   if (frame.attachments !== undefined) validateAssetRefs(frame.attachments);
@@ -6005,7 +5876,6 @@ function validateRetainedGenerationFrame(
       cause,
     });
   }
-  restoredReviewWorkerStep({ ...frame, runtime });
   const runtimeReconciliation = runtime.retainedEffectReconciliation;
   if (
     artifactSchemas === PRE_EFFECT_ARTIFACT_SCHEMAS &&
@@ -6664,6 +6534,5 @@ async function writePrivateBytes(path, bytes, fs) {
 export function isUncertainTurnDiscardable(record) {
   return record?.state === 'uncertain' && !record.uncertain.abandonment &&
     (record.uncertain.progress?.steps.length ?? 0) === 0 &&
-    (record.uncertain.progress?.reviewEvents?.length ?? 0) === 0 &&
     isDeepStrictEqual(record.effectLedger, record.snapshot.effectLedger);
 }

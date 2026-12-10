@@ -279,7 +279,7 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
 } | {
     type: "acceptRejectedAll";
     params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "checkEntry" | "passedWithFindings" | "firstReviewUnclassified" | "unsettled" | "firstReview" | "fixFindings" | "reviewAfterFix" | "reviewAfterRejection", string, Readonly<Record<never, never>>, {
+}, never, "done" | "failed" | "ready" | "awaitBossReply" | "checkEntry" | "passedWithFindings" | "firstReview" | "firstReviewUnclassified" | "fixFindings" | "reviewAfterFix" | "reviewAfterRejection" | "unsettled", string, Readonly<Record<never, never>>, {
     readonly noUnsettledFindings: true;
     readonly evaluatedRevision: string;
     readonly verifiedDesign?: VerifiedDesign;
@@ -303,10 +303,10 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
         };
         readonly checkEntry: {};
         readonly firstReview: {
-            id: "firstReviewUnclassified" | "firstReview";
+            id: "firstReview" | "firstReviewUnclassified";
         };
         readonly firstReviewUnclassified: {
-            id: "firstReviewUnclassified" | "firstReview";
+            id: "firstReview" | "firstReviewUnclassified";
         };
         readonly fixFindings: {
             id: "fixFindings";
