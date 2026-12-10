@@ -292,7 +292,7 @@ When Coder replies at the end of a phase, a `code` run shall settle the phase ou
 
 ### code-31
 
-When a nested CODE run receives a design report [[code-29](#code-29)], the implementation and its single REVIEW shall establish these facts:
+When a nested CODE run receives a design report [[code-29](#code-29)], a `code` run shall establish these facts:
 
 - A new IR assigns every obligation to its first implementation task. Direct implementation and continuation of an existing IR settle the report in their first implementation commit [[code-30](#code-30)].
 - After any later tasks or resumption, REVIEW receives the original report and the receipt-owned first implementation commit [[code-3](#code-3)] [[code-30](#code-30)] [[code-32](#code-32)].

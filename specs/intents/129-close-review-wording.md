@@ -5,9 +5,10 @@
 
 ## Status
 
-Planned on `fix/review-bound-does-not-fail-dev`.
+Coder completed the single correction task on `fix/review-bound-does-not-fail-dev`.
 The third implementation review finished at `7bef8020`.
 Boss accepted the implementation apart from these two wording corrections.
+The final report records the independent review after the correction commit.
 
 ## Intent
 
@@ -17,13 +18,13 @@ Boss retains manual publication.
 
 ## Deliverables
 
-- [ ] The four cited spec items corrected in one commit, preserving their intended behavior.
-- [ ] A final report with compilation provenance for the five changed Sources and verbatim SLC 0.24.0 findings for their checked-in GEARS/FSM pairs.
+- [x] The four cited spec items corrected in one commit, preserving their intended behavior.
+- [x] Compilation provenance and verbatim SLC 0.24.0 output collected for all five changed workflows for the final report.
 - [ ] One independent review limited to the correction commit, with any new out-of-scope findings listed for follow-up.
 
 ## Tasks
 
-1. [ ] **Apply findings 8 and 6 from the third-round Reviewer report.** Use Spex session `ab937deb-75df-4d24-8cd1-f1cecf64c891`, Reviewer reply at replay sequence 5948. Make only these wording corrections and record their verification.
+1. [x] **Apply findings 8 and 6 from the third-round Reviewer report.** Use Spex session `ab937deb-75df-4d24-8cd1-f1cecf64c891`, Reviewer reply at replay sequence 5948. Make only these wording corrections and record their verification.
    - **8.** Delete the last bullet of [[playbook-45](../packages/playbook.md#playbook-45)], which calls an unoptimized PR compile valid. The same item already requires optimization for the recording step’s zero-exit confirmation.
    - **6.** Start [[review-27](../../reference/sdlc/review.playbook/review.gears.md#review-27)] with “When the entry requests independent verification of a design report, a `review` run shall:”. Use one bullet for clean or ready success identifying the source checked in the first implementation commit and at the evaluated revision, and one for a missing check or reversed correction preventing either success. Retain the citation to `review-25`.
    - Start [[code-31](../../reference/sdlc/code.playbook/code.gears.md#code-31)] with “When a nested CODE run receives a design report [[code-29]], a `code` run shall establish these facts:”, preserving the existing Markdown link and bullets. Start [[pr-48](../../reference/sdlc/pr.playbook/pr.gears.md#pr-48)] with “When a `pr` run proceeds through opening, recording and repair, it shall resolve each case as follows:”, preserving the table.

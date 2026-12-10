@@ -1130,7 +1130,7 @@ A PR run shall resolve each merge and local update case as follows:
 
 ### pr-48
 
-When the integration suite drives PR through opening, recording and repair, it shall verify the following:
+When a `pr` run proceeds through opening, recording and repair, it shall resolve each case as follows:
 
 | Case | Observable result |
 | --- | --- |
