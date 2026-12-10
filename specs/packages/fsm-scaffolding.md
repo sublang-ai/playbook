@@ -13,7 +13,7 @@ It owns source-constant copying and a typing scaffold, not workflow compilation 
 ### fsm-scaffolding-1
 
 When invoked with `--source <GEARS.md> --out <new.fsm.ts>`, the `slc/scaffold-fsm.mjs` initializer shall emit one incomplete TypeScript target containing the supported source constants, only its used actor kinds and the typed XState authoring structure, or return a nonzero diagnostic without replacing an existing target.
-The optional guidance shall reside at `slc/experiments/fsm-scaffold-guidance.md`, excluded from ordinary phase discovery, and the default entry definition shall remain unchanged until an explicit experiment selects it.
+The optional guidance shall reside at `slc/experiments/fsm-scaffold-guidance.md`, excluded from ordinary discovery of the published compiler-phase definitions [[release-16](release.md#release-16)], and the default entry definition shall remain unchanged until an explicit experiment selects it.
 
 ### fsm-scaffolding-2
 
@@ -54,4 +54,4 @@ When the integration suite invokes the real initializer across supported acting/
 
 ### fsm-scaffolding-8
 
-When inspecting the packed definition surface, the integration suite shall verify that the helper and optional guidance are packaged while ordinary SLC discovery finds exactly the four existing phases and the default phase does not select the experimental initializer [[fsm-scaffolding-1](#fsm-scaffolding-1)].
+When inspecting the packed definition surface, the integration suite shall verify that the helper and optional guidance are packaged, ordinary SLC discovery finds only the published compiler-phase definitions, and the default phase does not select the experimental initializer [[fsm-scaffolding-1](#fsm-scaffolding-1)].

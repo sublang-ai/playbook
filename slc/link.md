@@ -510,6 +510,7 @@ interface PlaybookRecoveryCheckpoint {
   readonly machine: JsonValue;
   readonly boundaryPrefix: number;
   readonly result?: JsonValue;
+  readonly confirmation?: PlaybookScriptConfirmation;
   readonly delivered?: true;
   readonly call?: {
     readonly operationId: string;
@@ -518,11 +519,20 @@ interface PlaybookRecoveryCheckpoint {
   };
 }
 
+interface PlaybookScriptConfirmation {
+  readonly kind: 'pr-recorded';
+  readonly sourceReviewId: string;
+  readonly evaluatedRevision: string;
+  readonly pullRequestUrl: string;
+  readonly publishedHead: string;
+}
+
 interface PlaybookStepRecord {
   readonly id: string;
   readonly kind: 'player' | 'captain' | 'script';
   readonly stateId: string;
   readonly result?: JsonValue;
+  readonly confirmation?: PlaybookScriptConfirmation;
   readonly exchange?: {
     readonly operationId: string;
     readonly ordinal: number;

@@ -39,16 +39,22 @@ interface TransitionFixture {
   event: unknown;
 }
 
+const DECIDE_COMMIT = '1'.repeat(40);
+const DESIGN_REVISION = '2'.repeat(64);
+const CODE_COMMIT = '3'.repeat(40);
+const IMPLEMENTATION_REVISION = '4'.repeat(64);
+const BASE_REVISION = '5'.repeat(40);
+
 const CODE_COMPLETE = {
   status: 'complete',
-  lastCodeCommit: 'code123',
-  finalEvaluatedRevision: 'code-rev',
+  lastCodeCommit: CODE_COMMIT,
+  finalEvaluatedRevision: IMPLEMENTATION_REVISION,
   allReviewsPassed: true,
 } as const;
 
 const DECIDE_COMPLETE = {
-  decideCommit: 'decide123',
-  evaluatedRevision: 'rev456',
+  decideCommit: DECIDE_COMMIT,
+  evaluatedRevision: DESIGN_REVISION,
   noUnsettledFindings: true,
 } as const;
 
@@ -57,7 +63,7 @@ const DECIDE_COMPLETE = {
 const BRANCH_COMPLETE = {
   status: 'branched',
   branch: 'issue-12-flaky-retry',
-  baseRevision: 'base789',
+  baseRevision: BASE_REVISION,
   issueSummary: 'Issue #12: the retry loops forever on a closed socket.',
 } as const;
 
@@ -83,8 +89,8 @@ const CONTEXT: DevContext = {
   developmentRequest: 'Plan the request.',
   discussionContext: '',
   planningResult: 'Proceed with code.',
-  decideCommit: 'decide123',
-  evaluatedRevision: 'rev456',
+  decideCommit: DECIDE_COMMIT,
+  evaluatedRevision: DESIGN_REVISION,
 };
 
 const PULL_REQUEST_CONTEXT: DevContext = {
@@ -169,7 +175,7 @@ const codeCallFixtures = (
       context: CONTEXT,
       event: done({
         status: 'review-failed',
-        lastCodeCommit: 'code123',
+        lastCodeCommit: CODE_COMMIT,
         error: { name: 'Error', message: 'unsettled findings' },
       }),
     },
@@ -298,7 +304,7 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       event: done({
         status: 'branched',
         branch: 'issue-12-flaky-retry',
-        baseRevision: 'base789',
+        baseRevision: BASE_REVISION,
       }),
     },
   ],
@@ -555,7 +561,7 @@ describe('DEV FSM transition coverage', () => {
     >;
     const event = done({
       status: 'complete',
-      lastCodeCommit: 'code123',
+      lastCodeCommit: CODE_COMMIT,
       allReviewsPassed: true,
     });
     expect(
@@ -785,7 +791,7 @@ describe('DEV FSM transition coverage', () => {
       text: [
         ...planningRelay,
         ...(needsDecision
-          ? ['> DECIDE commit: decide123', '> Evaluated revision: rev456']
+          ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`]
           : []),
         IMPLEMENTATION_REQUIREMENT,
       ].join('\n'),
@@ -800,10 +806,10 @@ describe('DEV FSM transition coverage', () => {
         `> Issue summary: ${branchResult.issueSummary}`,
         `> Branch: ${branchResult.branch}`,
         `> Base revision: ${branchResult.baseRevision}`,
-        '> CODE commit: code123',
+        `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
-        ...(needsDecision ? ['> DECIDE review: passed for decide123 at rev456'] : []),
-        '> Evaluated revision: code-rev',
+        ...(needsDecision ? [`> DECIDE review: passed for ${DECIDE_COMMIT} at ${DESIGN_REVISION}`] : []),
+        `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
       ].join('\n'),
     });
   });
@@ -885,7 +891,7 @@ describe('DEV FSM transition coverage', () => {
     const incomplete = {
       status: 'branched',
       branch: 'issue-12-flaky-retry',
-      baseRevision: 'base789',
+      baseRevision: BASE_REVISION,
     };
     const workflow = createWorkflow(
       [
@@ -973,7 +979,7 @@ describe('DEV FSM transition coverage', () => {
   it('relays a CODE success without the evaluated revision on a pull-request path', async () => {
     const incomplete = {
       status: 'complete',
-      lastCodeCommit: 'code123',
+      lastCodeCommit: CODE_COMMIT,
       allReviewsPassed: true,
     };
     const workflow = createWorkflow(
@@ -1116,10 +1122,10 @@ describe('DEV FSM transition coverage', () => {
         '> Planning result: Deliver issue #12 through a pull request.',
         '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
         '> Branch: issue-12-flaky-retry',
-        '> Base revision: base789',
-        '> CODE commit: code123',
+        `> Base revision: ${BASE_REVISION}`,
+        `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
-        '> Evaluated revision: code-rev',
+        `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
       ].join('\n'),
     );
   });
@@ -1131,7 +1137,7 @@ describe('DEV FSM transition coverage', () => {
   it('relays a terminal CODE result that does not prove success', async () => {
     const insufficient = {
       status: 'review-failed',
-      lastCodeCommit: 'code123',
+      lastCodeCommit: CODE_COMMIT,
       error: { name: 'Error', message: 'unsettled findings' },
     };
     const workflow = createWorkflow(
@@ -1179,7 +1185,7 @@ describe('DEV FSM transition coverage', () => {
   it('relays a resolved CODE result that does not prove success', async () => {
     const insufficient = {
       status: 'review-failed',
-      lastCodeCommit: 'code123',
+      lastCodeCommit: CODE_COMMIT,
       error: { name: 'Error', message: 'unsettled findings' },
     };
     const workflow = createWorkflow(

@@ -5,9 +5,9 @@
 
 ## Status
 
-Tasks 1 through 10 are complete. Task 11 remains open.
+Coder completed all eleven tasks on 2026-12-09.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
-One independent REVIEW will cover the implementation commits together.
+One independent REVIEW remains pending for the entire implementation, including the Task 1 spec corrections.
 Boss retains acceptance and manual publication.
 
 ## Intent
@@ -21,9 +21,9 @@ Keep the IDE’s `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/`
 ## Deliverables
 
 - [x] One first implementation commit settling findings 10, 11 and the remaining parts of 6 and 9 from the review of `58ce3809`, `bde3d6e0` and `5473fa5f`.
-- [ ] Matching specs, compiler definitions, public workflow contracts, maintained sources, GEARS, compiled machines, linked runtimes, registries and shipping files.
+- [x] Matching specs, compiler definitions, public workflow contracts, maintained sources, GEARS, compiled machines, linked runtimes, registries and shipping files.
 - [x] Receipt-backed reporting to Boss for blocked reviews, verified design corrections and implementation follow-ups recorded locally or on a PR, including after interruption.
-- [ ] Passing compiled-machine regressions for both incidents, their blocking controls, and live acceptance with the configured Reviewer and Judge.
+- [x] Passing compiled-machine regressions for both incidents, their blocking controls, and live acceptance with the configured Reviewer and Judge.
 
 ## Tasks
 
@@ -44,7 +44,7 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
 8. [x] **Settle design findings in CODE.** Account for every inherited item in the first actual implementation commit on new IR, existing IR and direct paths. Have CODE’s single review verify that commit and the delivered revision. Check the witness on both success variants and stop on missing corrections or verification. [[playbook-67](../packages/playbook.md#playbook-67)]
 9. [x] **Record implementation follow-ups in PR.** Implement and test pinned body recording and readback for new and reused PRs and CI repairs. Cover failed recording, interrupted saves and a clean repair after a conditional opening. [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-46](../packages/playbook.md#playbook-46)]
 10. [x] **Report sources and dispositions to Boss.** Bind accepted REVIEW, CODE, PR and local delivery evidence to the durable events. Render each owed report and its disposition once in the settled reply, including fallback and restored replies. Check that Captain prompts retain their evidence bounds. [[playbook-captain-99](../packages/playbook-captain.md#playbook-captain-99)] [[playbook-captain-101](../packages/playbook-captain.md#playbook-captain-101)]
-11. [ ] **Connect DEV and prove both incidents.** Wire the design and implementation handoffs through DEV’s local and PR paths. Add the composed regressions and live cases below, run Verification on the final implementation inputs, and record commands and results for the single independent REVIEW of the entire intent, including Task 1.
+11. [x] **Connect DEV and prove both incidents.** Wire the design and implementation handoffs through DEV’s local and PR paths. Add the composed regressions and live cases below, run Verification on the final implementation inputs, and record commands and results for the single independent REVIEW of the entire intent, including Task 1.
 
 ## Verification
 
@@ -52,3 +52,7 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
 - In that suite, exercise mixed, unclassified and disputed third-round blockers, stale verification, a missing or mismatched design witness, and an older clean-only caller. Check that no downstream work starts on failure. For delivery, use controlled GitHub responses and local delivery fixtures to verify the reported URL and head or settled Boss reply, the still-open correction, and one recording after restore. [[playbook-35](../packages/playbook.md#playbook-35)] [[playbook-51](../packages/playbook.md#playbook-51)] [[playbook-captain-103](../packages/playbook-captain.md#playbook-captain-103)]
 - Run `pnpm build`. With the intended shipping files staged, repeat the build, run `git diff --exit-code -- ':(glob)**/*.js' ':(glob)**/*.d.ts'` and check for untracked emitted siblings. For each changed workflow, substitute its ID in `node scripts/check-slc-source-gears.mjs reference/sdlc/<id>.md reference/sdlc/<id>.playbook/<id>.gears.md`. Run `pnpm check:links`, `bash scripts/check-spdx.sh` and `npm run prepush`.
 - On the built candidate, run `pnpm exec vitest run --config vitest.acceptance.config.ts acceptance/playbook-live.acceptance.test.ts -t 'review at the round bound'`. Add cases under that selector using the installed workflows and the configured real Reviewer and Judge. Supply committed scopes with each recorded leftover and a material blocker at round three. Require both eligible handoffs and the blocking stop to execute, with no fourth round, and record the actual verdicts.
+
+The composed Git regressions verified the first implementation commit, final tree and Boss reply for both incident sequences.
+On the installed candidate, the live Reviewer and Judge handed the two stale citations at `d893e502` and the untestable clause at `23cf647a` to CODE.
+They stopped the material delivery-proof conflict at `0c247f2e`. Each fixture reached its verdict on the third round after two Coder dispositions.

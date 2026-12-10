@@ -3101,7 +3101,8 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
         adjudicate: (prompt) => {
           const output = judgedOutput(prompt);
           if (output.includes('stale in the advanced world')) {
-            return { guard: 'hasFindings', reviewKind: 'implementation' };
+            // The retained CODE call already declared the implementation scope.
+            return { guard: 'hasFindings' };
           }
           if (output.includes('Accepted and fixed')) {
             return { guard: 'committed' };

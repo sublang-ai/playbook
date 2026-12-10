@@ -74,6 +74,8 @@ Only after `decide` succeeds shall `dev` call playbook `code` with the developme
 > Evaluated revision: <evaluated-revision>
 > Implementation requirement: Create or continue an IR for this change, even for a single task.
 
+On conditional DECIDE success, frame the ordinary CODE request with the typed `design` header. Copy the source review ID, evaluated revision and verbatim Reviewer output from DECIDE’s result into its report.
+
 `dev` shall not separately call `review` for the design scope already reviewed by `decide`.
 
 For code via pull request and decide then code via pull request, `dev` shall first call playbook `branch` with the development request, relevant discussion context, and planning result in quotes (`>`).
@@ -94,13 +96,16 @@ On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr
 > Branch: <branch>
 > Base revision: <base-revision>
 > CODE commit: <last-code-commit>
-> CODE review: passed
+> CODE review: <code-review>
 > DECIDE review: <design-review>
 > Evaluated revision: <final-evaluated-revision>
+
+Render the CODE review as `passed` or `ready with findings` according to CODE's result. When DECIDE ran, render its corresponding verdict with the decision commit and design review revision. Only conditional CODE success frames the PR request with an `implementation` header, using CODE's source review ID, final evaluated revision and verbatim Reviewer output.
 
 A plain path calls neither `branch` nor `pr`.
 
 `dev` completes with the successful result of its final child call.
+For DECIDE and CODE, require the exact clean or ready-with-findings result shape with full lowercase Git OIDs. A conditional result requires a canonical source review UUID and nonblank Reviewer output. When DEV gave CODE a design report, require either CODE success to include a verifiedDesign witness with that report’s source ID and design revision and a full first implementation commit OID. A witness without an inherited design report is an insufficient result.
 PR success reports a confirmed merge with the pull request number, URL and whether the local default branch was updated.
 If a child returns an authored abort or failure, or a terminal result that does not prove the success required for the selected path, `dev` shall start no later child and shall relay that canonical result; a `branch` or `pr` failure ends `dev` under this same rule.
 If a child call fails outside its authored result contract, `dev` shall park as failed and retain the control-plane error.

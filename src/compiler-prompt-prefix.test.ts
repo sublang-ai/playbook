@@ -398,32 +398,32 @@ describe('fidelity checker reads the prefix-first layout from each prompt (compi
 
   it('reports the mutants', () => {
     const { source, gears } = reference('code');
-    // No section lists code-1 or code-3, yet both pass in the prefix-first
-    // layout.
     const prefixed = prefix(dir, gears).text;
     expect(checkSourceGearsContract(source, prefixed)).toEqual([]);
+
+    const sourceLines = source.split('\n');
+    const relayStart = sourceLines.indexOf('> Original request: <caller-input>');
+    const relayEnd = sourceLines.indexOf('', relayStart);
+    const instructionStart = sourceLines.indexOf('```markdown', relayEnd);
+    const relays = sourceLines.slice(relayStart, relayEnd).map((line) => `> ${line}\n`).join('');
+    expect(prefixed).toContain(`>\n${relays}`);
+
     const dropped = prefixed.replace('> > Run results: <run-results>\n', '');
     expect(checkSourceGearsContract(source, dropped)).toEqual([
-      'source relay fragment at line 27 was dropped or changed',
+      `source relay fragment at line ${relayStart + 1} was dropped or changed`,
     ]);
     // Moving code-1's trailing relays back before its first instruction
     // restores the Source-order layout, which still passes.
-    const relays = '>\n> > Original request: <caller-input>\n> > Run results: <run-results>\n';
-    const relayFirst = prefixed
-      .replace(relays, '')
-      .replace(
-        '> First determine whether',
-        `${relays.slice(2)}>\n> First determine whether`,
-      );
-    expect(relayFirst).not.toBe(prefixed);
-    expect(checkSourceGearsContract(source, relayFirst)).toEqual([]);
+    const beforeInstructions = relayFirst(prefixed, ['code-1']);
+    expect(beforeInstructions).not.toBe(prefixed);
+    expect(checkSourceGearsContract(source, beforeInstructions)).toEqual([]);
     // Moving them between two instruction paragraphs matches neither layout.
     const inside = prefixed
-      .replace(relays, '')
-      .replace('>\n> For a new change intent', `${relays}>\n> For a new change intent`);
+      .replace(`>\n${relays}`, '')
+      .replace('>\n> For a new change intent', `>\n${relays}>\n> For a new change intent`);
     expect(inside).not.toBe(prefixed);
     expect(checkSourceGearsContract(source, inside)).toEqual([
-      'source instruction fragment at line 30 was dropped or changed',
+      `source instruction fragment at line ${instructionStart + 1} was dropped or changed`,
     ]);
   });
 

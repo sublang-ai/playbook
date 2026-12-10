@@ -140,7 +140,7 @@ While the selected path is code via pull request or decide then code via pull re
 > > Branch: <branch>
 > > Base revision: <base-revision>
 > > CODE commit: <last-code-commit>
-> > CODE review: passed
+> > CODE review: <code-review>
 > > DECIDE review: <design-review>
 > > Evaluated revision: <final-evaluated-revision>
 
@@ -203,9 +203,13 @@ When `branch` succeeds [[dev-5](#dev-5)] [[dev-35](#dev-35)], `dev` shall contin
 - the issue or request summary, branch and base revision passed to `pr` [[dev-6](#dev-6)], from the result of `branch` [[dev-5](#dev-5)];
 - the last `code`-owned commit and exact final evaluated repository revision passed to `pr` [[dev-6](#dev-6)], from the result of `code` [[dev-2](#dev-2)] [[dev-4](#dev-4)].
 
+On conditional DECIDE success, frame the ordinary CODE request [[dev-4](#dev-4)] with the typed `design` header. Copy the source review ID, evaluated revision and verbatim Reviewer output from DECIDE’s result into its report.
+Render the CODE review as `passed` or `ready with findings` according to CODE's result. When DECIDE ran, render its corresponding verdict with the decision commit and design review revision. Only conditional CODE success frames the PR request [[dev-6](#dev-6)] with an `implementation` header, using CODE's source review ID, final evaluated revision and verbatim Reviewer output.
+
 ### dev-35
 
 `dev` shall take the terminal result of a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] as proving the success its path requires only where that result is a success under the child's authored result contract and carries each value `dev` takes from it [[dev-26](#dev-26)].
+For DECIDE and CODE, require the exact clean or ready-with-findings result shape with full lowercase Git OIDs. A conditional result requires a canonical source review UUID and nonblank Reviewer output. When DEV gave CODE a design report, require either CODE success to include a verifiedDesign witness with that report’s source ID and design revision and a full first implementation commit OID. A witness without an inherited design report is an insufficient result.
 PR success reports a confirmed merge with the pull request number, URL and whether the local default branch was updated.
 
 ## Verification

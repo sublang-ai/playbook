@@ -181,6 +181,7 @@
     "reference/sdlc/code.playbook/worker-evidence.d.ts",
     "reference/sdlc/code.playbook/ledger-facts.js",
     "reference/sdlc/code.playbook/ledger-facts.d.ts",
+    "reference/sdlc/code.playbook/review-event-types.d.ts",
     "reference/sdlc/code.playbook/review-events.js",
     "reference/sdlc/code.playbook/review-events.d.ts",
     "reference/sdlc/code.playbook/review-report.js",
