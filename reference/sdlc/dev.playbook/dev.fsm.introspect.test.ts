@@ -67,11 +67,9 @@ describe('DEV FSM introspection', () => {
       'from the merge base with the planned target through the candidate, including authorized commits already ' +
       `present at branch creation (${BASE_REVISION}).`;
     const designScope = `${scope} Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.`;
-    const reviewRequirement =
-      '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
     const requirements = [
       '> Implementation requirement: Create or continue an IR for this change, even for a single task.',
-      reviewRequirement,
+      '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.',
     ];
     expect(states.map((state) => state.getInput(state.stateId === 'callCode'
       ? { ...CONTEXT, decideCommit: undefined, evaluatedRevision: undefined }
@@ -92,7 +90,10 @@ describe('DEV FSM introspection', () => {
         stateId: 'callDecide',
         sourceItem: 'DEV-3',
         playbookId: 'decide',
-        text: planningRelay,
+        text: [
+          planningRelay,
+          '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.',
+        ].join('\n'),
       },
       {
         stateId: 'callCodeAfterDecide',
@@ -102,6 +103,7 @@ describe('DEV FSM introspection', () => {
           planningRelay,
           `> DECIDE commit: ${DECIDE_COMMIT}`,
           `> Evaluated revision: ${DESIGN_REVISION}`,
+          '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.',
           designScope,
           ...requirements,
         ].join('\n'),
@@ -119,7 +121,6 @@ describe('DEV FSM introspection', () => {
           '> Branch: issue-12-flaky-retry',
           `> Base revision: ${BASE_REVISION}`,
           designScope,
-          reviewRequirement,
           `> CODE commit: ${CODE_COMMIT}`,
           '> CODE review: passed',
           `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,

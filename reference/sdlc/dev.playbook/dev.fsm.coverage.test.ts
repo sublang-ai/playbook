@@ -83,8 +83,12 @@ const PR_NOT_MERGED = {
 
 const IMPLEMENTATION_REQUIREMENT =
   '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-const REVIEW_REQUIREMENT =
-  '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
+const DELIVERY_USE =
+  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
+const DESIGN_USE =
+  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
+const DESIGN_CORRECTIONS =
+  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.';
 
 const CONTEXT: DevContext = {
   runResults: '',
@@ -788,7 +792,7 @@ describe('DEV FSM transition coverage', () => {
         stateId: 'callDecide',
         sourceItem: 'DEV-3',
         playbookId: 'decide',
-        text: planningRelay.join('\n'),
+        text: [...planningRelay, DESIGN_USE].join('\n'),
       });
       expect(delivery.childInputs[1]).toEqual(plain.childInputs[0]);
     }
@@ -799,11 +803,11 @@ describe('DEV FSM transition coverage', () => {
       text: [
         ...planningRelay,
         ...(needsDecision
-          ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`]
+          ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`, DESIGN_CORRECTIONS]
           : []),
         plainScope,
         IMPLEMENTATION_REQUIREMENT,
-        REVIEW_REQUIREMENT,
+        DELIVERY_USE,
       ].join('\n'),
     });
     expect(delivery.childInputs.at(-2)).toEqual({
@@ -821,7 +825,6 @@ describe('DEV FSM transition coverage', () => {
         `> Branch: ${branchResult.branch}`,
         `> Base revision: ${branchResult.baseRevision}`,
         pullRequestScope,
-        REVIEW_REQUIREMENT,
         `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
         `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
@@ -1103,7 +1106,7 @@ describe('DEV FSM transition coverage', () => {
         '> Planning result: Implement the narrow fix.',
         '> Delivery scope: The entire authorized change.',
         IMPLEMENTATION_REQUIREMENT,
-        REVIEW_REQUIREMENT,
+        DELIVERY_USE,
       ].join('\n'),
     );
   });
@@ -1146,7 +1149,6 @@ describe('DEV FSM transition coverage', () => {
         '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
           'from the merge base with the planned target through the candidate, including authorized commits already ' +
           `present at branch creation (${BASE_REVISION}).`,
-        REVIEW_REQUIREMENT,
         `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
         `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,

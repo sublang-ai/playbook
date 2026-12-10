@@ -4173,7 +4173,7 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
     expect(runtime.describe).toBeTypeOf('function');
     expect(runtime.apply).toBeTypeOf('function');
     const commitPlayerPrompt = harness.playerPrompts.find((prompt) =>
-      prompt.includes('Turn the resulting design into the necessary DRs and/or spec items.'),
+      prompt.includes('Synthesize your independent proposal with Reviewer'),
     );
     expect(commitPlayerPrompt).toBeDefined();
     expect(commitPlayerPrompt).not.toContain('Commit:');
