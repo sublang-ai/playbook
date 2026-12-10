@@ -340,7 +340,10 @@ When either declared or inferred kind reaches the bound with a ready verdict, th
 
 ### review-27
 
-When the entry requests independent verification of a design report, both clean and ready successes shall identify the source checked in its first implementation commit and at the evaluated revision, while a missing check or reversed correction shall prevent either success [[review-25](#review-25)].
+When the entry requests independent verification of a design report, a `review` run shall:
+
+- Identify the source checked in its first implementation commit and at the evaluated revision on either clean or ready success [[review-25](#review-25)].
+- Prevent either success when the check is missing or a correction is reversed [[review-25](#review-25)].
 
 ### review-28
 

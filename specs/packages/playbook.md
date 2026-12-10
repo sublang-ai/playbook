@@ -260,7 +260,6 @@ Where PR records a CODE follow-up, waits for checks, publishes a fix, waits for 
   - When both show the prior head, verify the local delivery branch is checked out at the candidate and the push destination is the pinned repository, then push the exact candidate to the pinned branch by ordinary non-force push and wait for confirmation.
   - If the push acknowledgement is lost, observe the remote before settling. In each confirmation wait, accept only the candidate on the exact open PR and its remote head ref, with at most twelve queries five seconds apart.
   - An invalid candidate, identity mismatch, unexpected head, ambiguous observation, rejected push, or unconfirmed push exits nonzero without starting follow-up recording or a check wait.
-- An unoptimized compile is a valid GEARS package whose mechanical steps run through the host Captain's own tools, but it is not the maintained artifact.
 
 #### playbook-46
 
