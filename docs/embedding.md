@@ -503,8 +503,6 @@ Captain may answer a player from the original task when it already answers the q
 
 If a process loses the exact stopping point, retry settles the attempt in chat without repeating player work. Files and recorded evidence remain; unrelated saved workflows remain available. This also works when the attempt began from chat or used a custom runtime.
 
-All applications sharing a session store, including Spex and the CLI, must upgrade together before running this version. Every saved shell snapshot carries `presentedEffectPrefix`, which hosts through 16.0.x reject as unknown, so they cannot open any session this version saves.
-
 A single recovery entry point handles either a paused step or an uncertain attempt:
 
 ```ts
@@ -545,6 +543,58 @@ an absent ID and never checkpoints or rewrites selected bytes on release.
 
 The [storage contract](https://github.com/sublang-ai/playbook/blob/main/specs/packages/session-storage.md)
 defines the files, versions and compatibility rules.
+
+## Closing a stopped run as delivered
+
+Show proved delivery and attributable commits before the stop diagnostic and
+available actions. The Captain reply already leads with the bounded delivery
+summary, including partial progress. For a structured view, use
+`observers[].onRecord` to read the optional `payload.delivery` on
+`captain_telemetry` records with topic `playbook.captain.fsm.state`. A stop can
+attach it to an ordinary transition or emit a same-mode `delivery-stop` event.
+The matching journal `outcome` stores it at `payload.delivery`. Each projection carries `rootSessionId`, the slash
+`command`, `complete`, ordered `milestones` and `commits`. Keep the stop
+diagnostic visible and use `rootSessionId` to distinguish stops reported by
+the same turn.
+
+Between turns, render `Close /<command> as delivered` only when
+`controller.listShellActions()` advertises `close-delivered` with
+`standing: 'ready'`. Use the returned label and show it alongside the other
+available choices. Eligibility requires an engaged root with a failure-parked
+leaf, complete proof for the current request, and a stack free of retained
+effect fences and unresolved outcomes. The shell revalidates the selection.
+On Boss's selection, call `await controller.submitShellAction(action.id)` with
+the advertised ID. The close makes no model call and repeats no workflow work.
+
+The shared host saves the `delivered` journal ending and clears the closed
+root's retained generation in one lease-owned settlement. After durable
+acknowledgement it releases, in order, the `playbook.captain.fsm.state` event
+with `payload.event: 'delivered'` and `payload.to: 'chat'`, the
+`◇ /<command> delivered` status line, and the Captain reply. Observers,
+`onStoredRecord` and readable replay receive those success records only after
+acknowledgement. Later observer records wait behind the held success records.
+A refused selection reports its reason. A disposal, validation, write or
+acknowledgement failure suppresses buffered success and reports the error.
+
+Use the settled session returned by `submitShellAction()`, or `read()` on the
+reopened controller, to render durable success. Find the `outcome` in
+`snapshot.journal` with `payload.ending` equal to `{ kind: 'delivered', delivery }`
+and `ending.delivery.rootSessionId` matching the affected root. The latest
+complete milestone supplies the proved meaning. The stopped step's diagnostic
+stays in history. If acknowledgement
+or display is lost after replacement, reopening still exposes that ending,
+even with no success record in replay. If replacement never committed, use
+ordinary interrupted-turn recovery to restore and report the prior stop.
+Recover the display by rereading the session without submitting another close.
+
+Stop older writers and upgrade the CLI, Spex and every embedded host and synced
+device sharing the store before any upgraded writer saves delivery data. The
+schema-4 runtime snapshot's optional `delivery` member can appear after ordinary
+governed work, including in retained generations and interrupted progress.
+The v20.0.0 reader rejects snapshots carrying that member even though the schema
+number is unchanged. Upgraded hosts accept earlier journals without delivery
+fields and leave unproved delivery unclaimed. Use `playbook sessions upgrade`
+for earlier on-disk formats as described above.
 
 ## Reading the published spec contracts
 

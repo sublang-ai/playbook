@@ -125,6 +125,38 @@ function route(transition: RawTransition | undefined) {
   };
 }
 
+// Artifact-only declarations from delivered-runs-6. Check their exact
+// selectors on the existing routes along with the authored outcome actions.
+const branchSuccessActions = [
+  'rememberBranchResult',
+  {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: 'branch', meaning: 'Local branch prepared', complete: false,
+      identifiers: [
+        { name: 'branch', from: 'result', path: ['branch'] },
+        { name: 'baseRevision', from: 'result', path: ['baseRevision'] },
+      ],
+    },
+  },
+];
+
+function codeMilestone(complete: boolean) {
+  return {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: 'code', meaning: 'Reviewed local work', complete,
+      identifiers: [{ name: 'finalEvaluatedRevision', from: 'result', path: ['finalEvaluatedRevision'] }],
+    },
+  };
+}
+
+const plainCodeActions = [
+  { type: 'completeWithChildSuccess', params: { childPlaybookId: 'code' } },
+  codeMilestone(true),
+];
+const prCodeActions = ['rememberCodeResult', codeMilestone(false)];
+
 const CONTEXT: DevContext = {
   runResults: '',
   developmentRequest: 'Plan the request.',
@@ -367,10 +399,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     const plainCodeSuccess = {
       guard: 'codeSucceededOnPlainPath',
       target: 'done',
-      actions: {
-        type: 'completeWithChildSuccess',
-        params: { childPlaybookId: 'code' },
-      },
+      actions: plainCodeActions,
     };
     expect(
       arms(states.callCode?.invoke?.onDone).find(
@@ -517,12 +546,12 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       branchForCode: {
         guard: 'branchSucceededForCode',
         target: 'callCode',
-        actions: 'rememberBranchResult',
+        actions: branchSuccessActions,
       },
       branchForDecide: {
         guard: 'branchSucceededForDecide',
         target: 'callDecide',
-        actions: 'rememberBranchResult',
+        actions: branchSuccessActions,
       },
       branchInsufficient: {
         guard: undefined,
@@ -548,15 +577,12 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       codeSuccessViaPullRequest: {
         guard: 'codeSucceededOnPullRequestPath',
         target: 'openPullRequest',
-        actions: 'rememberCodeResult',
+        actions: prCodeActions,
       },
       codeSuccess: {
         guard: 'codeSucceededOnPlainPath',
         target: 'done',
-        actions: {
-          type: 'completeWithChildSuccess',
-          params: { childPlaybookId: 'code' },
-        },
+        actions: plainCodeActions,
       },
       codeInsufficient: {
         guard: undefined,
@@ -608,15 +634,12 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       finalSuccessViaPullRequest: {
         guard: 'codeSucceededOnPullRequestPath',
         target: 'openPullRequest',
-        actions: 'rememberCodeResult',
+        actions: prCodeActions,
       },
       finalSuccess: {
         guard: 'codeSucceededOnPlainPath',
         target: 'done',
-        actions: {
-          type: 'completeWithChildSuccess',
-          params: { childPlaybookId: 'code' },
-        },
+        actions: plainCodeActions,
       },
       finalInsufficient: {
         guard: undefined,
@@ -712,8 +735,8 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     // Every arm entering a terminal state carries that state's own outcome,
     // so the description a host quotes holds however the run arrived there.
     expect(entering.get('done')).toEqual([
-      'completeWithChildSuccess(code)',
-      'completeWithChildSuccess(code)',
+      'completeWithChildSuccess(code),playbook.deliveryMilestone',
+      'completeWithChildSuccess(code),playbook.deliveryMilestone',
       'completeWithChildSuccess(pr)',
     ]);
     expect(
@@ -800,6 +823,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
           stateId: id,
           description: state.description,
           ...(delegated ? { role } : {}),
+          ...(id === 'openPullRequest' ? { delivery: { relay: true } } : {}),
           ...(terminalKinds[id] === undefined
             ? {}
             : { terminal: terminalKinds[id] }),

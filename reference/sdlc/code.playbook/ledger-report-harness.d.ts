@@ -56,6 +56,8 @@ export interface LedgerReportOptions {
     /** The session to open, as `mode` opens it; a new session where absent. */
     readonly sessionId?: string;
     readonly mode?: 'new' | 'continue' | 'retry' | 'recover';
+    /** Omit the shell's optional replay reader while keeping durable writes. */
+    readonly includeRunRecord?: boolean;
     /** Run in the worktree after its baseline commit, before the session opens. */
     readonly prepare?: (h: LedgerReportHarness) => Promise<void> | void;
 }
@@ -83,6 +85,8 @@ export interface LedgerReportHarness {
     readonly abandonmentCalls: string[];
     /** Every reply presented to Boss, in order. */
     readonly replies: string[];
+    /** Every Captain shell FSM telemetry payload, in order. */
+    readonly shellStates: Record<string, unknown>[];
     /** Called after each progress write the session store accepts. */
     afterProgress?: (change: any) => void;
     /** Rewrites each batch of ledger commands before it is written. */

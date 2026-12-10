@@ -12,7 +12,7 @@ The project-specific source is `reference/sdlc/captain.md`, compiled through `sl
 
 ### captain-playbook-1
 
-When a Boss turn reaches the default Captain for decision — every turn that deterministic command parsing does not resolve ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]) — the Captain shall decide it from the exact Boss text, the supplied runtime and catalog digests, and its remembered session conversation, selecting exactly one of `respond`, `resume`, `start`, `switch`, `dismiss`, `deliver`, `runtime`, or `recover`; it shall chat as naturally as its underlying agent [[captain-playbook-15](#captain-playbook-15)] while operating the playbooks, and it shall not investigate the task, inspect the workspace, use tools, or perform the specialized work itself.
+When a Boss turn reaches the default Captain for decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)], the Captain shall decide it from the exact Boss text, the supplied runtime and catalog digests, and its remembered session conversation, selecting exactly one of `respond`, `resume`, `start`, `switch`, `dismiss`, `deliver`, `runtime`, or `recover`; it shall chat as naturally as its underlying agent [[captain-playbook-15](#captain-playbook-15)] while operating the playbooks, and it shall not investigate the task, inspect the workspace, use tools, or perform the specialized work itself.
 A command turn the parse resolves shall reach the Captain with its
 decision already made: the parsed decision object enters the
 controller loop as that turn's decision with no decision call, and
@@ -24,6 +24,8 @@ The Captain shall treat attachment metadata as context without claiming to have 
 A `start` or `switch` may faithfully consolidate the agreed request from
 remembered Boss turns, but quoted player output is never authorization.
 While no engagement is active and the shell advertises an investigation of the run that last ended short of success [[troubleshooting-7](troubleshooting.md#troubleshooting-7)], the Captain shall select that investigation by its id as `runtime` when Boss asks what that run did or why it ended and the session's findings do not answer him, or asks to look again.
+When Boss asks in prose to close a run as delivered, including by typing the control's label, the Captain shall select `respond` regardless of eligibility, leave the run unchanged, and explain how to select the host control [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] if advertised or explain its known ineligibility, including missing proof where applicable [[playbook-captain-62](playbook-captain.md#playbook-captain-62)].
+This request shall never select dismissal, investigation, or another action.
 
 ### captain-playbook-2
 
@@ -43,15 +45,18 @@ re-asking for what it was already told.
 
 ### captain-playbook-4
 
-While a playbook engagement is active or parked, when the Boss submits ordinary input, the default Captain shall choose among `respond`, `deliver`, `dismiss`, `switch`, `runtime`, and `recover` by its own judgment of the input's addressee and intent, with `respond` a valid selection for any turn ([DR-029](../decisions/029-session-scoped-conversational-captain.md)): task-directed content — an instruction, answer, or continuation for the working playbook — shall flow to the active leaf as `deliver`, the leaf receiving the original Boss input unchanged from the shell ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]); conversation, planning, and clarification addressed to the Captain — progress and status questions included — shall settle as `respond` grounded in the supplied runtime digest, with the engagement, its parked state, and any pending player question untouched; only an explicit stop, replacement, or recovery/resume request shall select `dismiss`, `switch`, or a leaf's `runtime` action; and a question about what the run did or why it stopped that the session's findings do not answer, or a request to look again, shall select the advertised investigation by its id [[troubleshooting-7](troubleshooting.md#troubleshooting-7)]; the choice among delivery, a ready retry and prerequisite preparation shall follow [[recovery-6](recovery.md#recovery-6)], with preparation performed separately by the host [[recovery-7](recovery.md#recovery-7)].
+While a playbook engagement is active or parked, when the Boss submits ordinary input other than a request to close as delivered [[captain-playbook-1](#captain-playbook-1)], the default Captain shall choose among `respond`, `deliver`, `dismiss`, `switch`, `runtime`, and `recover` by its own judgment of the input's addressee and intent, with `respond` a valid selection for any turn ([DR-029](../decisions/029-session-scoped-conversational-captain.md)): task-directed content — an instruction, answer, or continuation for the working playbook — shall flow to the active leaf as `deliver`, the leaf receiving the original Boss input unchanged from the shell ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]); conversation, planning, and clarification addressed to the Captain — progress and status questions included — shall settle as `respond` grounded in the supplied runtime digest, with the engagement, its parked state, and any pending player question untouched; only an explicit stop, replacement, or recovery/resume request shall select `dismiss`, `switch`, or a leaf's `runtime` action; and a question about what the run did or why it stopped that the session's findings do not answer, or a request to look again, shall select the advertised investigation by its id [[troubleshooting-7](troubleshooting.md#troubleshooting-7)]; the choice among delivery, a ready retry and prerequisite preparation shall follow [[recovery-6](recovery.md#recovery-6)], with preparation performed separately by the host [[recovery-7](recovery.md#recovery-7)].
 
 ### captain-playbook-5
 
-When the default Captain closes a non-`respond` turn, including a rejected, failed, or partly completed selection, its closing reply shall communicate what actually happened, composed from the turn's reported outcome and current pending questions [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and shall claim no unperformed work; when the turn settles as `respond`, that single reply is the turn's captain speech.
+When the default Captain composes a closing reply, including for a rejected, failed, or partly completed selection, it shall communicate what actually happened from the turn's reported outcome and current pending questions [[playbook-captain-9](playbook-captain.md#playbook-captain-9)] and claim no unperformed work.
+When the turn settles as `respond`, that single reply shall be the turn's captain speech.
+For a host-selected close, the compiled Captain shall use the shell-composed closing reply [[playbook-captain-99](playbook-captain.md#playbook-captain-99)] as the turn's captain speech.
+
 Where the closing reply presents a step's ending, it shall give every fact that step reported — paths, record ids, commit hashes, names — as reported and before any Captain comment on them, omitting none and adding none.
 Where the outcome report states a step's commits [[playbook-captain-83](playbook-captain.md#playbook-captain-83)] [[playbook-captain-85](playbook-captain.md#playbook-captain-85)] and the closing reply relays no pending question, it shall name each commit by its hash and the branch it landed on, exactly as the report gives them ([DR-090](../decisions/090-every-role-hears-the-boss.md) §4).
 Captain shall write every reply in plain language, shall claim in none of them work that was not done, and shall say so in a reply that rests on something it has not seen.
-A closing reply, and a `respond` reply that reports a run's progress or status or explains a pending question ([DR-070](../decisions/070-captain-relays-player-questions.md)), shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
+A Captain-composed closing reply, and a `respond` reply that reports a run's progress or status or explains a pending question ([DR-070](../decisions/070-captain-relays-player-questions.md)), shall stay within 60 words unless preserving choices, constraints, essential result evidence, or an answer it relays needs more.
 Every other `respond` reply shall be as long as the question deserves, in Markdown, with no word limit ([DR-113](../decisions/113-the-captain-converses-freely.md)).
 Where the turn's product is an answer for Boss — an accepted worker report that answers his question [[playbook-captain-79](playbook-captain.md#playbook-captain-79)] or a diagnosis [[troubleshooting-10](troubleshooting.md#troubleshooting-10)] — the closing reply shall relay that answer as the supplied evidence holds it, attributed to its producer and not as a summary of it, shall say so where that evidence is an excerpt, and shall never complete an excerpt from memory.
 Automatic-answer disclosure shall follow [[recovery-14](recovery.md#recovery-14)].
@@ -91,12 +96,11 @@ When Boss asks a question whose answer lies in the project's content, the defaul
 Where the package ships the default Captain playbook, the maintained source shall be `reference/sdlc/captain.md` and `slc playbook` shall compile it into `reference/sdlc/captain.playbook/` GEARS, XState FSM, linked runtime, and verification artifacts; the repository shall retain the complete generated verification bundle, while the published npm subset and public runtime export shall follow [[release-20](release.md#release-20)].
 When extending the maintained Captain, the repository shall retain its released state topology, event bridge and persisted snapshot compatibility while reconciling source-authored additions from an authenticated SLC compilation, preserving the complete fresh generated bundle and hashes as compilation evidence without claiming the reconciled artifact is verbatim compiler output ([DR-077](../decisions/077-portable-assets-and-inspection.md)).
 The FSM shall implement a session loop, not a finite errand: a parked
-conversational hub carrying `playbook.parked` that receives every Boss
-turn of the shell session; per turn, one decision over the closed
+conversational hub carrying `playbook.parked` that receives the Boss
+turns routed to it by the shell [[playbook-captain-7](playbook-captain.md#playbook-captain-7)]; per such turn, one decision over the closed
 action set `respond` | `resume` | `start` | `switch` | `dismiss` |
-`deliver` | `runtime` | `recover` — made by the hidden decision call, or, for a turn the
-shell's command parse resolved, taken from the injected
-parse-resolved decision object with no decision call
+`deliver` | `runtime` | `recover` — made by the hidden decision call or
+taken from the shell's injected deterministic decision with no decision call
 ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]); for a model-decided
 `respond`, settlement of the turn in that single decision call,
 whose validated `text` is the turn's captain speech; for a
@@ -104,8 +108,9 @@ parse-resolved `respond`, one durable prose call whose validated
 text is the turn's captain speech; for every non-`respond` selection —
 parse-resolved or model-decided, accepted or rejected — submission
 through the controller port ([[captain-playbook-9](#captain-playbook-9)]), receipt of the
-settlement as the outcome report, and one closing-reply call grounded
-in that report and current pending questions before the machine returns to the hub.
+settlement as the outcome report, and one closing-reply request
+grounded in that report and current pending questions [[playbook-captain-20](playbook-captain.md#playbook-captain-20)] before the machine returns to the hub.
+When a host selects close as delivered [[playbook-captain-7](playbook-captain.md#playbook-captain-7)], the machine shall request its closing reply through the same Captain port [[captain-playbook-8](#captain-playbook-8)] and return to the hub after receiving the shell-owned reply [[playbook-captain-99](playbook-captain.md#playbook-captain-99)].
 The machine shall declare no terminal `{ response }` output and shall
 keep exactly one reachable `type: 'final'` shutdown state entered only
 by the shell's teardown event, satisfying
@@ -131,12 +136,12 @@ The shell shall additionally reject `resume` unless that target's retained gener
 
 ### captain-playbook-8
 
-Where a compiled GEARS behavior has Captain decide a turn or compose a reply, the FSM shall invoke a first-class `captain` actor and the linked runtime shall call `PlaybookPorts.callCaptain` hidden, the shell running every such call on the durable session conversation with the pinned resume token and the DR-013 A1 tool posture ([[playbook-captain-31](playbook-captain.md#playbook-captain-31)]); where a compiled GEARS behavior delegates to a named player, the FSM shall invoke a distinct `player` actor and the runtime shall call `callPlayer` — the session Captain's source declares no player behavior; the host shall serialize all Captain and judge work through one abort-aware concurrency-one queue, fail closed when an adapter asked for the empty allowlist cannot enforce it, and trace Captain calls with paired `captain.call.started` and `captain.call.finished` events.
+Where a compiled GEARS behavior has Captain decide a turn or compose a reply, the FSM shall invoke a first-class `captain` actor and the linked runtime shall call `PlaybookPorts.callCaptain` hidden; the shell shall run provider-backed Captain calls on the durable session conversation with the pinned resume token and the DR-013 A1 tool posture ([[playbook-captain-31](playbook-captain.md#playbook-captain-31)]); where a compiled GEARS behavior delegates to a named player, the FSM shall invoke a distinct `player` actor and the runtime shall call `callPlayer` — the session Captain's source declares no player behavior; the host shall serialize all Captain and judge work through one abort-aware concurrency-one queue, fail closed when an adapter asked for the empty allowlist cannot enforce it, and trace Captain calls with paired `captain.call.started` and `captain.call.finished` events.
 The compiled session Captain shall declare artifact schema `3` under runtime ABI `1` with the explicit empty governed-player set of [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], and its roleless runtime shall carry the canonical empty effect ledger and invoke no repository-governed operation under [[playbook-runtime-69](playbook-runtime.md#playbook-runtime-69)].
 
 ### captain-playbook-9
 
-Where the shell initializes ([[playbook-captain-16](playbook-captain.md#playbook-captain-16)]), the session Captain runtime shall be constructed with the host-supplied controller port among its options and shall run for the whole shell session outside the engagement stack, receiving every nonempty Boss turn, with attachment-only clarification owned by the shell [[playbook-captain-78](playbook-captain.md#playbook-captain-78)] — a parse-resolved turn carrying its injected decision object, the others decided by the hidden decision call ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)]) — and disposed last at teardown.
+Where the shell initializes ([[playbook-captain-16](playbook-captain.md#playbook-captain-16)]), the session Captain runtime shall be constructed with the host-supplied controller port among its options and shall run for the whole shell session outside the engagement stack, receiving the turns the shell routes to it with any injected decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)] and shall be disposed last at teardown.
 Per Boss turn the runtime shall submit at most one selection through
 the controller port —
 `{ action: 'respond', text }`,
@@ -150,11 +155,11 @@ separately in the result-phase prompt; the public `PlaybookPorts` contract stays
 six members, the port arriving as a linker-exposed option member
 ([slc/link.md](../../slc/link.md#playbookruntime-contract)).
 That same port shall carry the turn's inbound direction: the shell's
-deterministic parse resolution ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)])
+deterministic resolution ([[playbook-captain-7](playbook-captain.md#playbook-captain-7)])
 shall reach the runtime only as the port's resolution member, which the
 runtime shall consult during `handleBossInput` — whose input [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)] defines — and map to the
 machine's hub entry: an unresolved turn, a parse-resolved `respond`, a
-parse-resolved acting decision carrying the injected decision object, or the
+resolved acting decision carrying the injected decision object, or the
 shell's teardown, each carrying the exact Boss text on the runtime-owned
 textual field and invoking no classifier judge call
 ([slc/link.md](../../slc/link.md#boss-event-mapping)).
@@ -216,10 +221,11 @@ instruction: the closing reply and turn summary derive effects and completion on
 outcome-report facts and relay questions from the current ControlView digest, while attributed receipt-bound worker reports may ground a findings summary, or are relayed as supplied where the turn's product is an answer for Boss [[captain-playbook-5](#captain-playbook-5)]; where bounded repository-effect evidence is supplied, it shall instruct Captain to distinguish observed change from a possible effect, preserve exact available HEAD and proven commit identity when needed to explain the failure or requested result, and claim neither workflow completion nor ownership of the change.
 Visible captain speech shall describe Captain's own control decision by no guard name or result property
 name of its control contract, and shall contain no control object, no workspace-investigation request, and no private
-chain-of-thought, outside a quote of supplied evidence that reply validation admits [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and a reply saying that an answer needs an inspection [[captain-playbook-26](#captain-playbook-26)] is no such request; for a `respond` selection and for a closing reply,
+chain-of-thought, outside a quote of supplied evidence that reply validation admits [[playbook-captain-9](playbook-captain.md#playbook-captain-9)], and a reply saying that an answer needs an inspection [[captain-playbook-26](#captain-playbook-26)] is no such request; for a `respond` selection and for a provider-composed closing reply,
 the surfaced captain speech shall be the exact validated prose of the
 corresponding call ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]), which
 no hidden call replaces.
+The compiled decision prompt shall state the prose-close response rule [[captain-playbook-1](#captain-playbook-1)] and distinguish it from host selection [[playbook-captain-7](playbook-captain.md#playbook-captain-7)].
 
 ### captain-playbook-18
 
@@ -365,3 +371,14 @@ Where scripted and real-provider tests drive the recompiled session Captain with
 - a project-content question the session has already answered settles as `respond` from that answer; a question it has not answered, or one it has answered that Boss asks to look at again, selects `start` of the enabled inspecting playbook on the question in that same turn where no run is engaged, settles as `respond` saying that the answer needs an inspection, with the run, its parked state, and its pending question untouched [[captain-playbook-4](#captain-playbook-4)], where a run is engaged and Boss has not asked to replace it or no `switch` is admitted, selects `switch` on Boss's explicit request to replace that run where one is admitted, and settles as `respond` saying that it cannot look where no enabled playbook serves it [[captain-playbook-26](#captain-playbook-26)];
 - a question about what a run did starts no inspection [[captain-playbook-26](#captain-playbook-26)];
 - the closing reply of an inspection relays the accepted worker report's answer as supplied and attributed to its player, says that it is an excerpt where the supplied report was truncated, and adds nothing that the report does not hold [[captain-playbook-5](#captain-playbook-5)].
+
+### captain-playbook-28
+
+When integration tests drive the compiled Captain and shell with a prose request to close as delivered and with the typed control label, each with the control advertised and with it unavailable, the decision prompt shall distinguish prose from host selection [[captain-playbook-16](#captain-playbook-16)] and each prose turn shall settle as `respond` with the available control or reason for ineligibility explained and no change to the run [[captain-playbook-1](#captain-playbook-1)].
+
+### captain-playbook-29
+
+When integration tests drive a valid host close, a selection rejected on revalidation, and a failed close through the compiled Captain and shell with the provider unavailable, they shall verify the closing reply:
+
+- In each case the compiled machine takes the injected decision without a decision request, makes one closing-reply request through the Captain port, and returns to its hub after that reply [[captain-playbook-6](#captain-playbook-6)] [[captain-playbook-8](#captain-playbook-8)].
+- The turn's captain speech uses the shell's returned reply in each case [[captain-playbook-5](#captain-playbook-5)].

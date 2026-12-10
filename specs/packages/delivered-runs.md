@@ -1,0 +1,84 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
+
+# delivered-runs: Report and close work that shipped
+
+## Intent
+
+Let Boss distinguish what a request delivered from what stopped its workflow, and close proved delivery without repeating the work ([DR-117](../decisions/117-close-a-delivered-run.md)).
+
+## External Behavior
+
+### delivered-runs-1
+
+For each request, Boss and hosts shall see only milestones established on the path actually taken, from declared arms [[playbook-runtime-112](playbook-runtime.md#playbook-runtime-112)] in each contributing runtime's current scope [[playbook-runtime-113](playbook-runtime.md#playbook-runtime-113)], including child milestones attributed through declared calls [[playbook-runtime-114](playbook-runtime.md#playbook-runtime-114)].
+
+### delivered-runs-2
+
+For each stop below, the shell shall make the affected root's delivery projection available to hosts live [[playbook-captain-6](playbook-captain.md#playbook-captain-6)] and on journal replay [[playbook-captain-41](playbook-captain.md#playbook-captain-41)]:
+
+| Counts as a stop | Does not |
+| --- | --- |
+| An engaged leaf parked in failure or at an unresolved effect; a root reaching an authored failure terminal; lost position settled in chat; root dismissal (including by switch), abandonment or give-up | A live invocation, ordinary quiescence or pending Boss question alone, a child's normal return, ordinary success, or adapter teardown |
+
+- The projection is exactly `{ rootSessionId, command, complete, milestones, commits }`: the shell root's session UUID and registered slash command including its slash, the boolean “at least one current milestone proves complete”, and the two ordered lists below. Omit the projection exactly when both lists are empty. Keep the stop diagnostic separate.
+- `milestones` contains the path's ordered milestones [[playbook-runtime-113](playbook-runtime.md#playbook-runtime-113)] [[playbook-runtime-114](playbook-runtime.md#playbook-runtime-114)]. Take the projection at the stop before releasing or replacing frames; for lost position use the pre-turn evidence identified by [[recovery-27](recovery.md#recovery-27)].
+- `commits` lists `{ oid, standing, branch? }` in receipt order, oldest first within a receipt. Use the existing ledger commit-fact rule [[playbook-captain-83](playbook-captain.md#playbook-captain-83)] over the boundary identities attributed to this request [[playbook-runtime-113](playbook-runtime.md#playbook-runtime-113)] [[playbook-runtime-114](playbook-runtime.md#playbook-runtime-114)]. Use `made`, `gained` (maker unknown) or `already-at` according to the evidence; HEAD movement alone is not a commit. Keep the first of identical entries. No host-supplied investigation record, candidate or guess from turn order is required; omit evidence whose ownership cannot be established.
+
+### delivered-runs-3
+
+When a reply reports a stop listed in [[delivered-runs-2](#delivered-runs-2)], the shell shall prepend the following plain-text block for each affected root with a nonempty projection, in stop order, before model or fallback prose, unresolved-effect, failure or control lines [[playbook-captain-69](playbook-captain.md#playbook-captain-69)]:
+
+| Line | Rendering |
+| --- | --- |
+| Milestones | Latest complete milestone first if present, then the others newest first, up to four: `Delivered /<command>: <meaning>` for a complete milestone, `Progress /<command>: <meaning>` otherwise. Append each of its first eight identifiers as ` · <name>=<value>`. |
+| Commit evidence, even without a milestone | One line `Commits /<command>: <entries>`, omitting the line for an empty list. Show the latest eight entries in their original order, separated by ` · `: `made <oid>`, `gained <oid> (maker unknown)`, or `already at <oid>`, each followed by ` ⎇ <branch>` if known. |
+
+- In these templates `/<command>` is the registered command including its slash. After each limited list append ` · +<n> more` if entries were omitted, on a separate line for omitted milestones. Render fields as literal text, never Markdown or terminal markup: replace control characters and line separators with spaces and take the first 160 Unicode scalar values of each field plus `…` if shortened. Limits apply to display, not identity matching.
+- Apply the same block to model and shell replies, including fallback, on each reported stop even if Boss has seen these facts before.
+
+### delivered-runs-4
+
+When the shell advertises closing the run as delivered [[playbook-captain-62](playbook-captain.md#playbook-captain-62)], Boss shall see that control after the stop explanation alongside the existing choices at their usual standing, and may select it through the host in the same way as give-up [[playbook-captain-7](playbook-captain.md#playbook-captain-7)].
+
+### delivered-runs-5
+
+When Boss closes the run as delivered [[delivered-runs-4](#delivered-runs-4)], Boss and hosts shall see one successful ending for that root:
+
+- Its terminal meaning is the proved complete milestone, with the later step's failure preserved as a diagnostic and no further model call or repeated work [[playbook-captain-99](playbook-captain.md#playbook-captain-99)].
+- The durable `delivered` ending identifies that success on reopen [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] [[playbook-cli-114](playbook-cli.md#playbook-cli-114)].
+
+### delivered-runs-6
+
+The shipped PR and DEV schema-3 artifacts shall declare the following milestones and relay at existing workflow boundaries, without requiring new Source actions or GEARS outcomes [[playbook-runtime-112](playbook-runtime.md#playbook-runtime-112)] [[playbook-runtime-114](playbook-runtime.md#playbook-runtime-114)]:
+
+| Artifact and boundary | Key, Boss-facing meaning, completeness and ordered identifiers |
+| --- | --- |
+| DEV `createBranch`, either validated BRANCH success arm [[playbook-48](playbook.md#playbook-48)] | `branch`, “Local branch prepared”, partial: `branch`, `baseRevision` from the accepted branch result. |
+| DEV `callCode` or `callCodeAfterDecide`, validated clean or conditional CODE success [[playbook-38](playbook.md#playbook-38)] | `code`, “Reviewed local work”, complete on `codeSucceededOnPlainPath`, partial on `codeSucceededOnPullRequestPath`: `finalEvaluatedRevision` from the validated CODE output. The plain arm goes directly to success; no artificial stop. |
+| PR `openPullRequest`, accepted `opened` to `waitForChecks` or `recordFollowUp` [[playbook-44](playbook.md#playbook-44)] [[playbook-49](playbook.md#playbook-49)] | `pr`, “PR opening reported and accepted”, partial. Bind these identity names to the same-named context pins after assignment: `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase`, `deliveryBranch`, `publishedHead`. Only the head is supplied by the unchanged receipt; the remaining pins are accepted semantic fields. |
+| PR `publishFix`, confirmed zero exit to `waitForFixChecks` or `recordFollowUp` [[playbook-45](playbook.md#playbook-45)] [[playbook-46](playbook.md#playbook-46)] | Replace `pr` with “Repaired PR head confirmed”, partial, the same pins after assigning the remotely confirmed new head. |
+| PR `mergePullRequest`, declared zero exit `merged` to `updateLocalDefault` [[playbook-47](playbook.md#playbook-47)] | Replace `pr` with “Pull request merged”, complete, the same pins for the exact GitHub-confirmed merge before attempting the local update. Opening, green checks, queuing, submission alone, a mismatch or an unconfirmed observation cannot select this arm. |
+| DEV `openPullRequest`, the correlated call to PR on its PR route [[playbook-38](playbook.md#playbook-38)] | Declare `relay: true`: keep the called PR's milestones, including their pins and completeness, independently of the caller's later routing. No other DEV or PR call relays child milestones. |
+
+## Verification
+
+### delivered-runs-7
+
+When integration tests drive the shipped artifacts against Git and a controlled GitHub remote, and the shell against fault-injected linked fixtures for later stops, they shall verify this boundary matrix:
+
+| Execution | Assertions |
+| --- | --- |
+| Shipped plain and PR paths, opening and confirmed repair; open, green, queued, mismatched, unconfirmed and exact merged head | Conformance and execution establish the declared keys, literal meanings, pins, order and extent at the actual arms, never by prose or exit alone [[delivered-runs-1](#delivered-runs-1)] [[delivered-runs-6](#delivered-runs-6)]; plain CODE goes straight to success, as do normal PR returns, and a nonzero local-update exit after merge is still successful delivery. |
+| Conditional CODE success on the plain path and on the PR path; PR opening or confirmed repair with a follow-up still to record | The plain arm establishes complete local delivery at the evaluated revision, and the PR arm establishes partial local progress at that revision. A stop on the PR recording step before merge reports the accepted opening or confirmed repaired head first and offers no close as delivered [[delivered-runs-2](#delivered-runs-2)] [[delivered-runs-3](#delivered-runs-3)] [[delivered-runs-4](#delivered-runs-4)] [[delivered-runs-6](#delivered-runs-6)]. |
+| Inject a control-plane exception at local-update invocation after real merge confirmation, not a negative local-update result; separately let PR return to a declaring fixture caller that then runs a governed player step with no matching outcome | A live nested stop and a later caller stop expose the same PR proof plus the real diagnostic in telemetry and journal, including on reopen without optional investigation data [[delivered-runs-2](#delivered-runs-2)]. |
+| Commit-only, accepted opening, merge, no evidence; fresh, restored and adopted roots; model reply and shell fallback; dismissal/switch, failure terminal and lost position | Check the exact first lines, bounds and remainder counts, partial versus complete wording, unavailable attribution and order before diagnostic and choices; previously reported receipts still appear as status [[delivered-runs-2](#delivered-runs-2)] [[delivered-runs-3](#delivered-runs-3)]. |
+| Retry the same position, restart a called run, reject its returned call at the bridge, replan in the same root or start a fresh root; include an uncorrelated or non-relaying child's merge | Only the declared invocation in the still-current scope supplies milestones; an earlier scope cannot authorize close, and a transport or routing failure cannot destroy already established correlated proof [[delivered-runs-1](#delivered-runs-1)] [[delivered-runs-2](#delivered-runs-2)]. |
+
+### delivered-runs-8
+
+When a host integration suite exercises the close boundary with providers unavailable, it shall verify the following cases:
+
+- Only the eligible parked root offers the exact ready label after the failure; partial, idle, question-only, busy, fenced, stale and repeated selections cannot close a run [[delivered-runs-4](#delivered-runs-4)].
+- A successful selection presents the proved meaning and the later step's diagnostic with one successful ending, makes no calls, and reopens as delivered [[delivered-runs-5](#delivered-runs-5)].
+- A refusal, disposal fault or interrupted write leaves Boss with the prior stop or the durable delivered ending on reopen, without repeating work or reporting a success that was never saved [[delivered-runs-5](#delivered-runs-5)].

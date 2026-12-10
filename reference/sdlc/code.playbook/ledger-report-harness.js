@@ -183,6 +183,7 @@ export async function withLedgerReports(options, body) {
         closingPrompts: [],
         abandonmentCalls: [],
         replies: [],
+        shellStates: [],
         crashed: false,
         cancelNextReply: false,
         since(from) {
@@ -260,6 +261,7 @@ export async function withLedgerReports(options, body) {
                 const mine = generation;
                 return {
                     ...lease,
+                    ...(options.includeRunRecord === false ? { readStream: undefined } : {}),
                     async recordProgress(change) {
                         if (lost(mine))
                             throw new Error('process lost');
@@ -314,6 +316,9 @@ export async function withLedgerReports(options, body) {
             observers: [
                 {
                     onRecord(record) {
+                        if (record.type === 'captain_telemetry' && record.topic === 'playbook.captain.fsm.state') {
+                            h.shellStates.push(record.payload);
+                        }
                         if (record.type !== 'captain_reply')
                             return;
                         h.replies.push(record.text);

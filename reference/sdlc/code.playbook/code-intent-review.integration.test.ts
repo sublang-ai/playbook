@@ -1809,6 +1809,7 @@ describe('model-free review at the round bound through compiled DEV', () => {
         expect(result.snapshot.reviewEvents).toEqual([{ kind: 'blocked', ...designSource }]);
         expect(reply).toContain(`Findings from the review at ${designRevision} (exchange ${report.sourceReviewId}) blocked the next step.`);
         expect(reviewQuotes(reply)).toEqual([report.reviewerOutput]);
+        expect(controller.listShellActions().map(({ id }) => id)).not.toContain('close-delivered');
         return;
       }
 

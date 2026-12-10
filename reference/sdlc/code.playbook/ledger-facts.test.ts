@@ -3,6 +3,8 @@
 
 import { describe, expect, it } from 'vitest';
 import type {
+  JsonValue,
+  PlaybookDeliveryRecord,
   PlaybookEffectBoundary,
   PlaybookEffectLedger,
   PlaybookEffectLogicalOperation,
@@ -15,7 +17,9 @@ import {
   isReportedEvidence,
   latestCommitsLine,
   legacyReportedEvidence,
+  projectDelivery,
   readLedgerFacts,
+  renderDelivery,
 } from './ledger-facts.js';
 
 // DR-115: the facts the effect ledger proves, read from hand-built ledgers
@@ -30,7 +34,7 @@ const BRANCH = 'feature/work';
 const uuid = (n: number) => `9a000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 /** `projection` holds the worktree's uncommitted entries; none by default. */
-const observation = (head: string, branch?: string, projection: Record<string, unknown> = {}) => ({
+const observation = (head: string, branch?: string, projection: Record<string, JsonValue> = {}) => ({
   worktree: '/w',
   gitDir: '/w/.git',
   head,
@@ -66,7 +70,7 @@ function otherReceipt(
   baseHead: string,
   afterHead: string,
   branch?: string,
-  afterProjection?: Record<string, unknown>,
+  afterProjection?: Record<string, JsonValue>,
 ): PlaybookRepositoryReceipt {
   return {
     classification,
@@ -196,7 +200,7 @@ describe('commit facts (CAPTAIN-83)', () => {
   });
 
   it('states a movement of HEAD as leaving changes uncommitted only where its after observation holds any, and lists no commit for it', () => {
-    const facts = (projection: Record<string, unknown>, named = true) =>
+    const facts = (projection: Record<string, JsonValue>, named = true) =>
       readLedgerFacts(ledger([{ id: 1, receipt: otherReceipt('observation-ambiguous', BASE, C1, named ? BRANCH : undefined, projection), check: 'passed' }]));
     const [clean] = facts({});
     expect(clean).toEqual({
@@ -465,6 +469,130 @@ describe('boundaries a reader cannot place (troubleshooting-2)', () => {
     const named = ledger([{ id: 3, receipt: otherReceipt('unchanged', C1, C1, BRANCH), check: 'passed', namedCommit: C1 }]);
     expect(lines(named)).toHaveLength(1);
     expect(lines(named, new Set([uuid(3)]))).toEqual([]);
+  });
+});
+
+describe('delivery projection and rendering', () => {
+  const rootSessionId = uuid(902);
+  const command = '/dev';
+  const project = (
+    value: PlaybookEffectLedger,
+    ids: readonly number[],
+    milestones: PlaybookDeliveryRecord['milestones'] = [],
+  ) => projectDelivery(rootSessionId, command, {
+    scopeId: uuid(903),
+    milestones,
+    boundaryIds: ids.map(uuid),
+  }, value);
+
+  it('omits a projection without milestones or attributable commit proof', () => {
+    const value = ledger([
+      { id: 1, receipt: commitReceipt(BASE, [C1]), check: 'passed' },
+      { id: 2, receipt: otherReceipt('observation-ambiguous', C1, C2), check: 'passed' },
+      { id: 3 },
+    ]);
+    expect(projectDelivery(rootSessionId, command, undefined, value)).toBeUndefined();
+    expect(project(value, [2, 3])).toBeUndefined();
+    expect(project(value, [])).toBeUndefined();
+  });
+
+  it('requires every contributing boundary for call and logical receipts', () => {
+    const value = ledger([
+      { id: 1, receipt: otherReceipt('observation-ambiguous', BASE, C1), check: 'passed', operation: 10 },
+      { id: 2, receipt: commitReceipt(C1, [C2]), check: 'passed', callReceipt: commitReceipt(BASE, [C1, C2]), operation: 10 },
+      { id: 3, receipt: otherReceipt('observation-ambiguous', BASE, C3), operation: 20 },
+      { id: 4, receipt: otherReceipt('unchanged', C3, C3, BRANCH), check: 'passed', operation: 20 },
+    ], [
+      { id: 10, boundaries: [1, 2] },
+      { id: 20, boundaries: [3, 4], logicalReceipt: commitReceipt(BASE, [C3]) },
+    ]);
+    const own = { oid: C2, standing: 'made' };
+    expect(project(value, [2, 4])?.commits).toEqual([own]);
+    expect(project(value, [1, 3])).toBeUndefined();
+    expect(project(value, [1, 2, 3, 4])?.commits).toEqual([
+      { oid: C1, standing: 'made' },
+      own,
+      { oid: C3, standing: 'gained', branch: BRANCH },
+    ]);
+  });
+
+  it('keeps the first exact commit tuple in receipt order independently of event reporting', () => {
+    const receipt = commitReceipt(BASE, [C2], { branch: BRANCH });
+    const value = ledger([
+      { id: 1, receipt: commitReceipt(BASE, [C1, C2], { branch: BRANCH }), check: 'passed' },
+      { id: 2, receipt, check: 'passed' },
+      { id: 3, receipt },
+      { id: 4, receipt: commitReceipt(BASE, [C2], { branch: 'other' }), check: 'passed' },
+      { id: 5, receipt: otherReceipt('unchanged', C2, C2, BRANCH), check: 'passed', namedCommit: C2 },
+      { id: 6, receipt: commitReceipt(BASE, [C2]), check: 'passed' },
+    ]);
+    const facts = readLedgerFacts(value);
+    const reported = addReportedEvidence(emptyReportedEvidence(), facts.map(({ evidence }) => evidence));
+    const projection = project(value, [6, 5, 4, 3, 2, 1]);
+    expect(projection).toEqual({
+      rootSessionId, command, complete: false, milestones: [],
+      commits: [
+        { oid: C1, standing: 'made', branch: BRANCH },
+        { oid: C2, standing: 'made', branch: BRANCH },
+        { oid: C2, standing: 'gained', branch: BRANCH },
+        { oid: C2, standing: 'made', branch: 'other' },
+        { oid: C2, standing: 'already-at', branch: BRANCH },
+        { oid: C2, standing: 'made' },
+      ],
+    });
+    expect(renderDelivery(projection!)).toEqual([
+      `Commits /dev: made ${C1} ⎇ ${BRANCH} · made ${C2} ⎇ ${BRANCH} · gained ${C2} (maker unknown) ⎇ ${BRANCH} · made ${C2} ⎇ other · already at ${C2} ⎇ ${BRANCH} · made ${C2}`,
+    ]);
+    expect(readLedgerFacts(value)).toEqual(facts);
+    expect(readLedgerFacts(value).every(({ evidence }) => isReportedEvidence(reported, evidence))).toBe(true);
+  });
+
+  it('keeps full proof and displays the latest complete milestone first within the list limits', () => {
+    const identifiers = Array.from({ length: 10 }, (_, i) => ({ name: `id${i}`, value: `value${i}` }));
+    const milestones = Array.from({ length: 7 }, (_, i) => ({
+      key: `dev/milestone-${i}`,
+      meaning: `Milestone ${i}`,
+      complete: i < 2,
+      identifiers: i === 1 ? identifiers : [{ name: 'step', value: String(i) }],
+    }));
+    const commits = Array.from({ length: 26 }, (_, i) => i.toString(16).padStart(40, '0'));
+    const value = ledger([{ id: 1, receipt: commitReceipt(BASE, commits), check: 'passed' }]);
+    const projection = project(value, [1], milestones)!;
+    expect(projection.complete).toBe(true);
+    expect(projection.milestones).toEqual(milestones);
+    expect(projection.commits.map(({ oid }) => oid)).toEqual(commits);
+    expect(renderDelivery(projection)).toEqual([
+      `Delivered /dev: Milestone 1 · ${identifiers.slice(0, 8).map(({ name, value }) => `${name}=${value}`).join(' · ')} · +2 more`,
+      'Progress /dev: Milestone 6 · step=6',
+      'Progress /dev: Milestone 5 · step=5',
+      'Progress /dev: Milestone 4 · step=4',
+      '· +3 more',
+      `Commits /dev: ${commits.slice(-8).map((oid) => `made ${oid}`).join(' · ')} · +18 more`,
+    ]);
+  });
+
+  it('renders literal single-line fields bounded by Unicode scalar values', () => {
+    const exact = '😀'.repeat(160);
+    const rawBranch = `${exact}\u2029tail`;
+    const otherBranch = `${exact}\u2029other`;
+    const milestones = [{
+      key: 'dev/pr',
+      meaning: '*accepted*\t`PR`\nhead\rready\u2028now\u202e!',
+      complete: false,
+      identifiers: [{ name: 'pin\u007f', value: exact }, { name: 'other', value: '\ud800\u001b[31m' }],
+    }];
+    const value = ledger([
+      { id: 1, receipt: commitReceipt(BASE, [C1], { branch: rawBranch }), check: 'passed' },
+      { id: 2, receipt: commitReceipt(BASE, [C1], { branch: otherBranch }), check: 'passed' },
+    ]);
+    const projection = project(value, [1, 2], milestones)!;
+    expect(projection.milestones).toEqual(milestones);
+    expect(projection.commits.map(({ branch }) => branch)).toEqual([rawBranch, otherBranch]);
+    expect(renderDelivery(projection)).toEqual([
+      `Progress /dev: *accepted* \`PR\` head ready now ! · pin =${exact} · other=  [31m`,
+      `Commits /dev: made ${C1} ⎇ ${exact}… · made ${C1} ⎇ ${exact}…`,
+    ]);
+    expect(renderDelivery(project(ledger([]), [], milestones)!)).toHaveLength(1);
   });
 });
 
