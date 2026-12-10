@@ -8,7 +8,7 @@
 Coder completed all eleven tasks on 2026-12-09.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
 The independent REVIEW covered the entire implementation, including the Task 1 spec corrections.
-Its first round raised eight findings, addressed in the review-fix commit; the Reviewer’s verdict on those fixes is pending.
+Its second round on `020e3793` confirmed findings 1, 3, 4, 5 and 7 were resolved. The remaining parts of 2, 6 and 8 and the new finding 9 await the Reviewer’s verdict on this fix.
 Boss retains acceptance and manual publication.
 
 ## Intent
@@ -55,5 +55,5 @@ For each workflow, update any changed public contract in `slc/workflow-contracts
 - On the built candidate, run `pnpm exec vitest run --config vitest.acceptance.config.ts acceptance/playbook-live.acceptance.test.ts -t 'review at the round bound'`. Add cases under that selector using the installed workflows and the configured real Reviewer and Judge. Supply committed scopes with each recorded leftover and a material blocker at round three. Require both eligible handoffs and the blocking stop to execute, with no fourth round, and record the actual verdicts.
 
 The composed Git regressions verified the first implementation commit, final tree and Boss reply for both incident sequences.
-On the installed candidate, the live Reviewer and Judge handed the two stale citations at `d893e502` and the untestable clause at `23cf647a` to CODE.
-They stopped the material delivery-proof conflict at `0c247f2e`. Each fixture reached its verdict on the third round after two Coder dispositions.
+On the installed first review fix (`020e3793`), the live Reviewer and Judge handed the stale citations at `e36fa027` and the untestable clause at `67e3bc08` to CODE and stopped the material delivery-proof conflict at `b805b579`.
+On the installed second review fix, the two incident fixtures reached `passedWithFindings` at `bbd48538` and `2b0fe286`, respectively. The blocker reached `unsettled` at `13ad02e7`. All three verdicts came at round three after two Coder dispositions.

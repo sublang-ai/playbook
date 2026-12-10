@@ -191,7 +191,9 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       expect(input.role).toBe('analyst');
       expect(input.prompt).toBe(item?.prompt.join('\n'));
       expect(Object.entries(input.result).slice(0, -1)).toEqual(
-        item?.results.map(({ guard, description }) => [guard, description]),
+        item?.results.map(
+          ({ guard, description }: { guard: string; description: string }) => [guard, description],
+        ),
       );
       expect(input.result.needsBossReply).toContain('question:');
     }
@@ -284,10 +286,14 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       ]),
     );
     for (const id of NESTED_ITEM_IDS) {
-      expect(byId.get(id), id).toBeDefined();
-      expect(byId.get(id)?.delegated).toBe(false);
-      expect(byId.get(id)?.player).toBeUndefined();
-      expect(byId.get(id)?.results, id).toEqual([]);
+      const item = byId.get(id);
+      expect(item, id).toBeDefined();
+      expect(item?.delegated).toBe(false);
+      expect(item?.player).toBeUndefined();
+      expect(item?.results, id).toEqual([]);
+      const [statement, ...attachments] = gearsSection(id).trim().split('\n').filter(Boolean);
+      expect(statement, id).toContain(`Captain shall call playbook \`${NESTED_CHILD[id]}\`:`);
+      expect(attachments, id).toEqual(item?.prompt.map((line) => `> ${line}`));
     }
     expect(
       enumeratePlayerStates(devMachine).some(({ sourceItem }) =>
@@ -387,6 +393,22 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     ).toEqual(plainCodeSuccess);
   });
 
+  it('states the review handoffs in requirements cited by their verification flows', () => {
+    for (const [requirement, call, verification] of [
+      ['dev-36', 'dev-4', ['dev-28', 'dev-29']],
+      ['dev-37', 'dev-6', ['dev-29']],
+    ] as const) {
+      const body = gearsSection(requirement).trim();
+      expect(body, requirement).toContain(citation(call));
+      expect(body, requirement).toMatch(/^[^\n]+:\n\n(?:- [^\n]+(?:\n|$))+$/);
+      expect(source, requirement).toContain(body.replace(/ \[\[dev-\d+\]\(#dev-\d+\)\]/g, ''));
+      for (const test of verification) {
+        expect(gearsSection(test), test).toContain(citation(requirement));
+      }
+    }
+    expect(gearsSection('dev-35')).toContain(`a design report ${citation('dev-36')}`);
+  });
+
   it('pins every authored child outcome to its compiled route', () => {
     for (const clause of [
       '`dev` completes with the successful result of its final child call.',
@@ -430,7 +452,6 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-4')).toContain(
       'When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call playbook `code`:',
     );
-    expect(gearsSection('dev-4')).toContain('frame the ordinary CODE request with the typed `design` header');
     expect(gearsSection('dev-26')).toContain(
       '- the `decide`-owned commit and exact evaluated repository revision passed to `code` [[dev-4](#dev-4)], from the result of `decide` [[dev-3](#dev-3)];',
     );
@@ -446,7 +467,6 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-6')).toContain(
       'While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:',
     );
-    expect(gearsSection('dev-6')).toContain('frame the ordinary PR request with the typed `implementation` header');
     expect(gearsSection('dev-35')).toContain('either CODE success requires a `verifiedDesign` witness');
     // Only after `branch` succeeds does `dev` continue with `code`, or with
     // `decide` and then `code`, through the plain path's own call.

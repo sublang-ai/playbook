@@ -9,7 +9,7 @@ import { dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createEvent, type AgentAdapter, type AgentEvent, type AgentOptions } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
-import { assign, createMachine } from 'xstate';
+import { assign, createMachine, type DoneActorEvent } from 'xstate';
 import { decodeReviewHandoff, encodeReviewHandoff, type ReviewReport } from '../../../src/review-handoff.js';
 import type { PlaybookTraceEvent } from '../../../src/runtime.js';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-runtime.js';
@@ -19,7 +19,7 @@ import devEntry from '../dev.playbook/dev.registry.js';
 import reviewEntry from '../review.playbook/review.registry.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
-import type { PlaybookCaptainFrameSnapshot, PlaybookCaptainRegistryEntry } from './playbook-captain.js';
+import { assertPlaybookCaptainShellSnapshot, type PlaybookCaptainFrameSnapshot, type PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore, type SessionProgressChange } from './session-store.js';
 import { openSessionHost, type SessionHostController } from './session-host.js';
 
@@ -27,7 +27,8 @@ const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
   (await exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
 type Scenario = 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
-  | 'standalone-verification' | 'dev-verification' | 'design-handoff' | 'standalone-follow-up' | 'dev-incident';
+  | 'standalone-verification' | 'dev-verification' | 'design-handoff' | 'standalone-follow-up'
+  | 'standalone-follow-up-boss-reply' | 'dev-incident';
 const COMPLETED_IR = 'specs/intents/001-completed.md';
 const COMPLETED_IR_TEXT = `# IR-001: Completed Work
 
@@ -155,6 +156,8 @@ const { readFileSync } = require('node:fs');
 assert.equal(readFileSync('status.txt', 'utf8'), 'Ready\\n');
 `;
 const IMPLEMENTATION_FOLLOW_UP = 'F1 · Update the link in delivery.md to the existing display policy and check it resolves. The display, interface, acceptance criteria and required verification are intact.';
+const FINAL_REVIEW_QUESTION = 'Which approved page should the follow-up cite, display-policy.md or recipient-policy.md?';
+const FINAL_REVIEW_ANSWER = 'Use display-policy.md as the approved target for the local delivery follow-up.';
 const DESIGN_IR = 'specs/intents/042-display.md';
 const DESIGN_IR_TEXT = `# IR-042: Display Labels
 
@@ -732,7 +735,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
   expect(evidence.reviewers).toBe(0);
   if (evidence.taskCommits.length === 1) {
     expect(prompt).toContain(design.finding);
-    const files = { ...incidentImplementation(incident), [INCIDENT_IR]: ir.replace('1. [ ]', '1. [x]') };
+    const files: Record<string, string> = { ...incidentImplementation(incident), [INCIDENT_IR]: ir.replace('1. [ ]', '1. [x]') };
     if (incident.outcome === 'follow-up') {
       files['delivery.md'] = `${DELIVERY_CITATION}\n`;
       files['policy.md'] = 'The approved delivery policy.\n';
@@ -757,7 +760,8 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
 function adapterFor(evidence: Evidence) {
   const useDevIr = evidence.scenario === 'dev-verification';
   const verifyReview = evidence.scenario === 'pass';
-  const localFollowUp = evidence.scenario === 'standalone-follow-up';
+  const askFinalReviewQuestion = evidence.scenario === 'standalone-follow-up-boss-reply';
+  const localFollowUp = evidence.scenario === 'standalone-follow-up' || askFinalReviewQuestion;
   const irText = verifyReview ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT;
   return class DeterministicAdapter implements AgentAdapter {
     readonly agent = 'claude-code';
@@ -839,8 +843,21 @@ function adapterFor(evidence: Evidence) {
         if (localFollowUp) {
           expect(await runCheck(await stagedSnapshot(evidence.cwd), 'check-greeting.cjs')).toBe(0);
           expect(await git(evidence.cwd, 'show', 'HEAD:delivery.md')).toBe('See [policy](old-policy.md).');
-          evidence.marker = evidence.reviewers === 3 ? 'READY' : 'FINDINGS';
-          result = `Observed the committed greeting and its passing verification.\n${IMPLEMENTATION_FOLLOW_UP}`;
+          if (askFinalReviewQuestion && evidence.reviewers === 3) {
+            evidence.marker = 'QUESTION';
+            result = FINAL_REVIEW_QUESTION;
+          } else {
+            const finalReview = evidence.reviewers === (askFinalReviewQuestion ? 4 : 3);
+            if (askFinalReviewQuestion && finalReview) {
+              expect(prompt).toContain('Boss ⟶');
+              expect(prompt).toContain(FINAL_REVIEW_ANSWER);
+            }
+            evidence.marker = finalReview ? 'READY' : 'FINDINGS';
+            const followUp = askFinalReviewQuestion && finalReview
+              ? IMPLEMENTATION_FOLLOW_UP.replace('the existing display policy', 'display-policy.md')
+              : IMPLEMENTATION_FOLLOW_UP;
+            result = `Observed the committed greeting and its passing verification.\n${followUp}`;
+          }
         } else if (findings) {
           evidence.marker = 'FINDINGS';
           result = verifyReview ? FEATURE_FINDING : 'One material finding: the committed feature says broken; fix it.';
@@ -987,7 +1004,7 @@ function nestedCodeCaller(evidence: Evidence): PlaybookCaptainRegistryEntry {
           input: ({ context }) => ({ stateId: 'runCode', playbookId: 'code', text: context.wire }),
           onDone: [
             {
-              guard: ({ event }) => !cleanOnly ||
+              guard: ({ event }: { event: DoneActorEvent }) => !cleanOnly ||
                 (event.output as { output?: { allReviewsPassed?: unknown } }).output?.allReviewsPassed === true,
               target: 'done',
             },
@@ -1039,7 +1056,8 @@ async function fixture(scenario: Scenario, run: (f: {
   await git(cwd, 'config', 'user.name', 'Fixture');
   await git(cwd, 'config', 'user.email', 'fixture@example.invalid');
   await writeFile(join(cwd, 'base.txt'), 'baseline\n');
-  const verifyGreeting = scenario === 'standalone-verification' || scenario === 'dev-verification' || scenario === 'standalone-follow-up';
+  const localFollowUp = scenario === 'standalone-follow-up' || scenario === 'standalone-follow-up-boss-reply';
+  const verifyGreeting = scenario === 'standalone-verification' || scenario === 'dev-verification' || localFollowUp;
   if (scenario !== 'standalone-verification') await mkdir(join(cwd, 'specs', 'intents'), { recursive: true });
   if (incident !== undefined) {
     await writeFile(join(cwd, 'delivered-runs.md'), '### delivered-runs-4\n\nThe shell admits the selected close action.\n');
@@ -1055,9 +1073,12 @@ async function fixture(scenario: Scenario, run: (f: {
     await writeFile(join(cwd, 'prefix.txt'), 'Hello\n');
     await writeFile(join(cwd, 'recipient.txt'), 'everyone\n');
     await writeFile(join(cwd, 'check-greeting.cjs'), GREETING_CHECK_SCRIPT);
-    if (scenario === 'standalone-follow-up') {
+    if (localFollowUp) {
       await writeFile(join(cwd, 'delivery.md'), 'See [policy](old-policy.md).\n');
       await writeFile(join(cwd, 'display-policy.md'), 'The approved greeting policy.\n');
+      if (scenario === 'standalone-follow-up-boss-reply') {
+        await writeFile(join(cwd, 'recipient-policy.md'), 'The approved recipient selection policy.\n');
+      }
     }
   } else {
     await writeFile(join(cwd, EXISTING_IR), scenario === 'pass' ? VERIFIED_IR_TEXT : EXISTING_IR_TEXT);
@@ -1543,39 +1564,75 @@ describe('model-free intent review through real CODE and REVIEW', () => {
     }, design);
   }, 45_000);
 
-  it('restores the nested REVIEW position when its terminal event save fails', async () => {
-    let rejected = false;
-    await fixture('standalone-follow-up', async ({ controller, evidence, reopen }) => {
-      await expect(controller.handleBossTurn(`/code ${GREETING_REQUEST}`)).rejects.toThrow();
-      expect(rejected).toBe(true);
-      const saved = (await controller.read())!;
-      expect(saved.state).toBe('uncertain');
-      const progress = saved.uncertain!.progress!;
-      expect(progress.snapshot?.frames?.map((frame) => frame.playbookId)).toEqual(['code', 'review']);
-      const step = progress.steps.find(({ id }) => id === progress.positionStepId)!;
-      expect(step.result).toMatchObject({ guard: 'readyWithFindings' });
-      expect(step.workerEvidence?.boundaryId).toBe(saved.effectLedger.boundaries.at(-1)?.boundaryId);
-      expect(progress.reviewEvents ?? []).toEqual([]);
-      expect(evidence.reviewers).toBe(3);
+  it.each([
+    { entry: 'the initial call', scenario: 'standalone-follow-up', finalReviewerCall: 3 },
+    { entry: 'a delivered Boss reply', scenario: 'standalone-follow-up-boss-reply', finalReviewerCall: 4 },
+  ] as const)(
+    'restores the nested REVIEW position when its terminal event save fails after $entry',
+    async ({ scenario, finalReviewerCall }) => {
+      let rejected = false;
+      await fixture(scenario, async ({ controller, evidence, reopen }) => {
+        const start = controller.handleBossTurn(`/code ${GREETING_REQUEST}`);
+        if (scenario === 'standalone-follow-up-boss-reply') {
+          const parked = assertPlaybookCaptainShellSnapshot((await start).snapshot);
+          expect(parked.frames?.map(({ playbookId }) => playbookId)).toEqual(['code', 'review']);
+          const review = parked.frames?.at(-1)?.runtime;
+          expect(review?.state.stateId).toBe('awaitBossReply');
+          expect(review?.pendingBossQuestions).toMatchObject([{ question: FINAL_REVIEW_QUESTION }]);
+          expect(reviewQuotes(lastBossReply(evidence))).toEqual([]);
+          expect(evidence.reviewers).toBe(finalReviewerCall - 1);
+          await expect(controller.handleBossTurn(FINAL_REVIEW_ANSWER)).rejects.toThrow();
+        } else {
+          await expect(start).rejects.toThrow();
+        }
+        expect(rejected).toBe(true);
+        const statuses = evidence.records.filter(({ type }) => type === 'captain_status').map(({ message }) => message);
+        expect(statuses).toContain('◇ /review called by /code');
+        expect(statuses).not.toContain('◇ /review returned to /code');
+        expect(statuses).not.toContain('◇ /review stopped; returning to /code');
 
-      const recovered = await (await reopen('recover')).recover();
-      expect(recovered.snapshot.frames?.at(-1)?.runtime.recoveryCheckpoint?.result).toEqual(step.result);
-      const continued = await reopen();
-      const retry = continued.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
-      expect(retry?.label).toContain('saved result');
-      const result = await continued.submitRuntimeAction(retry!.id);
-      expect(result.snapshot.reviewEvents?.map(({ kind }) => kind))
-        .toEqual(['implementation-open', 'local-due', 'local-recorded']);
-      expect(reviewQuotes(lastBossReply(evidence))).toEqual([saved.effectLedger.boundaries.at(-1)!.finalText]);
-      expect(evidence.reviewers).toBe(3);
-    }, undefined, async (change, save) => {
-      if (!rejected && change.reviewEvents?.some(({ kind }) => kind === 'implementation-open')) {
-        rejected = true;
-        throw new Error('Failed to save the nested REVIEW result');
-      }
-      await save();
-    });
-  }, 120_000);
+        const saved = (await controller.read())!;
+        expect(saved.state).toBe('uncertain');
+        const progress = saved.uncertain!.progress!;
+        const checkpoint = assertPlaybookCaptainShellSnapshot(progress.snapshot);
+        expect(checkpoint.frames?.map(({ playbookId }) => playbookId)).toEqual(['code', 'review']);
+        const review = saved.effectLedger.boundaries.at(-1)!;
+        const head = evidence.taskCommits[0];
+        expect(review).toMatchObject({
+          playbookId: 'review', roleId: 'reviewer', sourceStateId: 'reviewAfterRejection',
+          physicalReceipt: { classification: 'unchanged', after: { head } },
+        });
+        const step = progress.steps.find(({ id }) => id === progress.positionStepId);
+        expect(step).toMatchObject({
+          kind: 'player', playbookId: 'review', stateId: review.sourceStateId, runtimeSessionId: review.runtimeSessionId,
+          result: { guard: 'readyWithFindings', sourceReviewId: review.boundaryId, evaluatedRevision: head, reviewerOutput: review.finalText },
+          workerEvidence: { boundaryId: review.boundaryId, playerId: 'dev.reviewer' },
+        });
+        expect(progress.reviewEvents ?? []).toEqual([]);
+        expect(evidence.reviewers).toBe(finalReviewerCall);
+
+        const recovered = await (await reopen('recover')).recover();
+        expect(recovered.snapshot.frames?.at(-1)?.runtime.recoveryCheckpoint?.result).toEqual(step!.result);
+        expect(evidence.reviewers).toBe(finalReviewerCall);
+        const continued = await reopen();
+        const retry = continued.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
+        expect(retry?.label).toContain('saved result');
+        const result = await continued.submitRuntimeAction(retry!.id);
+        expect(result.snapshot.reviewEvents?.map(({ kind }) => kind))
+          .toEqual(['implementation-open', 'local-due', 'local-recorded']);
+        const quotes = evidence.records.filter(({ type }) => type === 'captain_reply').flatMap(({ text }) => reviewQuotes(text));
+        expect(quotes).toEqual([review.finalText]);
+        expect(reviewQuotes(lastBossReply(evidence))).toEqual([review.finalText]);
+        expect(evidence.reviewers).toBe(finalReviewerCall);
+      }, undefined, async (change, save) => {
+        if (!rejected && change.reviewEvents?.some(({ kind }) => kind === 'implementation-open')) {
+          rejected = true;
+          throw new Error('Failed to save the nested REVIEW result');
+        }
+        await save();
+      });
+    }, 120_000,
+  );
 
   it.each(['before acknowledgement', 'after completion'] as const)(
     'keeps standalone CODE completion and local delivery atomic on interruption %s',
@@ -1678,7 +1735,8 @@ describe('model-free review at the round bound through compiled DEV', () => {
       const design = INCIDENTS[incident.incident];
       const scripted = evidence.incident!;
       const result = await controller.handleBossTurn(`/dev Implement the ${design.name} design locally.`);
-      expect(result.snapshot.frames?.map(frame => `${frame.playbookId}:${frame.runtime.state.stateId}`) ?? []).toEqual([]);
+      const { frames } = assertPlaybookCaptainShellSnapshot(result.snapshot);
+      expect(frames?.map(({ playbookId, runtime }) => `${playbookId}:${runtime.state.stateId}`) ?? []).toEqual([]);
 
       const trace: PlaybookTraceEvent[] = evidence.records
         .filter(record => record.type === 'captain_telemetry' && record.topic === 'playbook.trace')

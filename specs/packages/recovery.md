@@ -206,7 +206,8 @@ When a system test kills a host after a step's receipt proves a commit that carr
 When loss instead occurs in the sequential step after the join, they shall verify restoration of that step without repeating its proposals [[recovery-1](#recovery-1)] [[recovery-27](#recovery-27)].
 When system tests lose the host with a saved review event and no supported position, they shall verify that an acknowledged event survives repeated report recovery, that the interrupted report and the settled snapshot retain its source evidence without rerunning the producing step, that a saved `local-due` can discharge only on the recovered reply's settlement, and that a recovered result lacking proof of an event adds none [[recovery-27](#recovery-27)].
 
-When the final Reviewer result is saved before its terminal transition, an explicit retry after reopening shall report the same exchange once without calling Reviewer again, including when a nested REVIEW’s terminal event write fails before it can return to its caller [[recovery-18](#recovery-18)] [[recovery-27](#recovery-27)].
+When the final Reviewer result is saved before its terminal transition, an explicit retry after reopening shall report the same exchange once without calling Reviewer again [[recovery-18](#recovery-18)] [[recovery-27](#recovery-27)].
+When a nested REVIEW’s terminal event write fails on its initial drive or after a Boss reply, the test shall verify that the child and its caller stay in place and the shell announces no return before that retry [[recovery-18](#recovery-18)].
 A result missing the saved worker reference shall supply no new source [[recovery-27](#recovery-27)].
 
 ### recovery-25

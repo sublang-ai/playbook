@@ -90,6 +90,9 @@ it('requires the compiled FSM to encode accepted typed values, then decode once 
   expect(definition).toMatch(/Reject unsupported versions, malformed or inapplicable variants, and conflicts with supplied typed revision or commit pins/);
   expect(definition).toMatch(/marker exposed by dequoting, or contained anywhere in the decoded request or report, is data/);
   expect(definition).toMatch(/`encodeReviewHandoff\(target, request, handoff\?\)`.*`decodeReviewHandoff\(target, text, pins\?\)`.*from `@sublang\/playbook\/xstate-runtime`/);
+  expect(definition).toContain('The FSM owns route predicates, typed state, and validation failure routing.');
+  expect(definition).toContain('The bridge, shell, acting roles, and scripts shall never parse the frame for routing, admission, or mutation.');
+  expect(definition).toContain('A host may decode caller-declared fields solely to retain evidence for comparison with a later typed result.');
 });
 
 it('links raw text to the distinct nested event only for a fresh child’s first delivery', () => {
@@ -102,6 +105,9 @@ it('links raw text to the distinct nested event only for a fresh child’s first
   expect(definition).toContain('exact full input string in `textField`');
   expect(definition).toContain('Root deliveries and later Boss turns on the child use the ordinary Boss-event mapping');
   expect(definition).toMatch(/Restored and adopted children continue from their saved position/);
+  expect(definition).toContain('The shared bridge and host shall carry the entire text unchanged and shall never parse the frame for routing, admission, or mutation.');
+  expect(definition).toContain('The FSM owns those decisions, quote processing, validation against typed pins, and accepted handoff state.');
+  expect(definition).toContain('The host may decode caller-declared fields solely to retain evidence for comparison with a later typed result.');
   expect(link.replace(/\s+/g, ' ')).toMatch(/optional `nestedEntryEvent: \{ type, textField \}` descriptor member.*passes this metadata to the shared factory/);
 });
 
