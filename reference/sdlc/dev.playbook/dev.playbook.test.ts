@@ -15,6 +15,8 @@ import {
   emptyPlaybookEffectLedger,
 } from '../../../src/xstate-runtime.js';
 import createPlaybookRuntime, {
+  type JsonValue,
+  type PlaybookCallResult,
   type PlaybookCallStart,
   type PlaybookPorts,
   type PlaybookSession,
@@ -388,6 +390,44 @@ function settledChild(
   };
 }
 
+function codeSuccessResult(
+  childSessionId = 'code-1',
+  output: JsonValue = CODE_COMPLETE,
+): Extract<PlaybookCallResult, { status: 'ok' }> {
+  return {
+    status: 'ok',
+    playbookId: 'code',
+    childSessionId,
+    output,
+    terminal: {
+      stateId: 'done',
+      kind: 'success',
+      description: "CODE completed: the intent's review passed with no unsettled findings.",
+    },
+  };
+}
+
+function preparedBranchMilestone({ branch, baseRevision }: { branch: string; baseRevision: string }) {
+  return {
+    key: 'dev/branch',
+    meaning: 'Local branch prepared',
+    complete: false,
+    identifiers: [
+      { name: 'branch', value: branch },
+      { name: 'baseRevision', value: baseRevision },
+    ],
+  };
+}
+
+function reviewedCodeMilestone(complete: boolean) {
+  return {
+    key: 'dev/code',
+    meaning: 'Reviewed local work',
+    complete,
+    identifiers: [{ name: 'finalEvaluatedRevision', value: CODE_COMPLETE.finalEvaluatedRevision }],
+  };
+}
+
 // DR-048: a child that completed at its own authored failure terminal. The
 // bridge rejects the caller's actor with this result, so DEV learns the
 // failure from the child's machine and relays the child's own output.
@@ -433,7 +473,7 @@ async function runReviewedDevelopment(viaPullRequest: boolean, children: Playboo
       text: REVIEWED_REQUEST,
       signal: new AbortController().signal,
     });
-    return { result, childRequests: host.childRequests };
+    return { result, childRequests: host.childRequests, milestones: runtime.describeDelivery!().record.milestones };
   } finally {
     await runtime.dispose();
   }
@@ -505,10 +545,12 @@ describe('linked DEV runtime', () => {
         },
       ],
       judges: [{ guard: 'code' }],
-      children: [settledChild('code', 1, CODE_COMPLETE)],
+      children: [{ state: 'settled', result: codeSuccessResult() }],
     }, repo);
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
+    const idle = runtime.describeDelivery!().record;
+    expect(idle.milestones).toEqual([]);
 
     const result = await runtime.handleBossInput({
       text: request,
@@ -563,6 +605,13 @@ describe('linked DEV runtime', () => {
     expect(view.stateDescription).toBe(
       "The selected development path completed with its final child playbook's successful result.",
     );
+    const delivery = runtime.describeDelivery!().record;
+    expect(delivery).toEqual({
+      scopeId: expect.any(String),
+      milestones: [reviewedCodeMilestone(true)],
+      boundaryIds: host.effectLedger.snapshot().boundaries.map(({ boundaryId }) => boundaryId),
+    });
+    expect(delivery.scopeId).not.toBe(idle.scopeId);
     await runtime.dispose();
   });
 
@@ -624,7 +673,7 @@ describe('linked DEV runtime', () => {
       judges: [{ guard: 'decideThenCode' }],
       children: [
         settledChild('decide', 1, DECIDE_COMPLETE),
-        settledChild('code', 1, CODE_COMPLETE),
+        { state: 'settled', result: codeSuccessResult() },
       ],
     });
     const runtime = linkedRuntime(host);
@@ -662,6 +711,8 @@ describe('linked DEV runtime', () => {
       target: 'callDecide',
       acceptedOutcome: 'decideThenCode',
     });
+    expect(runtime.describe!().state.stateId).toBe('done');
+    expect(runtime.describeDelivery!().record.milestones).toEqual([reviewedCodeMilestone(true)]);
     await runtime.dispose();
   });
 
@@ -911,18 +962,31 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  it('relays a terminal CODE result that does not prove success', async () => {
-    const insufficient = {
-      status: 'review-failed',
-      lastCodeCommit: CODE_COMMIT,
-      error: { name: 'Error', message: 'unsettled findings' },
-    };
+  it.each<{ reason: string; output: JsonValue; kind: 'success' | 'failure' }>([
+    {
+      reason: 'a success terminal with an unverified output',
+      output: { ...CODE_COMPLETE, allReviewsPassed: false },
+      kind: 'success',
+    },
+    {
+      reason: 'a reported review failure',
+      output: { status: 'review-failed', lastCodeCommit: CODE_COMMIT, error: { name: 'Error', message: 'unsettled findings' } },
+      kind: 'success',
+    },
+    {
+      reason: 'a failure terminal with a seemingly valid output',
+      output: CODE_COMPLETE,
+      kind: 'failure',
+    },
+  ])('withholds CODE delivery for $reason', async ({ output, kind }) => {
     const host = await harness({
       players: [
         { status: 'ok', finalText: 'Proceed under the existing decisions.' },
       ],
       judges: [{ guard: 'code' }],
-      children: [settledChild('code', 1, insufficient)],
+      children: [kind === 'success'
+        ? { state: 'settled', result: codeSuccessResult('code-1', output) }
+        : failedTerminalChild('code', 'reviewFailed', output)],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
@@ -935,13 +999,14 @@ describe('linked DEV runtime', () => {
     expect(result.outcome).toBe('terminal');
     expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
       status: 'child-failed',
-      childResult: { playbookId: 'code', status: 'ok', output: insufficient },
+      childResult: { playbookId: 'code', status: 'ok', output },
     });
     expect(
       result.outcome === 'terminal' ? result.stateDescription : undefined,
     ).toBe(
       "DEV ended by relaying a child playbook's authored abort, failure, or result that did not prove the required success.",
     );
+    expect(runtime.describeDelivery!().record.milestones).toEqual([]);
     await runtime.dispose();
   });
 
@@ -1015,7 +1080,7 @@ describe('linked DEV runtime', () => {
       judges: [{ guard: 'codeViaPullRequest' }],
       children: [
         { state: 'suspended', childSessionId: 'branch-suspended' },
-        settledChild('code', 1, CODE_COMPLETE),
+        { state: 'suspended', childSessionId: 'code-suspended' },
         settledChild('pr', 1, PR_COMPLETE),
       ],
     }, repo);
@@ -1033,8 +1098,11 @@ describe('linked DEV runtime', () => {
     expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch']);
     expect(host.playerCalls).toHaveLength(1);
     expect(runtime.describe!().pendingQuestions).toEqual([]);
+    const { record: beforeBranch, relay: branchRelay } = runtime.describeDelivery!();
+    expect(branchRelay).toBeUndefined();
+    expect(beforeBranch.milestones).toEqual([]);
 
-    const result = await runtime.resumePlaybookCall({
+    const awaitingCode = await runtime.resumePlaybookCall({
       callId: suspended.pendingCall.callId,
       signal: new AbortController().signal,
       result: {
@@ -1043,6 +1111,19 @@ describe('linked DEV runtime', () => {
         childSessionId: 'branch-suspended',
         output: branch,
       },
+    });
+    if (awaitingCode.outcome !== 'suspended') {
+      throw new Error('expected CODE suspension');
+    }
+    expect(awaitingCode.pendingCall.playbookId).toBe('code');
+    expect(runtime.describeDelivery!()).toEqual({
+      record: { ...beforeBranch, milestones: [preparedBranchMilestone(branch)] },
+    });
+
+    const result = await runtime.resumePlaybookCall({
+      callId: awaitingCode.pendingCall.callId,
+      signal: new AbortController().signal,
+      result: codeSuccessResult('code-suspended'),
     });
 
     expect(result.outcome).toBe('terminal');
@@ -1092,6 +1173,10 @@ describe('linked DEV runtime', () => {
     ).toMatchObject({ classification: 'unchanged' });
     expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
     expect(runtime.describe!().state.stateId).toBe('done');
+    expect(runtime.describeDelivery!().record).toEqual({
+      ...beforeBranch,
+      milestones: [preparedBranchMilestone(branch), reviewedCodeMilestone(false)],
+    });
     await runtime.dispose();
   });
 
@@ -1099,6 +1184,7 @@ describe('linked DEV runtime', () => {
     const repo = await initRepository();
     await addGitHubRemote(repo);
     const baseRevision = await git(repo, 'rev-parse', 'HEAD');
+    const branch = { ...BRANCH_COMPLETE, baseRevision };
     const request = 'Resolve #12.';
     const planningNote = [
       'Decide then code via pull request: the retry policy leaves recovery after EOF open.',
@@ -1117,20 +1203,40 @@ describe('linked DEV runtime', () => {
       ],
       judges: [{ guard: 'decideThenCodeViaPullRequest' }],
       children: [
-        settledChild('branch', 1, { ...BRANCH_COMPLETE, baseRevision }),
+        settledChild('branch', 1, branch),
         settledChild('decide', 1, DECIDE_COMPLETE),
-        settledChild('code', 1, CODE_COMPLETE),
-        settledChild('pr', 1, PR_COMPLETE),
+        { state: 'settled', result: codeSuccessResult() },
+        { state: 'suspended', childSessionId: 'pr-suspended' },
       ],
     }, repo);
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
-    const result = await runtime.handleBossInput({
+    const awaitingPr = await runtime.handleBossInput({
       text: request,
       signal: new AbortController().signal,
     });
+    if (awaitingPr.outcome !== 'suspended') {
+      throw new Error('expected PR suspension');
+    }
+    expect(awaitingPr.pendingCall.playbookId).toBe('pr');
+    const { record: beforePr, relay } = runtime.describeDelivery!();
+    expect(relay).toEqual(awaitingPr.pendingCall);
+    expect(beforePr.milestones).toEqual([
+      preparedBranchMilestone(branch),
+      reviewedCodeMilestone(false),
+    ]);
 
+    const result = await runtime.resumePlaybookCall({
+      callId: awaitingPr.pendingCall.callId,
+      signal: new AbortController().signal,
+      result: {
+        status: 'ok',
+        playbookId: 'pr',
+        childSessionId: 'pr-suspended',
+        output: PR_COMPLETE,
+      },
+    });
     expect(result.outcome).toBe('terminal');
     expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
       status: 'complete',
@@ -1177,6 +1283,7 @@ describe('linked DEV runtime', () => {
     expect(host.effectLedger.snapshot().boundaries[0]?.physicalReceipt).toMatchObject({
       classification: 'unchanged',
     });
+    expect(runtime.describeDelivery!().record).toEqual(beforePr);
     await runtime.dispose();
   });
 
@@ -1196,7 +1303,7 @@ describe('linked DEV runtime', () => {
         ...(hasImplementationReport ? CODE_WITH_FINDINGS : CODE_COMPLETE),
         ...(hasDesignReport ? { verifiedDesign: VERIFIED_DESIGN } : {}),
       };
-      const { result, childRequests } = await runReviewedDevelopment(viaPullRequest, [
+      const { result, childRequests, milestones } = await runReviewedDevelopment(viaPullRequest, [
         settledChild('decide', 1, decideOutput, hasDesignReport ? 'passedWithFindings' : 'done'),
         settledChild('code', 1, codeOutput, hasImplementationReport ? 'passedWithFindings' : 'done'),
         ...(viaPullRequest ? [settledChild('pr', 1, PR_COMPLETE)] : []),
@@ -1211,6 +1318,10 @@ describe('linked DEV runtime', () => {
         childPlaybookId: viaPullRequest ? 'pr' : 'code',
         childOutput: viaPullRequest ? PR_COMPLETE : codeOutput,
       });
+      expect(milestones).toEqual([
+        ...(viaPullRequest ? [preparedBranchMilestone(BRANCH_COMPLETE)] : []),
+        reviewedCodeMilestone(!viaPullRequest),
+      ]);
       expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(
         viaPullRequest ? ['branch', 'decide', 'code', 'pr'] : ['decide', 'code'],
       );
@@ -1357,7 +1468,7 @@ describe('linked DEV runtime', () => {
       lastCodeCommit: CODE_COMMIT,
       error: { name: 'ReviewFailure', message: 'D1 was reversed before delivery.' },
     };
-    const { result, childRequests } = await runReviewedDevelopment(true, [
+    const { result, childRequests, milestones } = await runReviewedDevelopment(true, [
       settledChild('decide', 1, DECIDE_WITH_FINDINGS, 'passedWithFindings'),
       failedTerminalChild('code', 'reviewFailed', output),
     ]);
@@ -1371,6 +1482,7 @@ describe('linked DEV runtime', () => {
       childResult: { playbookId: 'code', status: 'ok', output },
     });
     expect(childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'decide', 'code']);
+    expect(milestones).toEqual([preparedBranchMilestone(BRANCH_COMPLETE)]);
   });
 
   it('relays an authored BRANCH failure without starting CODE', async () => {
@@ -1497,6 +1609,7 @@ describe('linked DEV runtime', () => {
     expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual([
       'branch',
     ]);
+    expect(runtime.describeDelivery!().record.milestones).toEqual([]);
     await runtime.dispose();
   });
 
@@ -1594,26 +1707,49 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  it('parks a raw nested-call rejection as a control-plane failure', async () => {
+  it('parks a raw nested-call rejection and scopes delivery to the next admitted request', async () => {
+    const repo = await initRepository();
+    await addGitHubRemote(repo);
+    const branch = { ...BRANCH_COMPLETE, baseRevision: await git(repo, 'rev-parse', 'HEAD') };
     const host = await harness({
       players: [
-        { status: 'ok', finalText: 'Proceed under the existing decisions.' },
+        { status: 'ok', finalText: 'Deliver issue #12 through a pull request.' },
+        { status: 'ok', finalText: 'Boss requested local work.' },
       ],
-      judges: [{ guard: 'code' }],
-      children: [new Error('nested CODE bridge failed')],
-    });
+      judges: [{ guard: 'codeViaPullRequest' }, { guard: 'code' }],
+      children: [
+        settledChild('branch', 1, branch),
+        new Error('nested CODE bridge failed'),
+        { state: 'settled', result: codeSuccessResult() },
+      ],
+    }, repo);
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
 
     await expect(
       runtime.handleBossInput({
-        text: 'Implement it.',
+        text: 'Fix #12.',
         signal: new AbortController().signal,
       }),
     ).rejects.toThrow('nested CODE bridge failed');
-    expect(host.childRequests).toHaveLength(1);
-    const view = runtime.describe!();
-    expect(view.state.stateId).toBe('failed');
+    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'code']);
+    expect(runtime.describe!().state.stateId).toBe('failed');
+    const failedDelivery = runtime.describeDelivery!().record;
+    expect(failedDelivery.milestones).toEqual([preparedBranchMilestone(branch)]);
+
+    const result = await runtime.handleBossInput({
+      text: 'Implement it locally only.',
+      signal: new AbortController().signal,
+    });
+    expect(result).toMatchObject({ outcome: 'terminal', state: { stateId: 'done' } });
+    expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(['branch', 'code', 'code']);
+    const delivery = runtime.describeDelivery!().record;
+    expect(delivery).toEqual({
+      scopeId: expect.any(String),
+      milestones: [reviewedCodeMilestone(true)],
+      boundaryIds: [host.effectLedger.snapshot().boundaries[1]?.boundaryId],
+    });
+    expect(delivery.scopeId).not.toBe(failedDelivery.scopeId);
     await runtime.dispose();
   });
 });

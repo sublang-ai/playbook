@@ -1366,6 +1366,31 @@ function resumableStates(ids: readonly ResumableStateId[]) {
   }));
 }
 
+// DR-117 keeps the same pin order as publication advances to repair and
+// merge. Each marker reads the context after that arm's assignments.
+const deliveryIdentifiers = ([
+  'pullRequest', 'pullRequestUrl', 'pullRequestRepository',
+  'pullRequestBase', 'deliveryBranch', 'publishedHead',
+] as const satisfies readonly (keyof PrDeliveryPins)[]).map((name) => ({
+  name, from: 'context' as const, path: [name],
+}));
+
+const openingDelivery = {
+  type: 'playbook.deliveryMilestone',
+  params: {
+    key: 'pr', meaning: 'PR opening reported and accepted', complete: false,
+    identifiers: deliveryIdentifiers,
+  },
+} as const;
+
+const repairedDelivery = {
+  type: 'playbook.deliveryMilestone',
+  params: {
+    key: 'pr', meaning: 'Repaired PR head confirmed', complete: false,
+    identifiers: deliveryIdentifiers, scriptExit: 0,
+  },
+} as const;
+
 const machineSetup = setup({
   types: {} as {
     context: PrContext;
@@ -1417,6 +1442,7 @@ const machineSetup = setup({
     localDefaultNotUpdated: scriptOutcome('localDefaultNotUpdated', 'nonzero'),
   },
   actions: {
+    'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined,
     'playbook.acceptedOutcome': (
       _args,
       _params: {
@@ -1675,6 +1701,7 @@ export const prMachine = machineSetup.createMachine({
               },
               'rememberOpened',
               'clearBossReplyContext',
+              openingDelivery,
             ],
           },
           {
@@ -1691,6 +1718,7 @@ export const prMachine = machineSetup.createMachine({
               },
               'rememberOpened',
               'clearBossReplyContext',
+              openingDelivery,
             ],
           },
           {
@@ -2016,8 +2044,16 @@ try {
           result: PUBLISH_FIX_RESULTS,
         }),
         onDone: [
-          { guard: 'fixPublishedWithReport', target: 'recordFollowUp', actions: 'rememberPublishedFix' },
-          { guard: 'fixPublished', target: 'waitForFixChecks', actions: 'rememberPublishedFix' },
+          {
+            guard: 'fixPublishedWithReport',
+            target: 'recordFollowUp',
+            actions: ['rememberPublishedFix', repairedDelivery],
+          },
+          {
+            guard: 'fixPublished',
+            target: 'waitForFixChecks',
+            actions: ['rememberPublishedFix', repairedDelivery],
+          },
           {
             guard: 'fixNotPublished',
             target: 'fixNotPublished',
@@ -2063,7 +2099,17 @@ try {
           result: MERGE_RESULTS,
         }),
         onDone: [
-          { guard: 'merged', target: 'updateLocalDefault' },
+          {
+            guard: 'merged',
+            target: 'updateLocalDefault',
+            actions: {
+              type: 'playbook.deliveryMilestone',
+              params: {
+                key: 'pr', meaning: 'Pull request merged', complete: true,
+                identifiers: deliveryIdentifiers, scriptExit: 0,
+              },
+            },
+          },
           {
             guard: 'mergeRefused',
             target: 'mergeUnconfirmed',

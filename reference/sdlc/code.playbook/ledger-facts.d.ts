@@ -1,4 +1,16 @@
-import type { PlaybookEffectLedger } from '../../../src/runtime.js';
+import type { PlaybookDeliveryRecord, PlaybookEffectLedger } from '../../../src/runtime.js';
+interface DeliveryCommit {
+    readonly oid: string;
+    readonly standing: 'made' | 'gained' | 'already-at';
+    readonly branch?: string;
+}
+export interface DeliveryProjection {
+    readonly rootSessionId: string;
+    readonly command: string;
+    readonly complete: boolean;
+    readonly milestones: PlaybookDeliveryRecord['milestones'];
+    readonly commits: readonly DeliveryCommit[];
+}
 /**
  * DR-115 §2: the piece of evidence a fact is read from, named under its own
  * kind — a boundary's complete receipts, a logical operation's complete
@@ -37,6 +49,10 @@ export declare function latestCommitsLine(fact: LedgerFact, count: number): stri
  * boundary still states what its own receipt proves.
  */
 export declare function readLedgerFacts(ledger: PlaybookEffectLedger, unplaced?: ReadonlySet<string>): readonly LedgerFact[];
+/** Current request proof, in milestone and receipt order (delivered-runs-2). */
+export declare function projectDelivery(rootSessionId: string, command: string, record: PlaybookDeliveryRecord | undefined, ledger: PlaybookEffectLedger): DeliveryProjection | undefined;
+/** The bounded plain-text prefix for a reported stop (delivered-runs-3). */
+export declare function renderDelivery(projection: DeliveryProjection): string[];
 /** DR-115 §3: the identities, by kind, of the evidence a settled reply carried. */
 export interface ReportedEvidence {
     readonly boundaries: readonly string[];
@@ -64,3 +80,4 @@ export declare function legacyReportedEvidence(ledger: PlaybookEffectLedger, pre
  * boundaries that record `namedCommit`. Returns a detached copy.
  */
 export declare function assertReportedEvidence(value: unknown, ledger: PlaybookEffectLedger, label?: string): ReportedEvidence;
+export {};

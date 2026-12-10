@@ -352,10 +352,16 @@ export function snapshotPlaybookSession(session) {
         callCaptain: capturedPort(portDescriptors, 'callCaptain'),
         callJudge: capturedPort(portDescriptors, 'callJudge'),
         callPlaybook: capturedPort(portDescriptors, 'callPlaybook'),
+        ...(portDescriptors.readChildDelivery === undefined ? {} : {
+            readChildDelivery: capturedPort(portDescriptors, 'readChildDelivery'),
+        }),
         emitStatus: capturedPort(portDescriptors, 'emitStatus'),
         emitTelemetry: capturedPort(portDescriptors, 'emitTelemetry'),
         ...(portDescriptors.recordStep === undefined ? {} : { recordStep: capturedPort(portDescriptors, 'recordStep') }),
         ...(portDescriptors.recordPosition === undefined ? {} : { recordPosition: capturedPort(portDescriptors, 'recordPosition') }),
+        ...(portDescriptors.recordUnavailablePosition === undefined ? {} : {
+            recordUnavailablePosition: capturedPort(portDescriptors, 'recordUnavailablePosition'),
+        }),
     });
     const playerSessions = hasPlayerSessions
         ? capturedSessionStore(sessionDescriptors)
@@ -2000,6 +2006,93 @@ function snapshotSuspendedCall(value, path = 'runtime snapshot suspendedCall') {
     }
     return Object.freeze(call);
 }
+function requireDeliveryFields(value, keys, path) {
+    if (!isRecord(value))
+        throw new TypeError(`${path} must be an object`);
+    rejectUnknownKeys(value, keys, path);
+    for (const key of keys) {
+        if (!own(value, key))
+            throw new TypeError(`${path}.${key} is required`);
+    }
+    return value;
+}
+function isPublishedDeliveryKey(key) {
+    const separator = key.indexOf('/');
+    if (separator < 1 || !/^[a-z][a-z0-9-]*$/.test(key.slice(separator + 1))) {
+        return false;
+    }
+    const encodedId = key.slice(0, separator);
+    try {
+        const playbookId = decodeURIComponent(encodedId);
+        return (playbookId.trim().length > 0 && encodeURIComponent(playbookId) === encodedId);
+    }
+    catch {
+        return false;
+    }
+}
+function validateDeliveryMilestone(value, path) {
+    const { key, meaning, complete, identifiers } = requireDeliveryFields(value, ['key', 'meaning', 'complete', 'identifiers'], path);
+    if (typeof key !== 'string' || !isPublishedDeliveryKey(key)) {
+        throw new TypeError(`${path}.key must be a canonical published milestone key`);
+    }
+    if (typeof complete !== 'boolean') {
+        throw new TypeError(`${path}.complete must be boolean`);
+    }
+    if (!Array.isArray(identifiers) || identifiers.length === 0) {
+        throw new TypeError(`${path}.identifiers must be a nonempty array`);
+    }
+    const capturedIdentifiers = identifiers.map((entry, index) => {
+        const identifierPath = `${path}.identifiers[${index}]`;
+        const identifier = requireDeliveryFields(entry, ['name', 'value'], identifierPath);
+        return Object.freeze({
+            name: requireNonEmptyString(identifier.name, `${identifierPath}.name`),
+            value: requireNonEmptyString(identifier.value, `${identifierPath}.value`),
+        });
+    });
+    if (new Set(capturedIdentifiers.map(({ name }) => name)).size !== identifiers.length) {
+        throw new TypeError(`${path}.identifiers must have unique names`);
+    }
+    return Object.freeze({
+        key,
+        meaning: requireNonEmptyString(meaning, `${path}.meaning`),
+        complete,
+        identifiers: Object.freeze(capturedIdentifiers),
+    });
+}
+/** Validate and detach evidence from a live runtime against its host ledger. */
+export function assertPlaybookDeliveryRecord(value, effectLedger) {
+    return validateSnapshotDelivery(snapshotJsonValue(value, 'delivery'), effectLedger, 'delivery');
+}
+function validateSnapshotDelivery(value, effectLedger, path = 'runtime snapshot.delivery') {
+    const { scopeId, milestones, boundaryIds } = requireDeliveryFields(value, ['scopeId', 'milestones', 'boundaryIds'], path);
+    if (!Array.isArray(milestones)) {
+        throw new TypeError(`${path}.milestones must be an array`);
+    }
+    const capturedMilestones = milestones.map((entry, index) => validateDeliveryMilestone(entry, `${path}.milestones[${index}]`));
+    if (new Set(capturedMilestones.map(({ key }) => key)).size !== milestones.length) {
+        throw new TypeError(`${path}.milestones must have unique keys`);
+    }
+    if (!Array.isArray(boundaryIds)) {
+        throw new TypeError(`${path}.boundaryIds must be an array`);
+    }
+    const ledgerIds = new Set(effectLedger.boundaries.map(({ boundaryId }) => boundaryId));
+    const capturedIds = boundaryIds.map((entry, index) => {
+        const idPath = `${path}.boundaryIds[${index}]`;
+        const id = effectUuid(entry, idPath);
+        if (!ledgerIds.has(id)) {
+            throw new TypeError(`${idPath} must identify a boundary in the snapshot ledger`);
+        }
+        return id;
+    });
+    if (new Set(capturedIds).size !== boundaryIds.length) {
+        throw new TypeError(`${path}.boundaryIds must not contain duplicates`);
+    }
+    return Object.freeze({
+        scopeId: effectUuid(scopeId, `${path}.scopeId`),
+        milestones: Object.freeze(capturedMilestones),
+        boundaryIds: Object.freeze(capturedIds),
+    });
+}
 // DR-031 §5, §7 / DR-032 / DR-040: validate and detach a host-supplied
 // schema-4 runtime snapshot before restore touches any state. A suspended
 // call is rejected unless the restore path explicitly promises to seed and
@@ -2031,6 +2124,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         'state',
         'pendingBossQuestions',
         'effectLedger',
+        'delivery',
         'retainedEffectSourceSessionId',
         'retainedEffectReconciliation',
         'failedEffectAttempt',
@@ -2141,6 +2235,10 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         return Object.freeze(question);
     });
     const effectLedger = assertPlaybookEffectLedger(snapshot.effectLedger, 'runtime snapshot effectLedger');
+    // Preserve an explicit empty record for restore or adoption to bind in a fresh scope.
+    const delivery = own(snapshot, 'delivery')
+        ? validateSnapshotDelivery(snapshot.delivery, effectLedger)
+        : undefined;
     const retainedEffectSourceSessionId = own(snapshot, 'retainedEffectSourceSessionId')
         ? effectUuid(snapshot.retainedEffectSourceSessionId, 'runtime snapshot retainedEffectSourceSessionId')
         : undefined;
@@ -2288,6 +2386,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         state,
         pendingBossQuestions: Object.freeze(pendingBossQuestions),
         effectLedger,
+        ...(delivery === undefined ? {} : { delivery }),
         ...(retainedEffectSourceSessionId === undefined
             ? {}
             : { retainedEffectSourceSessionId }),
@@ -2842,6 +2941,14 @@ export function createNestedPlaybookBridge(options) {
         publishSuspendedCall(active);
         return await active.deferred.promise;
     };
+    // Bind the declared edge while the invoking state is active. Cleanup can
+    // run after that state exits, including while an abort drains its child.
+    const bindDeliveryScope = (active) => {
+        const hooks = options.delivery;
+        if (hooks) {
+            active.deliveryScope = { id: hooks.callerScopeId(), relay: hooks.relays(active.input.stateId) };
+        }
+    };
     const actorLogic = fromPromise(async ({ input, signal: invocationSignal }) => {
         if (disposed) {
             rejectControlPlane(new Error('nested playbook bridge is disposed'));
@@ -3045,6 +3152,7 @@ export function createNestedPlaybookBridge(options) {
             try {
                 if (active.signal.aborted)
                     throw active.signal.reason;
+                bindDeliveryScope(active);
                 const starting = options.callPlaybook(request, active.signal).then((value) => {
                     observedStart = value;
                     startSettled = true;
@@ -3162,6 +3270,43 @@ export function createNestedPlaybookBridge(options) {
         actorLogic,
         getPendingCall: () => pendingIdentity(current),
         getSuspendedCall: () => suspendedIdentity(current),
+        getDeliveryRelay: () => current?.deliveryScope?.relay &&
+            current.deliveryScope.id === options.delivery?.callerScopeId()
+            ? pendingIdentity(current) : undefined,
+        acceptChildDelivery(input) {
+            const active = current;
+            const hooks = options.delivery;
+            // An abort can be draining the owned child's cleanup during settlement.
+            const scope = active?.deliveryScope;
+            if (!active || !hooks || !scope || scope.id !== hooks.callerScopeId()) {
+                throw new Error('child delivery has no matching call in the current caller scope');
+            }
+            const fields = requireDeliveryFields(snapshotJsonValue(input, 'child delivery'), ['callId', 'playbookId', 'childSessionId', 'delivery'], 'child delivery');
+            const { callId, playbookId, childSessionId } = fields;
+            if (callId !== active.callId || playbookId !== active.input.playbookId ||
+                typeof childSessionId !== 'string' || !childSessionId.trim() ||
+                (active.childSessionId !== undefined && active.childSessionId !== childSessionId)) {
+                throw new Error('child delivery does not match the active call');
+            }
+            const handoff = Object.freeze({
+                callId: active.callId, playbookId: active.input.playbookId, childSessionId,
+                delivery: validateSnapshotDelivery(fields.delivery, hooks.ledger(), 'child delivery.delivery'),
+            });
+            // Call and child IDs survive a restart. The frame's current evidence
+            // distinguishes its new scope from any previously captured record.
+            const actual = hooks.readChild(active.callId);
+            if (!actual || !isDeepStrictEqual(handoff, snapshotJsonValue(actual, 'owned child delivery')) ||
+                current !== active || scope.id !== hooks.callerScopeId()) {
+                throw new Error('child delivery does not match the current owned child');
+            }
+            if (active.handedOff) {
+                if (!isDeepStrictEqual(handoff, active.handedOff))
+                    throw new Error('conflicting child delivery handoff');
+                return;
+            }
+            hooks.accept(handoff.delivery, scope.relay);
+            active.handedOff = handoff;
+        },
         checkpointCall: (child) => current && current.callId === child.callId && current.input.playbookId === child.playbookId
             ? { ...child, stateId: current.input.stateId, text: current.input.text, ...(current.turnId === undefined ? {} : { turnId: current.turnId }) }
             : undefined,
@@ -3216,6 +3361,7 @@ export function createNestedPlaybookBridge(options) {
             }
             try {
                 detachAbortListener(active);
+                bindDeliveryScope(active);
                 active.phase = 'suspended';
                 restoreMode = undefined;
                 publishSuspendedCall(active);

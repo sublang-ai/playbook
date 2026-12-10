@@ -730,6 +730,31 @@ function resumableStates<const Id extends ResumableStateId>(
   }));
 }
 
+// DR-117 annotations on the maintained artifact. Each call state owns its
+// action objects so the shared runtime can bind them to that invocation.
+const branchDelivery = {
+  type: 'playbook.deliveryMilestone',
+  params: {
+    key: 'branch', meaning: 'Local branch prepared', complete: false,
+    identifiers: [
+      { name: 'branch', from: 'result', path: ['branch'] },
+      { name: 'baseRevision', from: 'result', path: ['baseRevision'] },
+    ],
+  },
+} as const;
+
+function reviewedCode(complete: boolean) {
+  return {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: 'code', meaning: 'Reviewed local work', complete,
+      identifiers: [
+        { name: 'finalEvaluatedRevision', from: 'result', path: ['finalEvaluatedRevision'] },
+      ],
+    },
+  } as const;
+}
+
 const machineSetup = setup({
   types: {} as {
     context: DevContext;
@@ -769,6 +794,7 @@ const machineSetup = setup({
     authoredPrResult: authoredResultFrom('pr'),
   },
   actions: {
+    'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined,
     'playbook.acceptedOutcome': (
       _args,
       _params: {
@@ -1113,12 +1139,12 @@ export const devMachine = machineSetup.createMachine({
           {
             guard: 'branchSucceededForCode',
             target: 'callCode',
-            actions: 'rememberBranchResult',
+            actions: ['rememberBranchResult', branchDelivery],
           },
           {
             guard: 'branchSucceededForDecide',
             target: 'callDecide',
-            actions: 'rememberBranchResult',
+            actions: ['rememberBranchResult', branchDelivery],
           },
           {
             target: 'reportedChildFailure',
@@ -1158,15 +1184,15 @@ export const devMachine = machineSetup.createMachine({
           {
             guard: 'codeSucceededOnPullRequestPath',
             target: 'openPullRequest',
-            actions: 'rememberCodeResult',
+            actions: ['rememberCodeResult', reviewedCode(false)],
           },
           {
             guard: 'codeSucceededOnPlainPath',
             target: 'done',
-            actions: {
-              type: 'completeWithChildSuccess',
-              params: { childPlaybookId: 'code' },
-            },
+            actions: [
+              { type: 'completeWithChildSuccess', params: { childPlaybookId: 'code' } },
+              reviewedCode(true),
+            ],
           },
           {
             target: 'reportedChildFailure',
@@ -1247,15 +1273,15 @@ export const devMachine = machineSetup.createMachine({
           {
             guard: 'codeSucceededOnPullRequestPath',
             target: 'openPullRequest',
-            actions: 'rememberCodeResult',
+            actions: ['rememberCodeResult', reviewedCode(false)],
           },
           {
             guard: 'codeSucceededOnPlainPath',
             target: 'done',
-            actions: {
-              type: 'completeWithChildSuccess',
-              params: { childPlaybookId: 'code' },
-            },
+            actions: [
+              { type: 'completeWithChildSuccess', params: { childPlaybookId: 'code' } },
+              reviewedCode(true),
+            ],
           },
           {
             target: 'reportedChildFailure',
@@ -1281,7 +1307,7 @@ export const devMachine = machineSetup.createMachine({
     openPullRequest: {
       id: 'openPullRequest',
       description: STATE_DESCRIPTIONS.openPullRequest,
-      meta: playbookMeta('openPullRequest'),
+      meta: { playbook: { ...playbookMeta('openPullRequest').playbook, delivery: { relay: true } } },
       tags: ['playbook.suspended'],
       invoke: {
         src: 'playbook',

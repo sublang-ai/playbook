@@ -27,14 +27,14 @@ The examples shall use the target GEARS acting syntax: `Captain shall run:`, a b
 
 ### compiler-optimization-4
 
-When a workflow requires confirmation that a pull request follow-up was recorded, the Source and compiler phases shall preserve its `pr-recorded` declaration through the linked script invocation [[playbook-runtime-112](playbook-runtime.md#playbook-runtime-112)]:
+When a workflow requires confirmation that a pull request follow-up was recorded, the Source and compiler phases shall preserve its `pr-recorded` declaration through the linked script invocation [[playbook-runtime-116](playbook-runtime.md#playbook-runtime-116)]:
 
 | Phase | Required behavior |
 | --- | --- |
 | Source | State one requirement that the recording step’s zero exit confirms `pr-recorded` for the named pending report and publication pins. Identify the report’s source review ID and evaluated revision, the pull request URL and the published head. |
 | text2gears | Retain the declaration and named bindings in one requirement item citing the recording action [[compiler-results-1](compiler-results.md#compiler-results-1)]. |
 | optimize | Keep the requirement item and attach one backticked annotation to the zero-exit `Results:` bullet, using the Source’s bindings in the form `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <sourceReviewId>, evaluatedRevision: <evaluatedRevision>, pullRequestUrl: <pullRequestUrl>, publishedHead: <publishedHead>}`. The script keeps exactly two result bullets, with the nonzero-exit bullet second and unannotated. |
-| gears2fsm | Preserve the annotation in the zero-exit result description. Bind `invoke.input.confirmOnZero` to the closed shape of [[playbook-runtime-112](playbook-runtime.md#playbook-runtime-112)] from the same retained report and publication pins that supply the command, before shell quoting. |
+| gears2fsm | Preserve the annotation in the zero-exit result description. Bind `invoke.input.confirmOnZero` to the closed shape of [[playbook-runtime-116](playbook-runtime.md#playbook-runtime-116)] from the same retained report and publication pins that supply the command, before shell quoting. |
 | link | Emit the compiled confirmation on the linked script invocation. Before accepting the artifact, check the declaration against the compiled result annotation and command bindings. Reject a missing, extra or malformed declaration, one on the wrong result or invocation, or one bound to different values. An unannotated invocation shall omit `confirmOnZero`. |
 
 ## Verification

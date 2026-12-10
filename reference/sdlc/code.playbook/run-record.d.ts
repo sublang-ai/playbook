@@ -179,10 +179,10 @@ export declare function recordRoots(index: RunRecordIndex, exclude?: (root: RunR
 /**
  * troubleshooting-6: while no run is engaged, the run that last ended in this
  * record short of success — among the roots, not one whose run went on under
- * an adopter, and not one whose last settlement reached a success terminal,
- * the one whose last trace entry is latest.
+ * an adopter, reached a success terminal, or was closed as delivered in the
+ * shell journal, the one whose last trace entry is latest.
  */
-export declare function endedRunWithinReach(roots: readonly RecordRoot[]): RecordRoot | undefined;
+export declare function endedRunWithinReach(roots: readonly RecordRoot[], deliveredRoots?: ReadonlySet<string>): RecordRoot | undefined;
 /** The roots one run's adoption lineage names: the root and each source it was adopted from. */
 export declare function adoptionLineage(index: RunRecordIndex, rootSessionId: string): ReadonlySet<string>;
 /**

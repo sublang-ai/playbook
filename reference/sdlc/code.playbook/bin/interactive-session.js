@@ -515,9 +515,11 @@ export function createManagedInteractiveLifecycle(payloadValue, options = {}) {
         initialized = true;
         return {
           abortActiveTurn: (...args) => host.abortActiveTurn(...args),
-          async runBossTurn(...args) {
-            try { return await host.runBossTurn(...args); }
-            catch (error) {
+          async runBossTurn(prompt) {
+            try {
+              const delivered = await host.runBossTurn(prompt, activeTurn?.attemptId);
+              if (activeTurn) activeTurn.delivered = delivered?.record;
+            } catch (error) {
               if (created.getInterruptedSettlement?.(activeTurn?.attemptId)) return;
               throw error;
             }
@@ -622,18 +624,15 @@ export function createManagedInteractiveLifecycle(payloadValue, options = {}) {
           `managed interactive Captain turn produced ${replies.length} usable Boss-visible replies; expected exactly one`,
         );
       }
-      const settlement = shell?.exportSettlement();
-      if (settlement === undefined) {
-        throw new Error(
-          'managed interactive Captain turn settled without an exportable session settlement',
-        );
+      if (!activeTurn.delivered) {
+        const settlement = shell?.exportSettlement();
+        if (settlement === undefined) {
+          throw new Error(
+            'managed interactive Captain turn settled without an exportable session settlement',
+          );
+        }
+        await lease.settle({ attemptId: activeTurn.attemptId, ...settlement });
       }
-      await lease.settle({
-        attemptId: activeTurn.attemptId,
-        snapshot: settlement.snapshot,
-        unresolvedEffects: settlement.unresolvedEffects,
-        retentionUpdates: settlement.retentionUpdates,
-      });
       await replayChannel?.reportIfIncomplete();
       activeTurn = undefined;
     },
