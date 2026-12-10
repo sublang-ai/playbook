@@ -47,14 +47,35 @@ function requireOid(value, label) {
     }
     return value;
 }
+function requireReviewId(value, label) {
+    if (typeof value !== 'string' || !REVIEW_ID.test(value)) {
+        throw new TypeError(`${label} must be a canonical UUID`);
+    }
+    return value;
+}
+/** Read a recording declaration before the script checks whether its two pins agree. */
+export function readScriptConfirmationPins(value, label = 'script confirmOnZero') {
+    const fields = ownFields(value, label);
+    requireExactFields(fields, ['kind', 'sourceReviewId', 'evaluatedRevision', 'pullRequestUrl', 'publishedHead'], label);
+    if (fields.get('kind') !== 'pr-recorded')
+        throw new TypeError(`${label}.kind must be pr-recorded`);
+    const pullRequestUrl = fields.get('pullRequestUrl');
+    if (typeof pullRequestUrl !== 'string' || !pullRequestUrl.trim()) {
+        throw new TypeError(`${label}.pullRequestUrl must be a non-empty string`);
+    }
+    return Object.freeze({
+        kind: 'pr-recorded',
+        sourceReviewId: requireReviewId(fields.get('sourceReviewId'), `${label}.sourceReviewId`),
+        evaluatedRevision: requireOid(fields.get('evaluatedRevision'), `${label}.evaluatedRevision`),
+        pullRequestUrl,
+        publishedHead: requireOid(fields.get('publishedHead'), `${label}.publishedHead`),
+    });
+}
 function readReport(value) {
     const label = 'Review handoff report';
     const fields = ownFields(value, label);
     requireExactFields(fields, ['sourceReviewId', 'evaluatedRevision', 'reviewerOutput'], label);
-    const sourceReviewId = fields.get('sourceReviewId');
-    if (typeof sourceReviewId !== 'string' || !REVIEW_ID.test(sourceReviewId)) {
-        throw new TypeError(`${label} sourceReviewId must be a canonical UUID`);
-    }
+    const sourceReviewId = requireReviewId(fields.get('sourceReviewId'), `${label} sourceReviewId`);
     const reviewerOutput = fields.get('reviewerOutput');
     if (typeof reviewerOutput !== 'string' || reviewerOutput.trim() === '') {
         throw new TypeError(`${label} reviewerOutput must be nonblank text`);

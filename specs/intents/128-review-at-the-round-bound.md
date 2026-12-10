@@ -7,7 +7,8 @@
 
 Coder completed all eleven tasks on 2026-12-09.
 Boss accepted the direction of [DR-118](../decisions/118-review-at-the-round-bound.md) at `5473fa5f` and assigned its four outstanding findings to Task 1.
-One independent REVIEW remains pending for the entire implementation, including the Task 1 spec corrections.
+The independent REVIEW covered the entire implementation, including the Task 1 spec corrections.
+Its first round raised eight findings, addressed in the review-fix commit; the Reviewer’s verdict on those fixes is pending.
 Boss retains acceptance and manual publication.
 
 ## Intent

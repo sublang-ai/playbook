@@ -273,13 +273,25 @@ describe('PR-42 records the exact report in the pinned PR body (playbook-45)', (
     expect(f.invocations()).toEqual(['read', 'edit', 'read']);
   });
 
-  it('can confirm the body after a lost edit acknowledgement', async () => {
-    const f = fixture();
+  it.each([
+    ['no', ''],
+    ['an unterminated', frame(openingReport).slice(0, -'\n<!-- /SDLC-PR-Follow-Up/1 -->\n'.length)],
+    ['a partial', frame({ ...openingReport, reviewerOutput: openingReport.reviewerOutput.slice(0, 60) })],
+    ['an overlong', frame({ ...openingReport, reviewerOutput: openingReport.reviewerOutput + 'More text.\n' })],
+  ])('records after %s pre-existing report frame and a lost edit acknowledgement', async (_kind, priorFrame) => {
+    const body = description + frame(repairReport) + priorFrame;
+    const expected = body + frame(openingReport);
+    const f = fixture(body);
     f.configure({ edit: 'save-without-ack' });
     const run = await f.run();
     expect(run.status, run.stderr).toBe(0);
-    expect(f.read().body).toBe(description + frame(openingReport));
+    expect(f.read().body).toBe(expected);
     expect(f.invocations()).toEqual(['read', 'edit', 'read']);
+
+    const retry = await f.run();
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(f.read().body).toBe(expected);
+    expect(f.invocations()).toEqual(['read', 'edit', 'read', 'read', 'read']);
   });
 
   it('confirms a saved edit on retry when both its acknowledgement and initial readback were lost', async () => {

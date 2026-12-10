@@ -20,7 +20,7 @@ import reviewEntry from '../review.playbook/review.registry.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
 import type { PlaybookCaptainFrameSnapshot, PlaybookCaptainRegistryEntry } from './playbook-captain.js';
-import { createSessionStore } from './session-store.js';
+import { createSessionStore, type SessionProgressChange } from './session-store.js';
 import { openSessionHost, type SessionHostController } from './session-host.js';
 
 const exec = promisify(execFile);
@@ -1025,9 +1025,11 @@ function nestedCodeCaller(evidence: Evidence): PlaybookCaptainRegistryEntry {
   };
 }
 
+type InterceptProgress = (change: SessionProgressChange, save: () => Promise<void>) => Promise<void>;
+
 async function fixture(scenario: Scenario, run: (f: {
-  evidence: Evidence; controller: SessionHostController; reopen(): Promise<SessionHostController>;
-}) => Promise<void>, designOrIncident?: DesignCase | IncidentCase) {
+  evidence: Evidence; controller: SessionHostController; reopen(mode?: 'continue' | 'recover'): Promise<SessionHostController>;
+}) => Promise<void>, designOrIncident?: DesignCase | IncidentCase, intercept?: InterceptProgress) {
   const design = designOrIncident && 'path' in designOrIncident ? designOrIncident : undefined;
   const incident = designOrIncident && 'incident' in designOrIncident ? designOrIncident : undefined;
   const dir = await mkdtemp(join(tmpdir(), 'code-intent-review-flow-'));
@@ -1120,11 +1122,18 @@ async function fixture(scenario: Scenario, run: (f: {
   const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
   const adapterImports = { claude: async () => adapterFor(evidence) };
   const observers = [{ onRecord(record: any) { evidence.records.push(record); } }];
-  let controller = await openSessionHost({ store, mode: 'new', cwd, config, loadModule, adapterImports, observers });
+  const initialStore = intercept === undefined ? store : {
+    ...store,
+    async acquire(id: string) {
+      const lease = await store.acquire(id);
+      return { ...lease, recordProgress: (change: SessionProgressChange) => intercept(change, () => lease.recordProgress(change)) };
+    },
+  };
+  let controller = await openSessionHost({ store: initialStore, mode: 'new', cwd, config, loadModule, adapterImports, observers });
   try {
-    await run({ evidence, controller, async reopen() {
+    await run({ evidence, controller, async reopen(mode = 'continue') {
       const sessionId = controller.sessionId; await controller.dispose();
-      controller = await openSessionHost({ store, mode: 'continue', sessionId, config, loadModule, adapterImports, observers });
+      controller = await openSessionHost({ store, mode, sessionId, config, loadModule, adapterImports, observers });
       return controller;
     } });
   } finally {
@@ -1533,6 +1542,91 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       }
     }, design);
   }, 45_000);
+
+  it('restores the nested REVIEW position when its terminal event save fails', async () => {
+    let rejected = false;
+    await fixture('standalone-follow-up', async ({ controller, evidence, reopen }) => {
+      await expect(controller.handleBossTurn(`/code ${GREETING_REQUEST}`)).rejects.toThrow();
+      expect(rejected).toBe(true);
+      const saved = (await controller.read())!;
+      expect(saved.state).toBe('uncertain');
+      const progress = saved.uncertain!.progress!;
+      expect(progress.snapshot?.frames?.map((frame) => frame.playbookId)).toEqual(['code', 'review']);
+      const step = progress.steps.find(({ id }) => id === progress.positionStepId)!;
+      expect(step.result).toMatchObject({ guard: 'readyWithFindings' });
+      expect(step.workerEvidence?.boundaryId).toBe(saved.effectLedger.boundaries.at(-1)?.boundaryId);
+      expect(progress.reviewEvents ?? []).toEqual([]);
+      expect(evidence.reviewers).toBe(3);
+
+      const recovered = await (await reopen('recover')).recover();
+      expect(recovered.snapshot.frames?.at(-1)?.runtime.recoveryCheckpoint?.result).toEqual(step.result);
+      const continued = await reopen();
+      const retry = continued.listRuntimeActions().find(({ id }) => id.startsWith('retry:'));
+      expect(retry?.label).toContain('saved result');
+      const result = await continued.submitRuntimeAction(retry!.id);
+      expect(result.snapshot.reviewEvents?.map(({ kind }) => kind))
+        .toEqual(['implementation-open', 'local-due', 'local-recorded']);
+      expect(reviewQuotes(lastBossReply(evidence))).toEqual([saved.effectLedger.boundaries.at(-1)!.finalText]);
+      expect(evidence.reviewers).toBe(3);
+    }, undefined, async (change, save) => {
+      if (!rejected && change.reviewEvents?.some(({ kind }) => kind === 'implementation-open')) {
+        rejected = true;
+        throw new Error('Failed to save the nested REVIEW result');
+      }
+      await save();
+    });
+  }, 120_000);
+
+  it.each(['before acknowledgement', 'after completion'] as const)(
+    'keeps standalone CODE completion and local delivery atomic on interruption %s',
+    async (interruption) => {
+      let stop: () => void;
+      const publications: SessionProgressChange[] = [];
+      await fixture('standalone-follow-up', async ({ controller, evidence, reopen }) => {
+        stop = () => controller.host.abortActiveTurn();
+        await expect(controller.handleBossTurn(`/code ${GREETING_REQUEST}`)).rejects.toThrow();
+        expect(publications).toHaveLength(1);
+        expect(publications[0]).toMatchObject({
+          snapshot: { mode: 'chat' },
+          step: { playbookId: 'code', kind: 'completion', stateId: 'passedWithFindings' },
+          reviewEvents: [{ kind: 'local-due', evaluatedRevision: evidence.taskCommits[0] }],
+        });
+        expect(publications[0].step!.runtimeSessionId).toBe(publications[0].reviewEvents![0].producerId);
+        const saved = (await controller.read())!;
+        expect(evidence.records.filter(({ type }) => type === 'captain_reply')).toHaveLength(0);
+        if (interruption === 'before acknowledgement') {
+          expect(saved.state).toBe('uncertain');
+          const progress = saved.uncertain!.progress!;
+          expect(progress.steps.some(({ kind }) => kind === 'completion')).toBe(false);
+          expect(progress.reviewEvents?.map(({ kind }) => kind)).toEqual(['implementation-open']);
+          const recovering = await reopen('recover');
+          await recovering.recover();
+          expect(reviewQuotes(lastBossReply(evidence))).toEqual([saved.effectLedger.boundaries.at(-1)!.finalText]);
+          expect(lastBossReply(evidence)).not.toContain('This Boss reply records the local follow-up');
+        } else {
+          expect(saved.state).toBe('settled');
+          expect(saved.snapshot.mode).toBe('chat');
+          expect(saved.snapshot.reviewEvents?.map(({ kind }) => kind)).toEqual(['implementation-open', 'local-due']);
+          expect(saved.snapshot.reportedReviewEvents ?? []).toEqual([]);
+          const continued = await reopen();
+          const settled = await continued.handleBossTurn('What follow-up remains?');
+          expect(reviewQuotes(lastBossReply(evidence))).toEqual([saved.effectLedger.boundaries.at(-1)!.finalText]);
+          expect(lastBossReply(evidence)).toContain('This Boss reply records the local follow-up');
+          expect(settled.snapshot.reviewEvents?.map(({ kind }) => kind)).toEqual(['implementation-open', 'local-due', 'local-recorded']);
+        }
+        const again = await reopen();
+        await again.handleBossTurn('Repeat the status.');
+        expect(reviewQuotes(lastBossReply(evidence))).toEqual([]);
+        expect(evidence.reviewers).toBe(3);
+      }, undefined, async (change, save) => {
+        if (!change.reviewEvents?.some(({ kind }) => kind === 'local-due')) return save();
+        publications.push(change);
+        if (interruption === 'before acknowledgement') throw new Error('Failed to publish local delivery');
+        await save();
+        stop();
+      });
+    }, 120_000,
+  );
 
   it('records the complete implementation follow-up in the single standalone CODE reply', async () => {
     await fixture('standalone-follow-up', async ({ controller, evidence }) => {

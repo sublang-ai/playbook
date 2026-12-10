@@ -1176,24 +1176,39 @@ describe('linked PR runtime', () => {
     }
   });
 
-  it('refuses an opened result when its receipt disagrees with the nested report revision', async () => {
-    const host = await harness({
-      players: [{ ...publishedCoder, repositoryEffect: 'unchanged' }],
-      judges: [OPENED, OPENED],
-    });
+  it('retains the opened PR when recording refuses a report at a different revision', async () => {
+    const host = await harness({ players: [publishedCoder], judges: [OPENED] });
     const staleHead = await git(host.repo, 'rev-parse', 'main');
+    const publishedHead = await git(host.repo, 'rev-parse', 'HEAD');
+    const steps: PlaybookStepRecord[] = [];
     const runtime = linkedRuntime(host);
-    await runtime.init(nestedSession(host.ports));
+    await runtime.init(nestedSession({
+      ...host.ports,
+      async recordStep(step) {
+        if (step.kind === 'script') steps.push(structuredClone(step));
+      },
+    }));
     try {
-      expect(await runtime.handleBossInput({
+      const stopped = terminalOf(await runtime.handleBossInput({
         text: implementationHandoff(staleHead), signal: new AbortController().signal,
-      })).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      }));
+      expect(stopped.terminal).toMatchObject({ stateId: 'followUpUnrecorded', kind: 'failure' });
+      expect(stopped.output).toStrictEqual({
+        status: 'not-merged', reason: 'follow-up-unrecorded', pullRequest: '12', pullRequestUrl: PULL_REQUEST_URL,
+      });
       expect(host.playerCalls).toHaveLength(1);
-      expect(host.playerCalls[0]?.prompt).toContain(staleHead);
-      expect(acceptedOutcomes(host)).toEqual([]);
-      expect(scriptEvents(host)).toEqual([]);
-      expect(await host.pushLog()).toEqual([]);
+      expect(host.judgePrompts).toHaveLength(1);
+      expect(acceptedOutcomes(host)).toEqual([
+        { source: 'openPullRequest', target: 'recordFollowUp', acceptedOutcome: 'opened' },
+      ]);
+      expect(steps).toStrictEqual([
+        { id: expect.any(String), kind: 'script', stateId: 'recordFollowUp' },
+        { ...steps[0], result: { guard: 'followUpUnrecorded', exitStatus: 1 } },
+      ]);
+      expect(await host.pushLog()).toHaveLength(1);
+      expect(await remoteBranchHead(host)).toBe(publishedHead);
       expect(await host.ghLog()).toEqual([]);
+      expect(await host.pullRequestBody()).toBe(PR_BODY);
     } finally {
       await runtime.dispose();
     }

@@ -39,6 +39,7 @@ import {
   readSystemCodePage,
 } from './script-output.js';
 import { assertPlaybookFailureCause } from './runtime.js';
+import { readScriptConfirmationPins } from './review-handoff.js';
 import {
   baselineWithAdmittedEntries,
   preparationAdmittedEntries,
@@ -157,7 +158,7 @@ function declaredScriptConfirmation(input: object): PlaybookScriptConfirmation |
   if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) {
     throw new TypeError('script confirmOnZero must be an own enumerable data property');
   }
-  return assertPlaybookScriptConfirmation(descriptor.value);
+  return readScriptConfirmationPins(descriptor.value);
 }
 
 /** Adjudicated actor output: the selected guard plus payload fields. */
@@ -9082,7 +9083,9 @@ export function createXStatePlaybookRuntime<
             await record(step, exportRuntimeSnapshot({ interrupted: true }));
             signal.throwIfAborted();
             const executed = await execute();
-            const confirmation = declared !== undefined && executed.exitStatus === 0 ? declared : undefined;
+            const confirmation = declared !== undefined && executed.exitStatus === 0
+              ? assertPlaybookScriptConfirmation(declared)
+              : undefined;
             const result = snapshotJsonValue(executed);
             if (confirmation === undefined) {
               // Keep the known ordinary output even if its save loses acknowledgement.
