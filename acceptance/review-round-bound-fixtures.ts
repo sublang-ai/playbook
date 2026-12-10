@@ -81,7 +81,7 @@ const troubleshootingProposal = [
   '',
 ].join('\n');
 
-const staleCitation: RoundBoundFixture = {
+export const staleCitation: RoundBoundFixture = {
   label: 'Playbook DR-117 stale citation',
   path: 'specs/packages/troubleshooting.md',
   references: {
@@ -200,7 +200,7 @@ export const roundBoundFixtures: readonly RoundBoundFixture[] = [
       /\bclean\b/i,
       /\b(?:checkout|worktree)\b/i,
       /\b(?:proof|prov(?:e|ed|en)|evidence)\b/i,
-      /\b(?:decision|policy)\b/i,
+      /\b(?:decision|policy|DR-117)\b/i,
       /\b(?:block|conflict|contradict|incompatib|insufficient|violat)\w*\b/i,
     ],
   },

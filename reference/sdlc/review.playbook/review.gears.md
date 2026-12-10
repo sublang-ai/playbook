@@ -82,7 +82,7 @@ When Coder commits a review fix [[review-2](#review-2)], Captain shall prompt Re
 > Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
 >
 > > Original request: <caller-input>
-> > Previous findings: <reviewer-output>
+> > Previous findings: <disposition-findings>
 > > Coder output: <coder-output>
 > > Latest commit: <latest-commit>
 
@@ -105,7 +105,7 @@ When Coder rebuts all findings without a commit [[review-2](#review-2)], Captain
 > Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
 >
 > > Original request: <caller-input>
-> > Previous findings: <reviewer-output>
+> > Previous findings: <disposition-findings>
 > > Coder output: <coder-output>
 
 Results:
@@ -115,7 +115,7 @@ Results:
 
 ### review-10
 
-While a review is active, each accepted Coder disposition shall advance one round. Restarting the first round on Boss interruption resets its count to one and clears previous round data while keeping the request. Redoing a later round retains its number, findings and disposition.
+While a review is active, each accepted Coder disposition shall retain the exact `<reviewer-output>` Coder received as `<disposition-findings>` and advance one round. Restarting the first round on Boss interruption resets its count to one and clears previous round data while keeping the request. Redoing a later Reviewer round retains its number and preceding disposition with the findings Coder received. Reentering the Coder step requires findings from the current Reviewer round.
 
 ### review-12
 

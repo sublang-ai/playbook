@@ -86,10 +86,14 @@ const request: ReviewContext = {
 
 const context: ReviewContext = {
   ...request,
-  reviewerOutput: 'Reviewer findings',
+  assessment: {
+    verdict: 'blocked',
+    reviewerOutput: 'Reviewer findings',
+    evaluatedRevision: '3333333333333333333333333333333333333333',
+  },
+  dispositionFindings: 'Findings sent to Coder',
   coderOutput: 'Coder disposition',
   latestCommit: '1111111111111111111111111111111111111111',
-  evaluatedRevision: '3333333333333333333333333333333333333333',
 };
 
 const findingsEvidence = {
@@ -589,7 +593,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
 
   it('keeps every round relay quoted, ordered, and receipt- or player-owned', () => {
     const request = '> Original request: <caller-input>';
-    const prior = '> Previous findings: <reviewer-output>';
+    const prior = '> Previous findings: <disposition-findings>';
     const disposition = '> Coder output: <coder-output>';
     const relays = {
       'review-1': [request],
@@ -856,7 +860,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
       actor,
       (snapshot) => snapshot.matches('fixFindings') && snapshot.context.round === 2,
     );
-    expect(fixing.context.reviewerOutput).toBe('1. Round two finding');
+    expect(fixing.context.assessment?.reviewerOutput).toBe('1. Round two finding');
     await waitFor(actor, () => inputs.length === 4);
     expect(inputs.at(-1)).toMatchObject({
       stateId: 'fixFindings',
@@ -890,7 +894,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
     expect(redone.value).toBe('reviewAfterFix');
     expect(redone.context).toMatchObject({
       round: 2,
-          reviewerOutput: '1. Round one finding',
+      dispositionFindings: '1. Round one finding',
       latestCommit: commit.latestCommit,
       coderOutput: commit.coderOutput,
     });
@@ -899,7 +903,8 @@ describe('REVIEW GEARS to FSM compilation', () => {
     expect(restarted.value).toBe('firstReview');
     expect(restarted.context).toMatchObject({
       round: 1,
-      reviewerOutput: undefined,
+      assessment: undefined,
+      dispositionFindings: undefined,
       latestCommit: undefined,
       coderOutput: undefined,
       coderOutcome: undefined,
@@ -931,6 +936,14 @@ describe('REVIEW GEARS to FSM compilation', () => {
       .toEqual(['firstReview', 'fixFindings', 'reviewAfterFix']);
     expect(enterable({ ...context, round: 3, coderOutcome: 'committed' }))
       .toEqual(['firstReview', 'reviewAfterFix']);
+    expect(enterable({ ...context, round: 2, coderOutcome: 'committed', assessment: undefined }))
+      .toEqual(['firstReview', 'reviewAfterFix']);
+    const legacy = { ...context, round: 2, dispositionFindings: undefined, assessment: undefined, reviewerOutput: 'A legacy report' };
+    expect(enterable({ ...legacy, coderOutcome: 'committed' })).toEqual(['firstReview']);
+    expect(enterable({ ...legacy, coderOutcome: 'rejectedAll' })).toEqual(['firstReview']);
+    expect(enterable({ ...legacy, round: undefined, coderOutcome: 'committed' })).toEqual(['firstReview']);
+    expect(enterable({ ...request, reviewerOutput: 'First-round findings from a legacy review' }))
+      .toEqual(['firstReview', 'fixFindings']);
   });
 
   it('requires a canonical report and full receipt OID before accepting any assessment', () => {
@@ -968,11 +981,8 @@ describe('REVIEW GEARS to FSM compilation', () => {
       }
     ).config.output;
     for (const verdict of ['clean', 'ready-with-findings', 'blocked'] as const) {
-      expect(output({ context: { ...context, verdict } })).toEqual({
-        verdict,
-        reviewerOutput: context.reviewerOutput,
-        evaluatedRevision: context.evaluatedRevision,
-      });
+      const assessment = { ...context.assessment!, verdict };
+      expect(output({ context: { ...context, assessment } })).toEqual(assessment);
     }
     for (const missing of [
       { verdict: undefined },
@@ -980,7 +990,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
       { reviewerOutput: ' ' },
     ]) {
       expect(() =>
-        output({ context: { ...context, verdict: 'clean', ...missing } }),
+        output({ context: { ...context, assessment: { ...context.assessment!, ...missing } } as ReviewContext }),
       ).toThrow(/without a complete receipt-backed assessment/);
     }
   });

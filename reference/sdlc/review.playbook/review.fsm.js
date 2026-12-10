@@ -46,7 +46,7 @@ const REVIEW_AFTER_FIX_PROMPT = [
     REVIEW_INSTRUCTIONS,
     "",
     "> Original request: <caller-input>",
-    "> Previous findings: <reviewer-output>",
+    "> Previous findings: <disposition-findings>",
     "> Coder output: <coder-output>",
     "> Latest commit: <latest-commit>",
 ].join('\n');
@@ -56,7 +56,7 @@ const REVIEW_AFTER_REJECTION_PROMPT = [
     REVIEW_INSTRUCTIONS,
     "",
     "> Original request: <caller-input>",
-    "> Previous findings: <reviewer-output>",
+    "> Previous findings: <disposition-findings>",
     "> Coder output: <coder-output>",
 ].join('\n');
 const COMPLETED_ASSESSMENT = "The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.";
@@ -172,18 +172,36 @@ const repliesToPendingQuestion = ({ context, event }) => event.type === 'BOSS_RE
 const emptyBossReply = (args) => repliesToPendingQuestion(args) &&
     args.event.type === 'BOSS_REPLY' &&
     !isNonEmptyString(args.event.answer);
+function findingsForLaterReviewer(context, stateId) {
+    if (context.dispositionFindings !== undefined)
+        return context.dispositionFindings;
+    // Older parked waits kept their invocation's findings in reviewerOutput.
+    // Use that slot only to continue the same wait with its answer.
+    const matchesDisposition = stateId === 'reviewAfterFix'
+        ? context.coderOutcome === 'committed' && isFullGitOid(context.latestCommit)
+        : context.coderOutcome === 'rejectedAll';
+    if (context.pendingBossQuestion?.resumeStateId === stateId && context.bossReply !== undefined &&
+        matchesDisposition && isNonEmptyString(context.coderOutput)) {
+        return context.reviewerOutput;
+    }
+    return undefined;
+}
 /** Typed context each jumpable working leaf needs to be entered safely. */
 const INTERRUPT_PRECONDITIONS = {
     firstReview: (context) => isNonEmptyString(context.callerInput),
     fixFindings: (context) => roundOf(context) < MAX_REVIEW_ROUNDS &&
         isNonEmptyString(context.callerInput) &&
-        isNonEmptyString(context.reviewerOutput),
+        isNonEmptyString(context.assessment?.reviewerOutput ??
+            (roundOf(context) === 1 && context.coderOutcome === undefined
+                ? context.reviewerOutput : undefined)),
     reviewAfterFix: (context) => isNonEmptyString(context.callerInput) &&
         context.coderOutcome === 'committed' &&
         isFullGitOid(context.latestCommit) &&
+        isNonEmptyString(context.dispositionFindings) &&
         isNonEmptyString(context.coderOutput),
     reviewAfterRejection: (context) => isNonEmptyString(context.callerInput) &&
         context.coderOutcome === 'rejectedAll' &&
+        isNonEmptyString(context.dispositionFindings) &&
         isNonEmptyString(context.coderOutput),
 };
 // ---------------------------------------------------------------------------
@@ -274,16 +292,21 @@ const finalMeta = (stateId) => ({
 // ---------------------------------------------------------------------------
 // Machine
 // ---------------------------------------------------------------------------
+const clearAssessment = {
+    assessment: undefined,
+    reviewerOutput: undefined,
+    evaluatedRevision: undefined,
+    verdict: undefined,
+};
 function newReview(callerInput) {
     return {
+        ...clearAssessment,
         callerInput,
         round: 1,
-        reviewerOutput: undefined,
+        dispositionFindings: undefined,
         coderOutput: undefined,
         latestCommit: undefined,
         coderOutcome: undefined,
-        evaluatedRevision: undefined,
-        verdict: undefined,
         lastError: undefined,
         pendingBossQuestion: undefined,
         bossReply: undefined,
@@ -321,44 +344,47 @@ export const reviewMachine = setup({
     actions: {
         'playbook.acceptedOutcome': (_args, _params) => undefined,
         startReview: assign(({ event }) => event.type === 'START_REVIEW' ? newReview(event.callerInput) : {}),
-        resetForInterrupt: assign(({ context, event }) => event.type === 'BOSS_INTERRUPT' && event.targetId === 'firstReview' &&
-            context.callerInput !== undefined
-            ? newReview(context.callerInput)
-            : { lastError: undefined, pendingBossQuestion: undefined, bossReply: undefined }),
+        resetForInterrupt: assign(({ context, event }) => {
+            if (event.type !== 'BOSS_INTERRUPT')
+                return {};
+            if (event.targetId === 'firstReview' && context.callerInput !== undefined) {
+                return newReview(context.callerInput);
+            }
+            return {
+                ...(event.targetId === 'fixFindings' ? {} : clearAssessment),
+                lastError: undefined,
+                pendingBossQuestion: undefined,
+                bossReply: undefined,
+            };
+        }),
         rememberAssessment: assign(({ event }) => {
             const output = playerOutputOf(event);
             if (output?.guard !== 'hasFindings' && output?.guard !== 'readyWithFindings' &&
                 output?.guard !== 'noFindings')
                 return {};
             return {
-                verdict: VERDICTS[output.guard],
-                reviewerOutput: output.reviewerOutput,
-                evaluatedRevision: output.evaluatedRevision,
+                ...clearAssessment,
+                assessment: {
+                    verdict: VERDICTS[output.guard],
+                    reviewerOutput: output.reviewerOutput,
+                    evaluatedRevision: output.evaluatedRevision,
+                },
                 lastError: undefined,
             };
         }),
         rememberCoderDisposition: assign(({ context, event }) => {
             const output = playerOutputOf(event);
-            // Each disposition opens the next Reviewer round.
-            const round = roundOf(context) + 1;
-            if (output?.guard === 'committed') {
-                return {
-                    coderOutput: output.coderOutput,
-                    latestCommit: output.latestCommit,
-                    coderOutcome: 'committed',
-                    round,
-                    lastError: undefined,
-                };
-            }
-            if (output?.guard === 'rejectedAll') {
-                return {
-                    coderOutput: output.coderOutput,
-                    coderOutcome: 'rejectedAll',
-                    round,
-                    lastError: undefined,
-                };
-            }
-            return {};
+            if (output?.guard !== 'committed' && output?.guard !== 'rejectedAll')
+                return {};
+            return {
+                ...clearAssessment,
+                dispositionFindings: context.assessment?.reviewerOutput ?? context.reviewerOutput,
+                coderOutput: output.coderOutput,
+                latestCommit: output.guard === 'committed' ? output.latestCommit : undefined,
+                coderOutcome: output.guard,
+                round: roundOf(context) + 1,
+                lastError: undefined,
+            };
         }),
         setPendingBossQuestion: assign(({ event }, params) => {
             const output = playerOutputOf(event);
@@ -419,7 +445,7 @@ export const reviewMachine = setup({
     initial: 'ready',
     context: {},
     output: ({ context }) => {
-        const { verdict, evaluatedRevision, reviewerOutput } = context;
+        const { verdict, evaluatedRevision, reviewerOutput } = context.assessment ?? {};
         if (verdict === undefined || !isFullGitOid(evaluatedRevision) || !isNonEmptyString(reviewerOutput)) {
             throw new Error('REVIEW finished without a complete receipt-backed assessment');
         }
@@ -477,9 +503,7 @@ export const reviewMachine = setup({
                     prompt: FIX_FINDINGS_PROMPT,
                     result: FIX_FINDINGS_RESULT,
                     callerInput: context.callerInput,
-                    ...(context.reviewerOutput !== undefined
-                        ? { reviewerOutput: context.reviewerOutput }
-                        : {}),
+                    reviewerOutput: context.assessment?.reviewerOutput ?? context.reviewerOutput,
                     ...bossReplyFields(context),
                 }),
                 onDone: [
@@ -520,7 +544,7 @@ export const reviewMachine = setup({
                     sourceItem: 'REVIEW-3',
                     prompt: REVIEW_AFTER_FIX_PROMPT,
                     result: REVIEW_RESULT,
-                    reviewerOutput: context.reviewerOutput,
+                    dispositionFindings: findingsForLaterReviewer(context, 'reviewAfterFix'),
                     callerInput: context.callerInput,
                     ...(context.latestCommit !== undefined
                         ? { latestCommit: context.latestCommit }
@@ -547,7 +571,7 @@ export const reviewMachine = setup({
                     sourceItem: 'REVIEW-4',
                     prompt: REVIEW_AFTER_REJECTION_PROMPT,
                     result: REVIEW_RESULT,
-                    reviewerOutput: context.reviewerOutput,
+                    dispositionFindings: findingsForLaterReviewer(context, 'reviewAfterRejection'),
                     callerInput: context.callerInput,
                     ...(context.coderOutput !== undefined
                         ? { coderOutput: context.coderOutput }
