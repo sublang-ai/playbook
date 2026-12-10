@@ -109,7 +109,7 @@ JS
 | Merge `82f99525` | 1 | 41 | absent |
 
 The mapping finding is `GEARS item review-1 maps to 2 FSM states (expected exactly one: firstReview, firstReviewUnclassified)`.
-Both states cite `REVIEW-1`, and the declared and undeclared entries require their distinct first states under [[playbook-34](../packages/playbook.md#playbook-34)].
+Both states cite `REVIEW-1`, and the declared and undeclared entries require their distinct first states under `playbook-34` at `203b953e`.
 [DR-108](../decisions/108-compiled-gears-is-a-spec-package.md) and the [GEARS-to-FSM definition](../../slc/gears2fsm.md) require exactly one implementing state per action item, while [[playbook-1](../packages/playbook.md#playbook-1)] fixes REVIEW's four action items.
 These Playbook requirements conflict even with a correct continuation probe.
 

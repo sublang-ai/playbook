@@ -16,7 +16,7 @@ Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-
 - A final state's description is therefore a published terminal meaning rather than documentation: it is the sole grounding for what the Boss is told a finished workflow did.
 - CODE routed three arms into one `done` state described as completion after REVIEW found no unsettled findings — exact approval, an authored REVIEW abort or failure, and a terminal REVIEW result that does not prove approval.
 - Dismissing a parked nested REVIEW consequently drove CODE to `done` and announced "completed after REVIEW found no unsettled findings", while the `review-failed` status and its abort error remained visible only to a caller that reads run output.
-- DECIDE already compiles the same authored outcomes onto two final states, so the divergence is a per-workflow accident rather than a contract, and no compiler rule forbids the overload.
+- At the time DECIDE compiled the same authored outcomes onto two final states, and the compiler allowed either representation.
 - This extends the evidence contract of [DR-029](029-session-scoped-conversational-captain.md) to the terminal meaning a compiled workflow publishes about itself.
 
 ## Decision
