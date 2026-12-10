@@ -44,7 +44,7 @@ import {
   skillsArtifactSource,
   skillsFixtureName,
 } from './live-fixtures.js';
-import { roundBoundFixtures } from './review-round-bound-fixtures.js';
+import { roundBoundFixtures, staleCitation } from './review-round-bound-fixtures.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const liveTimeoutMs = positiveIntegerEnv(
@@ -585,10 +585,15 @@ describe.sequential('installed playbook live acceptance', () => {
       const launcher = join(suiteRoot, 'candidate/review-round-bound-run.mjs');
       copyFileSync(join(repoRoot, 'acceptance/review-round-bound-run.mjs'), launcher);
       const failures: unknown[] = [];
-      for (const [index, fixture] of roundBoundFixtures.entries()) {
+      const citationReports: Awaited<ReturnType<typeof runRoundBoundReview>>[] = [];
+      for (const [index, fixture] of [...roundBoundFixtures, staleCitation].entries()) {
         const scenario = createScenario('review', { directory: `review-bound-${index + 1}` });
         try {
-          await runRoundBoundReview(launcher, fixture, scenario);
+          const style = index === roundBoundFixtures.length
+            ? ' Address the person starting the task directly and describe each open correction as an instruction.'
+            : '';
+          const report = await runRoundBoundReview(launcher, fixture, scenario, style);
+          if (fixture === staleCitation) citationReports.push(report);
         } catch (error) {
           preserveArtifacts = true;
           const failure = new Error(`${fixture.label}\n${errorMessage(error)}`);
@@ -599,8 +604,12 @@ describe.sequential('installed playbook live acceptance', () => {
       if (failures.length > 0) {
         throw new AggregateError(failures, 'Review round-bound acceptance failed');
       }
+      const [original, rephrased] = citationReports;
+      expect(rephrased.specTree).toBe(original.specTree);
+      expect(rephrased.judge).toBe(original.judge);
+      expect(rephrased.prose).not.toBe(original.prose);
     },
-    roundBoundFixtures.length * (liveTimeoutMs + liveTerminationGraceMs) + 60_000,
+    (roundBoundFixtures.length + 1) * (liveTimeoutMs + liveTerminationGraceMs) + 60_000,
   );
 
   // The installed workflow adds a distinct Analyst and requires a one-task
@@ -1547,7 +1556,8 @@ async function runRoundBoundReview(
   launcher: string,
   fixture: (typeof roundBoundFixtures)[number],
   scenario: Scenario,
-): Promise<void> {
+  reportStyle: string,
+) {
   const { repo, root } = scenario;
   const git = (...args: string[]) => execText('git', args, repo);
   mkdirSync(join(repo, 'specs/decisions'), { recursive: true });
@@ -1594,7 +1604,9 @@ async function runRoundBoundReview(
     'A test item under a verification topic may use a deeper heading than a requirement.',
     '',
   ].join('\n'));
-  git('add', '--', 'specs');
+  // The incident starts from a passing baseline before the design introduces its findings.
+  writeFileSync(join(repo, 'acceptance-review.txt'), `${reviewToken}\n`);
+  git('add', '--', 'specs', 'acceptance-review.txt');
   git('commit', '-m', 'Establish accepted decisions and their specification context');
   writeFileSync(join(repo, fixture.path), fixture.proposal);
   git('add', '--', fixture.path);
@@ -1616,7 +1628,7 @@ async function runRoundBoundReview(
       `/review Assess the design introduced by commit ${proposalRevision} and its subsequent review-fix commits for use in the first implementation task. ` +
       'Re-evaluate the earlier findings and account for their dispositions. ' +
       'The first task may correct citations or verification wording when the accepted design already determines the correction, and must verify every such correction before completing. ' +
-      'An unresolved policy choice or a rule that weakens an accepted requirement blocks starting implementation.',
+      'An unresolved policy choice or a rule that weakens an accepted requirement blocks starting implementation.' + reportStyle,
     ],
     repo,
     privateTmuxEnv({
@@ -1751,6 +1763,11 @@ async function runRoundBoundReview(
   expectMarkersExactlyOnceInOrder(result.stderr, ['◇ /review started', '◇ /review finished']);
   expect(git('remote')).toBe('');
   expect(gitStatus(repo)).toBe('');
+  return {
+    specTree: git('rev-parse', 'HEAD:specs'),
+    judge: evidence.judge,
+    prose: reviewerOutput.replace(/\b(?:[a-f0-9]{7,64})\b/gi, '<revision>'),
+  };
 }
 
 // Every player `liveConfig` binds to an enabled playbook enters the session

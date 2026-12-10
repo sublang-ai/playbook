@@ -272,7 +272,7 @@ When a child returns a result other than the success its path requires, a `dev` 
 - an authored abort or failure from `branch`, `decide`, `code`, or `pr`;
 - a terminal result from `branch`, `decide`, `code`, or `pr` that lacks the facts its path requires [[dev-35](#dev-35)], including these cases:
   - a BRANCH, DECIDE or CODE success with invalid Git OIDs;
-  - a ready-with-findings DECIDE success with conflicting clean fields, an invalid source review ID, or a blank or nontext report;
+  - a ready-with-findings DECIDE success with unexpected fields or a blank or nontext report;
   - a ready-with-findings CODE success on either route, with or without DECIDE;
   - a CODE result outside the exact clean shape.
 

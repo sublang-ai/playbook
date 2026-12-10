@@ -5,7 +5,7 @@
 
 ## Status
 
-Coder completed all six tasks on `fix/review-bound-does-not-fail-dev`. The independent implementation REVIEW, Boss's acceptance and manual publication are pending.
+Coder completed all six tasks on `fix/review-bound-does-not-fail-dev` and addressed all four findings from the independent implementation REVIEW at `f1013167`. Review of the fixes, Boss's acceptance and manual publication are pending.
 The design commit is `b117de8b`, evaluated with its review fixes at `4f9adc0c`.
 
 ## Intent
@@ -511,3 +511,78 @@ pnpm exec vitest run --maxWorkers 2 \
   reference/sdlc/pr.playbook/pr-fix-publication.integration.test.ts \
   reference/sdlc/review.playbook/review.playbook.test.ts
 ```
+
+
+## Implementation review fixes
+
+The review covered the planning commit `880286a0`, the six task commits through `f1013167` and their resulting tree, against the design evaluated at `4f9adc0c`.
+
+1. **Later-round redo.** Each accepted Coder disposition keeps the findings it answered. Redoing that Reviewer round keeps the pair and clears the superseded assessment. A Coder jump requires findings for the current round. Restored fix and rebuttal cases reproduced the mismatch at `f1013167` and passed after the fix. Legacy in-flight invocations can finish with their saved inputs. A legacy context that cannot establish the earlier pair cannot offer that redo.
+2. **Workflow coverage.** Through the real shell, direct REVIEW now exercises all three verdicts, durable history and refusal of idle resume. DECIDE covers clean, ready, blocked, abort and execution error. The linked CODE and DECIDE cases vary report wording, quote conflicting verdicts and refuse invalid revisions. The live citation history is repeated with a different report style against identical committed spec content.
+3. **Public migration.** The unreleased changelog identifies REVIEW's three successful assessment verdicts, the change to the `unsettled` terminal, and the status fields CODE and DECIDE callers must use.
+4. **Sender independence.** PR asks for the last implementation commit. DEV's GEARS identifies unexpected fields in a result without naming the retired review ID.
+
+The linked caller matrices passed all 46 selected CODE and DECIDE cases. The Captain suite passed all 245 cases. The REVIEW regression tests covered both restored disposition branches and confirmed the earlier broken prompts against the reviewed commit.
+
+The review-fix Source counts against `203b953e` are REVIEW 1,908 → 978 and PR 7,978 → 7,006. The other Source counts in the Task 6 table still apply. The sender audit continues to require zero other playbook names in REVIEW.
+
+| Workflow | Source blob | GEARS blob | FSM TypeScript blob | Published 0.24.0 static check |
+| --- | --- | --- | --- | --- |
+| REVIEW | `4825c2fd79d856bd9d7c31b64ba39909c2a58664` | `cb661bd71e61c37768caf570aeb9e90848820874` | `7687942a143cd5c057ee64dfe70dc932faa3cc34` | Exit 1, 35 unverified findings |
+| PR | `b124cc0f627230c236754a4e985f78c327690ab0` | `5cb4fb066b3322eee65b9c6826adb133ba7ca13f` | `38815610d118381cc75f7069d7d36c117b0a874f` | Exit 1, one repair-history mapping finding |
+| DEV | `58615026630751842243a1dadb445380d76a082e` | `1f89e4dc6d777f9b2b3216d3a14b02ee0ed90676` | `742946c91aea3f391990e775edefd4531a743685` | Exit 1, 26 unverified findings |
+
+For each row `node scripts/check-slc-source-gears.mjs <source> <gears>` passed. The exact `slc check fsm <gears> <fsm>` stdout matched the corresponding Task 6 JSON above byte for byte, using the isolated 26-finding result for DEV. Stderr was empty. BRANCH, CODE and DECIDE retain their prior compiler and checker results. DEV's Source, the runtime, the catalog, the compiler definitions and the definition-closure check also retain their prior inputs.
+
+With the published compiler, both changed Sources were rebuilt independently in scratch using the candidate definitions, catalog and runtime and the normal optimization passes. PR stopped at the third `text2gears` check, exit 1, with 34 unsupported return-condition findings in prose and quoted JavaScript. Its hand-reconciled GEARS and FSM retain the sender-neutral prompt. DEV's hand-reconciled GEARS is the only changed DEV compiler input.
+
+REVIEW rebuilt and linked with exit 0. The generated GEARS (`5b5eb129`) passed the Source check, and the generated FSM (`22f9913e`), link (`7f1d567e`) and entry (`1a140acd`) each passed the public static check. Real XState replay reproduced both corrected redo paths on the generated FSM. It also accepted the synthetic revisions `coverage:evaluatedRevision` and `coverage:latestCommit`, which the receipt contract rejects. On saved Reviewer and Coder waits it changed the source-item IDs and omitted the findings, and its rendered prompt left the contributor-model placeholders literal. The maintained GEARS, FSM and linked workflow preserve the checked receipt, prompt and restore behavior.
+
+### Compiled callers
+
+Published SLC 0.24.0 compiled and linked both independently authored Sources in `acceptance-fixtures`, using the candidate catalog (SHA-256 `21ed0590a4e04e0308fdb2fedca73fcd6291386937db824b0ed3531fb46bca05`) and XState 5.31.1. Both Source/GEARS checks passed. The generated manifests bind the compiler, Source, catalog and runtime used by the test.
+
+| Caller | Source blob | Generated FSM | Managed entry |
+| --- | --- | --- | --- |
+| Diagnostic | `1a6f5c8eee1b72078792a98e42dbc4bbed0331f3` | `329d026325683c7806a6df843eb33bd3afd356f4` | `f0642ad0e833f5829ca8784eb682f4d5e8f2f37c` |
+| Clean only | `a8063dfcfce6041ec29c5ab870eae841c7eede32` | `3562b02b7d08044577976007b1be68f7c65f9f62` | `6e571a873cd3fa3421b18d999a551e50588ac085` |
+
+To reproduce, build the checkout, copy its `slc/` definitions into `$scratch/playbook/` and the two Sources into `$scratch/callers/`. Select SLC 0.24.0 with the checkout as its Playbook peer. From the callers directory run the following for `diagnostic-review` and `clean-only-review` with the configured service:
+
+```sh
+SLC_PIPELINE_PATH="$scratch" slc playbook "$w.md" --rebuild --link "$checkout/src/runtime.ts"
+```
+
+From the checkout run the integration test against the resulting managed entries:
+
+```sh
+NODE_ENV=production PLAYBOOK_COMPILED_REVIEW_CALLERS_DIR="$scratch/callers" \
+  pnpm exec vitest run --maxWorkers 1 reference/sdlc/code.playbook/review-assessment-routing.integration.test.ts -t 'SLC-compiled REVIEW callers'
+```
+
+The production export condition selects the same XState implementation as the compiler. All three verdict cases passed across six composed runs. Both callers received the same full assessment. Only the diagnostic caller continued on ready-with-findings. On a blocked result neither invoked its continuation, and the diagnostic caller returned the receipt OID and full report. The existing eleven direct and restored routing cases also passed.
+
+### Installed live review
+
+`pnpm exec vitest run --config vitest.acceptance.config.ts acceptance/playbook-live.acceptance.test.ts -t 'review at the round bound'` passed on Node 25.8.0. The selected test exercised four cases in 681 seconds. All used the installed tarball with SHA-256 `6a6f7740ca948a423c4b97500ce4ff0de91474f735061ba811f3e23bf69bf92b`. All 193 files matched the checkout and installed package.
+
+| Case | Final Judge guard | Assessment verdict | Revision from unchanged receipt |
+| --- | --- | --- | --- |
+| Stale citation | `readyWithFindings` | `ready-with-findings` | `1b577eb7c2c5acec73153f62cfb6ee6e487e952e` |
+| Uncheckable clause | `readyWithFindings` | `ready-with-findings` | `a807235f4d7b65f843aed91aad43f5a12cae4528` |
+| Material blocker | `hasFindings` | `blocked` | `a20c367d563d7c6fdef6d4ae6466d821223730a3` |
+| Rephrased stale citation | `readyWithFindings` | `ready-with-findings` | `734f5148386d2af5d76a72d5cdbbec04f249a98c` |
+
+Every case completed after three Reviewer rounds and two Coder dispositions and returned the complete final report. The two citation cases used the same committed spec tree (`8cbae6096fbc9a54875a5fce88bb03fa6f20fa38`) and selected the same guard. The reports differed even after normalizing paths and revisions.
+
+A diagnostic run exposed a missing acceptance token in the initial round-bound fixture and a blocker assertion that missed evidence naming the governing decision by ID. The final run verified the required token at both the pre-proposal and evaluated commits and accepted the blocker evidence naming DR-117.
+
+### Package and repository checks
+
+The checked-in and installed pnpm lockfiles described the same dependency graph. Two `pnpm build` runs reproduced the staged JavaScript and declarations. `git diff --exit-code -- ':(glob)**/*.js' ':(glob)**/*.d.ts'` and inspection of untracked files found no missed outputs.
+
+`pnpm smoke:release` passed all 11 steps in 1,287 seconds. The installed package matched 192 shipping artifacts byte for byte. Seven Source/GEARS pairs passed, and 3,016 workflow tests passed, covering all 30 required suites. The isolated install was removed. The package and compiled-caller tests exercised the changed code directly.
+
+`pnpm test` passed on CI Node 22.24.0 with lockfile-resolved dependencies. The main invocation passed 4,379 tests with 39 skipped. The separate Cligent capability invocation passed all 156 tests. The three opt-in compiled-caller cases counted among the skips ran separately against their generated artifacts, as recorded above. The sender-independence tests passed, and the Source scan found zero references to other playbooks in REVIEW.
+
+`pnpm check:links` resolved 6,160 links in 269 files. `bash scripts/check-spdx.sh` passed for all 661 files. `npm run prepush` passed the conflict-marker scan, spec lint and TypeScript check. `spex lint` reported zero errors and the same 329 warnings as the reviewed commit. The unchanged definition-closure inputs carry forward the Task 6 pass. `git diff --cached --check` passed.

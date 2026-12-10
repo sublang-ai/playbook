@@ -44,9 +44,9 @@ In every Reviewer round Captain shall append the original request in quotes (`>`
 
 > Original request: <caller-input>
 
-In both later Reviewer rounds Captain shall also append the preceding disposition in quotes (`>`):
+In both later Reviewer rounds Captain shall also append the preceding disposition in quotes (`>`). `<disposition-findings>` is the exact `<reviewer-output>` Coder received for that disposition.
 
-> Previous findings: <reviewer-output>
+> Previous findings: <disposition-findings>
 > Coder output: <coder-output>
 
 After a fix Captain shall append the commit in quotes (`>`):
@@ -79,7 +79,7 @@ Captain shall append the request and findings in quotes (`>`):
 
 A `committed` disposition requires a matching one-descendant-commit receipt. Reconciliation supplies the receipt-owned `latestCommit` and canonical `coderOutput` before `reviewAfterFix`. A `rejectedAll` disposition requires a matching unchanged receipt and supplies canonical `coderOutput` before `reviewAfterRejection`. A `needsBossReply` disposition carries the canonical question and uses one deferred effect operation, resumed from its exact checkpoint by the matching answer.
 
-A new review starts at round one. Each accepted Coder disposition advances one round. Restarting the first round on Boss interruption clears prior round data and keeps the request. Redoing a later round keeps its number, findings and disposition.
+A new review starts at round one. Each accepted Coder disposition advances one round. Restarting the first round on Boss interruption clears prior round data and keeps the request. Redoing a later Reviewer round keeps its number and preceding disposition with the findings Coder received. Reentering the Coder step requires findings from the current Reviewer round.
 
 Every `noFindings` ends at the success terminal `done` with verdict `clean`.
 In the third round, `readyWithFindings` ends at the success terminal `passedWithFindings` with verdict `ready-with-findings`.

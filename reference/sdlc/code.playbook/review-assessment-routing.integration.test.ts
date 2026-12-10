@@ -2,18 +2,22 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createEvent, type AgentOptions } from '@sublang/cligent';
-import { expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
 
+import { validateArtifactManifest } from '../../../src/artifact-environment.js';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-runtime.js';
-import type { PlaybookCallResult } from '../../../src/runtime.js';
+import type { PlaybookCallResult, PlaybookRunResult } from '../../../src/runtime.js';
 import review from '../review.playbook/review.registry.js';
 import { reviewMachine } from '../review.playbook/review.fsm.js';
+import { prepareConfiguredRegistries } from './bin/provision.js';
 import type { PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore } from './session-store.js';
 import {
@@ -113,19 +117,17 @@ const transitions = {
 const question = 'Which sandbox audience owns the disputed case?';
 const answer = 'Reviewer, the integration team owns the disputed case.';
 
-it.each([
-  ['blocked', false, 'diagnostic', 'diagnose'],
-  ['blocked', false, 'clean-only', 'stop'],
-  ['blocked', false, 'accept-findings', 'stop'],
-  ['blocked', true, 'diagnostic', 'diagnose'],
-  ['blocked', true, 'clean-only', 'stop'],
-  ['ready-with-findings', false, 'clean-only', 'stop'],
-  ['ready-with-findings', false, 'accept-findings', 'continueWork'],
-  ['ready-with-findings', true, 'accept-findings', 'continueWork'],
-  ['clean', false, 'clean-only', 'continueWork'],
-  ['clean', false, 'accept-findings', 'continueWork'],
-  ['clean', true, 'clean-only', 'continueWork'],
-] as const)('routes %s from maintained REVIEW (restore %s, caller %s) to %s', async (verdict, restore, id, destination) => {
+type Verdict = keyof typeof reports;
+type Caller = { id: Policy; destination: string } | {
+  id: 'diagnostic-review' | 'clean-only-review';
+  entry: string;
+  status: 'approved' | 'diagnosis' | 'refused';
+};
+
+async function routeAssessment(verdict: Verdict, restore: boolean, caller: Caller) {
+  const { id } = caller;
+  const compiled = 'entry' in caller;
+  const continues = compiled && caller.status === 'approved';
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'review-routing-')));
   const hosts: SessionHostController[] = [];
   try {
@@ -146,25 +148,29 @@ it.each([
     const assessment = { verdict, evaluatedRevision: head, reviewerOutput: reports[verdict] };
     const registry = new Map<string, PlaybookCaptainRegistryEntry>([
       ['test:review', review],
-      [`test:${id}`, callerEntry(id)],
     ]);
+    if (!compiled) registry.set(`test:${id}`, callerEntry(caller.id));
     const loadModule = async (specifier: string) => {
       const entry = registry.get(specifier);
-      if (entry === undefined) throw new Error(`Unexpected registry ${specifier}`);
-      return { default: entry };
+      return entry === undefined ? import(specifier) : { default: entry };
     };
+    const prepareRegistryModule = compiled
+      ? prepareConfiguredRegistries({ enabled: false, stderr: process.stderr })
+      : undefined;
+    const from = compiled ? pathToFileURL(caller.entry).href : `test:${id}`;
     const configPath = join(dir, 'playbook.config.yaml');
     await writeFile(configPath, [
       'captain: { adapter: claude, model: test-captain }',
       'players:',
       '  crew.coder: { adapter: claude, model: test-coder }',
       '  crew.reviewer: { adapter: claude, model: test-reviewer }',
+      ...(compiled ? ['  crew.recorder: { adapter: claude, model: test-recorder }'] : []),
       'playbooks:',
       '  review: { from: "test:review", roles: { coder: crew.coder, reviewer: crew.reviewer } }',
-      `  ${id}: { from: "test:${id}", roles: {} }`,
+      `  ${id}: { from: ${JSON.stringify(from)}, roles: ${compiled ? '{ recorder: crew.recorder }' : '{}'} }`,
       '',
     ].join('\n'));
-    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+    const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule, prepareRegistryModule }));
     const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
 
     const disposition = 'Rebutted all findings using the examples in the committed policy.';
@@ -180,10 +186,14 @@ it.each([
       { model: 'test-reviewer', guard: transitions[verdict].guard, text: assessment.reviewerOutput },
     ];
     const playerPrompts: string[] = [];
+    const recorderPrompts: string[] = [];
     const childResults: PlaybookCallResult[] = [];
+    const parentTerminals: Extract<PlaybookRunResult, { outcome: 'terminal' }>[] = [];
     const parentStates: string[] = [];
     const investigations: string[] = [];
-    const guards = new Map(steps.map(({ text, guard }) => [text, guard]));
+    const acknowledgment = 'The assessment permits the proposed use.';
+    const guards = new Map<string, string>(steps.map(({ text, guard }) => [text, guard]));
+    guards.set(acknowledgment, 'done');
     class Adapter {
       readonly agent = 'claude-code';
       async *run(prompt: string, options?: AgentOptions) {
@@ -195,6 +205,10 @@ it.each([
           expect(prompt).toContain(`> Original request: ${request}`);
           playerPrompts.push(prompt);
           result = next.text;
+        } else if (options?.model === 'test-recorder') {
+          expect(playerPrompts).toHaveLength(steps.length);
+          recorderPrompts.push(prompt);
+          result = acknowledgment;
         } else if (prompt.startsWith('You are the session Captain, investigating one run for Boss.')) {
           investigations.push(prompt);
           result = 'The caller stopped because the assessment found conflicting rules for the requested use.';
@@ -223,13 +237,17 @@ it.each([
 
     const open = async (mode: 'new' | 'continue', sessionId?: string) => {
       const host = await openSessionHost({
-        store, mode, sessionId, config, cwd, loadModule, adapterImports: { claude: async () => Adapter },
+        store, mode, sessionId, config, cwd, loadModule, prepareRegistryModule,
+        adapterImports: { claude: async () => Adapter },
         observers: [{ onRecord(record) {
           if (record.type !== 'captain_telemetry' || record.topic !== 'playbook.trace') return;
           const trace = record.payload;
           if (trace.playbookId !== id) return;
-          if (trace.type === 'playbook.call.finished' && trace.payload.result.status === 'ok') {
+          if (trace.type === 'playbook.call.finished' && (compiled || trace.payload.result.status === 'ok')) {
             childResults.push(trace.payload.result);
+          }
+          if (trace.type === 'boss.input.settled' && trace.payload.outcome === 'terminal') {
+            parentTerminals.push(trace.payload);
           }
           if (trace.type === 'fsm.transition') parentStates.push(trace.payload.state.stateId);
         } }],
@@ -264,10 +282,23 @@ it.each([
       status: 'ok', playbookId: 'review',
       terminal: { stateId, kind: 'success', description: reviewMachine.states[stateId].description },
     });
-    expect(child?.status === 'ok' ? child.output : undefined).toEqual(assessment);
-    expect(parentStates.at(-1)).toBe(destination);
-    expect(parentStates).not.toContain('childError');
-    expect(settled.effectLedger.boundaries.at(-1)).toMatchObject({
+    const childOutput = child?.status === 'ok' ? child.output : undefined;
+    expect(childOutput).toEqual(assessment);
+    if (compiled) {
+      expect(recorderPrompts).toHaveLength(continues ? 1 : 0);
+      if (continues) expect(recorderPrompts[0]).toContain('Acknowledge that the assessment allows the proposed use.');
+      const output = caller.status === 'diagnosis'
+        ? { status: caller.status, evaluatedRevision: head, reviewerOutput: assessment.reviewerOutput }
+        : { status: caller.status };
+      expect(parentTerminals).toHaveLength(1);
+      expect(parentTerminals[0]).toMatchObject({ terminal: { kind: caller.status === 'refused' ? 'failure' : 'success' } });
+      expect(parentTerminals[0]?.output).toEqual(output);
+    } else {
+      expect(parentStates.at(-1)).toBe(caller.destination);
+      expect(parentStates).not.toContain('childError');
+    }
+    const reviewBoundaries = settled.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'review');
+    expect(reviewBoundaries.at(-1)).toMatchObject({
       playbookId: 'review', roleId: 'reviewer', finalText: assessment.reviewerOutput,
       physicalReceipt: { classification: 'unchanged', after: { head } },
     });
@@ -285,8 +316,58 @@ it.each([
       }
     }
     await host.dispose();
+    return childOutput;
   } finally {
     await Promise.all(hosts.map((host) => host.dispose()));
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+it.each([
+  ['blocked', false, 'diagnostic', 'diagnose'],
+  ['blocked', false, 'clean-only', 'stop'],
+  ['blocked', false, 'accept-findings', 'stop'],
+  ['blocked', true, 'diagnostic', 'diagnose'],
+  ['blocked', true, 'clean-only', 'stop'],
+  ['ready-with-findings', false, 'clean-only', 'stop'],
+  ['ready-with-findings', false, 'accept-findings', 'continueWork'],
+  ['ready-with-findings', true, 'accept-findings', 'continueWork'],
+  ['clean', false, 'clean-only', 'continueWork'],
+  ['clean', false, 'accept-findings', 'continueWork'],
+  ['clean', true, 'clean-only', 'continueWork'],
+] as const)('routes %s from maintained REVIEW (restore %s, caller %s) to %s', async (verdict, restore, id, destination) => {
+  await routeAssessment(verdict, restore, { id, destination });
 }, 90_000);
+
+// The managed entries are emitted by the public SLC pipeline in a scratch directory.
+const compilerOutputDirectory = process.env.PLAYBOOK_COMPILED_REVIEW_CALLERS_DIR;
+describe.runIf(compilerOutputDirectory !== undefined)('SLC-compiled REVIEW callers', () => {
+  const ids = ['diagnostic-review', 'clean-only-review'] as const;
+  const entryPath = (id: typeof ids[number]) => resolve(compilerOutputDirectory!, `${id}.mjs`);
+
+  beforeAll(async () => {
+    const digest = async (input: URL) => createHash('sha256').update(await readFile(input)).digest('hex');
+    const catalog = await digest(new URL('../../../slc/workflow-contracts.json', import.meta.url));
+    for (const id of ids) {
+      const manifest = await validateArtifactManifest(entryPath(id));
+      const source = await digest(new URL(`../../../acceptance-fixtures/${id}.md`, import.meta.url));
+      expect(manifest?.compiler.package).toBe('@sublang/slc');
+      expect(manifest?.runtime.artifactSchema).toBe(3);
+      const inputs = manifest?.inputs.map(({ path, sha256 }) => ({ name: basename(path), sha256 }));
+      expect(inputs).toEqual(expect.arrayContaining([
+        { name: `${id}.md`, sha256: source },
+        { name: 'workflow-contracts.json', sha256: catalog },
+      ]));
+    }
+  });
+
+  it.each([
+    ['clean', 'approved', 'approved'],
+    ['ready-with-findings', 'approved', 'refused'],
+    ['blocked', 'diagnosis', 'refused'],
+  ] as const)('delivers the same %s assessment to both compiled callers', async (verdict, diagnostic, cleanOnly) => {
+    const diagnosticOutput = await routeAssessment(verdict, false, { id: ids[0], status: diagnostic, entry: entryPath(ids[0]) });
+    const cleanOnlyOutput = await routeAssessment(verdict, false, { id: ids[1], status: cleanOnly, entry: entryPath(ids[1]) });
+    expect(diagnosticOutput).toEqual(cleanOnlyOutput);
+  }, 90_000);
+});
