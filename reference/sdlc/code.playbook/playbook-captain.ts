@@ -7686,6 +7686,8 @@ export function createPlaybookCaptainShell(
     error: unknown,
     context: CaptainContext,
   ): Promise<void> {
+    // A refused evidence write leaves this child at its saved boundary.
+    if (activeTurn?.reviewEvidenceSaveFailed) throw error;
     // A programming/transport error is not an authored child outcome. Keep
     // an exportable parked leaf in place so its reply or recovery can resume
     // the same parent call after the defect is repaired.

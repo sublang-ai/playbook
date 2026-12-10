@@ -50,14 +50,18 @@ On the initial nested request, REVIEW shall decode the SDLC-Review/1 header once
 
 ### review-24
 
-On the third round [[review-10](#review-10)], when Reviewer selects readyWithFindings [[review-3](#review-3)] [[review-4](#review-4)], REVIEW shall end at the success terminal `passedWithFindings` and return `{status:'ready-with-findings',reviewKind,sourceReviewId,evaluatedRevision,reviewerOutput}`.
-Either later findings outcome before the bound still goes to Coder [[review-2](#review-2)].
-Every other completed verdict with findings at the bound ends at `unsettled` [[review-7](#review-7)], with no further disposition or approval wait.
+When Reviewer returns a completed verdict with findings in a later round [[review-3](#review-3)] [[review-4](#review-4)], `review` shall handle it according to the round and verdict [[review-10](#review-10)]:
+
+- Before the bound, send either findings outcome to Coder [[review-2](#review-2)].
+- At the bound, `readyWithFindings` ends at the success terminal `passedWithFindings` and returns `{status:'ready-with-findings',reviewKind,sourceReviewId,evaluatedRevision,reviewerOutput}` [[review-11](#review-11)].
+- At the bound, every other completed verdict with findings ends at `unsettled` [[review-7](#review-7)], with no further disposition or approval wait.
 
 ### review-25
 
-On verify-design entry alone [[review-23](#review-23)], both success guards shall require Reviewer's affirmative independent check of the whole report in the first implementation commit and at the final evaluated revision [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)].
-An unchecked, omitted or reversed correction counts as a blocking finding. After that affirmative check, append `verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit}` to either success, taking the three values only from the validated incoming report and commit.
+While the entry declares `verify-design` [[review-23](#review-23)], `review` shall require Reviewer's affirmative independent check of the whole report in the first implementation commit and at the final evaluated revision for either success [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)]:
+
+- Classify an unchecked, omitted or reversed correction as a blocking finding.
+- After that affirmative check, append `verifiedDesign:{sourceReviewId,designRevision,firstImplementationCommit}` to either success, taking the three values only from the validated incoming report and commit.
 
 ### review-8
 
@@ -260,7 +264,11 @@ Results:
 
 ### review-11
 
-`review` shall take the evaluated repository revision from repository authority, not from either player's prose. On either later findings outcome, the matching unchanged receipt supplies `evaluatedRevision`, `acceptedPhysicalBoundaryId` supplies the runtime-owned `sourceReviewId`, and canonical Reviewer presentation supplies `reviewerOutput` [[review-3](#review-3)] [[review-4](#review-4)].
+`review` shall take the evaluated repository revision only from repository authority, with these bindings on either later findings outcome [[review-3](#review-3)] [[review-4](#review-4)]:
+
+- The matching unchanged receipt supplies `evaluatedRevision`.
+- `acceptedPhysicalBoundaryId` supplies the runtime-owned `sourceReviewId`.
+- Canonical Reviewer presentation supplies `reviewerOutput`.
 
 ### review-12
 

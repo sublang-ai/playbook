@@ -50,7 +50,10 @@ When the fix is not published [[pr-4](#pr-4)], `pr` shall fail with an authored 
 
 ### pr-44
 
-When follow-up recording exits nonzero [[pr-42](#pr-42)], `pr` shall end at `followUpUnrecorded` before waiting for checks. The terminal description shall be “The pull request was opened or reused, and recording its CODE follow-up could not be confirmed.” Its output shall carry `status: 'not-merged'`, `reason: 'follow-up-unrecorded'`, and the retained `pullRequest` and `pullRequestUrl` [[pr-25](#pr-25)].
+When follow-up recording exits nonzero [[pr-42](#pr-42)], `pr` shall end at `followUpUnrecorded` before waiting for checks, with the following terminal description and output:
+
+- Description: “The pull request was opened or reused, and recording its CODE follow-up could not be confirmed.”
+- Output: `status: 'not-merged'`, `reason: 'follow-up-unrecorded'`, and the retained `pullRequest` and `pullRequestUrl` [[pr-25](#pr-25)].
 
 ### pr-14
 
@@ -962,10 +965,11 @@ On a wait-again diagnosis, PR shall record the published OID before repeating th
 
 ### pr-22
 
-`pr` shall publish the fix [[pr-4](#pr-4)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)].
-For a conditional repair `pr` shall replace the pending report with that repair's complete validated report, source review ID and evaluated revision [[pr-39](#pr-39)] before publishing.
-For a clean repair `pr` shall clear the pending report before publishing.
-After confirming publication, `pr` shall replace the published head with the candidate OID and record a pending follow-up before waiting for checks [[pr-42](#pr-42)] [[pr-43](#pr-43)], or wait directly if no report is pending [[pr-5](#pr-5)].
+`pr` shall publish the fix [[pr-4](#pr-4)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)] and handle the pending report as follows:
+
+- Before publishing a conditional repair, replace the pending report with that repair's complete validated report, source review ID and evaluated revision [[pr-39](#pr-39)].
+- Before publishing a clean repair, clear the pending report.
+- After confirming publication, replace the published head with the candidate OID and record a pending follow-up before waiting for checks [[pr-42](#pr-42)] [[pr-43](#pr-43)], or wait directly if no report is pending [[pr-5](#pr-5)].
 
 ### pr-23
 
@@ -981,8 +985,9 @@ After confirming publication, `pr` shall replace the published head with the can
 
 ### pr-25
 
-PR shall retain the opening identities and policy [[pr-1](#pr-1)] and use the current published head [[pr-24](#pr-24)] throughout follow-up recording [[pr-42](#pr-42)], fix publication [[pr-4](#pr-4)], merge [[pr-6](#pr-6)] and local update [[pr-7](#pr-7)].
-When PR accepts the Judge's `opened` candidate [[pr-1](#pr-1)], PR shall preserve the original candidate in the ledger and store its pull request number as an unpadded decimal string for subsequent steps and each terminal that returns it.
+`pr` shall retain the opening identities and policy [[pr-1](#pr-1)] and use the current published head [[pr-24](#pr-24)] throughout follow-up recording [[pr-42](#pr-42)], fix publication [[pr-4](#pr-4)], merge [[pr-6](#pr-6)] and local update [[pr-7](#pr-7)]:
+
+- When accepting the Judge's `opened` candidate [[pr-1](#pr-1)], preserve the original candidate in the ledger and store its pull request number as an unpadded decimal string for subsequent steps and each terminal that returns it.
 
 ### pr-26
 
@@ -1013,29 +1018,37 @@ On re-entry or lost push acknowledgement it shall observe the publication, with 
 
 ### pr-39
 
-`pr` shall take the terminal result of the `code` call [[pr-3](#pr-3)] as proving that `code` succeeded only where that result is a canonical clean or conditional success under `code`'s authored result contract for a repair without inherited design obligations.
-PR shall take the candidate only from that result's verified and independently reviewed `finalEvaluatedRevision`, requiring a strict descendant of the published head before publication [[pr-27](#pr-27)].
+`pr` shall take the terminal result of the `code` call [[pr-3](#pr-3)] as proving that `code` succeeded only where that result is a canonical clean or conditional success under `code`'s authored result contract for a repair without inherited design obligations:
+
+- Take the candidate only from that result's verified and independently reviewed `finalEvaluatedRevision`, requiring a strict descendant of the published head before publication [[pr-27](#pr-27)].
 
 ### pr-43
 
-When recording the pending report [[pr-42](#pr-42)] exits zero, `pr` shall confirm that report against the retained publication pins using `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <source-review-id>, evaluatedRevision: <evaluated-revision>, pullRequestUrl: <pull-request-url>, publishedHead: <published-head>}`.
-When that result is acknowledged or replayed, `pr` shall clear the pending report and go to the check wait for the opening or repair head [[pr-2](#pr-2)] [[pr-5](#pr-5)].
+When recording the pending report [[pr-42](#pr-42)] exits zero, `pr` shall confirm that report against the retained publication pins using `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <source-review-id>, evaluatedRevision: <evaluated-revision>, pullRequestUrl: <pull-request-url>, publishedHead: <published-head>}`, then continue as follows:
+
+- When that result is acknowledged or replayed, clear the pending report and go to the check wait for the opening or repair head [[pr-2](#pr-2)] [[pr-5](#pr-5)].
 
 ### pr-45
 
-When PR receives a typed nested entry, PR shall decode its leading review handoff once, reject unsupported, malformed or inapplicable frames and disagreement with typed delivery pins before any acting call, and retain the ordinary request separately from the handoff evidence.
-When PR receives a direct entry, PR shall treat the complete text as the ordinary request, including any header look-alike, and import no prior report or report identity.
+When the caller supplies a request [[pr-8](#pr-8)], `pr` shall establish the ordinary request and any handoff evidence by entry type:
+
+- Typed nested entry: Decode its leading review handoff once, reject unsupported, malformed or inapplicable frames and disagreement with typed delivery pins before any acting call, and retain the ordinary request separately from the handoff evidence.
+- Direct entry: Treat the complete text as the ordinary request, including any header look-alike, and import no prior report or report identity.
 
 ### pr-46
 
-On opening, `pr` shall accept a pending report only from the validated conditional CODE handoff [[pr-45](#pr-45)], retaining its source review ID, evaluated revision and complete Reviewer text independently of Judge fields and Coder prose [[pr-1](#pr-1)].
-When the opening receipt confirms publication, `pr` shall run follow-up recording [[pr-42](#pr-42)] [[pr-43](#pr-43)] for the pending report or enter the first check wait [[pr-2](#pr-2)] if none is pending.
+When opening a pull request [[pr-1](#pr-1)], `pr` shall handle the pending report as follows:
+
+- Accept a pending report only from the validated conditional CODE handoff [[pr-45](#pr-45)], retaining its source review ID, evaluated revision and complete Reviewer text independently of Judge fields and Coder prose.
+- When the opening receipt confirms publication, run follow-up recording [[pr-42](#pr-42)] [[pr-43](#pr-43)] for the pending report or enter the first check wait [[pr-2](#pr-2)] if none is pending.
 
 ### pr-47
 
-On entry or retry without a saved result, the recording command [[pr-42](#pr-42)] shall require the pending report's evaluated revision to equal the published head and read the actual body after confirming the open pull request's pinned number, URL, base repository and branch, head repository and branch, and published head [[pr-25](#pr-25)].
-When the complete attributed report is absent, the command shall append the complete Reviewer text verbatim with its evaluated revision attribution, preserving the existing body and passing all report values as inert data [[pr-26](#pr-26)].
-The command shall confirm the complete attributed report in a separate read of the actual body under the same pins, including after a lost edit acknowledgement, and shall confirm an already recorded report without another edit or requiring revalidation of earlier reports.
+When follow-up recording [[pr-42](#pr-42)] starts or retries without a saved result, `pr` shall record and verify the complete attributed report as follows:
+
+- Require the pending report's evaluated revision to equal the published head and read the actual body after confirming the open pull request's pinned number, URL, base repository and branch, head repository and branch, and published head [[pr-25](#pr-25)].
+- When the complete attributed report is absent, append the complete Reviewer text verbatim with its evaluated revision attribution, preserving the existing body and passing all report values as inert data [[pr-26](#pr-26)].
+- Confirm the complete attributed report in a separate read of the actual body under the same pins, including after a lost edit acknowledgement, and confirm an already recorded report without another edit or requiring revalidation of earlier reports.
 
 ## Verification
 
