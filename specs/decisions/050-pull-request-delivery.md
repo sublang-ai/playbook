@@ -7,7 +7,7 @@
 
 Accepted (2026-09-12).
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-016](016-script-actors-and-optimize-pass.md), [DR-044](044-dev-planning-workflow.md).
-Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md).
+Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md).
 
 ## Context
 

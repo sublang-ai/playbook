@@ -316,12 +316,10 @@ Where a workflow declares more than one authored terminal outcome, its compiled 
 
 Every maintained workflow's compiled FSM shall declare each success final of [[playbook-27](#playbook-27)] as `success` and each failure final as `failure` in `meta.playbook.terminal`, with no such declaration on nonfinal states [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)].
 All three REVIEW finals complete an assessment and resolve through `invoke.onDone`, including `unsettled` with the `blocked` verdict [[playbook-26](#playbook-26)] [[playbook-runtime-42](playbook-runtime.md#playbook-runtime-42)].
-REVIEW shall declare `unfinishedFinalStateIds: []` [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)].
-Completing any direct assessment clears its retained root [[playbook-captain-44](playbook-captain.md#playbook-captain-44)] and leaves its recorded evidence available as history outside idle investigation reach [[troubleshooting-6](troubleshooting.md#troubleshooting-6)].
-CODE and DECIDE shall exclude `reviewBlocked` from unfinished finals.
-That caller failure clears the retained root and remains eligible for investigation as the latest run that ended short of success.
 The caller shall apply its authored acceptance rule there, which can admit a blocked assessment for diagnosis or require a clean assessment for continuation [[playbook-runtime-84](playbook-runtime.md#playbook-runtime-84)].
 A child's authored abort, error, or failure final shall route through the caller's `invoke.onError` authored-outcome arm, with the child's own evidence retained [[playbook-runtime-84](playbook-runtime.md#playbook-runtime-84)].
+REVIEW shall declare an explicitly empty `unfinishedFinalStateIds` set, CODE shall declare only `reviewFailed`, and DECIDE shall declare only `reportedReviewFailure` [[playbook-runtime-52](playbook-runtime.md#playbook-runtime-52)].
+These declarations govern root retention [[playbook-captain-44](playbook-captain.md#playbook-captain-44)], and the run's ending governs idle investigation reach [[troubleshooting-6](troubleshooting.md#troubleshooting-6)].
 
 #### playbook-28
 
@@ -617,6 +615,7 @@ When the DEV integration suites drive the maintained workflows through the regis
 #### playbook-42
 
 When the maintained conformance suites read each workflow's compiled final states, they shall verify each final has the terminal kind of [[playbook-41](#playbook-41)] and each nonfinal omits a terminal kind.
+When those suites instantiate the maintained linked workflows, they shall verify that each runtime exposes its declared `retainedGenerationMetadata.unfinishedFinalStateIds`, including exactly `[]` for REVIEW, `['reviewFailed']` for CODE and `['reportedReviewFailure']` for DECIDE [[playbook-41](#playbook-41)].
 When the integration suite drives REVIEW through a separately authored caller using the shared nested bridge, it shall verify that all three assessments reach `onDone` with the exact child result, both on immediate completion and after a saved child wait. With the same blocked assessment, a caller accepting it for diagnosis continues to that step and a caller requiring clean stops, while the terminal record retains the same success kind and description [[playbook-26](#playbook-26)] [[playbook-27](#playbook-27)] [[playbook-41](#playbook-41)].
 When the DEV integration suite receives an authored child failure, it shall verify `invoke.onError` reaches DEV's failure-relay terminal with the child's own evidence. A resolved insufficient child result, including malformed DECIDE or CODE results, shall reach that same terminal through `onDone` and start no later child [[playbook-38](#playbook-38)] [[playbook-41](#playbook-41)].
 
