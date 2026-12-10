@@ -360,11 +360,13 @@ describe('linked BRANCH runtime', () => {
   it.each<{
     tree: string;
     dirty: boolean;
+    nested?: boolean;
     request?: string;
     branchName?: string;
     issueSummary?: string;
   }>([
     { tree: 'a clean tree', dirty: false },
+    { tree: 'the same clean tree on nested entry', dirty: false, nested: true },
     { tree: 'a tree with staged, unstaged, and untracked changes', dirty: true },
     {
       tree: 'a clean tree with no issue named',
@@ -377,6 +379,7 @@ describe('linked BRANCH runtime', () => {
     'branches under an unchanged receipt over $tree and returns the receipt-observed base revision',
     async ({
       dirty,
+      nested = false,
       request = `Fix #12 for ${GITHUB_REPO} against main.\nKeep the CLI stable.`,
       branchName = BRANCH_NAME,
       issueSummary = ISSUE_SUMMARY,
@@ -397,7 +400,12 @@ describe('linked BRANCH runtime', () => {
         judges: [candidate],
       });
       const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
+      const session = rootSession(host.ports);
+      const parentId = '50000000-0000-4000-8000-000000000002';
+      await runtime.init(nested ? {
+        ...session, rootSessionId: parentId, parentSessionId: parentId,
+        parentCallId: 'issue-triage', depth: 1,
+      } : session);
 
       const status = await git(host.repo, 'status', '--porcelain=v1');
       expect(status).toBe(dirty ? 'MM base.txt\n?? scratch.txt' : '');

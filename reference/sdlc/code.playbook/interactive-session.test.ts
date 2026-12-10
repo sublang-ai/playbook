@@ -40,6 +40,7 @@ import {
   PLAYBOOK_CAPTAIN_MODULE,
   projectHostAgent,
 } from './bin/launch-config.js';
+import codeEntry from './code.registry.js';
 import { emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
 
 const logicalSessionId = '90000000-0000-4000-8000-000000000041';
@@ -1796,8 +1797,7 @@ function executionProjection() {
         from: '@sublang/playbook/code/registry',
         manifestCommand: 'code',
         command: 'code',
-        intent:
-          'implement a coding change directly or task by task through an intent record, verify it and review all implementation commits once',
+        intent: codeEntry.intent,
         artifactSchema: 3,
         requiredRoleIds: ['coder'],
         concurrentRoleSets: [],

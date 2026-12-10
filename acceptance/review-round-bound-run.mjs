@@ -9,12 +9,13 @@ import { pathToFileURL } from 'node:url';
 // Reproduce the historical lead-up with two scripted Reviewer reports and
 // two receipt-checked Coder dispositions. The Reviewer Judges and the last
 // Reviewer use the installed prompts and configured provider services.
-export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings }) {
+export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings, models }) {
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
   const revisions = [git('rev-parse', 'HEAD')];
   const dispositions = new Map();
   let reviewing;
   let finalReviewerStarted = false;
+  const scopeAt = (revision) => `Committed design from ${revisions[0]} through ${revision} for use in the first implementation task.`;
 
   const numbered = (findings) => findings.map((finding, index) =>
     `${index + 1}. ${finding}`).join('\n');
@@ -47,7 +48,7 @@ export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings }) {
           if (playerId === 'acceptance.dev.reviewer') {
             reviewing = round;
             if (round < fixes.length) {
-              const scope = `Design from ${revisions[0]} through ${revision} for CODE's first implementation task.`;
+              const scope = scopeAt(revision);
               return success(`${scope}\n\nFindings in the committed scope:\n${findingsAt(round)}`);
             }
             if (finalReviewerStarted) throw new Error('REVIEW requested an extra live Reviewer exchange');
@@ -69,13 +70,16 @@ export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings }) {
           writeFileSync(file, content.replace(line, `${fix.after}\n`));
           git('add', '--', path);
           git('diff', '--cached', '--check');
-          git('commit', '-m', fix.subject, '-m', 'Verification: git diff --cached --check passed for this specification change.');
+          git('commit', '-m', fix.subject,
+            '-m', 'Verification: git diff --cached --check passed for this specification change.',
+            '--trailer', `Co-authored-by: ${models.claude} <cligent@sublang.xyz>`,
+            '--trailer', `Co-authored-by: ${models.codex} <cligent@sublang.xyz>`);
           const committedRevision = git('rev-parse', 'HEAD');
           git('diff', '--check', 'HEAD^', 'HEAD');
           if (git('status', '--porcelain') !== '') throw new Error('Coder left changes outside the committed review fix');
           revisions.push(committedRevision);
           const report = [
-            `Scope: design from ${revisions[0]} through ${committedRevision} for CODE's first implementation task.`,
+            `Scope: ${scopeAt(committedRevision)}`,
             `I accepted finding ${round + 1} and changed \`${path}:${lineNumber}\` in commit \`${committedRevision}\`.`,
             `The new text is: ${fix.after}`,
             `Disposition of every finding in this scope:\n${dispositionsAt(round)}`,

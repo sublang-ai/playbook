@@ -403,8 +403,8 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expectOpening(host, scenario.policy);
   });
 
-  it('reuses the pinned delivery target only after GitHub advances from the old CODE head', async () => {
-    const host = await fixture({ nested: true });
+  it.each([false, true])('reuses the pinned target after GitHub advances from the old CODE head with nested entry = %s', async (nested) => {
+    const host = await fixture({ nested });
     await host.addExisting();
     const stale = gate();
     const confirm = gate();
@@ -562,14 +562,15 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
 
   it.each([
     { target: 'a nonmatching supplied branch', supplied: { deliveryBranch: 'elsewhere' } },
+    { target: 'a nonmatching supplied branch on direct entry', supplied: { deliveryBranch: 'elsewhere' }, nested: false },
     { target: 'a nonmatching supplied repository', supplied: { pullRequestRepository: 'github.com/other/widgets' } },
     { target: 'a nonmatching supplied base', supplied: { pullRequestBase: 'stable' } },
     { target: 'an unresolved supplied OID', supplied: { finalEvaluatedRevision: '0'.repeat(40) } },
     { target: 'an existing PR with the wrong base', existing: { pullRequestBase: 'stable' } },
     { target: 'an existing PR with a fork head', existing: { headRepository: 'github.com/other/widgets' } },
     { target: 'an existing PR with the wrong head branch', existing: { deliveryBranch: 'other-feature' } },
-  ])('refuses $target before pushing', async ({ target, supplied, existing }) => {
-    const host = await fixture({ nested: true });
+  ])('refuses $target before pushing', async ({ target, supplied, existing, nested = true }) => {
+    const host = await fixture({ nested });
     if (existing) await host.addExisting(existing);
     const before = await host.branchHeads();
     const input = deliveryInput(host, supplied);

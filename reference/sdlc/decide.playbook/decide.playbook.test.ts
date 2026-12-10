@@ -1089,6 +1089,7 @@ interface ReviewBoundary {
 async function runToReview(
   onTelemetry?: (record: TelemetryRecord) => void | Promise<void>,
   turnSignal: AbortSignal = signal(),
+  entry = { nested: false, text: 'Choose the durable design.' },
 ): Promise<ReviewBoundary> {
   const playerCounts = new Map<string, number>();
   const telemetry: TelemetryRecord[] = [];
@@ -1120,9 +1121,16 @@ async function runToReview(
   });
   const host = createTestEffectHost();
   const runtime = createPlaybookRuntime({}, host);
-  await runtime.init(session(ports));
+  const sender = session(ports);
+  await runtime.init(entry.nested ? {
+    ...sender,
+    parentSessionId: REPLAY_SESSION_ID,
+    rootSessionId: REPLAY_SESSION_ID,
+    parentCallId: 'policy-comparison',
+    depth: 1,
+  } : sender);
   const result = await runtime.handleBossInput({
-    text: 'Choose the durable design.',
+    text: entry.text,
     signal: turnSignal,
   });
   expect(result).toMatchObject({ outcome: 'suspended' });
@@ -1181,6 +1189,26 @@ async function startWithCommitOutput(
 }
 
 describe('DECIDE parallel proposals and nested REVIEW', () => {
+  it.each([false, true])('relays the stated use and returns the assessment status with nested entry = %s', async (nested) => {
+    const text = 'Choose a retention policy. Use the decision to compare archival costs.';
+    const { runtime, request } = await runToReview(undefined, signal(), { nested, text });
+    try {
+      expect(request.text).toContain(text);
+      const result = await runtime.resumePlaybookCall({
+        callId: request.callId,
+        result: { status: 'ok', playbookId: 'review', childSessionId: 'review-child', output: READY_ASSESSMENT },
+        signal: signal(),
+      });
+      expect(result).toMatchObject({
+        outcome: 'terminal',
+        output: { status: 'ready-with-findings', reviewerOutput: READY_ASSESSMENT.reviewerOutput },
+      });
+      assertWorkflowTerminal('decide', result);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('keeps its internal runtime id distinct from logical host authority', async () => {
     const host = createTestEffectHost({
       sessionId: '30000000-0000-4000-8000-000000000099',

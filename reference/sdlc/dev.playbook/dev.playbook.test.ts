@@ -552,7 +552,14 @@ describe('linked DEV runtime', () => {
       request: 'Add the new command.\nKeep the CLI stable.',
       reason: 'The repository has no remote.',
     },
-  ])('finishes at CODE under an unchanged receipt $condition', async ({ hasRemote, request, reason }) => {
+    {
+      condition: 'on unrelated nested entry when the repository has no remote',
+      hasRemote: false,
+      nested: true,
+      request: 'Add the new command.\nKeep the CLI stable.',
+      reason: 'The repository has no remote.',
+    },
+  ])('finishes at CODE under an unchanged receipt $condition', async ({ hasRemote, nested = false, request, reason }) => {
     const repo = await initRepository();
     if (hasRemote) await addGitHubRemote(repo);
     const planningNote = `Code: the existing decisions settle the command contract. ${reason}`;
@@ -568,8 +575,16 @@ describe('linked DEV runtime', () => {
       judges: [{ guard: 'code' }],
       children: [{ state: 'settled', result: codeSuccessResult() }],
     }, repo);
-    const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
+    const runtime = devPlaybookRegistryEntry.createRuntime(validateDevOptions({}), host.hostCapabilities);
+    const session = rootSession(host.ports);
+    const parentSessionId = '50000000-0000-4000-8000-000000000001';
+    await runtime.init(nested ? {
+      ...session,
+      rootSessionId: parentSessionId,
+      parentSessionId,
+      parentCallId: 'unrelated-caller-dev',
+      depth: 1,
+    } : session);
     const idle = runtime.describeDelivery!().record;
     expect(idle.milestones).toEqual([]);
 

@@ -268,10 +268,14 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
   it('refuses an unreviewed checkout, a non-descendant candidate, and a missing or hostile pin', async () => {
     const f = fixture();
     f.replies({});
+    const missingPin = await f.run({ reviewedFixHead: undefined });
+    expect(missingPin.status).toBe(1);
+    expect(missingPin.stderr).toContain('invalid delivery pins or reviewed revision');
+    expect(f.log('gh')).toEqual([]);
+    expect(f.log('push')).toEqual([]);
     f.local('switch', '-q', 'main');
     expect((await f.run()).status).toBe(1);
     expect((await f.run({ reviewedFixHead: f.baseCommit })).status).toBe(1);
-    expect((await f.run({ reviewedFixHead: undefined })).status).toBe(1);
     expect((await f.run({ deliveryBranch: branch + '\0' })).status).toBe(1);
     expect((await f.run({ pullRequestUrl: pullRequestUrl + "'; touch injected; :'" })).status).toBe(1);
     expect(existsSync(join(f.worktree, 'injected'))).toBe(false);

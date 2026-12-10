@@ -311,6 +311,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
         ),
       );
       expect(input.command).not.toMatch(/<[A-Za-z_$#][A-Za-z0-9_$#-]*>/);
+      expect(script.getInput({}).command, id).toBe(blockquote);
       // Exactly two guards, zero-exit first, nonzero second; no needsBossReply.
       expect(item?.results).toHaveLength(2);
       expect(Object.entries(input.result)).toEqual(
@@ -352,11 +353,11 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     );
     const command = script.getInput({ ...CONTEXT, ...hostilePins }).command;
     expect(argumentsFromShell(command)).toEqual(hostileArguments);
-    for (const [, field] of argumentsForStep) {
+    for (const [placeholder, field] of argumentsForStep) {
       const missing = script.getInput({ ...CONTEXT, [field]: undefined }).command;
       expect(argumentsFromShell(missing), `without ${field}`).toEqual(
         argumentsForStep.map(([, argument]) =>
-          argument === field ? '' : CONTEXT[argument],
+          argument === field ? `<${placeholder}>` : CONTEXT[argument],
         ),
       );
     }

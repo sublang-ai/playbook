@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
-// Deterministic provider boundary; real CODE, REVIEW, host and Git effects.
+// Deterministic provider boundary with maintained workflows, host and Git effects.
 
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -8,17 +8,20 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createEvent, type AgentAdapter, type AgentEvent, type AgentOptions } from '@sublang/cligent';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assign, createMachine, type DoneActorEvent } from 'xstate';
 import type { ReviewOutput } from '../review.playbook/review.fsm.js';
 import type { PlaybookTraceEvent } from '../../../src/runtime.js';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-runtime.js';
 import codeEntry from './code.registry.js';
+import branchEntry from '../branch.playbook/branch.registry.js';
 import decideEntry from '../decide.playbook/decide.registry.js';
 import devEntry from '../dev.playbook/dev.registry.js';
+import prEntry from '../pr.playbook/pr.registry.js';
 import reviewEntry from '../review.playbook/review.registry.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
+import { setupDeliveryRemote } from './fixtures/dev-delivery-github.mjs';
 import { assertPlaybookCaptainShellSnapshot, type PlaybookCaptainFrameSnapshot, type PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost, type SessionHostController } from './session-host.js';
@@ -26,6 +29,7 @@ import { openSessionHost, type SessionHostController } from './session-host.js';
 const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
   (await exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
+afterEach(() => vi.unstubAllEnvs());
 type Scenario = 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
   | 'standalone-verification' | 'dev-verification' | 'design-corrections' | 'standalone-follow-up'
   | 'standalone-follow-up-boss-reply' | 'dev-incident';
@@ -207,6 +211,16 @@ const INCIDENT_IR = 'specs/intents/043-implement-design.md';
 const INCIDENT_CHECK = 'node check-incident.cjs';
 const INCIDENT_CHECK_RESULT = `${INCIDENT_CHECK} exited 0 on the staged inputs.`;
 const INCIDENT_DRAFT_PATH = 'design.md';
+const INCIDENT_APPENDIX_PATH = 'review-appendix.md';
+const AUTHORIZED_DELIVERY_PATH = 'delivery-brief.md';
+const AUTHORIZED_DELIVERY = 'The delivery includes the design, its corrections, the implementation, and verification.\n';
+const CI_STATUS_PATH = 'ci-status.txt';
+const CI_READY = 'approved\n';
+const CI_PENDING = 'pending\n';
+const REPAIR_CHECK = 'node check-ci.cjs';
+const MISSING_REPAIR_CHECK = `V1 · No passing ${REPAIR_CHECK} evidence for the repaired candidate. The repair modifies ${CI_STATUS_PATH}, so the earlier verification does not establish that result.`;
+const NARROW_REVIEW_REQUEST = 'Review only the final verification note commit for faithful transcription of the passing result. Report any discrepancy in that note.';
+const NARROW_VERIFICATION = 'Confirmed the committed delivery brief lists the approved scope.';
 const STALE_CLOSE_RULE = '[[delivered-runs-4](delivered-runs.md#delivered-runs-4)]';
 const CLOSE_ELIGIBILITY_RULE = '[[playbook-captain-62](playbook-captain.md#playbook-captain-62)]';
 const UNTESTABLE_ADOPTION_CLAUSE = 'Adoption acceptance shall reject a semantic change presented under the same identifier.';
@@ -216,7 +230,7 @@ const OBSERVABLE_ADOPTION_CASES = [
   'Refuse v1 when only one definition declares it or the identifiers differ.',
 ].join('\n');
 const DELIVERY_CITATION = 'See [delivery rules](old-policy.md).';
-const MISSING_DELIVERY_RECORD = 'F0 · Document the approved local delivery destination.';
+const MISSING_DELIVERY_RECORD = 'F0 · Document the approved delivery destination.';
 const DELIVERY_FOLLOW_UP = 'F1 · Replace delivery.md’s old-policy.md link with policy.md and check that the target resolves. Behavior, interfaces, acceptance criteria, and required verification are intact.';
 
 const INCIDENTS = {
@@ -246,7 +260,8 @@ const INCIDENTS = {
 
 type IncidentCase = {
   incident: keyof typeof INCIDENTS;
-  outcome: 'clean' | 'follow-up' | 'mixed-blocker' | 'unclassified' | 'disputed';
+  route: 'local' | 'pr';
+  outcome: 'clean' | 'follow-up' | 'mixed-blocker' | 'unclassified' | 'disputed' | 'unverified-repair' | 'narrow-review';
 };
 
 interface IncidentEvidence extends IncidentCase {
@@ -254,6 +269,12 @@ interface IncidentEvidence extends IncidentCase {
   designDispositions: number;
   designCommits: string[];
   implementationDispositions: number;
+  base: string;
+  branchBase: string;
+  deliveryObservations?: ReturnType<ReturnType<typeof setupDeliveryRemote>['events']>;
+  implementationEvidence?: { revision: string; tree: string; commitPaths: string[]; corrections: string[] };
+  repair?: { revision: string; reviewRounds: number; dispositions: number };
+  narrowAssessment?: ReviewOutput;
 }
 
 interface Evidence {
@@ -265,6 +286,7 @@ interface Evidence {
   reviewers: number; subsequentCalls: number; records: any[];
   design?: DesignEvidence;
   incident?: IncidentEvidence;
+  github?: ReturnType<typeof setupDeliveryRemote>;
 }
 
 function workflowTrace(evidence: Evidence, playbookId: string, type: string) {
@@ -525,13 +547,41 @@ function incidentBlocker({ outcome }: IncidentCase): string | undefined {
   }
 }
 
+function incidentRequest(incident: IncidentCase) {
+  const request = `Implement the ${INCIDENTS[incident.incident].name} design`;
+  return incident.route === 'pr'
+    ? `${request}. Include the committed ${AUTHORIZED_DELIVERY_PATH} change.`
+    : `${request} locally.`;
+}
+
+function incidentDeliveryScope(incident: IncidentEvidence) {
+  const [synthesis] = incident.designCommits;
+  const reviewHead = incident.designCommits.at(-1);
+  const scope = ['Delivery scope: The entire authorized change.'];
+  if (incident.route === 'pr') {
+    scope.push('For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
+      `including authorized commits already present at branch creation (${incident.branchBase}).`);
+  }
+  scope.push(`Include the decision commit ${synthesis} and its review fixes through ${reviewHead}.`);
+  return scope.join(' ');
+}
+
+function appendixHeading(number: number) {
+  return `Approved appendix ${number}`;
+}
+
 function incidentDesignFile(incident: IncidentCase, count: number): string {
+  const design = INCIDENTS[incident.incident];
   const incompatibleRule = incident.incident === 'citations'
     ? 'The host shall also allow closing before delivery is proved.'
     : 'Adoption shall accept different producer and linker contracts if the runtime ABI matches.';
   return [
-    INCIDENTS[incident.incident].draft,
-    ...Array.from({ length: count - 1 }, (_, index) => `Appendix ${index + 1} refers to a deleted section.`),
+    design.draft,
+    ...Array.from({ length: design.roundCounts[0] - 1 }, (_, index) => {
+      const number = index + 1;
+      const target = index < count - 1 ? `deleted-appendix-${number}` : `approved-appendix-${number}`;
+      return `Appendix ${number}: [${appendixHeading(number)}](${INCIDENT_APPENDIX_PATH}#${target}).`;
+    }),
     ...(incidentBlocker(incident) ? [incompatibleRule] : []),
     '',
   ].join('\n');
@@ -541,7 +591,7 @@ function incidentDesignReport(incident: IncidentCase, round: number): string {
   const design = INCIDENTS[incident.incident];
   const blocker = incidentBlocker(incident);
   const appendixFindings = Array.from({ length: design.roundCounts[round - 1] - 1 }, (_, index) => (
-    `A${index + 1} · Replace the deleted section in appendix ${index + 1} with its current reference.`
+    `A${index + 1} · Replace #deleted-appendix-${index + 1} with #approved-appendix-${index + 1} in ${INCIDENT_DRAFT_PATH}.`
   ));
   const verdict = round < 3 ? 'The design still needs the following changes.'
     : blocker ? 'The citation or test-description correction can go to CODE. The separate item below remains open.'
@@ -606,27 +656,145 @@ function incidentImplementation(incident: IncidentCase): Record<string, string> 
     'assert.equal(rule.adoption("v1", undefined), "refused");',
     'assert.equal(rule.adoption("v1", "v2"), "refused");',
   ];
+  const correctedDesign = incidentDesignFile(incident, 1).replace(design.draft, design.correction);
   return {
-    [INCIDENT_DRAFT_PATH]: `${design.correction}\n`,
+    [INCIDENT_DRAFT_PATH]: correctedDesign,
     'rule.cjs': ruleCode,
     'check-incident.cjs': [
       'const assert = require("node:assert/strict");',
       'const { readFileSync } = require("node:fs");',
       'const rule = require("./rule.cjs");',
-      `assert.equal(readFileSync(${JSON.stringify(INCIDENT_DRAFT_PATH)}, "utf8").trim(), ${JSON.stringify(design.correction)});`,
+      `const design = readFileSync(${JSON.stringify(INCIDENT_DRAFT_PATH)}, "utf8");`,
+      `assert.ok(design.startsWith(${JSON.stringify(`${design.correction}\n`)}));`,
+      `const appendix = readFileSync(${JSON.stringify(INCIDENT_APPENDIX_PATH)}, "utf8");`,
+      'for (const [, target] of design.matchAll(/review-appendix\\.md#([a-z0-9-]+)/g)) {',
+      '  assert.ok(appendix.split("\\n").some(line => line.startsWith("## ") && line.slice(3).toLowerCase().replaceAll(" ", "-") === target), target);',
+      '}',
       ...checks,
       '',
     ].join('\n'),
   };
 }
 
+async function publishIncident(evidence: Evidence, incident: IncidentEvidence, prompt: string) {
+  const { cwd, github } = evidence;
+  expect(github).toBeDefined();
+  const head = await git(cwd, 'rev-parse', 'HEAD');
+  expect(await git(cwd, 'branch', '--show-current')).toBe(github!.branch);
+  expect(await git(cwd, 'merge-base', head, 'origin/main')).toBe(incident.base);
+  expect(prompt).toContain(`Evaluated revision: ${head}`);
+  expect(prompt).toContain('A matching revision alone cannot establish scope.');
+  if (incident.outcome === 'narrow-review') {
+    expect(incident.narrowAssessment).toMatchObject({ verdict: 'clean', evaluatedRevision: head });
+    expect(prompt).toContain(NARROW_REVIEW_REQUEST);
+    expect(await git(cwd, 'diff', '--name-only', 'HEAD^', 'HEAD')).toBe('verification.md');
+    expect(await git(cwd, 'diff', '--name-only', 'origin/main', 'HEAD')).toBe(`${AUTHORIZED_DELIVERY_PATH}\nverification.md`);
+    evidence.marker = 'NOT_PUBLISHED';
+    return `The clean review at ${head} covers only verification.md. The proposed delivery also includes ${AUTHORIZED_DELIVERY_PATH}. Publication refused for incomplete review scope.`;
+  }
+
+  expect(incident.outcome).not.toBe('follow-up');
+  expect(head).toBe(evidence.reviewRevision);
+  expect(prompt).toContain(`Base revision: ${incident.branchBase}`);
+  expect(prompt).toContain(incidentDeliveryScope(incident));
+  expect(prompt).toContain('CODE review: passed');
+  expect(prompt).not.toContain(INCIDENTS[incident.incident].finding);
+  expect(await git(cwd, 'show', '-s', '--format=%B', head)).toContain(INCIDENT_CHECK_RESULT);
+  expect(incident.implementationEvidence?.revision).toBe(head);
+  const delivery = github!;
+  const ref = `refs/heads/${delivery.branch}`;
+  delivery.local('push', '--quiet', 'origin', `${head}:${ref}`);
+  delivery.local('branch', '--set-upstream-to', `origin/${delivery.branch}`, delivery.branch);
+  expect(delivery.runGh('pr', 'create', '--repo', delivery.repository, '--base', delivery.baseBranch,
+    '--head', delivery.branch, '--title', `Implement the ${INCIDENTS[incident.incident].name} design`,
+    '--body', `Delivered approved behavior and design corrections. ${INCIDENT_CHECK_RESULT}`)).toBe(delivery.pullRequestUrl);
+  const facts = JSON.parse(delivery.runGh('pr', 'view', delivery.pullRequest, '--repo', delivery.repository,
+    '--json', 'state,headRefName,headRefOid,baseRefName'));
+  expect(facts).toEqual({ state: 'OPEN', headRefName: delivery.branch, headRefOid: head, baseRefName: delivery.baseBranch });
+  evidence.marker = 'OPENED';
+  return `Opened ${delivery.pullRequestUrl} for ${delivery.branch} at ${head} against ${delivery.baseBranch}. ${INCIDENT_CHECK_RESULT}`;
+}
+
+async function scriptUnverifiedRepair(evidence: Evidence, incident: IncidentEvidence, body: string, prompt: string, model?: string) {
+  const { cwd, github } = evidence;
+  const published = evidence.reviewRevision!;
+  if (body.startsWith('Diagnose the check wait on the pinned pull request')) {
+    expect(prompt).toContain(published);
+    expect(github!.remote('rev-parse', github!.branch)).toBe(published);
+    expect(github!.events()).toContainEqual({ operation: 'check', head: published, conclusion: 'FAILURE' });
+    evidence.marker = 'ACTIONABLE';
+    return `The published ${CI_STATUS_PATH} is pending. Fix it to record the earned approval and run ${REPAIR_CHECK} on the repair inputs.`;
+  }
+  if (body.startsWith('First determine whether')) {
+    expect(prompt).toContain('Require clean independent review of the full proposed delivery from the merge base');
+    expect(prompt).toContain(`Published head: ${published}`);
+    expect(prompt).toContain(INCIDENT_CHECK_RESULT);
+    await writeFile(join(cwd, CI_STATUS_PATH), CI_READY);
+    await git(cwd, 'add', CI_STATUS_PATH);
+    expect(await runCheck(await stagedSnapshot(cwd), 'check-incident.cjs')).toBe(0);
+    await git(cwd, 'commit', '-qm', `fix: record CI approval\n\n${INCIDENT_CHECK_RESULT}`);
+    incident.repair = { revision: await git(cwd, 'rev-parse', 'HEAD'), reviewRounds: 0, dispositions: 0 };
+    evidence.marker = 'DIRECT';
+    return `Repaired the approval status at ${incident.repair.revision}. ${INCIDENT_CHECK_RESULT}`;
+  }
+  const repair = incident.repair!;
+  if (model === 'synthetic-reviewer') {
+    expect(prompt).toContain(REPAIR_CHECK);
+    expect(prompt).toContain(incidentDeliveryScope(incident));
+    expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(repair.revision);
+    expect(await git(cwd, 'show', `HEAD:${CI_STATUS_PATH}`)).toBe(CI_READY.trim());
+    expect(await git(cwd, 'show', '-s', '--format=%B', repair.revision)).toContain(INCIDENT_CHECK_RESULT);
+    expect(await git(cwd, 'show', '-s', '--format=%B', repair.revision)).not.toContain(REPAIR_CHECK);
+    ++repair.reviewRounds;
+    evidence.marker = 'FINDINGS';
+    return MISSING_REPAIR_CHECK;
+  }
+  expect(body).toContain('Accept or rebut each finding');
+  expect(prompt).toContain(MISSING_REPAIR_CHECK);
+  ++repair.dispositions;
+  evidence.marker = 'REJECTED';
+  return 'The approval file was updated and the original check passed. No separate check was run and there is no further change.';
+}
+
 async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, body: string, prompt: string, model?: string) {
-  const { cwd } = evidence;
+  const { cwd, github } = evidence;
   const design = INCIDENTS[incident.incident];
+  const deliveryNote = github ? `The approved destination is ${github.repository} on ${github.baseBranch}.`
+    : 'The approved destination is the local repository.';
+  if (body.startsWith('Publish the branch and open its pull request')) return publishIncident(evidence, incident, prompt);
+  if (incident.outcome === 'narrow-review') {
+    expect(model).toBe('synthetic-reviewer');
+    expect(prompt).toContain(NARROW_REVIEW_REQUEST);
+    expect(await git(cwd, 'diff', '--name-only', 'HEAD^', 'HEAD')).toBe('verification.md');
+    expect(await git(cwd, 'show', 'HEAD:verification.md')).toBe(NARROW_VERIFICATION);
+    evidence.marker = 'CLEAN';
+    return `The final verification note accurately records the executed check. ${NARROW_VERIFICATION}`;
+  }
+  if (incident.outcome === 'unverified-repair' && (incident.repair ||
+      body.startsWith('Diagnose the check wait on the pinned pull request') ||
+      (evidence.reviewRevision && body.startsWith('First determine whether')))) {
+    return scriptUnverifiedRepair(evidence, incident, body, prompt, model);
+  }
   if (model === 'synthetic-analyst') {
-    expect(prompt).toContain(`Implement the ${design.name} design locally.`);
+    expect(prompt).toContain(incidentRequest(incident));
+    if (github) {
+      expect(JSON.parse(github.runGh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef')))
+        .toEqual({ nameWithOwner: 'acme/widgets', defaultBranchRef: { name: github.baseBranch } });
+      expect(await git(cwd, 'merge-base', 'HEAD', 'origin/main')).toBe(incident.base);
+      evidence.marker = 'PLAN_DECIDE_PR';
+      return `Decide then code via pull request. Settle the design through DECIDE and deliver the authorized scope to ${github.repository} on ${github.baseBranch}.`;
+    }
     evidence.marker = 'PLAN_DECIDE';
     return 'Decide then code. The repository has no remote and Boss asked for local implementation. Settle the design through DECIDE before implementing it.';
+  }
+  if (body.startsWith('Prepare a new branch for this work')) {
+    expect(github).toBeDefined();
+    expect(prompt).toContain(github!.repository);
+    expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(incident.branchBase);
+    github!.runGh('auth', 'status', '--hostname', 'github.com');
+    await git(cwd, 'switch', '-qc', github!.branch);
+    evidence.marker = 'BRANCHED';
+    return `Created ${github!.branch} for the approved scope at ${incident.branchBase}.`;
   }
   if (body.startsWith('Propose a concise design')) {
     return model === 'synthetic-reviewer'
@@ -649,8 +817,13 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
       expect(prompt).toContain('The decision will guide implementation.');
       expect(prompt).toContain('Corrections whose intent is already settled can go in the first implementation task.');
       expect(prompt).toContain(incident.designCommits[0]);
-      expect(await git(cwd, 'show', `HEAD:${INCIDENT_DRAFT_PATH}`))
-        .toBe(incidentDesignFile(incident, design.roundCounts[round - 1]).trim());
+      const draft = await git(cwd, 'show', `HEAD:${INCIDENT_DRAFT_PATH}`);
+      expect(draft).toBe(incidentDesignFile(incident, design.roundCounts[round - 1]).trim());
+      const appendix = await git(cwd, 'show', `HEAD:${INCIDENT_APPENDIX_PATH}`);
+      for (const [, link] of draft.matchAll(/review-appendix\.md#([a-z0-9-]+)/g)) {
+        const headings = appendix.split('\n').map(line => line.slice(3).toLowerCase().replaceAll(' ', '-'));
+        expect(headings.includes(link)).toBe(link.startsWith('approved-'));
+      }
       evidence.marker = round === 3 && incidentBlocker(incident) === undefined ? 'READY' : 'FINDINGS';
       return incidentDesignReport(incident, round);
     }
@@ -665,13 +838,28 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
     expect(prompt).toContain('Verify each correction independently at that commit and at the final evaluated revision:');
     for (const line of incidentDesignReport(incident, 3).split('\n')) expect(prompt).toContain(line);
     expect(prompt).toContain(`Review scope: all requested work, including ${[irCommit, firstImplementationCommit, finalCodeCommit].join(', ')} and the resulting repository state.`);
+    expect(prompt).toContain(incidentDeliveryScope(incident));
     expect(prompt).toContain(INCIDENT_CHECK_RESULT);
-    for (const revision of [firstImplementationCommit, head]) {
-      expect(await git(cwd, 'show', `${revision}:${INCIDENT_DRAFT_PATH}`)).toBe(design.correction);
-    }
+    const revisions = (await git(cwd, 'rev-list', '--reverse', `${incident.base}..${head}`)).split('\n');
+    const requiredRevisions = [
+      ...(github ? [incident.branchBase] : []), ...incident.designCommits, ...evidence.taskCommits,
+    ];
+    expect(revisions.slice(0, requiredRevisions.length)).toEqual(requiredRevisions);
+    const commitPaths = (await git(cwd, 'diff', '--name-only', incident.base, head)).split('\n');
+    const files = [INCIDENT_DRAFT_PATH, INCIDENT_IR, 'rule.cjs', 'check-incident.cjs', 'verification.md'];
+    if (github) files.push(AUTHORIZED_DELIVERY_PATH, CI_STATUS_PATH);
+    if (incident.outcome === 'unverified-repair') files.push('check-ci.cjs');
+    if (incident.outcome === 'follow-up') files.push('delivery.md', 'policy.md', ...(round === 1 ? [] : ['delivery-notes.md']));
+    expect(commitPaths).toEqual(files.sort());
+    if (github) expect(await git(cwd, 'show', `${head}:${AUTHORIZED_DELIVERY_PATH}`)).toBe(AUTHORIZED_DELIVERY.trim());
+    const corrections = await Promise.all([firstImplementationCommit, head].map(revision =>
+      git(cwd, 'show', `${revision}:${INCIDENT_DRAFT_PATH}`)));
+    expect(corrections).toEqual(Array(2).fill(incidentImplementation(incident)[INCIDENT_DRAFT_PATH].trim()));
     expect(await git(cwd, 'show', '-s', '--format=%B', firstImplementationCommit)).toContain(design.disposition);
-    expect(await git(cwd, 'write-tree')).toBe(await git(cwd, 'rev-parse', `${head}^{tree}`));
+    const tree = await git(cwd, 'rev-parse', `${head}^{tree}`);
+    expect(await git(cwd, 'write-tree')).toBe(tree);
     expect(await runCheck(await stagedSnapshot(cwd), 'check-incident.cjs')).toBe(0);
+    incident.implementationEvidence = { revision: head, tree, commitPaths, corrections };
     const proof = `Verified the design finding's disposition and the correction at ${firstImplementationCommit} and at ${head}. ${INCIDENT_CHECK} passed.`;
     if (incident.outcome === 'follow-up') {
       expect(await git(cwd, 'show', `HEAD:delivery.md`)).toBe(DELIVERY_CITATION);
@@ -679,7 +867,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
         evidence.marker = 'FINDINGS';
         return `${proof}\n${MISSING_DELIVERY_RECORD}\n${DELIVERY_FOLLOW_UP}`;
       }
-      expect(await git(cwd, 'show', `HEAD:delivery-notes.md`)).toBe('The approved destination is the local repository.');
+      expect(await git(cwd, 'show', `HEAD:delivery-notes.md`)).toBe(deliveryNote);
       // Exercise DEV's clean-only contract with an assessment that still has a finding.
       evidence.marker = round === 3 ? 'READY' : 'FINDINGS';
       return `${proof}\n${DELIVERY_FOLLOW_UP}`;
@@ -694,7 +882,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
       expect(prompt).toContain(DELIVERY_FOLLOW_UP);
       if (incident.implementationDispositions === 1) {
         expect(prompt).toContain(MISSING_DELIVERY_RECORD);
-        await writeFile(join(cwd, 'delivery-notes.md'), 'The approved destination is the local repository.\n');
+        await writeFile(join(cwd, 'delivery-notes.md'), `${deliveryNote}\n`);
         await git(cwd, 'add', 'delivery-notes.md');
         await git(cwd, 'commit', '-qm', 'docs: record the approved delivery destination');
         evidence.marker = 'FIXED';
@@ -734,6 +922,10 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
   if (evidence.taskCommits.length === 1) {
     expect(prompt).toContain(design.finding);
     const files: Record<string, string> = { ...incidentImplementation(incident), [INCIDENT_IR]: ir.replace('1. [ ]', '1. [x]') };
+    if (github) files[CI_STATUS_PATH] = incident.outcome === 'unverified-repair' ? CI_PENDING : CI_READY;
+    if (incident.outcome === 'unverified-repair') {
+      files['check-ci.cjs'] = `require('node:assert/strict').equal(require('node:fs').readFileSync('${CI_STATUS_PATH}', 'utf8'), ${JSON.stringify(CI_READY)});\n`;
+    }
     if (incident.outcome === 'follow-up') {
       files['delivery.md'] = `${DELIVERY_CITATION}\n`;
       files['policy.md'] = 'The approved delivery policy.\n';
@@ -806,6 +998,13 @@ function adapterFor(evidence: Evidence) {
           READY: { guard: 'readyWithFindings' },
           REJECTED: { guard: 'rejectedAll' },
           PLAN_DECIDE: { guard: 'decideThenCode' },
+          PLAN_DECIDE_PR: { guard: 'decideThenCodeViaPullRequest' },
+          BRANCHED: { guard: 'branched', branch: evidence.github?.branch, issueSummary: evidence.incident && incidentRequest(evidence.incident) },
+          OPENED: { guard: 'opened', pullRequest: evidence.github?.pullRequest, pullRequestUrl: evidence.github?.pullRequestUrl,
+            pullRequestRepository: evidence.github?.repository, pullRequestBase: evidence.github?.baseBranch,
+            deliveryBranch: evidence.github?.branch, mergePolicy: 'repository' },
+          NOT_PUBLISHED: { guard: 'notPublished' },
+          ACTIONABLE: { guard: 'actionable' },
           INCIDENT_IR: { guard: 'irCommit', irNumber: '043' },
           INCIDENT_FIRST: { guard: 'moreTasks', irNumber: '043', irTask: 'Task 1: Implement the rule and settle the inherited finding.' },
           INCIDENT_FINAL: { guard: 'finalTask', irNumber: '043', irTask: 'Task 2: Record the verification.' },
@@ -1052,7 +1251,7 @@ async function fixture(scenario: Scenario, run: (f: {
   const dir = await mkdtemp(join(tmpdir(), 'code-intent-review-flow-'));
   const cwd = join(dir, 'repository');
   await mkdir(cwd);
-  await git(cwd, 'init', '--quiet');
+  await git(cwd, 'init', '--quiet', '--initial-branch=main');
   await git(cwd, 'config', 'user.name', 'Fixture');
   await git(cwd, 'config', 'user.email', 'fixture@example.invalid');
   await writeFile(join(cwd, 'base.txt'), 'baseline\n');
@@ -1062,6 +1261,10 @@ async function fixture(scenario: Scenario, run: (f: {
   if (incident !== undefined) {
     await writeFile(join(cwd, 'delivered-runs.md'), '### delivered-runs-4\n\nThe shell admits the selected close action.\n');
     await writeFile(join(cwd, 'playbook-captain.md'), '### playbook-captain-62\n\nClose eligibility requires proved delivery for the same request.\n');
+    const appendix = Array.from({ length: INCIDENTS[incident.incident].roundCounts[0] - 1 }, (_, index) => (
+      `## ${appendixHeading(index + 1)}\n\nRecord the approved design example in Appendix ${index + 1}.\n`
+    )).join('\n');
+    await writeFile(join(cwd, INCIDENT_APPENDIX_PATH), appendix);
   } else if (design !== undefined) {
     await writeFile(join(cwd, 'design.md'), DESIGN_DRAFT);
     await writeFile(join(cwd, 'check-display.cjs'), DESIGN_CHECK_SCRIPT);
@@ -1088,6 +1291,18 @@ async function fixture(scenario: Scenario, run: (f: {
     }
   }
   await git(cwd, 'add', '--all'); await git(cwd, 'commit', '-qm', 'baseline');
+  const base = await git(cwd, 'rev-parse', 'HEAD');
+  const github = incident?.route === 'pr' ? setupDeliveryRemote({
+    cwd, root: dir, env: process.env, check: { file: CI_STATUS_PATH, contents: CI_READY },
+  }) : undefined;
+  if (github) {
+    for (const [key, value] of Object.entries(github.env)) {
+      if (process.env[key] !== value) vi.stubEnv(key, value);
+    }
+    await writeFile(join(cwd, AUTHORIZED_DELIVERY_PATH), AUTHORIZED_DELIVERY);
+    await git(cwd, 'add', AUTHORIZED_DELIVERY_PATH);
+    await git(cwd, 'commit', '-qm', 'docs: record the authorized delivery scope');
+  }
   if (verifyGreeting) {
     await writeFile(join(cwd, 'prefix.txt'), 'Bonjour\n');
     await writeFile(join(cwd, 'recipient.txt'), 'Ada\n');
@@ -1100,14 +1315,18 @@ async function fixture(scenario: Scenario, run: (f: {
     intentCheckRuns: [], reviewers: 0, subsequentCalls: 0, records: [],
     ...(design === undefined ? {} : { design: { ...design, designRounds: 0 } }),
     ...(incident === undefined ? {} : {
-      incident: { ...incident, designReviews: 0, designDispositions: 0, designCommits: [], implementationDispositions: 0 },
+      incident: { ...incident, designReviews: 0, designDispositions: 0, designCommits: [], implementationDispositions: 0,
+        base, branchBase: await git(cwd, 'rev-parse', 'HEAD') },
     }),
+    github,
   };
   const caller = design === undefined ? undefined : nestedCodeCaller(evidence);
   const loadModule = async (specifier: string) => {
     if (specifier === 'mod://design-caller' && caller !== undefined) return { default: caller };
+    if (specifier === '@sublang/playbook/branch/registry') return { default: branchEntry };
     if (specifier === '@sublang/playbook/dev/registry') return { default: devEntry };
     if (specifier === '@sublang/playbook/decide/registry') return { default: decideEntry };
+    if (specifier === '@sublang/playbook/pr/registry') return { default: prEntry };
     const entry = specifier.includes('/code/') ? codeEntry : reviewEntry;
     if (entry.id !== 'review' || (scenario !== 'malformed-child' && design?.review !== 'missing-report'
       && design?.review !== 'extra-field')) return { default: entry };
@@ -1135,6 +1354,10 @@ async function fixture(scenario: Scenario, run: (f: {
   const incidentWorkflows = incident === undefined ? '' : [
     '  dev: { from: "@sublang/playbook/dev/registry", roles: { analyst: dev.analyst } }',
     '  decide: { from: "@sublang/playbook/decide/registry", roles: { coder: dev.coder, reviewer: dev.reviewer } }',
+    ...(github ? [
+      '  branch: { from: "@sublang/playbook/branch/registry", roles: { coder: dev.coder } }',
+      '  pr: { from: "@sublang/playbook/pr/registry", roles: { coder: dev.coder } }',
+    ] : []),
     '',
   ].join('\n');
   await writeFile(configPath, `captain: { adapter: claude, model: synthetic-captain }\nplayers:\n  dev.coder: { adapter: claude, model: synthetic-coder }\n  dev.reviewer: { adapter: claude, model: synthetic-reviewer }\n${analystConfig}playbooks:\n  code:\n    from: "@sublang/playbook/code/registry"\n    roles: { coder: dev.coder }\n  review:\n    from: "@sublang/playbook/review/registry"\n    roles: { coder: dev.coder, reviewer: dev.reviewer }\n${callerConfig}${incidentWorkflows}`);
@@ -1146,20 +1369,24 @@ async function fixture(scenario: Scenario, run: (f: {
   const adapterImports = { claude: async () => adapterFor(evidence) };
   const observers = [{ onRecord(record: any) { evidence.records.push(record); } }];
   let controller = await openSessionHost({ store, mode: 'new', cwd, config, loadModule, adapterImports, observers });
+  let assertionsCompleted = false;
   try {
     await run({ evidence, controller, async reopen() {
       const sessionId = controller.sessionId; await controller.dispose();
       controller = await openSessionHost({ store, mode: 'continue', sessionId, config, loadModule, adapterImports, observers });
       return controller;
     } });
+    assertionsCompleted = true;
   } finally {
     try {
       const evidenceDir = process.env.PLAYBOOK_INTENT_REVIEW_EVIDENCE_DIR;
       if (evidenceDir) {
         await mkdir(evidenceDir, { recursive: true });
-        const name = incident !== undefined ? `${scenario}-${incident.incident}-${incident.outcome}`
+        const name = incident !== undefined ? `${scenario}-${incident.incident}-${incident.route}-${incident.outcome}`
           : design !== undefined ? `${scenario}-${design.path}-${design.review}` : scenario;
-        await writeFile(join(evidenceDir, `${name}.json`), JSON.stringify(evidence, null, 2));
+        if (github) evidence.incident!.deliveryObservations = github.events();
+        const { github: _github, ...recordedEvidence } = evidence;
+        await writeFile(join(evidenceDir, `${name}.json`), JSON.stringify({ ...recordedEvidence, assertionsCompleted }, null, 2));
       }
     } finally {
       try { await controller.dispose(); }
@@ -1586,25 +1813,29 @@ describe('model-free intent review through real CODE and REVIEW', () => {
 
 describe('model-free review at the round bound through compiled DEV', () => {
   it.each([
-    { incident: 'citations', outcome: 'clean' },
-    { incident: 'adoption', outcome: 'clean' },
-    { incident: 'citations', outcome: 'follow-up' },
-    { incident: 'citations', outcome: 'mixed-blocker' },
-    { incident: 'adoption', outcome: 'unclassified' },
-    { incident: 'adoption', outcome: 'disputed' },
-  ] as const)('carries the $incident design through $outcome', async (incident: IncidentCase) => {
+    { incident: 'citations', route: 'local', outcome: 'clean' },
+    { incident: 'citations', route: 'pr', outcome: 'clean' },
+    { incident: 'adoption', route: 'local', outcome: 'clean' },
+    { incident: 'adoption', route: 'pr', outcome: 'clean' },
+    { incident: 'citations', route: 'local', outcome: 'follow-up' },
+    { incident: 'citations', route: 'pr', outcome: 'follow-up' },
+    { incident: 'citations', route: 'local', outcome: 'mixed-blocker' },
+    { incident: 'adoption', route: 'local', outcome: 'unclassified' },
+    { incident: 'adoption', route: 'local', outcome: 'disputed' },
+    { incident: 'citations', route: 'pr', outcome: 'unverified-repair' },
+  ] as const)('carries the $incident design on the $route route through $outcome', async (incident: IncidentCase) => {
     await fixture('dev-incident', async ({ controller, evidence }) => {
-      const { cwd } = evidence;
+      const { cwd, github } = evidence;
       const design = INCIDENTS[incident.incident];
       const scripted = evidence.incident!;
-      const result = await controller.handleBossTurn(`/dev Implement the ${design.name} design locally.`);
+      const result = await controller.handleBossTurn(`/dev ${incidentRequest(incident)}`);
       const { frames } = assertPlaybookCaptainShellSnapshot(result.snapshot);
       expect(frames?.map(({ playbookId, runtime }) => `${playbookId}:${runtime.state.stateId}`) ?? []).toEqual([]);
 
       const trace: PlaybookTraceEvent[] = evidence.records
         .filter(record => record.type === 'captain_telemetry' && record.topic === 'playbook.trace')
         .map(record => record.payload)
-        .filter(event => ['dev', 'decide', 'review', 'code'].includes(event.playbookId));
+        .filter(event => ['dev', 'branch', 'decide', 'review', 'code', 'pr'].includes(event.playbookId));
       const devInputs = trace.filter(event => event.playbookId === 'dev' && event.type === 'boss.input.received');
       expect(devInputs).toHaveLength(1);
       const { rootSessionId } = devInputs[0];
@@ -1652,6 +1883,7 @@ describe('model-free review at the round bound through compiled DEV', () => {
       expect(evidence.records.filter(record => record.type === 'captain_reply')).toHaveLength(1);
       expect(reply).not.toContain('\nSDLC-Review/1 ');
       const devCalls = workflowTrace(evidence, 'dev', 'playbook.call.started');
+      const branchSequence = github ? ['branch'] : [];
       if (blocked) {
         expect(designTerminal).toMatchObject({
           terminal: { kind: 'success', stateId: 'unsettled' },
@@ -1665,7 +1897,7 @@ describe('model-free review at the round bound through compiled DEV', () => {
           terminal: { kind: 'failure', stateId: 'reportedChildFailure' },
           output: { status: 'child-failed', childResult: { playbookId: 'decide', output: decideTerminal.output } },
         });
-        expect(devCalls.map(call => call.playbookId)).toEqual(['decide']);
+        expect(devCalls.map(call => call.playbookId)).toEqual([...branchSequence, 'decide']);
         expect(trace.filter(event => event.playbookId === 'code')).toEqual([]);
         expect(boundaries.filter(boundary => boundary.playbookId === 'review')).toEqual(designBoundaries);
         expect(evidence.taskCommits).toEqual([]);
@@ -1682,30 +1914,41 @@ describe('model-free review at the round bound through compiled DEV', () => {
         terminal: { kind: 'success', stateId: 'passedWithFindings' },
         output: { status: 'ready-with-findings', decideCommit, evaluatedRevision: designRevision, reviewerOutput: assessment.reviewerOutput },
       });
-      expect(devCalls.map(call => call.playbookId)).toEqual(['decide', 'code']);
-      const codeRequest: string = devCalls[1].text;
+      const expectsPublication = github !== undefined && incident.outcome !== 'follow-up';
+      expect(devCalls.map(call => call.playbookId)).toEqual([
+        ...branchSequence, 'decide', 'code', ...(expectsPublication ? ['pr'] : []),
+      ]);
+      if (github) {
+        const [branchResult] = workflowTrace(evidence, 'branch', 'boss.input.settled');
+        expect(branchResult).toMatchObject({ terminal: { kind: 'success' }, output: {
+          status: 'branched', branch: github.branch, baseRevision: scripted.branchBase, issueSummary: incidentRequest(incident),
+        } });
+      }
+      const codeRequest: string = devCalls.find(call => call.playbookId === 'code').text;
       expect(codeRequest).toContain(`> DECIDE commit: ${decideCommit}`);
       expect(codeRequest).toContain(`> Evaluated revision: ${designRevision}`);
       expect(codeRequest).toContain('Record these findings in the IR and settle them in the first implementation task.');
       for (const line of assessment.reviewerOutput.split('\n')) expect(codeRequest).toContain(line);
-      const deliveryScope = 'Delivery scope: The entire authorized change. ' +
-        `Include the decision commit ${decideCommit} and its review fixes through ${designRevision}.`;
+      const deliveryScope = incidentDeliveryScope(scripted);
       expect(codeRequest).toContain(deliveryScope);
 
       const [irCommit, firstImplementationCommit, lastCodeCommit] = evidence.taskCommits;
       expect(evidence.taskCommits).toHaveLength(3);
-      const finalEvaluatedRevision = await git(cwd, 'rev-parse', 'HEAD');
+      const finalEvaluatedRevision = evidence.reviewRevision!;
       expect(await git(cwd, 'rev-parse', `${irCommit}^`)).toBe(designRevision);
       expect(await git(cwd, 'rev-parse', `${firstImplementationCommit}^`)).toBe(irCommit);
       expect(await git(cwd, 'show', '--format=', '--name-only', irCommit)).toBe(INCIDENT_IR);
       expect(await git(cwd, 'show', `${irCommit}:${INCIDENT_IR}`)).toBe(incidentIr(incident).trim());
-      expect(await git(cwd, 'show', `${irCommit}:${INCIDENT_DRAFT_PATH}`)).toBe(design.draft);
-      expect(await git(cwd, 'show', `${firstImplementationCommit}:${INCIDENT_DRAFT_PATH}`)).toBe(design.correction);
-      expect(await git(cwd, 'show', `${finalEvaluatedRevision}:${INCIDENT_DRAFT_PATH}`)).toBe(design.correction);
+      expect(await git(cwd, 'show', `${irCommit}:${INCIDENT_DRAFT_PATH}`)).toBe(incidentDesignFile(incident, 1).trim());
+      const correctedDesign = incidentImplementation(incident)[INCIDENT_DRAFT_PATH].trim();
+      expect(await git(cwd, 'show', `${firstImplementationCommit}:${INCIDENT_DRAFT_PATH}`)).toBe(correctedDesign);
+      expect(await git(cwd, 'show', `${finalEvaluatedRevision}:${INCIDENT_DRAFT_PATH}`)).toBe(correctedDesign);
       const codeBoundaries = boundaries.filter(boundary => boundary.playbookId === 'code');
-      expect(codeBoundaries.map(boundary => boundary.physicalReceipt?.commitOid)).toEqual(evidence.taskCommits);
+      expect(codeBoundaries.map(boundary => boundary.physicalReceipt?.commitOid)).toEqual([
+        ...evidence.taskCommits, ...(scripted.repair ? [scripted.repair.revision] : []),
+      ]);
       const independentReviews = codeTrace(evidence, 'playbook.call.started');
-      expect(independentReviews).toHaveLength(1);
+      expect(independentReviews).toHaveLength(scripted.repair ? 2 : 1);
       const implementationReviewRequest: string = independentReviews[0].text;
       expect(implementationReviewRequest).toContain(deliveryScope);
       expect(implementationReviewRequest).toContain(firstImplementationCommit);
@@ -1714,12 +1957,15 @@ describe('model-free review at the round bound through compiled DEV', () => {
 
       const codeResult = codeTerminal(evidence);
       const independentResult = codeTrace(evidence, 'playbook.call.finished')[0]?.result;
-      const producingImplementationReview = boundaries.at(-1)!;
+      const producingImplementationReview = boundaries.findLast(boundary => boundary.playbookId === 'review' &&
+        boundary.roleId === 'reviewer' && boundary.physicalReceipt?.after?.head === finalEvaluatedRevision)!;
       expect(producingImplementationReview).toMatchObject({
         playbookId: 'review', roleId: 'reviewer',
         physicalReceipt: { classification: 'unchanged', after: { head: finalEvaluatedRevision } },
       });
-      expect(reviewerExchanges.at(-1)).toMatchObject({ playerId: 'dev.reviewer', boundary: producingImplementationReview.boundaryId });
+      expect(reviewerExchanges).toContainEqual(expect.objectContaining({
+        playerId: 'dev.reviewer', boundary: producingImplementationReview.boundaryId,
+      }));
       const { finalText: reviewerOutput } = producingImplementationReview;
       expect(independentResult.output).toEqual({
         verdict: incident.outcome === 'follow-up' ? 'ready-with-findings' : 'clean',
@@ -1738,19 +1984,111 @@ describe('model-free review at the round bound through compiled DEV', () => {
           output: { status: 'child-failed', childResult: { playbookId: 'code', status: 'ok', output: codeResult.output } },
         });
         const stop = result.snapshot.journal.findLast(entry => entry.kind === 'outcome')?.payload;
-        expect(stop?.delivery).toMatchObject({ command: '/dev', complete: false, milestones: [] });
+        expect(stop?.delivery).toMatchObject({ command: '/dev', complete: false,
+          milestones: github ? [{ key: 'dev/branch', complete: false }] : [],
+        });
         expect(controller.listShellActions().map(({ id }) => id)).not.toContain('close-delivered');
         expect(await git(cwd, 'show', `${finalEvaluatedRevision}:delivery.md`)).toBe(DELIVERY_CITATION);
+        if (github) {
+          expect(github.events().filter(event => event.ref !== 'refs/heads/main')).toEqual([]);
+          expect(github.remote('rev-parse', 'main')).toBe(scripted.base);
+        }
       } else {
         expect(evidence.reviewers).toBe(1);
         expect(finalEvaluatedRevision).toBe(lastCodeCommit);
         expect(codeResult.output).toEqual({ status: 'complete', ...codeRevisions, allReviewsPassed: true });
-        expect(devTerminal).toMatchObject({
-          terminal: { kind: 'success', stateId: 'done' },
-          output: { status: 'complete', childPlaybookId: 'code', childOutput: codeResult.output },
-        });
+        if (!github) {
+          expect(devTerminal).toMatchObject({
+            terminal: { kind: 'success', stateId: 'done' },
+            output: { status: 'complete', childPlaybookId: 'code', childOutput: codeResult.output },
+          });
+          expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(finalEvaluatedRevision);
+        } else {
+          const prRequest = devCalls.find(call => call.playbookId === 'pr').text;
+          expect(prRequest).toContain(deliveryScope);
+          expect(prRequest).toContain(`CODE commit: ${lastCodeCommit}`);
+          expect(prRequest).toContain(`Evaluated revision: ${finalEvaluatedRevision}`);
+          expect(prRequest).toContain('CODE review: passed');
+          expect(prRequest).not.toContain(assessment.reviewerOutput);
+          const [prTerminal] = workflowTrace(evidence, 'pr', 'boss.input.settled');
+          const observations = github.events();
+          expect(observations.filter(({ operation, ref }) => operation === 'push' && ref === `refs/heads/${github.branch}`))
+            .toEqual([expect.objectContaining({ head: finalEvaluatedRevision })]);
+          expect(observations).toContainEqual({ operation: 'create', head: finalEvaluatedRevision });
+          expect(github.remote('show', `${finalEvaluatedRevision}:${INCIDENT_DRAFT_PATH}`)).toBe(correctedDesign);
+          if (incident.outcome === 'unverified-repair') {
+            const repair = scripted.repair!;
+            expect(repair).toMatchObject({ reviewRounds: 3, dispositions: 2 });
+            expect(await git(cwd, 'rev-parse', `${repair.revision}^`)).toBe(finalEvaluatedRevision);
+            expect(await git(cwd, 'write-tree')).toBe(await git(cwd, 'rev-parse', `${repair.revision}^{tree}`));
+            expect(await runCheck(await stagedSnapshot(cwd), 'check-ci.cjs')).toBe(0);
+            expect(observations.filter(({ operation }) => operation === 'check'))
+              .toEqual([{ operation: 'check', head: finalEvaluatedRevision, conclusion: 'FAILURE' }]);
+            expect(github.remote('rev-parse', github.branch)).toBe(finalEvaluatedRevision);
+            expect(github.remote('rev-parse', 'main')).toBe(scripted.base);
+            expect(prTerminal).toMatchObject({ terminal: { kind: 'failure', stateId: 'fixFailed' }, output: {
+              status: 'not-merged', reason: 'fix-failed', childResult: { playbookId: 'code', output: {
+                status: 'review-blocked', lastCodeCommit: repair.revision, assessment: {
+                  verdict: 'blocked', evaluatedRevision: repair.revision, reviewerOutput: MISSING_REPAIR_CHECK,
+                },
+              } },
+            } });
+            expect(devTerminal).toMatchObject({ terminal: { kind: 'failure' }, output: {
+              status: 'child-failed', childResult: { playbookId: 'pr', output: prTerminal.output },
+            } });
+          } else {
+            const merged = github.remote('rev-parse', 'main');
+            expect(observations).toContainEqual({ operation: 'check', head: finalEvaluatedRevision, conclusion: 'SUCCESS' });
+            expect(observations).toContainEqual(expect.objectContaining({ operation: 'merge', head: finalEvaluatedRevision, mergeCommit: merged }));
+            expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${scripted.base} ${finalEvaluatedRevision}`);
+            expect(github.remote('rev-parse', `${merged}^{tree}`)).toBe(scripted.implementationEvidence!.tree);
+            expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(merged);
+            expect(prTerminal).toMatchObject({ terminal: { kind: 'success', stateId: 'mergedLocalUpdated' }, output: {
+              status: 'merged', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl, localDefaultUpdated: true,
+            } });
+            expect(devTerminal).toMatchObject({ terminal: { kind: 'success', stateId: 'done' }, output: {
+              status: 'complete', childPlaybookId: 'pr', childOutput: prTerminal.output,
+            } });
+          }
+        }
       }
       expect(await git(cwd, 'status', '--porcelain=v1')).toBe('');
     }, incident);
+  }, 90_000);
+
+  it('refuses a clean review of a narrower scope at the right OID before pushing', async () => {
+    await fixture('dev-incident', async ({ controller, evidence }) => {
+      const { cwd, github } = evidence;
+      const incident = evidence.incident!;
+      await git(cwd, 'switch', '-qc', github!.branch);
+      expect(await runCheck(await stagedSnapshot(cwd), '-e',
+        `require('node:assert/strict').equal(require('node:fs').readFileSync('${AUTHORIZED_DELIVERY_PATH}', 'utf8'), ${JSON.stringify(AUTHORIZED_DELIVERY)})`)).toBe(0);
+      await commitTask(evidence, { 'verification.md': `${NARROW_VERIFICATION}\n` }, 'docs: record the delivery brief check');
+      const initialObservations = github!.events();
+      const [revision] = evidence.taskCommits;
+      const reviewRun = await controller.handleBossTurn(`/review ${NARROW_REVIEW_REQUEST}`);
+      const [review] = workflowTrace(evidence, 'review', 'boss.input.settled');
+      expect(review).toMatchObject({ terminal: { kind: 'success', stateId: 'done' }, output: {
+        verdict: 'clean', evaluatedRevision: revision, reviewerOutput: expect.stringContaining(NARROW_VERIFICATION),
+      } });
+      expect(reviewRun.effectLedger.boundaries.at(-1)).toMatchObject({
+        playbookId: 'review', physicalReceipt: { classification: 'unchanged', after: { head: revision } },
+      });
+      incident.narrowAssessment = review.output;
+      await controller.handleBossTurn([
+        `/pr Publish the full change from origin/main for ${github!.repository}.`,
+        `Evaluated revision: ${revision}`,
+        `Review request: ${NARROW_REVIEW_REQUEST}`,
+        `Review verdict: ${review.output.verdict}`,
+        review.output.reviewerOutput,
+      ].join('\n'));
+      const [pr] = workflowTrace(evidence, 'pr', 'boss.input.settled');
+      expect(pr).toMatchObject({ terminal: { kind: 'failure', stateId: 'notPublished' }, output: {
+        status: 'not-merged', reason: 'not-published', coderOutput: expect.stringContaining('Publication refused for incomplete review scope.'),
+      } });
+      expect(github!.events()).toEqual(initialObservations);
+      expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(revision);
+      expect(github!.remote('rev-parse', 'main')).toBe(incident.base);
+    }, { incident: 'citations', route: 'pr', outcome: 'narrow-review' });
   }, 90_000);
 });

@@ -193,11 +193,9 @@ const hermeticTask =
   'Captain reply whether the worker returned the exact token and the request completed.';
 const hermeticToken = 'HERMETIC_ACCEPTANCE_OK';
 
-// Approval is a recorded machine outcome, never a turn of phrase: REVIEW
-// reaches its `{ noUnsettledFindings: true, evaluatedRevision }` terminal
-// only through a Reviewer round the runtime accepted as `clean`, so the
-// durable ledger — not the Captain's wording — is the evidence. The reply is
-// held to nothing beyond being present.
+// The accepted `noFindings` guard establishes the clean assessment. Its
+// unchanged receipt proves the evaluated revision. The Captain reply only
+// needs to be present.
 function expectRecordedReviewApproval(
   record: DurableSessionRecord,
   reply: string,
@@ -1603,18 +1601,22 @@ async function runRoundBoundReview(
   git('commit', '-m', 'Propose the design for implementation');
   const proposalRevision = headRevision(repo);
   const planPath = join(root, 'coder-dispositions.json');
+  const models = liveModels();
   writeFileSync(planPath, JSON.stringify({
     path: fixture.path,
     fixes: fixture.fixes,
     priorFindings: fixture.priorFindings,
+    models,
   }));
   expect(git('remote')).toBe('');
 
   const result = await execLiveTextAsync(
     process.execPath,
     [launcher, planPath,
-      `/review Review the design introduced by commit ${proposalRevision} for CODE's first implementation task. ` +
-      'Include subsequent review-fix commits in the scope. Re-evaluate the preceding findings against the committed design and account for their dispositions.',
+      `/review Assess the design introduced by commit ${proposalRevision} and its subsequent review-fix commits for use in the first implementation task. ` +
+      'Re-evaluate the earlier findings and account for their dispositions. ' +
+      'The first task may correct citations or verification wording when the accepted design already determines the correction, and must verify every such correction before completing. ' +
+      'An unresolved policy choice or a rule that weakens an accepted requirement blocks starting implementation.',
     ],
     repo,
     privateTmuxEnv({
@@ -1658,14 +1660,13 @@ async function runRoundBoundReview(
   const lastBoundary = boundaries.at(-1);
   const reviewerOutput = (lastReviewer?.payload as any)?.finalText;
   const evaluatedRevision = headRevision(repo);
-  const guard = fixture.blocker ? 'hasFindings' : 'readyWithFindings';
-  const stateId = fixture.blocker ? 'unsettled' : 'passedWithFindings';
-  const terminalKind = fixture.blocker ? 'failure' : 'success';
+  const guard = fixture.verdict === 'blocked' ? 'hasFindings' : 'readyWithFindings';
+  const stateId = fixture.verdict === 'blocked' ? 'unsettled' : 'passedWithFindings';
+  const settled = settlement?.payload as any;
   const evidence = {
     case: fixture.label,
-    sessionId: envelope.sessionId,
+    models,
     proposalRevision,
-    evaluatedRevision,
     scriptedReviewerRounds: [1, 2],
     scriptedCoderDispositions: [1, 2],
     exchanges: exchangeStarts.map(({ payload }) => (payload as any).roleId),
@@ -1673,9 +1674,9 @@ async function runRoundBoundReview(
       boundaryId, roleId, sourceStateId, semanticCandidate,
       classification: physicalReceipt?.classification, revision: physicalReceipt?.after?.head,
     })),
-    terminal: (settlement?.payload as any)?.terminal,
+    terminal: settled?.terminal,
+    assessment: settled?.output,
     judge: (judge?.payload as any)?.reply,
-    reviewerOutput,
     providerReviewerSeq: providerReviewers[0]?.seq,
     providerJudgeSeq: providerJudges[0]?.seq,
   };
@@ -1689,16 +1690,16 @@ async function runRoundBoundReview(
   ]);
   expect(evidence.exchanges).toEqual(['reviewer', 'coder', 'reviewer', 'coder', 'reviewer']);
   expect(reviewerFinishes).toHaveLength(3);
-  expect(providerReviewers).toMatchObject([{
+  expect(providerReviewers).toEqual([expect.objectContaining({
     playerId: 'acceptance.dev.reviewer',
-    result: { status: 'ok', finalText: reviewerOutput },
-  }]);
+    result: expect.objectContaining({ status: 'ok', finalText: reviewerOutput }),
+  })]);
   expect(providerReviewers[0].seq).toBeLessThan(finalReviewerSequence);
   expect(finalReviewerSequence).toBeLessThan(judgeStartSequence);
-  expect(providerJudges).toMatchObject([{
+  expect(providerJudges).toEqual([expect.objectContaining({
     visibility: 'hidden',
-    result: { status: 'ok', finalText: evidence.judge },
-  }]);
+    result: expect.objectContaining({ status: 'ok', finalText: evidence.judge }),
+  })]);
   const coderJudges = trace.filter(({ type, payload }) =>
     type === 'judge.call.finished' && (payload as any).stateId === 'fixFindings');
   expect(coderJudges.map(({ payload }) => payload)).toEqual([
@@ -1720,7 +1721,7 @@ async function runRoundBoundReview(
   expect(lastBoundary?.semanticCandidate).toEqual({ guard });
   expect(judge?.payload).toMatchObject({ status: 'ok', stateId: 'reviewAfterFix' });
   expect(evidence.judge).toMatch(new RegExp(`"guard"\\s*:\\s*"${guard}"`));
-  expect(typeof reviewerOutput).toBe('string');
+  expect(reviewerOutput).toEqual(expect.stringMatching(/\S/));
   // Check the committed scope and identify the substantive finding in the
   // provider's verbatim report. The configured Judge owns its classification.
   const reviewedLines = headFile(repo, fixture.path).split('\n');
@@ -1729,18 +1730,25 @@ async function runRoundBoundReview(
     expect(heading).toBeGreaterThanOrEqual(0);
     expect(reviewedLines.indexOf(clause)).toBeGreaterThan(heading);
   }
-  for (const evidence of [...fixture.reportEvidence, ...(fixture.blocker ?? [])]) {
+  for (const evidence of fixture.reportEvidence) {
     expect(reviewerOutput).toMatch(evidence);
   }
-  const report = { sourceReviewId: lastBoundary?.boundaryId, evaluatedRevision, reviewerOutput };
-  expect(settlement?.payload).toMatchObject({
+  expect(trace.filter(({ type }) => type === 'boss.input.settled')).toHaveLength(1);
+  expect(trace.some(({ type, payload }) =>
+    type === 'status.emitted' && (payload as any).stateId === 'awaitBossReply')).toBe(false);
+  expect(settled).toMatchObject({
     outcome: 'terminal',
     state: { stateId },
-    terminal: { stateId, kind: terminalKind },
+    terminal: { stateId, kind: 'success' },
   });
-  expect((settlement?.payload as any)?.output).toEqual(fixture.blocker
-    ? { ...report, noUnsettledFindings: false }
-    : { ...report, status: 'ready-with-findings', reviewKind: 'design' });
+  expect(evaluatedRevision).toMatch(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+  expect(lastBoundary?.physicalReceipt).toMatchObject({
+    classification: 'unchanged',
+    baseline: { head: evaluatedRevision },
+    after: { head: evaluatedRevision },
+  });
+  expect(evidence.assessment).toEqual({ verdict: fixture.verdict, evaluatedRevision, reviewerOutput });
+  expectMarkersExactlyOnceInOrder(result.stderr, ['◇ /review started', '◇ /review finished']);
   expect(git('remote')).toBe('');
   expect(gitStatus(repo)).toBe('');
 }
