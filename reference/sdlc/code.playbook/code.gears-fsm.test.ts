@@ -168,7 +168,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       '> Run results: <run-results>',
     ]);
     expect(byId.get('code-2')?.prompt[0]).toBe(
-      'Read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.',
+      'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.',
     );
     expect(byId.get('code-2')?.prompt.slice(-4)).toEqual([
       '> Original request: <caller-input>',
@@ -206,7 +206,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       if (state.stateId === 'firstPhase') {
         expect(result.directCommit).toContain('one-commit change with no requirement to use an IR for this change');
         expect(result.directCommit).toContain(`${requiredPass}, or Coder explains why none applies`);
-        expect(result.directCommit).toContain('including the inherited checks and original IR reference when supplied for a CI repair');
+        expect(result.directCommit).toContain('including all required checks and any original IR reference supplied in the request');
         expect(result.irCommit).toContain('one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented.');
       }
     }
@@ -245,6 +245,11 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     })) as CodeContext;
     const current = { ...legacy, codeCommitsText: commits.join(', ') };
     const expected = [
+      'Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.',
+      'Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.',
+      'When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.',
+      'Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.',
+      '',
       '> Original intent: Implement the request.',
       '> Review scope: all requested work, including first-receipt-oid, second-receipt-oid and the resulting repository state.',
       '> Coder output: Completed IR 040 and committed the requested change.',

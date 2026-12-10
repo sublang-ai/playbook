@@ -223,22 +223,23 @@ const PLAN_ANALYSIS_RESULT = {
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
-// DEV-2 through DEV-5 share the accepted planning note.
+// Every child request starts with the accepted planning context.
 const PLANNED_CALL_TEMPLATE = [
   '> Original request: <development-request>',
   '> Prior discussion: <discussion-context>',
   '> Planning result: <planning-result>',
 ] as const;
 
-const IR_REQUIREMENT =
-  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
+const DECIDE_CALL_TEMPLATE = [
+  ...PLANNED_CALL_TEMPLATE,
+  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.',
+] as const;
+
 const DELIVERY_SCOPE = '> Delivery scope: <delivery-scope>';
-const REVIEW_REQUIREMENT =
-  '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
 const CODE_REQUIREMENTS = [
   DELIVERY_SCOPE,
-  IR_REQUIREMENT,
-  REVIEW_REQUIREMENT,
+  '> Implementation requirement: Create or continue an IR for this change, even for a single task.',
+  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.',
 ] as const;
 const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, ...CODE_REQUIREMENTS] as const;
 
@@ -247,19 +248,17 @@ const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
   ...PLANNED_CALL_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
+  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.',
   ...CODE_REQUIREMENTS,
 ] as const;
 
 // DEV-6.
 const PULL_REQUEST_CALL_TEMPLATE = [
-  '> Original request: <development-request>',
-  '> Prior discussion: <discussion-context>',
-  '> Planning result: <planning-result>',
+  ...PLANNED_CALL_TEMPLATE,
   '> Issue summary: <issue-summary>',
   '> Branch: <branch>',
   '> Base revision: <base-revision>',
   DELIVERY_SCOPE,
-  REVIEW_REQUIREMENT,
   '> CODE commit: <last-code-commit>',
   '> CODE review: passed',
   '> Evaluated revision: <final-evaluated-revision>',
@@ -673,10 +672,6 @@ function plannedCallValues(
     '<discussion-context>': context.discussionContext,
     '<planning-result>': context.planningResult,
   };
-}
-
-function plannedCallText(context: DevContext): string {
-  return composeRelay(PLANNED_CALL_TEMPLATE, plannedCallValues(context));
 }
 
 function deliveryScope(context: DevContext): string {
@@ -1159,7 +1154,7 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'createBranch',
           sourceItem: 'DEV-5',
           playbookId: 'branch',
-          text: plannedCallText(context),
+          text: composeRelay(PLANNED_CALL_TEMPLATE, plannedCallValues(context)),
         }),
         onDone: [
           {
@@ -1252,7 +1247,7 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'callDecide',
           sourceItem: 'DEV-3',
           playbookId: 'decide',
-          text: plannedCallText(context),
+          text: composeRelay(DECIDE_CALL_TEMPLATE, plannedCallValues(context)),
         }),
         onDone: [
           {

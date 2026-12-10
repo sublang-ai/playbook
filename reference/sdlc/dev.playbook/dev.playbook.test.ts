@@ -109,8 +109,12 @@ const PR_COMPLETE = {
 
 const REQUIRE_INTENT_RECORD =
   '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-const REQUIRE_VERIFIED_REVIEW =
-  '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
+const DELIVERY_USE =
+  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
+const DESIGN_USE =
+  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
+const DESIGN_CORRECTIONS =
+  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.';
 
 function scopeLine(baseRevision?: string, withDesign = false): string {
   return '> Delivery scope: The entire authorized change.' +
@@ -608,7 +612,7 @@ describe('linked DEV runtime', () => {
           `> Planning result: ${planningNote}`,
           scopeLine(),
           REQUIRE_INTENT_RECORD,
-          REQUIRE_VERIFIED_REVIEW,
+          DELIVERY_USE,
         ].join('\n'),
       },
     ]);
@@ -716,7 +720,7 @@ describe('linked DEV runtime', () => {
       host.childRequests.map(({ playbookId }) => playbookId),
     ).toEqual(['decide', 'code']);
     expect(host.childRequests[0]?.text).toBe(
-      `> Original request: Introduce a new workflow.\n> Planning result: ${planningNote}`,
+      `> Original request: Introduce a new workflow.\n> Planning result: ${planningNote}\n${DESIGN_USE}`,
     );
     expect(host.childRequests[1]?.text).toBe(
       [
@@ -724,9 +728,10 @@ describe('linked DEV runtime', () => {
         `> Planning result: ${planningNote}`,
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
+        DESIGN_CORRECTIONS,
         scopeLine(undefined, true),
         REQUIRE_INTENT_RECORD,
-        REQUIRE_VERIFIED_REVIEW,
+        DELIVERY_USE,
       ].join('\n'),
     );
     expect(host.playerCalls).toHaveLength(1);
@@ -1170,7 +1175,7 @@ describe('linked DEV runtime', () => {
       {
         callId: expect.any(String),
         playbookId: 'code',
-        text: [planningRelay, scopeLine(branch.baseRevision), REQUIRE_INTENT_RECORD, REQUIRE_VERIFIED_REVIEW].join('\n'),
+        text: [planningRelay, scopeLine(branch.baseRevision), REQUIRE_INTENT_RECORD, DELIVERY_USE].join('\n'),
       },
       {
         callId: expect.any(String),
@@ -1181,7 +1186,6 @@ describe('linked DEV runtime', () => {
           `> Branch: ${branch.branch}`,
           `> Base revision: ${branch.baseRevision}`,
           scopeLine(branch.baseRevision),
-          REQUIRE_VERIFIED_REVIEW,
           `> CODE commit: ${CODE_COMMIT}`,
           '> CODE review: passed',
           `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
@@ -1279,15 +1283,16 @@ describe('linked DEV runtime', () => {
     expect(runtime.describe!().pendingQuestions).toEqual([]);
     const planningRelay = `> Original request: ${request}\n> Planning result: ${planningNote.replaceAll('\n', '\n> ')}`;
     expect(host.childRequests[0]?.text).toBe(planningRelay);
-    expect(host.childRequests[1]?.text).toBe(planningRelay);
+    expect(host.childRequests[1]?.text).toBe(`${planningRelay}\n${DESIGN_USE}`);
     expect(host.childRequests[2]?.text).toBe(
       [
         planningRelay,
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
+        DESIGN_CORRECTIONS,
         scopeLine(baseRevision, true),
         REQUIRE_INTENT_RECORD,
-        REQUIRE_VERIFIED_REVIEW,
+        DELIVERY_USE,
       ].join('\n'),
     );
     expect(host.childRequests[3]?.text).toBe(
@@ -1297,7 +1302,6 @@ describe('linked DEV runtime', () => {
         '> Branch: issue-12-flaky-retry',
         `> Base revision: ${baseRevision}`,
         scopeLine(baseRevision, true),
-        REQUIRE_VERIFIED_REVIEW,
         `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
         `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
@@ -1349,16 +1353,17 @@ describe('linked DEV runtime', () => {
         `> Original request: ${REVIEWED_REQUEST.replaceAll('\n', '\n> ')}`,
         `> Planning result: ${REVIEW_PLANNING_NOTE.replaceAll('\n', '\n> ')}`,
       ].join('\n');
-      expect(childRequests.find(({ playbookId }) => playbookId === 'decide')?.text).toBe(planningRelay);
+      expect(childRequests.find(({ playbookId }) => playbookId === 'decide')?.text).toBe(`${planningRelay}\n${DESIGN_USE}`);
       const codeRequest = childRequests.find(({ playbookId }) => playbookId === 'code')!.text;
       const reviewedScope = scopeLine(viaPullRequest ? BASE_REVISION : undefined, true);
       const ordinaryCodeRequest = [
         planningRelay,
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
+        DESIGN_CORRECTIONS,
         reviewedScope,
         REQUIRE_INTENT_RECORD,
-        REQUIRE_VERIFIED_REVIEW,
+        DELIVERY_USE,
       ].join('\n');
       expect(codeRequest).toMatch(/^SDLC-Review\/1 [^\r\n]+\n/);
       expect(decodeReviewHandoff('code', codeRequest, { evaluatedRevision: DESIGN_REVISION })).toEqual({
@@ -1374,7 +1379,6 @@ describe('linked DEV runtime', () => {
           `> Branch: ${BRANCH_COMPLETE.branch}`,
           `> Base revision: ${BASE_REVISION}`,
           reviewedScope,
-          REQUIRE_VERIFIED_REVIEW,
           `> CODE commit: ${CODE_COMMIT}`,
           '> CODE review: passed',
           `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,

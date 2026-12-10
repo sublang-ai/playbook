@@ -462,7 +462,7 @@ async function scriptDesignHandoff(evidence: Evidence, design: DesignEvidence, b
 
   const initialPhase = body.startsWith('First determine whether');
   if (!initialPhase) {
-    expect(prompt).toContain('Read the identified IR and implement exactly its next unfinished task');
+    expect(prompt).toContain('Implement exactly its next unfinished task');
     evidence.subsequentCalls++;
   }
   evidence.coderPrompts.push(prompt);
@@ -626,7 +626,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
     evidence.marker = 'PLAN_DECIDE';
     return 'Decide then code. The repository has no remote and Boss asked for local implementation. Settle the design through DECIDE before implementing it.';
   }
-  if (body.startsWith('Assess whether the topic is better expressed')) {
+  if (body.startsWith('Propose a concise design')) {
     return model === 'synthetic-reviewer'
       ? 'Keep the approved rule and use an externally observable integration check.'
       : 'Specify the approved rule and test the reachable outcomes.';
@@ -724,7 +724,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
     evidence.marker = 'INCIDENT_IR';
     return 'Created IR-043 and recorded the complete inherited report under its first implementation task.';
   }
-  expect(body).toContain('Read the identified IR and implement exactly its next unfinished task');
+  expect(body).toContain('Implement exactly its next unfinished task');
   expect(evidence.reviewers).toBe(0);
   if (evidence.taskCommits.length === 1) {
     expect(prompt).toContain(design.finding);
@@ -881,8 +881,8 @@ function adapterFor(evidence: Evidence) {
         evidence.coderPrompts.push(prompt);
         expect(evidence.reviewers).toBe(0);
         if (useDevIr || evidence.scenario === 'standalone-verification' || localFollowUp) {
-          expect(prompt).toContain('When the caller requires an IR for this change, as DEV does, create one even for a single task.');
-          expect(prompt).toContain('Without that requirement, implement a one-commit change directly');
+          expect(prompt).toContain('For a new change, create an IR whenever the request requires one, even for a single task.');
+          expect(prompt).toContain('Otherwise implement a one-commit change directly');
           expect(prompt).toContain(GREETING_REQUEST);
           expect(prompt).toContain('> - modified: prefix.txt, recipient.txt');
           if (useDevIr) {
@@ -900,7 +900,7 @@ function adapterFor(evidence: Evidence) {
           }
         } else if (evidence.scenario === 'record-maintenance') {
           expect(prompt).toContain('Treat standalone documentation or status maintenance that does not implement an identified unfinished IR task as a new change intent');
-          expect(prompt).toContain('For a new change intent, assess whether it can be completed well in one commit.');
+          expect(prompt).toContain('Otherwise implement a one-commit change directly and create an IR for a larger change.');
           expect(prompt).toContain('Do not invent or reopen an IR task');
           const path = join(evidence.cwd, COMPLETED_IR);
           expect(await readFile(path, 'utf8')).toBe(COMPLETED_IR_TEXT);
@@ -917,7 +917,7 @@ function adapterFor(evidence: Evidence) {
           evidence.marker = 'FIRST';
           result = 'Implemented IR-040 task 1 in one commit; another task remains.';
         }
-      } else if (prompt.includes('Read the identified IR and implement exactly its next unfinished task')) {
+      } else if (prompt.includes('Implement exactly its next unfinished task')) {
         evidence.coderPrompts.push(prompt);
         evidence.subsequentCalls++;
         // DR-102: no review ran before this later task, and none is relayed to it.
@@ -1243,9 +1243,13 @@ describe('model-free intent review through real CODE and REVIEW', () => {
         expect(commitMessage).toContain(`final task 1 of IR-041 (${GREETING_IR})`);
         reviewText.push('', '> IR number: 041');
       }
-      expect(codeTrace(evidence, 'playbook.call.started')).toEqual([
-        { stateId: 'reviewIntent', playbookId: 'review', text: encodeReviewHandoff('review', reviewText.join('\n'), { kind: 'review-implementation' }) },
-      ]);
+      const reviews = codeTrace(evidence, 'playbook.call.started');
+      expect(reviews).toHaveLength(1);
+      expect(reviews[0]).toMatchObject({ stateId: 'reviewIntent', playbookId: 'review' });
+      const review = decodeReviewHandoff('review', reviews[0].text);
+      expect(review.handoff).toEqual({ kind: 'review-implementation' });
+      expect(review.request).toMatch(/^Review the full requested scope and all phase commits/);
+      expect(review.request.endsWith('\n\n' + reviewText.join('\n'))).toBe(true);
       expect(codeTerminal(evidence)).toMatchObject({
         outcome: 'terminal', state: { stateId: 'done' },
         output: { status: 'complete', lastCodeCommit: head, finalEvaluatedRevision: head, allReviewsPassed: true },

@@ -24,22 +24,12 @@ const RESUMABLE_STATES = {
 // Prompts (each item's blockquote, verbatim) and local result contracts
 // ---------------------------------------------------------------------------
 const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
-/** DECIDE-1 blockquote; `<caller-topic>` is carried as `callerTopic`. */
-const CODER_PROPOSAL_PROMPT = [
-    'Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.',
-    'Propose your design.',
-    'Keep your proposal coherent, focused, and concise.',
-    'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
-    'Do not change any files.',
-    '',
-    '> Original topic: <caller-topic>',
-].join('\n');
-/** DECIDE-2 blockquote; `<caller-topic>` is carried as `callerTopic`. */
-const REVIEWER_PROPOSAL_PROMPT = [
-    'Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.',
-    'Propose your design.',
-    'Keep your proposal coherent, focused, and concise.',
-    'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
+/** Shared by DECIDE-1 and DECIDE-2; `<caller-topic>` is carried as `callerTopic`. */
+const INDEPENDENT_PROPOSAL_PROMPT = [
+    'Propose a concise design and identify the necessary spec items or DRs.',
+    'Prefer the simplest design that reliably meets the request.',
+    'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
+    'Consult @specs/map.md and @specs/meta.md as needed.',
     'Do not change any files.',
     '',
     '> Original topic: <caller-topic>',
@@ -53,15 +43,11 @@ const REVIEWER_PROPOSAL_PROMPT = [
  */
 const SYNTHESIZE_COMMIT_PROMPT = [
     "Synthesize your independent proposal with Reviewer's proposal below.",
-    'Keep to the original topic below and follow what it asks.',
-    'Keep the best, essential parts of either proposal and reject any point that is unsound, unnecessary, or outside the topic.',
-    'Turn the resulting design into the necessary DRs and/or spec items.',
+    'Use the sound, essential parts to write the DRs and spec items the topic requires.',
     'Follow @specs/meta.md and update @specs/map.md when needed.',
     'Do not change code or implement the design.',
     '',
-    'Commit the result as one new commit, following @specs/packages/git.md.',
-    'Make the commit message explain concisely what changed and why.',
-    'Identify every new commit you make.',
+    'Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.',
     'Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.',
     '',
     '> Original topic: <caller-topic>',
@@ -81,6 +67,9 @@ const SYNTHESIZE_COMMIT_RESULT = {
 };
 /** DECIDE-4 blockquote: the `review` call-text template, verbatim. */
 const REVIEW_COMMIT_TEMPLATE = [
+    'Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.',
+    'Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.',
+    '',
     '> Original intent: <caller-topic>',
     '> Review scope: the `decide`-owned commit <decide-commit> and its resulting repository state.',
     "> Coder's independent proposal: <coder-proposal>",
@@ -106,7 +95,7 @@ const STATE_DESCRIPTIONS = {
     failed: 'DECIDE parked after a control-plane failure and waits for Boss to restart or resume it.',
     reportedReviewFailure: "DECIDE reported review's abort, failure, or unestablished result to its caller with the last decide-owned commit.",
     done: 'DECIDE completed: review established no unsettled findings for the decide-owned commit at the reported evaluated revision.',
-    passedWithFindings: "The design is ready for CODE's first implementation task, with the review's remaining corrections open for that task.",
+    passedWithFindings: 'The design review established readiness with findings and returned the remaining corrections.',
 };
 function playbookMeta(stateId, role) {
     return {
@@ -797,7 +786,7 @@ export const decideMachine = setup({
                                     stateId: 'askCoderProposal',
                                     role: 'coder',
                                     sourceItem: 'DECIDE-1',
-                                    prompt: CODER_PROPOSAL_PROMPT,
+                                    prompt: INDEPENDENT_PROPOSAL_PROMPT,
                                     result: CODER_PROPOSAL_RESULT,
                                     callerTopic: context.callerTopic,
                                     ...bossReplyFields(context, 'askCoderProposal'),
@@ -859,7 +848,7 @@ export const decideMachine = setup({
                                     stateId: 'askReviewerProposal',
                                     role: 'reviewer',
                                     sourceItem: 'DECIDE-2',
-                                    prompt: REVIEWER_PROPOSAL_PROMPT,
+                                    prompt: INDEPENDENT_PROPOSAL_PROMPT,
                                     result: REVIEWER_PROPOSAL_RESULT,
                                     callerTopic: context.callerTopic,
                                     ...bossReplyFields(context, 'askReviewerProposal'),

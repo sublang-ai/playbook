@@ -189,6 +189,6 @@ it('keeps every maintained nested-call target immediately before its colon', () 
     'utf8',
   );
   expect(code).toContain(
-    '`code` shall call `review` [[code-3](#code-3)] once over every `code`-owned commit of this run [[code-19](#code-19)], oldest first.',
+    '`code` shall call `review` [[code-3](#code-3)] once over the requested scope, including every `code`-owned commit of this run [[code-19](#code-19)], oldest first.',
   );
 });
