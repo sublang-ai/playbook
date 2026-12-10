@@ -122,7 +122,7 @@ When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call
 > > Planning result: <planning-result>
 > > DECIDE commit: <decide-commit>
 > > Evaluated revision: <evaluated-revision>
-> > Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.
+> > Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>
 > > Delivery scope: <delivery-scope>
 > > Implementation requirement: Create or continue an IR for this change, even for a single task.
 > > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
@@ -213,8 +213,8 @@ Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` 
 
 `dev` shall take the terminal result of a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] as proving the success its path requires only where that result is a success under the child's authored result contract and carries each value `dev` takes from it [[dev-26](#dev-26)]:
 
-- DECIDE accepts the exact clean or ready-with-findings shape. A ready-with-findings result requires a canonical source review UUID and nonblank Reviewer output.
-- CODE requires the exact clean, verified `complete` shape with `allReviewsPassed: true` on both routes. When `dev` gave CODE a design report [[dev-36](#dev-36)], require a `verifiedDesign` witness with the report's `sourceReviewId` and `evaluatedRevision` as `designRevision`, and a full `firstImplementationCommit` OID. Otherwise require `verifiedDesign` to be absent.
+- DECIDE accepts the exact clean or ready-with-findings shape. The status is `complete` or `ready-with-findings`; the latter requires nonblank Reviewer output.
+- CODE requires the exact clean, verified `complete` shape with `allReviewsPassed: true` on both routes.
 - All Git revisions, including BRANCH's base revision, must be full lowercase Git OIDs.
 - PR success requires a confirmed merge, the pull request number and URL, and whether the local default branch was updated.
 
@@ -222,8 +222,7 @@ Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` 
 
 When preparing the `code` request following `decide` [[dev-4](#dev-4)], `dev` shall send it according to the accepted DECIDE result [[dev-3](#dev-3)] [[dev-35](#dev-35)]:
 
-- On ready-with-findings success, frame the ordinary CODE request with the typed `design` header, copying `sourceReviewId`, `evaluatedRevision` and the verbatim `reviewerOutput` from that result into the report [[dev-26](#dev-26)].
-- On clean success, send the ordinary CODE request.
+On ready-with-findings success include the complete Reviewer output as the design corrections in the ordinary request. Omit that line on clean success.
 
 ### dev-37
 
@@ -251,9 +250,9 @@ While Analyst has chosen the decide then code path and `decide` has succeeded, w
 
 - call `decide` with the request, the discussion context, the planning note, and how the decision will be used [[dev-3](#dev-3)];
 - call `code` after `decide` succeeds [[dev-4](#dev-4)], requiring an IR and adding the `decide`-owned commit and evaluated revision from the canonical structured result of `decide` [[dev-26](#dev-26)];
-- send the ordinary CODE call on clean DECIDE success and frame it with the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)], requiring corrections in the first implementation task and independent verification at that commit and the final evaluated revision [[dev-4](#dev-4)];
+- send the ordinary CODE call on clean DECIDE success and include the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)], requiring corrections in the first implementation task and independent verification at that commit and the final evaluated revision [[dev-4](#dev-4)];
 - use DECIDE's result as the sole design assessment before CODE [[dev-25](#dev-25)] and call neither `branch` nor `pr` [[dev-24](#dev-24)];
-- complete with clean CODE success, carrying the matching design witness when the design report was sent [[dev-35](#dev-35)] and returning that successful result [[dev-8](#dev-8)].
+- complete with clean CODE success [[dev-35](#dev-35)] and returning that successful result [[dev-8](#dev-8)].
 
 ### dev-29
 
@@ -261,7 +260,7 @@ While Analyst has chosen the code via pull request path or the decide then code 
 
 - call `branch` first [[dev-5](#dev-5)];
 - call `code` on the code via pull request path [[dev-2](#dev-2)], or `decide` and then `code` on the decide then code via pull request path [[dev-3](#dev-3)] [[dev-4](#dev-4)], with the planned delivery scope [[dev-37](#dev-37)];
-- when DECIDE ran, send the ordinary CODE request on clean success or frame it with the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
+- when DECIDE ran, send the ordinary CODE request on clean success or include the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
 - call `pr` after `code` succeeds [[dev-6](#dev-6)], with the verbatim planning note carrying the destination, the issue or request summary, branch and base revision from the result of `branch` and the last `code`-owned commit and final evaluated revision from the result of `code` [[dev-26](#dev-26)];
 - send the ordinary PR request with the same delivery scope and only the clean CODE review evidence [[dev-37](#dev-37)];
 - complete with the successful `pr` result [[dev-8](#dev-8)] after it proves a merge with the number, URL and local update status [[dev-35](#dev-35)].
@@ -275,7 +274,7 @@ When a child returns a result other than the success its path requires, a `dev` 
   - a BRANCH, DECIDE or CODE success with invalid Git OIDs;
   - a ready-with-findings DECIDE success with conflicting clean fields, an invalid source review ID, or a blank or nontext report;
   - a ready-with-findings CODE success on either route, with or without DECIDE;
-  - a CODE success with a missing, invalid, mismatched or unsolicited design witness.
+  - a CODE result outside the exact clean shape.
 
 ### dev-31
 

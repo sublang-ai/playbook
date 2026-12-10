@@ -1,5 +1,4 @@
-import { type ReviewHandoff, type ReviewReport } from '@sublang/playbook/xstate-runtime';
-import type { PlaybookCallResult } from '@sublang/playbook/runtime';
+import type { PlaybookCallResult, PlaybookTerminalOutcome } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
@@ -122,25 +121,32 @@ export interface PlaybookInput {
 }
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
-/** REVIEW successes applicable to DECIDE's declared design scope. */
-type CleanReview = {
-    readonly noUnsettledFindings: true;
+type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
+/** A completed assessment returned by REVIEW, including its full report. */
+export type ReviewOutput = {
+    readonly [Verdict in ReviewVerdict]: {
+        readonly verdict: Verdict;
+        readonly evaluatedRevision: string;
+        readonly reviewerOutput: string;
+    };
+}[ReviewVerdict];
+type BlockedAssessment = Extract<ReviewOutput, {
+    verdict: 'blocked';
+}>;
+type CompletedDecision = {
+    readonly decideCommit: string;
     readonly evaluatedRevision: string;
 };
-type ReadyDesign = ReviewReport & {
-    readonly status: 'ready-with-findings';
-    readonly reviewKind: 'design';
-};
-export type ReviewOutput = CleanReview | ReadyDesign;
 /** Sanitized completed-result evidence of the `review` call that ended DECIDE. */
 export type CompletedReviewResult = {
     readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
     readonly status: 'ok';
     readonly output?: JsonValue;
+    readonly terminal?: PlaybookTerminalOutcome;
 } | {
     readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
     readonly status: 'aborted' | 'error';
-    readonly error: CompactError;
+    readonly error?: CompactError;
 };
 /** The machine reads no input: the caller's topic arrives on `START_DECIDE`. */
 export type DecideInput = Readonly<Record<string, never>>;
@@ -163,11 +169,7 @@ export interface DecideContext {
     readonly coderOutput: string;
     /** `<decide-commit>`: DECIDE-3's accepted, receipt-owned `latestCommit`. */
     readonly decideCommit: string;
-    /** Absent in snapshots suspended at REVIEW before design declarations. */
-    readonly reviewHandoff?: Extract<ReviewHandoff, {
-        kind: 'review-design';
-    }> | null;
-    /** Revision evaluated by the passing `review`. */
+    /** Revision from the completed assessment. */
     readonly evaluatedRevision: string;
     /** Reported status when `review` did not pass the commit. */
     readonly reviewStatus: ReviewStatus | null;
@@ -196,16 +198,18 @@ export type DecideEvent = {
     readonly answer: string;
 };
 /** Exactly the catalog's public `decide` output interface. */
-export type DecideOutput = {
-    readonly decideCommit: string;
-    readonly evaluatedRevision: string;
-    readonly noUnsettledFindings: true;
-} | (ReviewReport & {
+export type DecideOutput = (CompletedDecision & {
+    readonly status: 'complete';
+}) | (CompletedDecision & {
     readonly status: 'ready-with-findings';
-    readonly decideCommit: string;
+    readonly reviewerOutput: string;
 }) | {
+    readonly status: 'review-blocked';
     readonly lastDecideCommit: string;
-    readonly noUnsettledFindings: false;
+    readonly assessment: BlockedAssessment;
+} | {
+    readonly status: 'review-failed';
+    readonly lastDecideCommit: string;
     readonly reviewStatus: ReviewStatus;
     readonly error?: CompactError;
 };
@@ -278,7 +282,7 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
     type: "rememberCommit";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberReviewApproval";
+    type: "rememberReviewAssessment";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "rememberUnestablishedReview";
@@ -329,23 +333,28 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
     type: "reviewerProposed";
     params: unknown;
 } | {
-    type: "reviewApproved";
+    type: "reviewClean";
     params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "passedWithFindings" | "synthesizeCommit" | "reviewCommit" | "reportedReviewFailure" | {
+} | {
+    type: "reviewHasBlocker";
+    params: unknown;
+}, never, "done" | "failed" | "ready" | "awaitBossReply" | "reviewBlocked" | "passedWithFindings" | "synthesizeCommit" | "reviewCommit" | "reportedReviewFailure" | {
     independentProposals: {
         coderProposalRegion: "askCoderProposal" | "awaitCoderProposalReply" | "coderProposalStaged";
         reviewerProposalRegion: "askReviewerProposal" | "awaitReviewerProposalReply" | "reviewerProposalStaged";
     };
-}, string, Readonly<Record<string, never>>, {
-    readonly decideCommit: string;
-    readonly evaluatedRevision: string;
-    readonly noUnsettledFindings: true;
-} | (ReviewReport & {
+}, string, Readonly<Record<string, never>>, (CompletedDecision & {
+    readonly status: "complete";
+}) | (CompletedDecision & {
     readonly status: "ready-with-findings";
-    readonly decideCommit: string;
+    readonly reviewerOutput: string;
 }) | {
+    readonly status: "review-blocked";
     readonly lastDecideCommit: string;
-    readonly noUnsettledFindings: false;
+    readonly assessment: BlockedAssessment;
+} | {
+    readonly status: "review-failed";
+    readonly lastDecideCommit: string;
     readonly reviewStatus: ReviewStatus;
     readonly error?: CompactError;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
@@ -401,6 +410,9 @@ export declare const decideMachine: import("xstate").StateMachine<DecideContext,
         };
         readonly reportedReviewFailure: {
             id: "reportedReviewFailure";
+        };
+        readonly reviewBlocked: {
+            id: "reviewBlocked";
         };
         readonly done: {
             id: "done";

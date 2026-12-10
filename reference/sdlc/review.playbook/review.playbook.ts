@@ -49,14 +49,11 @@ const OPTION_SCHEMA = {} as const;
 const INPUT_MAPPING = {} as const;
 const RESUMABLE_STATE_IDS: ReadonlySet<string> = new Set([
   "firstReview",
-  "firstReviewUnclassified",
   "fixFindings",
   "reviewAfterFix",
   "reviewAfterRejection"
 ]);
-const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([
-  "unsettled"
-]);
+const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([]);
 const VERBATIM_PAYLOAD_FIELDS: ReadonlySet<string> = new Set([
   "reviewerOutput",
   "coderOutput"
@@ -83,7 +80,7 @@ function renderPlayerPrompt(input: SourcePlayerInput, promptIdentity: XStateProm
   const fields = input as unknown as Readonly<Record<string, unknown>>;
   const mapping: Readonly<Record<string, string>> = {};
   const identities: Readonly<Record<string, string>> = {"coder-llm":"coder","reviewer-llm":"reviewer"};
-  const omitted = new Set<string>(["> Inherited design findings: <design-findings>","> First implementation commit: <first-implementation-commit>"]);
+  const omitted = new Set<string>([]);
   const fieldFor = (token: string): string => Object.hasOwn(mapping, token) ? mapping[token]! : (token === '#' ? 'irNumber' : token.replace(/-([A-Za-z0-9_$])/g, (_match: string, next: string) => next.toUpperCase()));
   const parts = input.prompt.split(/(\r?\n)/);
   let body = '';
@@ -116,31 +113,23 @@ const runtimeSpec = {
     "textField": "callerInput",
     "contextField": "callerInput"
   },
-  "nestedEntryEvent": {
-    "type": "START_NESTED_REVIEW",
-    "textField": "wire"
-  },
   "bossEvents": [],
   "roleStates": {
     "firstReview": {
       "role": "reviewer",
       "label": "Reviewer identifies the requested committed scope and evaluates it in the first round."
     },
-    "firstReviewUnclassified": {
-      "role": "reviewer",
-      "label": "Reviewer identifies the committed scope and its next step."
-    },
     "fixFindings": {
       "role": "coder",
-      "label": "Coder accepts or rejects each of Reviewer's findings and commits any accepted fixes."
+      "label": "Coder accepts or rebuts each of Reviewer's findings and commits any accepted fixes."
     },
     "reviewAfterFix": {
       "role": "reviewer",
-      "label": "Reviewer runs the next review round over the cumulative committed state after a review-fix commit."
+      "label": "Reviewer runs the next review round over the cumulative committed scope after a review-fix commit."
     },
     "reviewAfterRejection": {
       "role": "reviewer",
-      "label": "Reviewer runs the next review round after Coder rejected every finding without a commit."
+      "label": "Reviewer runs the next review round after Coder rebutted every finding without a commit."
     }
   },
   "outcomeAuthority": {
@@ -148,33 +137,21 @@ const runtimeSpec = {
       "firstReview": {
         "hasFindings": {
           "fields": {
-            "reviewerOutput": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
-        },
-        "noFindings": {
-          "fields": {
+            "reviewerOutput": "presentation",
             "evaluatedRevision": "effect"
           },
           "repositoryDisposition": "unchanged"
         },
-        "needsBossReply": {
+        "readyWithFindings": {
           "fields": {
-            "question": "presentation"
-          },
-          "repositoryDisposition": "unchanged"
-        }
-      },
-      "firstReviewUnclassified": {
-        "hasFindings": {
-          "fields": {
-            "reviewKind": "semantic",
-            "reviewerOutput": "presentation"
+            "reviewerOutput": "presentation",
+            "evaluatedRevision": "effect"
           },
           "repositoryDisposition": "unchanged"
         },
         "noFindings": {
           "fields": {
+            "reviewerOutput": "presentation",
             "evaluatedRevision": "effect"
           },
           "repositoryDisposition": "unchanged"
@@ -211,27 +188,20 @@ const runtimeSpec = {
         "hasFindings": {
           "fields": {
             "reviewerOutput": "presentation",
-            "sourceReviewId": "runtime",
             "evaluatedRevision": "effect"
           },
-          "repositoryDisposition": "unchanged",
-          "runtimeFieldSources": {
-            "sourceReviewId": "acceptedPhysicalBoundaryId"
-          }
+          "repositoryDisposition": "unchanged"
         },
         "readyWithFindings": {
           "fields": {
             "reviewerOutput": "presentation",
-            "sourceReviewId": "runtime",
             "evaluatedRevision": "effect"
           },
-          "repositoryDisposition": "unchanged",
-          "runtimeFieldSources": {
-            "sourceReviewId": "acceptedPhysicalBoundaryId"
-          }
+          "repositoryDisposition": "unchanged"
         },
         "noFindings": {
           "fields": {
+            "reviewerOutput": "presentation",
             "evaluatedRevision": "effect"
           },
           "repositoryDisposition": "unchanged"
@@ -247,27 +217,20 @@ const runtimeSpec = {
         "hasFindings": {
           "fields": {
             "reviewerOutput": "presentation",
-            "sourceReviewId": "runtime",
             "evaluatedRevision": "effect"
           },
-          "repositoryDisposition": "unchanged",
-          "runtimeFieldSources": {
-            "sourceReviewId": "acceptedPhysicalBoundaryId"
-          }
+          "repositoryDisposition": "unchanged"
         },
         "readyWithFindings": {
           "fields": {
             "reviewerOutput": "presentation",
-            "sourceReviewId": "runtime",
             "evaluatedRevision": "effect"
           },
-          "repositoryDisposition": "unchanged",
-          "runtimeFieldSources": {
-            "sourceReviewId": "acceptedPhysicalBoundaryId"
-          }
+          "repositoryDisposition": "unchanged"
         },
         "noFindings": {
           "fields": {
+            "reviewerOutput": "presentation",
             "evaluatedRevision": "effect"
           },
           "repositoryDisposition": "unchanged"

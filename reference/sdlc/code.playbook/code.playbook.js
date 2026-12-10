@@ -48,7 +48,7 @@ function renderPlayerPrompt(input, promptIdentity, resuming = false) {
     const fields = input;
     const mapping = {};
     const identities = { "coder-llm": "coder" };
-    const omitted = new Set(["> Run results: <run-results>", "> Inherited design findings: <design-findings>"]);
+    const omitted = new Set(["> Run results: <run-results>"]);
     const fieldFor = (token) => Object.hasOwn(mapping, token) ? mapping[token] : (token === '#' ? 'irNumber' : token.replace(/-([A-Za-z0-9_$])/g, (_match, next) => next.toUpperCase()));
     const parts = input.prompt.split(/(\r?\n)/);
     let body = '';
@@ -81,10 +81,6 @@ const runtimeSpec = {
             "type": "START_CODE",
             "textField": "callerInput",
             "contextField": "callerInput"
-        },
-        "nestedEntryEvent": {
-            "type": "START_NESTED_CODE",
-            "textField": "wire"
         },
         "bossEvents": [],
         "roleStates": {
@@ -179,8 +175,7 @@ const runtimeSpec = {
         "controlContextFields": [
             "phaseOutcome",
             "irNumber",
-            "codeCommit",
-            "evaluatedRevision"
+            "codeCommit"
         ]
     },
     snapshotOptions: validateOptions,

@@ -177,146 +177,46 @@ it("agrees bidirectionally with all exported public output types and catches an 
   expect(typeDiagnostics(wrong).some((d) => d.code === 2322)).toBe(true);
 }, 30000);
 
-it("publishes exact REVIEW success and failure shapes, including historical failures", () => {
+it("admits each completed assessment and rejects incomplete and extra fields", () => {
   const output = catalog.workflows.review.output;
-  const sourceReviewId = "00000000-0000-4000-8000-000000000001";
-  const evaluatedRevision = "a".repeat(40);
-  const reviewerOutput = "Finding 1 can proceed to delivery.";
-  const verifiedDesign = {
-    sourceReviewId: "00000000-0000-4000-8000-000000000002",
-    designRevision: "b".repeat(40),
-    firstImplementationCommit: "c".repeat(40),
-  };
-  const clean = { noUnsettledFindings: true, evaluatedRevision };
-  const ready = {
-    status: "ready-with-findings",
-    reviewKind: "implementation",
-    sourceReviewId,
-    evaluatedRevision,
-    reviewerOutput,
-  };
-  for (const success of [clean, ready]) {
-    expect(matches(output, success)).toBe(true);
-    expect(matches(output, { ...success, verifiedDesign })).toBe(true);
-    expect(matches(output, {
-      ...success,
-      verifiedDesign: { ...verifiedDesign, evaluatedRevision },
-    })).toBe(false);
-    expect(matches(output, {
-      ...success,
-      verifiedDesign: {
-        sourceReviewId: verifiedDesign.sourceReviewId,
-        designRevision: verifiedDesign.designRevision,
-      },
-    })).toBe(false);
-  }
-  const designReady = { ...ready, reviewKind: "design" };
-  expect(matches(output, designReady)).toBe(true);
-  expect(matches(output, { ...designReady, verifiedDesign })).toBe(false);
-  expect(matches(output, { ...ready, reviewKind: "delivery" })).toBe(false);
-
-  const historicalFailure = {
-    noUnsettledFindings: false,
-    reviewerOutput: "Finding 1 blocks delivery.",
-  };
-  const failure = { ...historicalFailure, sourceReviewId, evaluatedRevision };
-  expect(matches(output, historicalFailure)).toBe(true);
-  expect(matches(output, failure)).toBe(true);
-  expect(matches(output, { ...historicalFailure, sourceReviewId })).toBe(false);
-  expect(matches(output, { ...historicalFailure, evaluatedRevision })).toBe(false);
-  expect(matches(output, { ...failure, verifiedDesign })).toBe(false);
-});
-
-it("publishes separate clean, conditional, and failure DECIDE output shapes", () => {
-  const output = catalog.workflows.decide.output;
-  const decideCommit = "a".repeat(40);
-  const evaluatedRevision = "b".repeat(40);
-  const sourceReviewId = "00000000-0000-4000-8000-000000000001";
-  const reviewerOutput = "Finding 1 belongs to CODE's first implementation task.";
-  const conditional = {
-    status: "ready-with-findings",
-    decideCommit,
-    evaluatedRevision,
-    sourceReviewId,
-    reviewerOutput,
-  };
-  const clean = { decideCommit, evaluatedRevision, noUnsettledFindings: true };
-  const failure = {
-    lastDecideCommit: decideCommit,
-    noUnsettledFindings: false,
-    reviewStatus: "error",
-    error: { name: "ReviewNotEstablished", message: "Review did not pass." },
-  };
-  expect(matches(output, conditional)).toBe(true);
-  expect(matches(output, clean)).toBe(true);
-  expect(matches(output, failure)).toBe(true);
-  for (const key of Object.keys(conditional)) {
-    const incomplete: Partial<typeof conditional> = { ...conditional };
-    delete incomplete[key as keyof typeof conditional];
-    expect(matches(output, incomplete), `requires ${key}`).toBe(false);
-  }
-  expect(matches(output, { ...conditional, status: "complete" })).toBe(false);
-  expect(matches(output, { ...conditional, noUnsettledFindings: true })).toBe(false);
-  expect(matches(output, { ...conditional, noUnsettledFindings: false })).toBe(false);
-  expect(matches(output, { ...conditional, reviewKind: "design" })).toBe(false);
-  expect(matches(output, { ...clean, sourceReviewId, reviewerOutput })).toBe(false);
-  expect(matches(output, { ...failure, sourceReviewId, reviewerOutput })).toBe(false);
-});
-
-it("publishes exact CODE success variants with an optional design witness", () => {
-  const output = catalog.workflows.code.output;
-  const lastCodeCommit = "a".repeat(40);
-  const finalEvaluatedRevision = "b".repeat(40);
-  const sourceReviewId = "00000000-0000-4000-8000-000000000001";
-  const reviewerOutput = "Finding 1 belongs to delivery.";
-  const verifiedDesign = {
-    sourceReviewId: "00000000-0000-4000-8000-000000000002",
-    designRevision: "c".repeat(40),
-    firstImplementationCommit: "d".repeat(40),
-  };
-  const clean = {
-    status: "complete",
-    lastCodeCommit,
-    finalEvaluatedRevision,
-    allReviewsPassed: true,
-  };
-  const conditional = {
-    status: "ready-with-findings",
-    lastCodeCommit,
-    finalEvaluatedRevision,
-    sourceReviewId,
-    reviewerOutput,
-  };
-  const failure = {
-    status: "review-failed",
-    lastCodeCommit,
-    error: { name: "ReviewNotEstablished", message: "Review did not pass." },
-  };
-  for (const success of [clean, conditional]) {
-    expect(matches(output, success)).toBe(true);
-    expect(matches(output, { ...success, verifiedDesign })).toBe(true);
-    expect(matches(output, {
-      ...success,
-      verifiedDesign: { ...verifiedDesign, finalEvaluatedRevision },
-    })).toBe(false);
-    for (const key of Object.keys(verifiedDesign)) {
-      const incomplete: Record<string, string> = { ...verifiedDesign };
-      delete incomplete[key];
-      expect(matches(output, { ...success, verifiedDesign: incomplete }),
-        `design witness requires ${key}`).toBe(false);
+  const evidence = { evaluatedRevision: "a".repeat(40), reviewerOutput: "Full report." };
+  for (const verdict of ["clean", "ready-with-findings", "blocked"]) {
+    const assessment = { verdict, ...evidence };
+    expect(matches(output, assessment)).toBe(true);
+    for (const key of Object.keys(assessment)) {
+      expect(matches(output, Object.fromEntries(Object.entries(assessment).filter(([k]) => k !== key)))).toBe(false);
     }
+    expect(matches(output, { ...assessment, reviewKind: "design" })).toBe(false);
   }
-  for (const key of Object.keys(conditional)) {
-    const incomplete: Partial<typeof conditional> = { ...conditional };
-    delete incomplete[key as keyof typeof conditional];
-    expect(matches(output, incomplete), `conditional success requires ${key}`).toBe(false);
+  expect(matches(output, { ...evidence, verdict: "unknown" })).toBe(false);
+});
+
+it.each(["code", "decide"] as const)("distinguishes all four %s statuses", (id) => {
+  const output = catalog.workflows[id].output;
+  const oid = "a".repeat(40);
+  const assessment = { verdict: "blocked", evaluatedRevision: oid, reviewerOutput: "Missing check." };
+  const successPins = id === "code"
+    ? { lastCodeCommit: oid, finalEvaluatedRevision: oid }
+    : { decideCommit: oid, evaluatedRevision: oid };
+  const failurePins = id === "code" ? { lastCodeCommit: oid } : { lastDecideCommit: oid };
+  const clean = { status: "complete", ...successPins, ...(id === "code" && { allReviewsPassed: true }) };
+  const ready = { status: "ready-with-findings", ...successPins, reviewerOutput: "Correct the citation." };
+  const blocked = { status: "review-blocked", ...failurePins, assessment };
+  const error = { name: "ReviewError", message: "Interrupted" };
+  const failed = { status: "review-failed", ...failurePins, ...(id === "decide" && { reviewStatus: "error" }), error };
+  for (const result of [clean, ready, blocked, failed]) {
+    expect(matches(output, result)).toBe(true);
+    expect(matches(output, { ...result, sourceReviewId: "unexpected" })).toBe(false);
+    expect(matches(output, { ...result, status: "unknown" })).toBe(false);
   }
-  expect(matches(output, { ...conditional, allReviewsPassed: true })).toBe(false);
-  expect(matches(output, { ...conditional, reviewKind: "implementation" })).toBe(false);
-  expect(matches(output, { ...clean, sourceReviewId, reviewerOutput })).toBe(false);
-  expect(matches(output, failure)).toBe(true);
-  expect(matches(output, { ...failure, verifiedDesign })).toBe(false);
-  expect(matches(output, { ...failure, sourceReviewId, reviewerOutput })).toBe(false);
+  expect(matches(output, { ...blocked, assessment: { ...assessment, verdict: "clean" } })).toBe(false);
+  expect(matches(output, { ...blocked, assessment: error })).toBe(false);
+  expect(matches(output, { ...failed, error: assessment })).toBe(false);
+  expect(matches(output, { ...failed, status: "review-blocked" })).toBe(false);
+  expect(matches(output, { ...blocked, status: "review-failed" })).toBe(false);
+  if (id === "decide") {
+    expect(matches(output, { ...failurePins, status: "review-failed", reviewStatus: "aborted" })).toBe(true);
+  }
 });
 
 it("keeps dependency-interface failures distinct from authored behavioral ambiguity", () => {
@@ -392,7 +292,7 @@ it("holds a builtin compiled under its own id to the catalog's interface", () =>
   const returned: Record<string, string[]> = {
     branch: ["branch", "issueSummary", "coderOutput"],
     pr: ["pullRequest", "pullRequestUrl", "coderOutput"],
-    review: ["evaluatedRevision", "reviewKind", "reviewerOutput", "sourceReviewId"],
+    review: ["evaluatedRevision", "reviewerOutput"],
     inspect: ["report"],
   };
   for (const [workflow, names] of Object.entries(returned)) {
@@ -423,10 +323,7 @@ describe.runIf(compiler !== undefined)("real SLC closure discovery", () => {
       const catalogPath = join(pipeline, "workflow-contracts.json");
       const original = await readFile(catalogPath, "utf8");
       const before = await harness.pipelineInputIdentity(pipeline, discovery);
-      const ready = catalog.workflows.code.output.anyOf.find(
-        (arm: Schema) => arm.properties?.status?.const === "ready-with-findings",
-      );
-      const description = ready.properties.reviewerOutput.description;
+      const description = catalog.$defs.reviewerOutput.description;
       const changed = original.replace(
         JSON.stringify(description),
         JSON.stringify(description + " Published clarification."),
