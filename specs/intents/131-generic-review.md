@@ -5,7 +5,7 @@
 
 ## Status
 
-Implementation is pending on `fix/review-bound-does-not-fail-dev`.
+Task 1 is complete on `fix/review-bound-does-not-fail-dev`. Task 2 is next.
 The design commit is `b117de8b`, evaluated with its review fixes at `4f9adc0c`.
 
 ## Intent
@@ -31,7 +31,7 @@ Keep each changed maintained Source with its GEARS, FSM, linked module, registry
 After the final task, run one independent implementation review over the evaluated design, the IR, all task commits and the resulting tree.
 Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` outside the commits.
 
-1. [ ] **Remove conditional delivery and PR follow-up recording.** Have DEV require a clean implementation for both routes, request review of the full authorized delivery, and pass that reviewed scope with the clean result to PR. In PR remove the report relay, pending-report swap, body recorder and recording-failure terminal. Require the same clean, verified candidate for every sender and ask for the full delivery scope on repair. Update the affected delivery predicates, public PR output, milestone evidence and controlled GitHub tests together. Preserve publication, wait, repair, merge and local-update safeguards. DR-118 records the larger PR simplification for a separate change.
+1. [x] **Remove conditional delivery and PR follow-up recording.** Have DEV require a clean implementation for both routes, request review of the full authorized delivery, and pass that reviewed scope with the clean result to PR. In PR remove the report relay, pending-report swap, body recorder and recording-failure terminal. Require the same clean, verified candidate for every sender and ask for the full delivery scope on repair. Update the affected delivery predicates, public PR output, milestone evidence and controlled GitHub tests together. Preserve publication, wait, repair, merge and local-update safeguards. DR-118 records the larger PR simplification for a separate change.
 2. [ ] **Remove the host's review-report channel.** Remove report-specific events, Boss reply projection, save/retry handling and persistence from Captain, the CLI and session recovery, including their package entries and smoke probes. Preserve ordinary worker evidence, receipts, bounded history, saved-machine compatibility and delivered-close behavior. Exercise the real shell and session store across interruption and restore.
 3. [ ] **Put instructions with the workflow that owns them.** Have DECIDE and CODE send their criteria and checks in the ordinary request text, and DEV state how it will use the design and assign any settled correction. Put the simplicity instruction once in DECIDE's shared proposal prompt. Consolidate repeated CODE and DEV instructions. Simplify BRANCH's destination input and the draft DOC's repeated commit and review instructions. Audit CAPTAIN, INSPECT and the DOC format guide too. Record any remaining case-specific duplication with its proposed simpler form.
 4. [ ] **Switch REVIEW and its callers together.** Replace framed entry and mode-specific prompts with one ordinary request and the exact `{verdict,evaluatedRevision,reviewerOutput}` result. Implement the rounds, final states, four CODE and DECIDE result statuses, and retention declarations in the workflow contract [[playbook-41](../packages/playbook.md#playbook-41)]. Update the public catalog and dependent guards in the same commit. Remove the typed relay and design witness from DEV and the matching predicates in PR. Carry the design report to the first task in ordinary text and rely on CODE's single review of the entire scope. Update registry and catalog descriptions with the new interface. Exercise real direct and nested calls, including restored waits, malformed results and control-plane failures.
@@ -48,3 +48,56 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 - For each changed maintained workflow, select an installed SLC that supports the playbook pipeline, record `slc --version`, and compile its Source in scratch with `slc playbook <source> --rebuild` against the candidate definitions, catalog and runtime. Set `SLC_PIPELINE_PATH` to a scratch root with the candidate definitions in its `playbook/` child and verify the inputs selected. Use the normal optimization passes and the configured services. Check Source agreement with `node scripts/check-slc-source-gears.mjs <source> <gears>`.
 - The planning checkout has SLC 0.1.0 on PATH and a published 0.24.0 executable at `/private/tmp/slc024/node_modules/.bin/slc`. Verify availability at execution. On the final artifacts run `slc check fsm <gears> <fsm>` with the published 0.24.0 checker. Record the command, input identities, exit status, stdout and stderr per workflow. Where compilation cannot finish, identify the failed stage and hand-reconciled files and exercise the affected transitions on the linked runtime. Compare any continuation-probe finding with the linked runtime and the existing `.spex-rsi/slc-review-continuation-probe.md` note in the parent directory. Diagnose mapping and coverage findings separately. Fix real defects and retain checker strength.
 - Run the sender-independence cases [[playbook-67](../packages/playbook.md#playbook-67)], inspect the authored Sources, rendered prompts, registry intents and catalog descriptions, and verify that REVIEW names no other playbook. For each edited Source set `p` to its repository-relative path, compare `git show "203b953e:$p" | wc -w` with `wc -w < "$p"`, and report both counts. Each edited Source must shrink. Baselines are REVIEW 1,908, CODE 1,983, DECIDE 617, DEV 1,471, PR 7,978, BRANCH 480, INSPECT 506, CAPTAIN 3,592 and draft DOC 204. Its format guide has 100 words. Draft DOC has no compiled artifact.
+
+## Task 1 verification
+
+DEV supplies the full authorized scope to CODE. For PR delivery this includes authorized commits already present when BRANCH starts, from the merge base with the target through the candidate. PR receives the same scope and the clean CODE evidence. After a repair it requires the full range through the new candidate. A conditional CODE result stops local and PR delivery before either can claim the implementation milestone.
+
+Measured against `203b953e` with `wc -w`. The last three columns identify the checked Git blobs.
+
+| Workflow | Before | After | Source | GEARS | FSM TypeScript |
+| --- | ---: | ---: | --- | --- | --- |
+| CODE | 1,983 | 1,980 | `bdea50ff15aa` | `87a0a4804bc9` | `2f3c9487e97f` |
+| DEV | 1,471 | 1,293 | `f7e9df313b2e` | `67602c953187` | `f93ea7390918` |
+| PR | 7,978 | 7,006 | `5e33344f8fe1` | `ded890023476` | `4bf7ec46fc89` |
+
+The PATH executable reported `slc 0.1.0`. The build used the published `slc 0.24.0` in one scratch directory, with its Playbook runtime dependency resolved to this checkout. `SLC_PIPELINE_PATH` selected a copy of the candidate `slc/` definitions, including catalog `ea61aff2e64e`. Each final Source was submitted with `slc playbook <source> --rebuild --link <checkout>/src/runtime.ts` (runtime blob `bc839595a9c1`) and normal optimization enabled.
+
+All three full compiles exited 1 during `text2gears`. CODE reached the third checking round with one generated prompt out of Source order, two unproved return conditions (“an” and “without”), and a reported missing producer field “a”. DEV reached the third checking round with an unproved return condition “to” on Source line 45. For PR the provider rejected a 2,032,899-character input against its 1,048,576-character limit. The maintained CODE, DEV and PR GEARS and FSMs were reconciled by hand, together with the affected PR linked module and registry. TypeScript emitted the shipping JavaScript and declarations.
+
+For each workflow, `node scripts/check-slc-source-gears.mjs <source> <gears>` passed. The published checker ran as `slc check fsm <gears> <fsm.ts>` with its default bounds. Its outputs on the blobs above follow.
+
+**CODE** exited 1. Stderr was empty.
+
+```json
+{"schema":"sublang.slc.check.v1","status":"failed","category":"unverified","findings":["state reviewIntent: nested playbook onDone arm 0: exhausted 64-attempt path budget","state reviewIntent: nested playbook onDone arm 1: exhausted 64-attempt path budget","code-3: FSM playbook text could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, canonical compact JSON for structured relays, and comma-joined string lists"]}
+```
+
+**DEV** exited 1. Stdout was empty.
+
+```text
+slc: checker-failed: isolated verification exceeded 330000ms
+```
+
+**PR** exited 1. Stderr was empty.
+
+```json
+{"schema":"sublang.slc.check.v1","status":"failed","category":"artifact","findings":["pr-2: FSM script command is not the GEARS blockquote verbatim","pr-3: FSM playbook text has unsupported composition for <repair-history>","pr-4: FSM script command is not the GEARS blockquote verbatim","pr-5: FSM script command is not the GEARS blockquote verbatim","pr-6: FSM script command is not the GEARS blockquote verbatim","pr-7: FSM script command is not the GEARS blockquote verbatim"]}
+```
+
+CODE reached the same two unproved child result arms and child-input composition finding on the parent. Its linked tests exercise the accepted and insufficient results and compare the decoded request with its full rendered scope. PR’s five command mappers substitute the delivery pins and shell-quote them before execution. The checker compares their expanded commands with the raw GEARS placeholders. For the child request it supplies a scalar sentinel for the structured repair history, which JSON serialization quotes. The controlled repair runs exercise a populated history, and the linked script tests exercise the real substituted commands. DEV passed the schema, continuation and mapping probes. Its isolated coverage and child-input verification exceeded the worker deadline. On the parent it also failed to complete, reporting that its cooperative coverage deadline had expired. None of these runs reported the REVIEW continuation exception documented in the upstream probe.
+
+### Linked workflows and repository checks
+
+The following Vitest groups ran with the lockfile dependencies. Use `pnpm exec vitest run --maxWorkers 1` with the paths below. For the compiler contracts and results, set `PLAYBOOK_EXPERIMENT_COMPILER` to the built SLC checkout so the supplied-compiler cases run too.
+
+| Files | Result |
+| --- | --- |
+| `reference/sdlc/dev.playbook` and `reference/sdlc/pr.playbook` | 113 DEV and 241 PR cases passed across runs. The three PR cases that timed out in the full run passed separately with their original deadlines. |
+| `reference/sdlc/code.playbook/{code.playbook,code.fsm.coverage,code.fsm.introspect,code.gears-fsm}.test.ts` | 120 linked CODE and 28 artifact cases passed, including the full review request after direct work and an IR. |
+| `reference/sdlc/code.playbook/captain-review-reports.integration.test.ts` and `src/delivery-milestone.integration.test.ts` | All 18 remaining host-report cases and 25 milestone cases passed. One host case needed a final isolated run at its usual deadline. |
+| `src/{compiler-prompt-prefix,slc-source-contract,link-materialization,compiler-workflow-contracts,compiler-results}.test.ts` | 160 passed. The linker rerun cleared conflicting terminal color environment variables. The supplied-compiler run included all 37 result and catalog cases. |
+
+The repository-entry integration suite ran with `-t 'through a failed check|delivery after a later'`. All nine selected cases passed across runs. The controlled GitHub case included an authorized change on the branch before DEV started and kept it in scope through the failed check, clean repair, merge and local update. It passed an isolated rerun with its original deadline. Conditional implementation on both routes withheld the CODE milestone. In `reference/sdlc/code.playbook/code-intent-review.integration.test.ts`, the three existing design-blocker controls passed. The nine cases selected by `-t 'requested status-only update|verifies a one-task change|reviews every phase commit|restores a later task|settles the inherited design on .*new-ir|carries the .* design through .*clean|carries the .* design through .*follow-up'` passed on the final scope expectations.
+
+`pnpm build` passed. A second build after staging the emitted files passed with an empty `git diff --exit-code -- ':(glob)**/*.js' ':(glob)**/*.d.ts'` and no untracked emitted files. `node scripts/check-slc-definition-closure.mjs ../slc slc` passed with the built 0.24.0 checkout at `7210122`. `pnpm check:links` resolved all 6,161 relative links, `pnpm exec vitest run src/cross-references.test.ts` passed 27 cases, and `bash scripts/check-spdx.sh` passed for 666 files. `npm run prepush` passed, including TypeScript and Spex lint with 0 errors and 329 warnings. `git diff --cached --check` passed.

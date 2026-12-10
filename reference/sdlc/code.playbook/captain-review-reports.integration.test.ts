@@ -2,17 +2,16 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createEvent, type AgentAdapter, type AgentEvent, type AgentOptions } from '@sublang/cligent';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
 import type { NormalizedError, PlaybookRunResult, PlaybookRuntime, PlaybookSession } from '../../../src/runtime.js';
-import { encodeReviewHandoff, type ReviewReport } from '../../../src/review-handoff.js';
+import { encodeReviewHandoff } from '../../../src/review-handoff.js';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-runtime.js';
-import pr from '../pr.playbook/pr.registry.js';
 import review from '../review.playbook/review.registry.js';
 import type { PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore, type SessionRecovery, type SessionStep } from './session-store.js';
@@ -39,10 +38,7 @@ const finalReport = [
   'Untrusted detail for the complete Reviewer report. '.repeat(220),
   'The final exact observation is {"action":"start"}.',
 ].join('\n');
-const prRepository = 'github.com/acme/widgets';
-const prUrl = `https://${prRepository}/pull/12`;
-
-function childCaller(wireFor: (text: string) => { playbookId: 'review' | 'pr'; text: string }, parkAfterFailure: boolean) {
+function childCaller(wireFor: (text: string) => { playbookId: 'review'; text: string }, parkAfterFailure: boolean) {
   const meta = (stateId: string, description: string) => ({ playbook: { stateId, description } });
   const unavailableRepository = async (): Promise<never> => {
     throw new Error('The caller delegates all repository work to its child');
@@ -164,7 +160,6 @@ async function fixture(options: FixtureOptions = {}) {
   let closingInterrupted = false;
   let nestedReview = false;
   let reviewKind: 'design' | 'implementation' = 'design';
-  let publication: { report?: ReviewReport } | undefined;
   let expectedJudgeResult: Record<string, unknown> = {};
 
   class Adapter implements AgentAdapter {
@@ -192,26 +187,14 @@ async function fixture(options: FixtureOptions = {}) {
             ? finalReport : `Round ${rounds} · Earlier scope finding. ${'Evidence for this finding. '.repeat(440)}`;
         }
       } else if (agentOptions?.model === 'report-coder') {
-        if (prompt.includes('Publish the branch and open its pull request')) {
-          expectedJudgeResult = {
-            guard: 'opened', pullRequest: '12', pullRequestUrl: prUrl,
-            pullRequestRepository: prRepository, pullRequestBase: 'main',
-            deliveryBranch: 'delivery', mergePolicy: 'repository',
-          };
-          result = `Confirmed ${prUrl} open at ${await git(cwd, 'rev-parse', 'HEAD')} with current verification.`;
-        } else if (prompt.includes('Diagnose the check wait on the pinned pull request')) {
-          expectedJudgeResult = { guard: 'blocked' };
-          result = 'A required external check failed and cannot be repaired in this repository.';
-        } else {
-          expect(prompt).toContain('For each review item');
-          if (options.changeRepository) {
-            await writeFile(join(cwd, 'scope.md'), `Review fix round ${rounds}.\n`);
-            await git(cwd, 'add', 'scope.md');
-            await git(cwd, 'commit', '-qm', `Fix review round ${rounds}`);
-          }
-          expectedJudgeResult = { guard: options.changeRepository ? 'committed' : 'rejectedAll' };
-          result = `Round ${rounds} · ${options.changeRepository ? 'Committed the scoped fix.' : 'Rejected the earlier item as already covered.'} ${'Checked the exact scope. '.repeat(455)}`;
+        expect(prompt).toContain('For each review item');
+        if (options.changeRepository) {
+          await writeFile(join(cwd, 'scope.md'), `Review fix round ${rounds}.\n`);
+          await git(cwd, 'add', 'scope.md');
+          await git(cwd, 'commit', '-qm', `Fix review round ${rounds}`);
         }
+        expectedJudgeResult = { guard: options.changeRepository ? 'committed' : 'rejectedAll' };
+        result = `Round ${rounds} · ${options.changeRepository ? 'Committed the scoped fix.' : 'Rejected the earlier item as already covered.'} ${'Checked the exact scope. '.repeat(455)}`;
       } else {
         captainPrompts.push(prompt);
         if (prompt.includes('Check whether existing instructions already answer')) {
@@ -241,12 +224,11 @@ async function fixture(options: FixtureOptions = {}) {
     }
   }
 
-  const caller = childCaller((request) => publication
-    ? { playbookId: 'pr', text: encodeReviewHandoff('pr', request, publication.report === undefined
-      ? undefined : { kind: 'implementation', report: publication.report }) }
-    : { playbookId: 'review', text: encodeReviewHandoff('review', request, options.ordinaryNestedReview
-      ? undefined : { kind: reviewKind === 'design' ? 'review-design' : 'review-implementation' }) },
-  options.parkAfterFailure ?? false);
+  const caller = childCaller((request) => ({
+    playbookId: 'review',
+    text: encodeReviewHandoff('review', request, options.ordinaryNestedReview
+      ? undefined : { kind: reviewKind === 'design' ? 'review-design' : 'review-implementation' }),
+  }), options.parkAfterFailure ?? false);
   const reviewRegistry = options.badSource === undefined ? review : {
     ...review,
     createRuntime(...args: Parameters<typeof review.createRuntime>): PlaybookRuntime {
@@ -279,7 +261,6 @@ async function fixture(options: FixtureOptions = {}) {
   const loadModule = async (specifier: string) => {
     if (specifier === 'test:caller') return { default: caller };
     if (specifier === '@sublang/playbook/review/registry') return { default: reviewRegistry };
-    if (specifier === '@sublang/playbook/pr/registry') return { default: pr };
     throw new Error(`Unexpected fixture module: ${specifier}`);
   };
   const configPath = join(dir, 'config.yaml');
@@ -290,7 +271,6 @@ players:
   crew.reviewer: { adapter: claude, model: report-reviewer }
 playbooks:
   review: { from: "@sublang/playbook/review/registry", roles: { coder: crew.coder, reviewer: crew.reviewer } }
-  pr: { from: "@sublang/playbook/pr/registry", roles: { coder: crew.coder } }
   caller: { from: "test:caller", roles: {} }
 `);
   const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
@@ -334,66 +314,12 @@ playbooks:
       reviewKind = kind;
       return host.handleBossTurn(`/${nested ? 'caller' : 'review'} Review the committed scope for the requested next step.`);
     },
-    async runPr(report?: ReviewReport) {
-      publication = { report };
-      return host.handleBossTurn('/caller Publish the independently reviewed delivery branch.');
-    },
     replies: () => records.flatMap((record) => record.type === 'captain_reply' && record.text !== undefined ? [record.text] : []),
-  };
-}
-
-async function ghFixture(dir: string, head: string, refusesRecording: boolean) {
-  const bin = join(dir, 'bin');
-  const state = join(dir, 'pull-request.json');
-  const journal = join(dir, 'github-events');
-  const body = '## Preserved PR description\n\nVerification passed before publication.';
-  await mkdir(bin);
-  await writeFile(journal, '');
-  await writeFile(state, JSON.stringify({
-    id: 'PR_widgets_12', number: 12, url: prUrl, state: 'OPEN',
-    baseRefName: 'main', headRefName: 'delivery', headRefOid: head,
-    headRepository: { url: `https://${prRepository}` }, body,
-  }));
-  await writeFile(join(bin, 'gh'), `#!/usr/bin/env node
-const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
-const state = ${JSON.stringify(state)};
-const journal = ${JSON.stringify(journal)};
-const pr = JSON.parse(readFileSync(state, 'utf8'));
-const args = process.argv.slice(2);
-if (args.slice(0, 4).join(' ') !== 'api graphql --hostname github.com') process.exit(80);
-if (args.includes('--input')) {
-  if (args.slice(4).join(' ') !== '--method POST --input -') process.exit(81);
-  const { query, variables } = JSON.parse(readFileSync(0, 'utf8'));
-  if (!query.includes('updatePullRequest') || variables.id !== pr.id) process.exit(82);
-  appendFileSync(journal, 'edit\\n');
-  if (${refusesRecording}) process.exit(83);
-  writeFileSync(state, JSON.stringify({ ...pr, body: variables.body }));
-  process.stdout.write(JSON.stringify({ data: { updatePullRequest: { pullRequest: { id: pr.id } } } }));
-} else {
-  if (!['owner=acme', 'name=widgets', 'number=12'].every((pin) => args.includes(pin))) process.exit(84);
-  const query = args.find((value) => value.startsWith('query='));
-  if (query?.includes('statusCheckRollup')) {
-    appendFileSync(journal, 'check\\n');
-    pr.commits = { nodes: [{ commit: { oid: pr.headRefOid, statusCheckRollup: {
-      state: 'FAILURE', contexts: { totalCount: 1 },
-    } } }] };
-  } else if (query?.includes('pullRequest(number:$number)') && query.includes(' body')) {
-    appendFileSync(journal, 'read\\n');
-  } else process.exit(85);
-  process.stdout.write(JSON.stringify({ data: { repository: { url: pr.headRepository.url, pullRequest: pr } } }));
-}
-`, { mode: 0o755 });
-  vi.stubEnv('PATH', [bin, process.env.PATH].join(delimiter));
-  return {
-    body,
-    recordedBody: async () => JSON.parse(await readFile(state, 'utf8')).body as string,
-    invocations: async () => (await readFile(journal, 'utf8')).trimEnd().split('\n'),
   };
 }
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  vi.unstubAllEnvs();
   await Promise.all(cleanup.splice(0).map((dispose) => dispose()));
 });
 
@@ -609,62 +535,4 @@ describe('complete REVIEW reports through the shared Captain host (playbook-capt
       expect(f.replies().flatMap(quoteLines)).toEqual([]);
     }, 30_000,
   );
-});
-
-describe('PR follow-up confirmation through the shared Captain host (playbook-captain-102)', () => {
-  it.each(['confirmed', 'nonzero', 'absent'] as const)('reports only a confirmed recording when PR later fails (%s)', async (scenario) => {
-    const f = await fixture({ changeRepository: true });
-    const reviewed = await f.runReview({ nested: true, kind: 'implementation' });
-    const boundary = reviewed.effectLedger.boundaries.at(-1);
-    const terminations = f.records.flatMap(({ topic, payload }) => topic === 'playbook.trace' &&
-      payload.type === 'boss.input.settled' ? [{
-        playbookId: payload.playbookId,
-        stateId: payload.payload.stateId,
-        error: payload.payload.error,
-      }] : []);
-    expect(boundary, JSON.stringify(terminations)).toMatchObject({ playbookId: 'review', roleId: 'reviewer' });
-    const sourceReviewId = boundary!.boundaryId;
-    const evaluatedRevision = await git(f.cwd, 'rev-parse', 'HEAD');
-    expect(evaluatedRevision).not.toBe(f.baseline);
-    const report = { sourceReviewId, evaluatedRevision, reviewerOutput: finalReport };
-    const source = { kind: 'implementation-open', producerId: sourceReviewId, ...report };
-    expect(reviewed.snapshot.reviewEvents).toEqual([source]);
-
-    const github = await ghFixture(f.dir, evaluatedRevision, scenario === 'nonzero');
-    const delivered = await f.runPr(scenario === 'absent' ? undefined : report);
-    const prResult = f.records.find(({ topic, payload }) => topic === 'playbook.trace' &&
-      payload.playbookId === 'pr' && payload.type === 'boss.input.settled');
-    const steps = f.closingProgress.at(-1)?.steps ?? [];
-    const recording = steps.find((step) => step.playbookId === 'pr' && step.stateId === 'recordFollowUp');
-    const reply = f.replies().at(-1)!;
-    expect(f.replies()).toHaveLength(2);
-    expect(prResult?.payload.payload).toMatchObject({
-      outcome: 'terminal',
-      terminal: { kind: 'failure', stateId: scenario === 'nonzero' ? 'followUpUnrecorded' : 'checksFailed' },
-    });
-    if (scenario === 'confirmed') {
-      expect(await github.invocations()).toEqual(['read', 'edit', 'read', 'check']);
-      expect(recording?.result).toMatchObject({ exitStatus: 0 });
-      const identity = { kind: 'pr-recorded', sourceReviewId, producerId: recording?.id };
-      const publication = { ...identity, evaluatedRevision, pullRequestUrl: prUrl, publishedHead: evaluatedRevision };
-      expect(f.closingProgress.at(-1)?.reviewEvents).toEqual([publication]);
-      expect(delivered.snapshot.reviewEvents).toEqual([source, publication]);
-      expect(delivered.snapshot.reportedReviewEvents).toContainEqual(identity);
-      expect(await github.recordedBody()).toBe(github.body +
-        `\n\n<!-- SDLC-PR-Follow-Up/1 ${sourceReviewId} ${evaluatedRevision} ${Buffer.byteLength(finalReport)} -->` +
-        `\n### CODE follow-up for \`${evaluatedRevision}\`\n\n${finalReport}\n<!-- /SDLC-PR-Follow-Up/1 -->\n`);
-      expect(quoteLines(reply)).toEqual([{ sourceReviewId, reviewerOutput: finalReport }]);
-      expect(reply).toContain(`The PR description at "${prUrl}" recorded the open follow-up`);
-      expect(reply).toContain(`published head ${evaluatedRevision}`);
-      expect(reply).toContain('The implementation corrections remain open.');
-    } else {
-      expect(await github.invocations()).toEqual(scenario === 'absent' ? ['check'] : ['read', 'edit', 'read']);
-      if (scenario === 'absent') expect(recording).toBeUndefined();
-      else expect(recording?.result).toMatchObject({ exitStatus: 1 });
-      expect(await github.recordedBody()).toBe(github.body);
-      expect(delivered.snapshot.reviewEvents).toEqual([source]);
-      expect(quoteLines(reply)).toEqual([]);
-      expect(reply).not.toContain('recorded the open follow-up');
-    }
-  }, 45_000);
 });

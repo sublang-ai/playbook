@@ -109,7 +109,7 @@ When design findings were supplied, retain the receipt-owned commit of the first
 After the direct phase or the final IR-task phase, Captain shall call playbook `review` and input the following in quotes (`>`), where the commits are this run's `code`-owned commits, oldest first:
 
 > Original intent: \<caller-input\>
-> Review scope: every commit of this coding intent, namely \<code-commits\>, and its resulting repository state.
+> Review scope: all requested work, including \<code-commits\> and the resulting repository state.
 > Coder output: \<coder-output\>
 
 For an IR, Captain shall additionally input the following in quotes (`>`):

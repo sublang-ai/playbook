@@ -51,13 +51,20 @@ const PLANNED_CALL_TEMPLATE = [
     '> Planning result: <planning-result>',
 ];
 const IR_REQUIREMENT = '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, IR_REQUIREMENT];
+const DELIVERY_SCOPE = '> Delivery scope: <delivery-scope>';
+const REVIEW_REQUIREMENT = '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
+const CODE_REQUIREMENTS = [
+    DELIVERY_SCOPE,
+    IR_REQUIREMENT,
+    REVIEW_REQUIREMENT,
+];
+const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, ...CODE_REQUIREMENTS];
 // DEV-4.
 const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
     ...PLANNED_CALL_TEMPLATE,
     '> DECIDE commit: <decide-commit>',
     '> Evaluated revision: <evaluated-revision>',
-    IR_REQUIREMENT,
+    ...CODE_REQUIREMENTS,
 ];
 // DEV-6.
 const PULL_REQUEST_CALL_TEMPLATE = [
@@ -67,9 +74,10 @@ const PULL_REQUEST_CALL_TEMPLATE = [
     '> Issue summary: <issue-summary>',
     '> Branch: <branch>',
     '> Base revision: <base-revision>',
+    DELIVERY_SCOPE,
+    REVIEW_REQUIREMENT,
     '> CODE commit: <last-code-commit>',
-    '> CODE review: <code-review>',
-    '> DECIDE review: <design-review>',
+    '> CODE review: passed',
     '> Evaluated revision: <final-evaluated-revision>',
 ];
 const STATE_DESCRIPTIONS = {
@@ -159,7 +167,7 @@ function branchSuccessOf(value) {
     if (!isRecord(value) ||
         value.status !== 'branched' ||
         !isNonEmptyString(value.branch) ||
-        !isNonEmptyString(value.baseRevision) ||
+        !isRevision(value.baseRevision) ||
         !isNonEmptyString(value.issueSummary)) {
         return undefined;
     }
@@ -202,7 +210,11 @@ function codeSuccessOf(value, design) {
     if (!isRecord(value))
         return undefined;
     const { lastCodeCommit, finalEvaluatedRevision, verifiedDesign, ...verdict } = value;
-    if (!isRevision(lastCodeCommit) || !isRevision(finalEvaluatedRevision))
+    if (!isRevision(lastCodeCommit) ||
+        !isRevision(finalEvaluatedRevision) ||
+        !hasExactFields(verdict, 'status', 'allReviewsPassed') ||
+        verdict.status !== 'complete' ||
+        verdict.allReviewsPassed !== true)
         return undefined;
     if (design) {
         if (!isRecord(verifiedDesign) ||
@@ -215,12 +227,7 @@ function codeSuccessOf(value, design) {
     else if (Object.hasOwn(value, 'verifiedDesign')) {
         return undefined;
     }
-    if (hasExactFields(verdict, 'status', 'allReviewsPassed') &&
-        verdict.status === 'complete' && verdict.allReviewsPassed === true) {
-        return { lastCodeCommit, finalEvaluatedRevision };
-    }
-    const implementationReport = conditionalReport(verdict, finalEvaluatedRevision);
-    return implementationReport && { lastCodeCommit, finalEvaluatedRevision, implementationReport };
+    return { lastCodeCommit, finalEvaluatedRevision };
 }
 function prSucceeded({ event }) {
     const output = childOutputOf(event);
@@ -354,24 +361,39 @@ function plannedCallValues(context) {
 function plannedCallText(context) {
     return composeRelay(PLANNED_CALL_TEMPLATE, plannedCallValues(context));
 }
+function deliveryScope(context) {
+    const scope = ['The entire authorized change.'];
+    if (context.baseRevision) {
+        scope.push('For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
+            `including authorized commits already present at branch creation (${context.baseRevision}).`);
+    }
+    if (context.decideCommit && context.evaluatedRevision) {
+        scope.push(`Include the decision commit ${context.decideCommit} and its review fixes through ${context.evaluatedRevision}.`);
+    }
+    return scope.join(' ');
+}
+function codeCallText(context) {
+    return composeRelay(CODE_CALL_TEMPLATE, {
+        ...plannedCallValues(context),
+        '<delivery-scope>': deliveryScope(context),
+    });
+}
 function codeAfterDecideCallText(context) {
     return composeRelay(CODE_AFTER_DECIDE_CALL_TEMPLATE, {
         ...plannedCallValues(context),
+        '<delivery-scope>': deliveryScope(context),
         '<decide-commit>': context.decideCommit,
         '<evaluated-revision>': context.evaluatedRevision,
     });
 }
 function pullRequestCallText(context) {
-    const designVerdict = context.designReport ? 'ready with findings' : 'passed';
     return composeRelay(PULL_REQUEST_CALL_TEMPLATE, {
         ...plannedCallValues(context),
         '<issue-summary>': context.issueSummary,
         '<branch>': context.branch,
         '<base-revision>': context.baseRevision,
+        '<delivery-scope>': deliveryScope(context),
         '<last-code-commit>': context.lastCodeCommit,
-        '<code-review>': context.implementationReport ? 'ready with findings' : 'passed',
-        '<design-review>': context.decideCommit && context.evaluatedRevision
-            ? `${designVerdict} for ${context.decideCommit} at ${context.evaluatedRevision}` : '',
         '<final-evaluated-revision>': context.finalEvaluatedRevision,
     });
 }
@@ -462,7 +484,6 @@ const machineSetup = setup({
             pullRequestPath: undefined,
             decideCommit: undefined,
             designReport: undefined,
-            implementationReport: undefined,
             evaluatedRevision: undefined,
             branch: undefined,
             baseRevision: undefined,
@@ -814,7 +835,7 @@ export const devMachine = machineSetup.createMachine({
                     stateId: 'callCode',
                     sourceItem: 'DEV-2',
                     playbookId: 'code',
-                    text: composeRelay(CODE_CALL_TEMPLATE, plannedCallValues(context)),
+                    text: codeCallText(context),
                 }),
                 onDone: [
                     {
@@ -950,7 +971,7 @@ export const devMachine = machineSetup.createMachine({
                     stateId: 'openPullRequest',
                     sourceItem: 'DEV-6',
                     playbookId: 'pr',
-                    text: encodeReviewHandoff('pr', pullRequestCallText(context), context.implementationReport && { kind: 'implementation', report: context.implementationReport }),
+                    text: pullRequestCallText(context),
                 }),
                 onDone: [
                     {

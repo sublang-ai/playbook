@@ -10,10 +10,10 @@ import type { DevPlaybookRegistryEntry } from '../../dev.playbook/dev.registry.j
 import type { PlaybookCaptainRegistryEntry } from '../playbook-captain.js';
 
 type CallerScenario = 'caller-stop' | 'unrelayed-stop' | 'caller-open';
-export type PrDeliveryFaultScenario = 'nested-stop' | 'open-stop' | 'follow-up-stop' | CallerScenario;
+export type PrDeliveryFaultScenario = 'nested-stop' | 'open-stop' | CallerScenario;
 export const AFTER_PR_MARKER = 'IR126_AFTER_PR';
 
-type PrScriptState = 'updateLocalDefault' | 'waitForChecks' | 'recordFollowUp';
+type PrScriptState = 'updateLocalDefault' | 'waitForChecks';
 
 function rejectScriptInvocation(runtime: PlaybookRuntime, stateId: PrScriptState): PlaybookRuntime {
   const withFault = (session: PlaybookSession): PlaybookSession => ({
@@ -155,7 +155,7 @@ function createCallerRuntimeFactory(scenario: CallerScenario) {
 
 /** Pass the returned function to repositoryEntryFixture's wrapRegistry hook. */
 export function wrapPrDeliveryRegistry(scenario: PrDeliveryFaultScenario) {
-  if (scenario !== 'nested-stop' && scenario !== 'open-stop' && scenario !== 'follow-up-stop') {
+  if (scenario !== 'nested-stop' && scenario !== 'open-stop') {
     const createRuntime = createCallerRuntimeFactory(scenario);
     const createDevRuntime: DevPlaybookRegistryEntry['createRuntime'] = (configuredOptions, hostCapabilities) =>
       createRuntime({ configuredOptions, hostCapabilities });
@@ -166,7 +166,6 @@ export function wrapPrDeliveryRegistry(scenario: PrDeliveryFaultScenario) {
   const scriptState: Record<typeof scenario, PrScriptState> = {
     'nested-stop': 'updateLocalDefault',
     'open-stop': 'waitForChecks',
-    'follow-up-stop': 'recordFollowUp',
   };
   return <T extends PlaybookCaptainRegistryEntry>(entry: T): T => entry.id === 'pr'
     ? {

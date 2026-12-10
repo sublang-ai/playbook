@@ -18,8 +18,8 @@ type EntryFixture<Step extends string> = {
 
 export async function preparePrDeliveryScenario<Step extends string>(
   { cwd, git, head, capture }: EntryFixture<Step>,
-  { blockLocalUpdate = false, refuseMerge = false, conditionalReview = false }:
-  { blockLocalUpdate?: boolean; refuseMerge?: boolean; conditionalReview?: boolean } = {},
+  { blockLocalUpdate = false, refuseMerge = false, conditionalReview = false, localDelivery = false }:
+  { blockLocalUpdate?: boolean; refuseMerge?: boolean; conditionalReview?: boolean; localDelivery?: boolean } = {},
 ) {
   const base = head();
   if (!base) throw new Error('PR delivery requires an existing commit on main.');
@@ -29,7 +29,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
     if (value !== process.env[key]) vi.stubEnv(key, value);
   }
 
-  const request = 'Write READY to the retry status file.';
+  const request = `Write READY to the retry status file.${localDelivery ? ' Work locally only.' : ''}`;
   const irPath = 'specs/intents/001-retry-status.md';
   const ir = [
     '# IR-001: Retry status', '## Status', 'In progress.', '## Intent', request,
@@ -37,13 +37,13 @@ export async function preparePrDeliveryScenario<Step extends string>(
     '## Verification', '- Read retry-status.txt and verify its exact contents are READY followed by a newline.', '',
   ].join('\n');
   const passing = 'IR-001 Verification: retry-status.txt contains exactly READY followed by a newline.';
-  const finding = 'F1 · Update the README.md example to READY and compare it with retry-status.txt.';
-  const followUp = [
-    'Ready for delivery with passing verification and no blocking findings. Record this open follow-up on the PR.',
+  const finding = 'F1 · Coder: update the README.md example to READY and compare it with retry-status.txt.';
+  const conditionalReport = [
+    'The requested behavior and verification pass. The README correction can be made separately.',
     finding,
   ].join('\n');
   let irCommit: string | undefined;
-  let publishedHead: string | undefined;
+  let evaluatedHead: string | undefined;
   let reviewRounds = 0;
   let reviewDispositions = 0;
 
@@ -56,6 +56,12 @@ export async function preparePrDeliveryScenario<Step extends string>(
     }
     switch (step) {
       case 'analyst': {
+        if (localDelivery) {
+          return {
+            text: 'Use the local CODE route as requested. The retry status is specified.',
+            outcome: { guard: 'code' },
+          };
+        }
         const destination = JSON.parse(github.runGh('repo', 'view', '--json', 'url,defaultBranchRef'));
         expect(destination).toEqual({ url: `https://${github.repository}`, defaultBranchRef: { name: github.baseBranch } });
         expect(github.remote('rev-parse', github.baseBranch)).toBe(base);
@@ -93,50 +99,50 @@ export async function preparePrDeliveryScenario<Step extends string>(
         }
         git('add', '--', ...paths);
         git('commit', '-qm', 'Complete IR-001 task 1', '-m', passing, '--only', '--', ...paths);
-        publishedHead = git('rev-parse', 'HEAD');
+        evaluatedHead = git('rev-parse', 'HEAD');
         return {
-          text: `Finished task 1 of IR-001 at ${publishedHead}. ${passing}`,
+          text: `Finished task 1 of IR-001 at ${evaluatedHead}. ${passing}`,
           outcome: { guard: 'finalTask', irNumber: '001', irTask: '1' },
         };
       case 'review':
-        expect(prompt).toContain(`${irCommit}, ${publishedHead}`);
+        expect(prompt).toContain(`${irCommit}, ${evaluatedHead}`);
         if (conditionalReview) {
           reviewRounds++;
           return { text: `Round 1 found a stale example. ${finding}`, outcome: { guard: 'hasFindings' } };
         }
-        return { text: `Reviewed ${publishedHead} with no findings. ${passing}`, outcome: { guard: 'noFindings' } };
+        return { text: `Reviewed ${evaluatedHead} with no findings. ${passing}`, outcome: { guard: 'noFindings' } };
       case 'reviewDisposition':
         expect(conditionalReview).toBe(true);
         expect(prompt).toContain(finding);
         reviewDispositions++;
         return {
-          text: `Round ${reviewDispositions}: leave the README correction open for delivery to record. ${passing}`,
+          text: `Round ${reviewDispositions}: leave the README correction open. ${passing}`,
           outcome: { guard: 'rejectedAll' },
         };
       case 'reviewAgain':
         expect(conditionalReview).toBe(true);
         expect(prompt).toContain(finding);
-        expect(head()).toBe(publishedHead);
+        expect(head()).toBe(evaluatedHead);
         reviewRounds++;
         expect(reviewRounds).toBeLessThanOrEqual(3);
         return reviewRounds === 3
-          ? { text: followUp, outcome: { guard: 'readyWithFindings' } }
-          : { text: `Round 2 confirmed the remaining follow-up. ${finding}`, outcome: { guard: 'hasFindings' } };
+          ? { text: conditionalReport, outcome: { guard: 'readyWithFindings' } }
+          : { text: `Round 2 confirmed the remaining finding. ${finding}`, outcome: { guard: 'hasFindings' } };
       case 'pr': {
-        if (!publishedHead) throw new Error('PR delivery requires the completed task commit.');
-        expect(prompt).toContain(`Evaluated revision: ${publishedHead}`);
+        if (!evaluatedHead) throw new Error('PR delivery requires the completed task commit.');
+        expect(prompt).toContain(`Evaluated revision: ${evaluatedHead}`);
         expect(prompt).toContain(`Base revision: ${base}`);
-        expect(git('rev-parse', `refs/heads/${github.branch}`)).toBe(publishedHead);
+        expect(git('rev-parse', `refs/heads/${github.branch}`)).toBe(evaluatedHead);
         github.local('push', '-qu', 'origin', github.branch);
         expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', github.baseBranch,
           '--head', github.branch, '--title', 'Report retry status', '--body', passing)).toBe(github.pullRequestUrl);
         const published = JSON.parse(github.runGh('pr', 'view', github.pullRequest, '--repo', github.repository,
           '--json', 'state,headRefName,headRefOid,baseRefName'));
         expect(published).toEqual({
-          state: 'OPEN', headRefName: github.branch, headRefOid: publishedHead, baseRefName: github.baseBranch,
+          state: 'OPEN', headRefName: github.branch, headRefOid: evaluatedHead, baseRefName: github.baseBranch,
         });
         return {
-          text: `Opened ${github.pullRequestUrl} for ${github.branch} at reviewed ${publishedHead} against ${github.baseBranch}. ${passing}`,
+          text: `Opened ${github.pullRequestUrl} for ${github.branch} at reviewed ${evaluatedHead} against ${github.baseBranch}. ${passing}`,
           outcome: { guard: 'opened', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl,
             pullRequestRepository: github.repository, pullRequestBase: github.baseBranch,
             deliveryBranch: github.branch, mergePolicy: 'repository' },
@@ -148,8 +154,8 @@ export async function preparePrDeliveryScenario<Step extends string>(
   };
 
   return {
-    request, base, github, followUp,
-    get irCommit() { return irCommit; }, get publishedHead() { return publishedHead; },
+    request, base, github, conditionalReport,
+    get irCommit() { return irCommit; }, get evaluatedHead() { return evaluatedHead; },
     get reviewRounds() { return reviewRounds; }, get reviewDispositions() { return reviewDispositions; },
   };
 }

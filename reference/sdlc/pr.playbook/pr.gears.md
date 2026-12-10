@@ -5,7 +5,7 @@
 
 ## Intent
 
-`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request. It publishes the branch, records any pending CODE follow-up, waits for checks, diagnoses failed checks and calls `code` for each supported repair, and merges.
+`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it publishes the branch, waits for the pull request's checks, diagnoses failed checks and calls `code` for each supported repair, and merges.
 It completes once the pull request is merged, whether or not the local default branch could then be fast-forwarded, and fails where the delivery stops earlier.
 
 Roles:
@@ -48,13 +48,6 @@ When the nested `code` call [[pr-3](#pr-3)] fails outside its authored result co
 
 When the fix is not published [[pr-4](#pr-4)], `pr` shall fail with an authored failure that leaves the pull request open.
 
-### pr-44
-
-When follow-up recording exits nonzero [[pr-42](#pr-42)], `pr` shall end at `followUpUnrecorded` before waiting for checks, with the following terminal description and output:
-
-- Description: “The pull request was opened or reused, and recording its CODE follow-up could not be confirmed.”
-- Output: `status: 'not-merged'`, `reason: 'follow-up-unrecorded'`, and the retained `pullRequest` and `pullRequestUrl` [[pr-25](#pr-25)].
-
 ### pr-14
 
 When diagnosis is blocked or the same head's extra wait is spent [[pr-40](#pr-40)], `pr` shall leave the pull request open and return checks failed with Coder's complete diagnosis.
@@ -90,117 +83,32 @@ GitHub closes a linked issue on merge.
 
 ### pr-1
 
-When the caller gives its input [[pr-8](#pr-8)], Captain shall relay the complete ordinary request and applicable delivery context in quotes (`>`) to Coder, including the implementation review revision and full report only when supplied by the typed handoff [[pr-45](#pr-45)] [[pr-46](#pr-46)], along with the following instruction:
+When the caller gives its input [[pr-8](#pr-8)], Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
 
 > Publish the branch and open its pull request without changing any file or making any commit.
 > Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.
-> Identify the attached non-default branch and its full HEAD OID. On direct entry use them as the candidate branch and revision. Refuse a detached or default-branch checkout.
-> Resolve the intended GitHub remote repository and its default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Resolve any supplied base revision and last CODE-owned commit and confirm they occur in that order in the candidate's ancestry. If no base revision was supplied, use the merge base with the intended default branch to identify the proposed changes.
+> Use the attached non-default branch and its full HEAD OID as the candidate. Refuse a detached or default-branch checkout.
+> Resolve the intended GitHub remote repository and default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Confirm any supplied branch-creation revision and last CODE-owned commit are in the candidate's ancestry, in that order when both are supplied. The proposed delivery is the full change from the merge base with the target branch through the candidate.
 > Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.
 > Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.
 > Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
-> Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Accept canonical review results relayed by DEV as evidence of the corresponding reviews. Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.
-> When an implementation follow-up is relayed, confirm before pushing that it covers the proposed delivery scope and that the implementation review revision equals the candidate OID. Refuse publication on either mismatch.
-> Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.
+> Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Before pushing, confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID, including fresh results for any verification inputs changed by review fixes. Compare the review request scope with the proposed delivery and the returned evaluated revision with the candidate. A matching revision alone cannot establish scope.
+> Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, the review has findings, or the review or verification evidence is missing, stale, or narrower than the proposed delivery.
 > Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.
-> Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.
-> Leave publication of any pending implementation follow-up to the dedicated recording step.
+> Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the full proposed delivery, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.
 > Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
-> Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.
+> Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the clean review scope and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.
 > If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
 >
-> > Implementation review revision: <implementation-review-revision>
-> > Implementation follow-up: <implementation-follow-up>
 > > Original request: <caller-input>
 
 Results:
-- `opened`: Coder's result affirmatively supports that the exact head had independent review and current passing verification, any pending implementation follow-up matched the delivery scope and exact head before pushing, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <confirmed pull request number as a JSON integer from 1 through 2147483647 or an ASCII decimal digit string representing an integer in that range>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.
+- `opened`: Coder's result affirmatively supports that the full proposed delivery at the exact head had clean independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <confirmed pull request number as a JSON integer from 1 through 2147483647 or an ASCII decimal digit string representing an integer in that range>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.
 - `notPublished`: Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.
-
-### pr-42
-
-When PR confirms an opening [[pr-1](#pr-1)] or repair publication [[pr-4](#pr-4)] and a CODE follow-up is pending, Captain shall run:
-
-> node -e '
-> const { execFileSync, spawnSync } = require("node:child_process");
-> const [number, url, repository, base, branch, head, source, revision, report] = process.argv.slice(1);
-> const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-> const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-> const repoUrl = "https://" + repository;
-> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
->     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) || url !== repoUrl + "/pull/" + number ||
->     !base || !branch || base === branch || !oid.test(head) || revision !== head || !uuid.test(source) || !report?.trim()) {
->   process.exit(1);
-> }
-> const [host, owner, name] = repository.split("/");
-> const api = ["api", "graphql", "--hostname", host];
-> const query = `query($owner:String!, $name:String!, $number:Int!) {
->   repository(owner:$owner, name:$name) {
->     url
->     pullRequest(number:$number) {
->       id number url state baseRefName headRefName headRefOid headRepository { url } body
->     }
->   }
-> }`;
-> function observe() {
->   const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
->   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }));
->   const repo = response.data?.repository;
->   const pr = repo?.pullRequest;
->   if (response.errors?.length || repo?.url !== repoUrl || pr?.number !== Number(number) || pr.url !== url ||
->       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl ||
->       pr.headRefName !== branch || pr.headRefOid !== head || typeof pr.id !== "string" || !pr.id ||
->       typeof pr.body !== "string") process.exit(1);
->   return pr;
-> }
-> const footer = "\n<!-- /SDLC-PR-Follow-Up/1 -->\n";
-> const reportBytes = Buffer.from(report, "utf8").toString("latin1");
-> const frame = "\n\n<!-- SDLC-PR-Follow-Up/1 " + source + " " + revision + " " + reportBytes.length +
->   " -->\n### CODE follow-up for `" + revision + "`\n\n" + report + footer;
-> function containsReport(body) {
->   // Use one character per UTF-8 byte so offsets also work for Unicode reports.
->   const bytes = Buffer.from(body, "utf8").toString("latin1");
->   const header = /\n\n<!-- SDLC-PR-Follow-Up\/1 ([a-f0-9-]{36}) ([a-f0-9]{40}|[a-f0-9]{64}) ([1-9][0-9]*) -->\n### CODE follow-up for `\2`\n\n/g;
->   for (let match; (match = header.exec(bytes)) !== null;) {
->     const start = header.lastIndex;
->     const size = Number(match[3]);
->     const end = start + size;
->     if (!Number.isSafeInteger(size) || !bytes.startsWith(footer, end)) continue;
->     if (match[1] === source && match[2] === revision && size === reportBytes.length &&
->         bytes.startsWith(reportBytes, start)) return true;
->     // A complete prior frame owns its contents, including any marker look-alikes.
->     header.lastIndex = end + footer.length;
->   }
->   return false;
-> }
-> try {
->   for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
->   const before = observe();
->   const alreadyRecorded = containsReport(before.body);
->   if (!alreadyRecorded) {
->     const mutation = `mutation($id:ID!, $body:String!) {
->       updatePullRequest(input:{pullRequestId:$id, body:$body}) { pullRequest { id } }
->     }`;
->     const input = JSON.stringify({ query: mutation, variables: { id: before.id, body: before.body + frame } });
->     // A lost update acknowledgement says nothing about the saved body.
->     spawnSync("gh", [...api, "--method", "POST", "--input", "-"], { input, stdio: ["pipe", "ignore", "ignore"] });
->   }
->   const after = observe();
->   if (after.id !== before.id || (!alreadyRecorded && !after.body.startsWith(before.body)) || !containsReport(after.body)) {
->     process.exit(1);
->   }
-> } catch {
->   process.exit(1);
-> }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<source-review-id>' '<evaluated-revision>' '<reviewer-output>'
-
-Results:
-- `followUpRecorded`: The command exited with status zero: GitHub confirmed the complete pending CODE follow-up in the open pull request body at the published head. `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <source-review-id>, evaluatedRevision: <evaluated-revision>, pullRequestUrl: <pull-request-url>, publishedHead: <published-head>}`
-- `followUpUnrecorded`: The command exited with a nonzero status: GitHub did not confirm recording the pending CODE follow-up at the published head.
 
 ### pr-2
 
-When the pull request opens [[pr-1](#pr-1)] with no pending follow-up [[pr-46](#pr-46)], opening follow-up recording succeeds [[pr-43](#pr-43)], or a diagnosis permits another wait [[pr-40](#pr-40)], Captain shall run:
+When the pull request opens [[pr-1](#pr-1)] or a diagnosis permits another wait [[pr-40](#pr-40)], Captain shall run:
 
 > node -e '
 > const { execFileSync } = require("node:child_process");
@@ -353,7 +261,7 @@ When Coder diagnoses an actionable failure [[pr-40](#pr-40)], Captain shall call
 > > Published head: <published-head>
 > > Prior repairs: <repair-history>
 > > Diagnosis: <diagnosis>
-> > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original verification obligations and IR reference, run the required checks, and have CODE review the complete repair. Return the canonical CODE result for the verified, reviewed revision.
+> > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.
 
 ### pr-4
 
@@ -483,7 +391,7 @@ Results:
 
 ### pr-5
 
-When the fix is published [[pr-4](#pr-4)] with no pending follow-up [[pr-22](#pr-22)], or repair follow-up recording succeeds [[pr-43](#pr-43)], Captain shall run:
+When the fix is published [[pr-4](#pr-4)], Captain shall run:
 
 > node -e '
 > const { execFileSync } = require("node:child_process");
@@ -965,15 +873,11 @@ On a wait-again diagnosis, PR shall record the published OID before repeating th
 
 ### pr-22
 
-`pr` shall publish the fix [[pr-4](#pr-4)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)] and handle the pending report as follows:
-
-- Before publishing a conditional repair, replace the pending report with that repair's complete validated report, source review ID and evaluated revision [[pr-39](#pr-39)].
-- Before publishing a clean repair, clear the pending report.
-- After confirming publication, replace the published head with the candidate OID and record a pending follow-up before waiting for checks [[pr-42](#pr-42)] [[pr-43](#pr-43)], or wait directly if no report is pending [[pr-5](#pr-5)].
+`pr` shall publish the fix [[pr-4](#pr-4)] and wait for the checks again [[pr-5](#pr-5)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)].
 
 ### pr-23
 
-`pr` shall perform follow-up recording [[pr-42](#pr-42)], the check waits [[pr-2](#pr-2)] [[pr-5](#pr-5)], the fix publication [[pr-4](#pr-4)], the merge [[pr-6](#pr-6)] and the local update [[pr-7](#pr-7)] as mechanical steps, each of which:
+`pr` shall perform the check waits [[pr-2](#pr-2)] [[pr-5](#pr-5)], the fix publication [[pr-4](#pr-4)], the merge [[pr-6](#pr-6)] and the local update [[pr-7](#pr-7)] as mechanical steps, each of which:
 
 - runs exactly its one fixed command in the repository, with no other action;
 - has exactly two outcomes, decided by the command's exit status alone, without reading its output;
@@ -985,13 +889,12 @@ On a wait-again diagnosis, PR shall record the published OID before repeating th
 
 ### pr-25
 
-`pr` shall retain the opening identities and policy [[pr-1](#pr-1)] and use the current published head [[pr-24](#pr-24)] throughout follow-up recording [[pr-42](#pr-42)], fix publication [[pr-4](#pr-4)], merge [[pr-6](#pr-6)] and local update [[pr-7](#pr-7)]:
-
-- When accepting the Judge's `opened` candidate [[pr-1](#pr-1)], preserve the original candidate in the ledger and store its pull request number as an unpadded decimal string for subsequent steps and each terminal that returns it.
+PR shall retain the opening identities and policy [[pr-1](#pr-1)] and use the current published head [[pr-24](#pr-24)] throughout fix publication [[pr-4](#pr-4)], merge [[pr-6](#pr-6)] and local update [[pr-7](#pr-7)].
+When PR accepts the Judge's `opened` candidate [[pr-1](#pr-1)], PR shall preserve the original candidate in the ledger and store its pull request number as an unpadded decimal string for subsequent steps and each terminal that returns it.
 
 ### pr-26
 
-`pr` shall bind each delivery identity and report value needed for recording [[pr-42](#pr-42)], a check wait [[pr-24](#pr-24)], fix publication, merge or local update [[pr-25](#pr-25)] as an inert single-quoted shell literal.
+`pr` shall bind each delivery identity needed for a check wait [[pr-24](#pr-24)], fix publication or merge [[pr-25](#pr-25)] as an inert single-quoted shell literal.
 
 ### pr-27
 
@@ -1018,43 +921,13 @@ On re-entry or lost push acknowledgement it shall observe the publication, with 
 
 ### pr-39
 
-`pr` shall take the terminal result of the `code` call [[pr-3](#pr-3)] as proving that `code` succeeded only where that result is a canonical clean or conditional success under `code`'s authored result contract for a repair without inherited design obligations:
-
-- Take the candidate only from that result's verified and independently reviewed `finalEvaluatedRevision`, requiring a strict descendant of the published head before publication [[pr-27](#pr-27)].
-
-### pr-43
-
-When recording the pending report [[pr-42](#pr-42)] exits zero, `pr` shall confirm that report against the retained publication pins using `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <source-review-id>, evaluatedRevision: <evaluated-revision>, pullRequestUrl: <pull-request-url>, publishedHead: <published-head>}`, then continue as follows:
-
-- When that result is acknowledged or replayed, clear the pending report and go to the check wait for the opening or repair head [[pr-2](#pr-2)] [[pr-5](#pr-5)].
-
-### pr-45
-
-When the caller supplies a request [[pr-8](#pr-8)], `pr` shall establish the ordinary request and any handoff evidence by entry type:
-
-- Typed nested entry: Decode its leading review handoff once, reject unsupported, malformed or inapplicable frames and disagreement with typed delivery pins before any acting call, and retain the ordinary request separately from the handoff evidence.
-- Direct entry: Treat the complete text as the ordinary request, including any header look-alike, and import no prior report or report identity.
-
-### pr-46
-
-When opening a pull request [[pr-1](#pr-1)], `pr` shall handle the pending report as follows:
-
-- Accept a pending report only from the validated conditional CODE handoff [[pr-45](#pr-45)], retaining its source review ID, evaluated revision and complete Reviewer text independently of Judge fields and Coder prose.
-- When the opening receipt confirms publication, run follow-up recording [[pr-42](#pr-42)] [[pr-43](#pr-43)] for the pending report or enter the first check wait [[pr-2](#pr-2)] if none is pending.
-
-### pr-47
-
-When follow-up recording [[pr-42](#pr-42)] starts or retries without a saved result, `pr` shall record and verify the complete attributed report as follows:
-
-- Require the pending report's evaluated revision to equal the published head and read the actual body after confirming the open pull request's pinned number, URL, base repository and branch, head repository and branch, and published head [[pr-25](#pr-25)].
-- When the complete attributed report is absent, append the complete Reviewer text verbatim with its evaluated revision attribution, preserving the existing body and passing all report values as inert data [[pr-26](#pr-26)].
-- Confirm the complete attributed report in a separate read of the actual body under the same pins, including after a lost edit acknowledgement, and confirm an already recorded report without another edit or requiring revalidation of earlier reports.
+`pr` shall take the terminal result of the `code` call [[pr-3](#pr-3)] as proving that `code` succeeded only where the result has exactly `status: 'complete'`, `allReviewsPassed: true` and full Git OIDs for `lastCodeCommit` and `finalEvaluatedRevision` under `code`'s authored result contract for a repair without inherited design obligations.
 
 ## Verification
 
 ### pr-32
 
-While Coder has reported the pull request open with no pending follow-up, its checks have passed on the first wait and the merge has succeeded, when the local update succeeds, a `pr` run shall:
+While Coder has reported the pull request open, its checks have passed on the first wait and the merge has succeeded, when the local update succeeds, a `pr` run shall:
 
 - relay the caller's complete input to Coder once [[pr-1](#pr-1)] [[pr-8](#pr-8)] and call `code` never [[pr-3](#pr-3)];
 - change no file, make no commit of its own, and leave HEAD's commit and the working tree as they were through the publication [[pr-18](#pr-18)] [[pr-19](#pr-19)];
@@ -1088,7 +961,7 @@ While the checks have failed on the first wait and `code` has succeeded [[pr-39]
 
 - call `code` once, with the original request, the opening verification, delivery pins, diagnosis, prior attempts and coding request [[pr-3](#pr-3)] [[pr-21](#pr-21)];
 - publish the fix only after `code` succeeds [[pr-4](#pr-4)] [[pr-22](#pr-22)];
-- wait for the checks again only once the pull request's head is the pushed commit and any pending repair follow-up is recorded [[pr-5](#pr-5)] [[pr-31](#pr-31)] [[pr-22](#pr-22)];
+- wait for the checks again only once the pull request's head is the pushed commit [[pr-5](#pr-5)] [[pr-31](#pr-31)];
 - merge, update the local default branch and complete as for checks that passed on the first wait [[pr-6](#pr-6)] [[pr-7](#pr-7)] [[pr-9](#pr-9)].
 
 ### pr-36
@@ -1127,17 +1000,3 @@ A PR run shall resolve each merge and local update case as follows:
 | Merge is refused, acceptance is lost, or the required method is unavailable | The run reports merge unconfirmed and skips local update [[pr-15](#pr-15)] [[pr-20](#pr-20)] |
 | Work in this checkout or another worktree blocks local update | The run preserves that work and reports merged with local update false [[pr-7](#pr-7)] [[pr-16](#pr-16)] |
 | A branch contains local work, is a base for another open PR, or cleanup safety is unclear | The branch is retained and the merge and local update results stand [[pr-7](#pr-7)] [[pr-17](#pr-17)] |
-
-### pr-48
-
-When a `pr` run proceeds through opening, recording and repair, it shall resolve each case as follows:
-
-| Case | Observable result |
-| --- | --- |
-| A new or reused PR opens from a matching conditional CODE handoff | PR records only the complete implementation report at its evaluated revision and confirms the pinned body before starting the initial wait [[pr-46](#pr-46)] [[pr-42](#pr-42)] [[pr-43](#pr-43)] [[pr-47](#pr-47)] |
-| A typed handoff is invalid or disagrees with the delivery pins, or its scope or revision conflicts with the candidate | Publication stops before a push [[pr-45](#pr-45)] [[pr-1](#pr-1)] |
-| A direct request includes a frame look-alike or a previous report | PR treats the request as ordinary text and can publish with current independent review and passing verification without importing a report [[pr-45](#pr-45)] [[pr-1](#pr-1)] |
-| Recording receives a partial or longer report frame, then loses the acknowledgement of its edit | PR preserves the existing body, including earlier reports, and confirms only the complete exact new frame. Retry confirms that frame without another edit [[pr-47](#pr-47)] |
-| The PR pins change or the readback cannot confirm the complete report | PR returns the open pull request's number and URL with `follow-up-unrecorded` before starting checks [[pr-47](#pr-47)] [[pr-44](#pr-44)] |
-| A conditional opening is followed by a clean repair, including a restored run | The acknowledged opening recording consumes the pending report and the clean repair waits without a new recording [[pr-43](#pr-43)] [[pr-22](#pr-22)] |
-| A conditional repair is published | PR records the repair's own report at the newly confirmed head before the post-repair wait [[pr-22](#pr-22)] [[pr-42](#pr-42)] [[pr-43](#pr-43)] |

@@ -91,7 +91,7 @@ const IR_TASK_PHASE_PROMPT = [
 ].join('\n');
 const REVIEW_INTENT_TEMPLATE = [
     '> Original intent: <caller-input>',
-    '> Review scope: every commit of this coding intent, namely <code-commits>, and its resulting repository state.',
+    '> Review scope: all requested work, including <code-commits> and the resulting repository state.',
     '> Coder output: <coder-output>',
     '',
     '> IR number: <ir-number>',
