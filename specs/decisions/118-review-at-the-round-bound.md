@@ -1,85 +1,68 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
 
-# DR-118: REVIEW hands off findings the next step can settle
+# DR-118: The caller states what a review is for
 
 ## Status
 
-Accepted and revised (2026-12-09).
-Amends [DR-016](016-script-actors-and-optimize-pass.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-035](035-truthful-terminal-meaning.md), [DR-037](037-terminal-result-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-063](063-failures-explain-themselves.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-090](090-every-role-hears-the-boss.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
+Accepted (2026-12-09); revised (2026-12-10).
+Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
 
-Two unattended design reviews exhausted their three rounds with one correction left.
-Playbook's findings fell from 12 to 3 to 1, leaving citations to items that no longer stated the rule.
-SLC's fell from 4 to 1 to 1, leaving a test-item clause that no test could check.
-Both designs already settled what CODE should build.
-Both runs stopped until Boss started DEV again and assigned the correction as CODE's first task.
+Two design reviews stopped development after three rounds, one on a stale citation and one on an untestable clause.
+The intended rule was settled in both cases, and Boss assigned the correction to the first implementation task.
+The number of rounds established neither readiness to implement nor readiness to publish.
 
 ## Decision
 
-### The verdict at the bound
+A called playbook defines its work without identifying or inferring who called it.
+Its Source can name the playbooks it calls and the roles it uses.
+Only the caller knows how it will use a result.
+It supplies the scope, criteria, required checks and intended use in ordinary language, and owns the decision to continue.
 
-REVIEW keeps the three Reviewer rounds and two Coder dispositions of [DR-102](102-code-reviews-the-intent-once.md).
-DECIDE declares a design review for CODE’s first implementation task.
-CODE declares an implementation review for delivery, even when the committed work consists entirely of specs or IR edits.
-Each round evaluates the declared next step.
-Only a review without a declaration infers its next step from the requested scope.
-Both declared and undeclared reviews require a committed HEAD before the first Reviewer call.
-Before the bound, every finding goes to Coder for the usual fix or rebuttal.
-A rebuttal settles a finding only when the evidence resolves it.
-A count of rebuttals proves nothing about correctness, so a blocker still in dispute at round three stops any REVIEW caller at `unsettled`.
+REVIEW applies the same instructions on direct and nested entry.
+It reviews the cumulative committed scope and tests each remaining finding against the requested use.
+A fix or rebuttal settles a finding only when the evidence resolves it.
+A clean review can finish on any round.
+Every finding before the third round goes to Coder for disposition under [DR-102](102-code-reviews-the-intent-once.md).
+At the bound REVIEW returns the assessment without another fix round or approval wait.
 
-| Final verdict | Result at the third round |
+Every completed assessment returns one record with a verdict, the full canonical Reviewer report and the revision observed by the final round's unchanged repository receipt under [DR-040](040-outcome-authority-effect-reconciliation.md) and [DR-045](045-unchanged-receipt-revision-authority.md).
+
+| Verdict | Finding at the evaluated revision |
 | --- | --- |
-| The scope is clean. | Finish with the existing clean approval. |
-| Reviewer affirmatively finds the work otherwise ready and assigns every remaining finding to a receiver that can settle it. | Finish successfully with findings, the full Reviewer report and the receipt-proven evaluated revision. The report identifies each finding, its receiver and what would settle it. |
-| Any finding blocks, is unclassified, or lacks that handoff. | End at `unsettled` with the full report and evaluated revision. Callers stop and Boss sees what requires attention. |
+| `clean` | The requested review is complete, every required check has passing evidence, and no finding remains. |
+| `ready-with-findings` | The stated use can proceed, every required check has passing evidence, and the report accounts for every remaining finding and what would settle it. |
+| `blocked` | A remaining finding prevents or has not been shown to permit the stated use, required verification is missing, failed or stale, or findings remain and no use was supplied. |
 
-A missing or contradictory design decision blocks implementation.
-A self-contained correction whose intent is already decided may go to CODE.
-At implementation review, a known self-contained correction can proceed as an open follow-up when deferral preserves intended behavior, interfaces, explicit acceptance requirements and passing required verification.
-A stale citation to an otherwise correct rule can qualify in both design and implementation.
-Unverified inherited design obligations and missing, failed or stale required checks block delivery.
-“Minor,” a declining count, silence and an incomplete review establish no readiness.
-Boss decides how to proceed from a blocked stop.
-REVIEW adds no approval wait or extra round.
+Each verdict reaches a distinct success terminal describing the assessment under [DR-035](035-truthful-terminal-meaning.md).
+This delivers even a blocking assessment to a caller collecting a diagnosis.
+A clean-only caller can reject either verdict with findings through its own result predicate.
+An abort or execution failure still follows the existing nested-call error path under [DR-048](048-typed-terminal-outcomes.md).
 
-### Who settles the finding
+DECIDE requests independent review of the decision against the topic and proposals supplied for review.
+CODE requests one review of all phase commits, the request's obligations and the verification evidence at the final revision.
+Each passes through the use given in its own request.
+DEV owns the choice to proceed on a design whose only remaining corrections implement already settled decisions.
+It assigns those corrections to the first implementation task and requires independent verification at that commit and at the final revision.
+DEV requires clean implementation for both local and PR delivery, and PR requires it for publication and repair.
+When DECIDE or CODE rejects an assessment, it returns the findings with its last owned commit.
 
-- **Design to implementation.** DEV hands CODE the complete design report. The first actual implementation task accounts for every item in its commit. CODE's one independent REVIEW must affirm that the corrections hold both in that commit and at the final evaluated revision. A successful CODE result identifies the verified source report and both commit locations. A new IR records the obligations before implementation begins.
-- **Implementation to delivery.** The complete report names each open correction and how to check it. Local delivery records that report in Boss's settled reply. PR delivery records only the implementation report in the description of the pinned new or existing PR. A single mechanical step preserves other PR text, verifies the exact report at its published head and records the URL. A clean repair has no pending report. A conditional repair supplies its own. Recording fulfills the delivery obligation. The correction itself remains open.
-- **Standalone use.** REVIEW and DECIDE can return the report for a later authorized step. A local run that Boss will publish by hand completes with the local report. A later direct PR start uses independent review and passing verification at its candidate without importing an earlier run’s obligations or claiming its report was recorded on that PR.
+DECIDE gives both independent proposers one shared instruction.
 
-Each relayed report is identified by its producing Reviewer boundary and evaluated revision.
-The design report keeps the revision returned by DECIDE through CODE’s verification request.
-The implementation report carries the final evaluated revision returned by CODE to delivery.
-Compiled callers check their child’s result and receipt-owned pins, then frame the handoff in the initial nested request.
-The receiving machine decodes that frame once.
-Direct Boss requests and later replies remain ordinary text.
-The runtime takes the source report identity from its declared evidence source, the acknowledged Reviewer exchange, independent of the output field’s name.
-Conditional REVIEW, DECIDE and CODE successes have distinct terminal meanings and omit the clean assertions required by older callers.
-The typed child bridge continues to route authored failures under [DR-048](048-typed-terminal-outcomes.md).
+> Prefer the simplest design that reliably meets the request.
+> If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
 
-### What Boss sees
-
-The host ties the complete findings to the accepted Reviewer exchange, its unchanged receipt and the reached final state.
-Under [DR-029](029-session-scoped-conversational-captain.md) and [DR-077](077-portable-assets-and-inspection.md), model-facing evidence keeps its existing excerpt limits.
-Only the host’s deterministic Boss-facing block quotes the complete escaped report, including on fallback and restore.
-This block stands outside the failure renderer's word checks under [DR-063](063-failures-explain-themselves.md) and the commit, failure and control marks under [DR-090](090-every-role-hears-the-boss.md).
-The authored state description remains the source of the terminal completion fact under [DR-037](037-terminal-result-meaning.md).
-The host reports verified design work from the matching CODE success and local recording from the settled delivery reply.
-PR’s Source names the pending report and publication pins its recording step confirms.
-The compiler preserves that declaration on the script’s zero-exit result under [DR-016](016-script-actors-and-optimize-pass.md).
-The runtime publishes those values with the accepted step result, giving the host checkable evidence before PR continues.
-One report-level disposition covers all listed items because the verifier checks the whole report.
-The full original text and typed events survive caller failure, interruption and resumption.
-A reply acknowledges its review events only at durable settlement, separately from the repository-effect identities of [DR-115](115-boss-is-told-what-the-ledger-proves.md).
-Hosts sharing session storage must upgrade together before writing these optional recovery fields under [DR-073](073-durable-step-progress.md).
+The synthesis prompt already selects essential proposals, and the Reviewer and review-fix prompts already address unnecessary complexity and root causes.
 
 ## Consequences
 
-Both reported designs can reach implementation in the original DEV run while Boss can audit the corrections.
-A fourth round triggered by a falling count would admit only the first sequence and make the result depend on how Reviewer groups findings.
-Checking the PR description at publication bounds the claim to the head and time actually observed.
-Subsequent edits to that description do not trigger another review or merge gate.
+- Replace the `SDLC-Review/1` codec, all five handoff kinds and their literal escape with the ordinary request on every entry. Remove the private nested entry, `firstReviewUnclassified`, the `review-design`, `review-implementation` and `verify-design` modes, and their caller-specific prompts.
+- A consumer that treated successful review execution as approval must adopt its verdict predicate before using the revised interface. An older consumer can keep its matching REVIEW artifact.
+- Replace `noUnsettledFindings` variants in REVIEW and the `verifiedDesign` witness with the generic verdict and the caller's acceptance of the independent review. The caller can supply commit-specific obligations as ordinary instructions. Commit and revision identities still come from receipts.
+- Remove the `sourceReviewId` binding, report-specific Captain events, storage and replay extensions, PR follow-up body recording, its failure terminal and its zero-exit confirmation. The full report travels in the workflow result. Boss-facing excerpts retain their existing bounds. The existing compatibility checks govern restoration of a saved machine against the new contract.
+- In the workflow Sources, BRANCH reads any supplied destination, CODE reads the request's IR and verification requirements, and PR checks review evidence for its candidate regardless of sender. DEV describes its child sequence once, which already gives the design a single review. INSPECT already takes an independent request and the session Captain selects children by catalog intent.
+- PR's 890 lines include 740 lines of inline commands and two byte-identical 106-line check waits. Defer the larger rewrite. Its simpler form authors the wait and delivery pins once and factors the deterministic Git/GitHub operations into reusable commands while preserving exact-head checks, repository merge policy, cancellation, retry and safe local update. Limit this change to the retired recording path, review admission and repair requests.
+- Share CODE's repeated IR-task instructions and DEV's repeated result provenance where their requirements agree. The unreleased documentation workflow can likewise state its commit convention once and select the review scope in its request. Its format guide is a dependency. These wording cleanups require no new protocol.
+- Measure the Source reduction against `203b953e` using `wc -w`. Every Source edited for this change must shrink, and REVIEW must name no other playbook. Record actual before/after counts, compile with the available SLC where possible, and identify every hand-reconciled workflow with its exact `slc check fsm` result. Keep existing acceptance and checker requirements.
