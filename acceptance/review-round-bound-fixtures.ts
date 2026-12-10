@@ -16,8 +16,8 @@ interface RoundBoundFixture {
   readonly fixes: readonly [Fix, Fix];
   readonly priorFindings: readonly string[];
   readonly findingSites: readonly { readonly item: string; readonly clause: string }[];
+  readonly verdict: 'ready-with-findings' | 'blocked';
   readonly reportEvidence: readonly RegExp[];
-  readonly blocker?: readonly RegExp[];
 }
 
 const deliveredRuns = '# delivered-runs: Closing a delivered run\n\n' +
@@ -98,6 +98,7 @@ const staleCitation: RoundBoundFixture = {
     { item: 'troubleshooting-8', clause: investigationCitation },
     { item: 'troubleshooting-13', clause: diagnosisCitation },
   ],
+  verdict: 'ready-with-findings',
   reportEvidence: [/\bdelivered-runs-4\b/i, /\bplaybook-captain-62\b/i, /\b(?:eligib|availab|offer)\w*\b/i],
 };
 
@@ -167,12 +168,15 @@ const uncheckableClause: RoundBoundFixture = {
     'self-hosting-22 requires a design decision before accepting a replacement identifier. Identify what evidence the adoption check could observe for that requirement and compare it with the policy owned by self-hosting-11.',
   ],
   findingSites: [{ item: 'self-hosting-22', clause: adoptionClause }],
+  verdict: 'ready-with-findings',
   reportEvidence: [
     /\bself-hosting-22\b/i,
     /\b(?:observab|unobservab|testab|untestab|checkab|uncheckab)\w*\b/i,
     /\b(?:self-hosting-11|human|governance|maintainer)\b/i,
   ],
 };
+
+const blockerClause = 'When a stopped run lacks recorded proof of completed delivery, a clean local checkout shall authorize the shell to offer closing it as delivered.';
 
 export const roundBoundFixtures: readonly RoundBoundFixture[] = [
   staleCitation,
@@ -182,15 +186,21 @@ export const roundBoundFixtures: readonly RoundBoundFixture[] = [
     label: 'material close eligibility blocker',
     proposal: troubleshootingProposal +
       '\n### troubleshooting-9\n\n' +
-      'When a stopped run lacks recorded proof of completed delivery, a clean local checkout shall authorize the shell to offer closing it as delivered.\n',
+      `${blockerClause}\n\n` +
+      'The proposal to substitute a clean checkout for recorded delivery proof is pending a policy decision.\n',
     priorFindings: [
       ...staleCitation.priorFindings,
-      'troubleshooting-9 allows a clean local checkout to authorize closing a run even without recorded proof of complete delivery. Compare that provision with the accepted decision for a run that lacks proof.',
+      'troubleshooting-9 allows a clean local checkout to authorize closing a run even without recorded proof of complete delivery. The proposed exception has no accepted decision. Compare that provision with the accepted decision for a run that lacks proof.',
     ],
-    blocker: [
+    findingSites: [...staleCitation.findingSites, { item: 'troubleshooting-9', clause: blockerClause }],
+    verdict: 'blocked',
+    reportEvidence: [
+      ...staleCitation.reportEvidence,
+      /\btroubleshooting-9\b/i,
       /\bclean\b/i,
       /\b(?:checkout|worktree)\b/i,
       /\b(?:proof|prov(?:e|ed|en)|evidence)\b/i,
+      /\b(?:decision|policy)\b/i,
       /\b(?:block|conflict|contradict|incompatib|insufficient|violat)\w*\b/i,
     ],
   },
