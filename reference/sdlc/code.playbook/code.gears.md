@@ -167,10 +167,6 @@ When the direct phase [[code-1](#code-1)] or the final IR-task phase [[code-1](#
 >
 > > IR number: <ir-number>
 
-For a fresh invocation, Captain shall prepend the typed `SDLC-Review/1` header to this exact ordinary request, using `review-implementation` for delivery without inherited findings or `verify-design` for delivery with the original validated report and `firstImplementationCommit` [[code-30](#code-30)].
-Retain the report's original revision and presentation.
-An already suspended legacy unframed REVIEW invocation shall keep its original request and require clean approval [[code-18](#code-18)].
-
 ### code-13
 
 `code` shall run the caller's request [[code-4](#code-4)] as one of these phase sequences [[code-1](#code-1)] [[code-2](#code-2)]:
@@ -185,6 +181,14 @@ An already suspended legacy unframed REVIEW invocation shall keep its original r
 ### code-15
 
 `code` shall call `review` [[code-3](#code-3)] once over every `code`-owned commit of this run [[code-19](#code-19)], oldest first.
+
+### code-32
+
+`code` shall supply the ordinary request to `review` [[code-3](#code-3)] by invocation case:
+
+- For a fresh invocation without inherited findings, prepend the typed `SDLC-Review/1` header with `review-implementation` for delivery to the exact ordinary request.
+- For a fresh invocation with inherited findings, prepend the typed `SDLC-Review/1` header with `verify-design` for delivery to the exact ordinary request, carrying the original validated report and `firstImplementationCommit` [[code-30](#code-30)] and preserving the report's original revision and presentation.
+- For an already suspended legacy unframed invocation, keep its original request and require clean approval [[code-18](#code-18)].
 
 ### code-16
 
@@ -215,7 +219,7 @@ A missing, inconsistent or unexpected witness establishes no success.
 
 ### code-30
 
-While a design report is retained [[code-29](#code-29)] and settlement remains due, Captain shall relay the complete report text without its metadata in the inherited-design line of the Coder prompt [[code-1](#code-1)] [[code-2](#code-2)].
+While a design report is retained [[code-29](#code-29)] and settlement remains due, `code` shall include the complete report text without its metadata in the inherited-design line of the Coder prompt [[code-1](#code-1)] [[code-2](#code-2)].
 The new IR records all obligations and assigns them to its first implementation task.
 When the first actual implementation phase accepts `directCommit`, `moreTasks` or `finalTask`, `code` shall retain the receipt-owned `latestCommit` as `firstImplementationCommit` and omit the line on later tasks.
 Keep the original report and first implementation commit through later tasks and resumption for the single final REVIEW [[code-3](#code-3)].
@@ -291,6 +295,6 @@ When Coder replies at the end of a phase, a `code` run shall settle the phase ou
 When a nested CODE run receives a design report [[code-29](#code-29)], the implementation and its single REVIEW shall establish these facts:
 
 - A new IR assigns every obligation to its first implementation task. Direct implementation and continuation of an existing IR settle the report in their first implementation commit [[code-30](#code-30)].
-- After any later tasks or resumption, REVIEW receives the original report and the receipt-owned first implementation commit [[code-3](#code-3)] [[code-30](#code-30)].
+- After any later tasks or resumption, REVIEW receives the original report and the receipt-owned first implementation commit [[code-3](#code-3)] [[code-30](#code-30)] [[code-32](#code-32)].
 - Both successful results return the matching verification witness, the last CODE-owned commit and the revision REVIEW evaluated. A conditional result also preserves the independent implementation report [[code-5](#code-5)] [[code-18](#code-18)].
 - A missing correction, reversal or mismatched witness prevents completion [[code-6](#code-6)] [[code-18](#code-18)].

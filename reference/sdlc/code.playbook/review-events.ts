@@ -14,42 +14,9 @@ import type {
 } from '../../../src/runtime.js';
 import { defaultExtractRequiredFields, snapshotJsonValue } from '../../../src/xstate-runtime.js';
 import type { CodeOutput } from './code.fsm.js';
+import type { ReviewEvent, ReviewEventFields, ReviewEventIdentity, ReviewEventKind } from './review-event-types.js';
 
-interface ReviewRevision {
-  readonly evaluatedRevision: string;
-}
-
-interface ReviewSource extends ReviewRevision {
-  readonly reviewerOutput: string;
-}
-
-type ReviewEventFields = {
-  'design-open': ReviewSource;
-  'implementation-open': ReviewSource;
-  blocked: ReviewSource;
-  'design-verified': {
-    readonly firstImplementationCommit: string;
-    readonly finalEvaluatedRevision: string;
-  };
-  'pr-recorded': ReviewRevision & {
-    readonly pullRequestUrl: string;
-    readonly publishedHead: string;
-  };
-  'local-due': ReviewRevision;
-  'local-recorded': ReviewRevision;
-};
-
-type ReviewEventKind = keyof ReviewEventFields;
-
-export interface ReviewEventIdentity {
-  readonly sourceReviewId: string;
-  readonly kind: ReviewEventKind;
-  readonly producerId: string;
-}
-
-export type ReviewEvent = {
-  [Kind in ReviewEventKind]: ReviewEventIdentity & { readonly kind: Kind } & ReviewEventFields[Kind];
-}[ReviewEventKind];
+export type { ReviewEvent, ReviewEventIdentity } from './review-event-types.js';
 
 export function isRecordingStep(step: { kind: string; playbookId: string; stateId: string }): boolean {
   return step.kind === 'script' && step.playbookId === 'pr' && step.stateId === 'recordFollowUp';

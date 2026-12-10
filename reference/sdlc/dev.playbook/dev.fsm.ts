@@ -6,7 +6,11 @@
 // runtime supplies the `player` and `playbook` actor implementations.
 
 import { assign, fromPromise, setup } from 'xstate';
-import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
+import {
+  encodeReviewHandoff,
+  validatePlaybookCallResult,
+  type ReviewReport,
+} from '@sublang/playbook/xstate-runtime';
 import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 
 export type JsonValue =
@@ -155,6 +159,8 @@ export interface DevContext {
   readonly pullRequestPath?: DevPullRequestPath;
   readonly decideCommit?: string;
   readonly evaluatedRevision?: string;
+  readonly designReport?: ReviewReport;
+  readonly implementationReport?: ReviewReport;
   readonly branch?: string;
   readonly baseRevision?: string;
   readonly issueSummary?: string;
@@ -246,7 +252,7 @@ const PULL_REQUEST_CALL_TEMPLATE = [
   '> Branch: <branch>',
   '> Base revision: <base-revision>',
   '> CODE commit: <last-code-commit>',
-  '> CODE review: passed',
+  '> CODE review: <code-review>',
   '> DECIDE review: <design-review>',
   '> Evaluated revision: <final-evaluated-revision>',
 ] as const;
@@ -401,45 +407,77 @@ function branchSuccessOf(value: unknown): BranchSuccess | undefined {
   };
 }
 
+const GIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const SOURCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function isRevision(value: unknown): value is string {
+  return typeof value === 'string' && GIT_OID.test(value);
+}
+
+function hasExactFields(record: Record<string, unknown>, ...fields: string[]): boolean {
+  return Object.keys(record).length === fields.length && fields.every((key) => Object.hasOwn(record, key));
+}
+
+function conditionalReport(
+  verdict: Record<string, unknown>,
+  evaluatedRevision: string,
+): ReviewReport | undefined {
+  const { sourceReviewId, reviewerOutput } = verdict;
+  if (
+    verdict.status !== 'ready-with-findings' ||
+    !hasExactFields(verdict, 'status', 'sourceReviewId', 'reviewerOutput') ||
+    typeof sourceReviewId !== 'string' || !SOURCE_ID.test(sourceReviewId) ||
+    !isNonEmptyString(reviewerOutput)
+  ) return undefined;
+  return { sourceReviewId, evaluatedRevision, reviewerOutput };
+}
+
 interface DecideSuccess {
   readonly decideCommit: string;
   readonly evaluatedRevision: string;
+  readonly designReport?: ReviewReport;
 }
 
 function decideSuccessOf(value: unknown): DecideSuccess | undefined {
-  if (
-    !isRecord(value) ||
-    value.noUnsettledFindings !== true ||
-    !isNonEmptyString(value.decideCommit) ||
-    !isNonEmptyString(value.evaluatedRevision)
-  ) {
-    return undefined;
+  if (!isRecord(value)) return undefined;
+  const { decideCommit, evaluatedRevision, ...verdict } = value;
+  if (!isRevision(decideCommit) || !isRevision(evaluatedRevision)) return undefined;
+  if (hasExactFields(verdict, 'noUnsettledFindings') && verdict.noUnsettledFindings === true) {
+    return { decideCommit, evaluatedRevision };
   }
-  return {
-    decideCommit: value.decideCommit,
-    evaluatedRevision: value.evaluatedRevision,
-  };
+  const designReport = conditionalReport(verdict, evaluatedRevision);
+  return designReport && { decideCommit, evaluatedRevision, designReport };
 }
 
 interface CodeSuccess {
   readonly lastCodeCommit: string;
   readonly finalEvaluatedRevision: string;
+  readonly implementationReport?: ReviewReport;
 }
 
-function codeSuccessOf(value: unknown): CodeSuccess | undefined {
-  if (
-    !isRecord(value) ||
-    value.status !== 'complete' ||
-    value.allReviewsPassed !== true ||
-    !isNonEmptyString(value.lastCodeCommit) ||
-    !isNonEmptyString(value.finalEvaluatedRevision)
-  ) {
+function codeSuccessOf(value: unknown, design?: ReviewReport): CodeSuccess | undefined {
+  if (!isRecord(value)) return undefined;
+  const { lastCodeCommit, finalEvaluatedRevision, verifiedDesign, ...verdict } = value;
+  if (!isRevision(lastCodeCommit) || !isRevision(finalEvaluatedRevision)) return undefined;
+  if (design) {
+    if (
+      !isRecord(verifiedDesign) ||
+      !hasExactFields(verifiedDesign, 'sourceReviewId', 'designRevision', 'firstImplementationCommit') ||
+      verifiedDesign.sourceReviewId !== design.sourceReviewId ||
+      verifiedDesign.designRevision !== design.evaluatedRevision ||
+      !isRevision(verifiedDesign.firstImplementationCommit)
+    ) return undefined;
+  } else if (Object.hasOwn(value, 'verifiedDesign')) {
     return undefined;
   }
-  return {
-    lastCodeCommit: value.lastCodeCommit,
-    finalEvaluatedRevision: value.finalEvaluatedRevision,
-  };
+  if (
+    hasExactFields(verdict, 'status', 'allReviewsPassed') &&
+    verdict.status === 'complete' && verdict.allReviewsPassed === true
+  ) {
+    return { lastCodeCommit, finalEvaluatedRevision };
+  }
+  const implementationReport = conditionalReport(verdict, finalEvaluatedRevision);
+  return implementationReport && { lastCodeCommit, finalEvaluatedRevision, implementationReport };
 }
 
 function prSucceeded({ event }: { event: unknown }): boolean {
@@ -474,7 +512,7 @@ function codeSucceededOnPullRequestPath({
 }): boolean {
   return (
     context.pullRequestPath !== undefined &&
-    codeSuccessOf(childOutputOf(event)) !== undefined
+    codeSuccessOf(childOutputOf(event), context.designReport) !== undefined
   );
 }
 
@@ -487,7 +525,7 @@ function codeSucceededOnPlainPath({
 }): boolean {
   return (
     context.pullRequestPath === undefined &&
-    codeSuccessOf(childOutputOf(event)) !== undefined
+    codeSuccessOf(childOutputOf(event), context.designReport) !== undefined
   );
 }
 
@@ -644,14 +682,16 @@ function codeAfterDecideCallText(context: DevContext): string {
 }
 
 function pullRequestCallText(context: DevContext): string {
+  const designVerdict = context.designReport ? 'ready with findings' : 'passed';
   return composeRelay(PULL_REQUEST_CALL_TEMPLATE, {
     ...plannedCallValues(context),
     '<issue-summary>': context.issueSummary,
     '<branch>': context.branch,
     '<base-revision>': context.baseRevision,
     '<last-code-commit>': context.lastCodeCommit,
+    '<code-review>': context.implementationReport ? 'ready with findings' : 'passed',
     '<design-review>': context.decideCommit && context.evaluatedRevision
-      ? `passed for ${context.decideCommit} at ${context.evaluatedRevision}` : '',
+      ? `${designVerdict} for ${context.decideCommit} at ${context.evaluatedRevision}` : '',
     '<final-evaluated-revision>': context.finalEvaluatedRevision,
   });
 }
@@ -744,6 +784,8 @@ const machineSetup = setup({
       planningResult: undefined,
       pullRequestPath: undefined,
       decideCommit: undefined,
+      designReport: undefined,
+      implementationReport: undefined,
       evaluatedRevision: undefined,
       branch: undefined,
       baseRevision: undefined,
@@ -802,8 +844,8 @@ const machineSetup = setup({
       const success = decideSuccessOf(childOutputOf(event));
       return success === undefined ? {} : { ...success };
     }),
-    rememberCodeResult: assign(({ event }) => {
-      const success = codeSuccessOf(childOutputOf(event));
+    rememberCodeResult: assign(({ context, event }) => {
+      const success = codeSuccessOf(childOutputOf(event), context.designReport);
       return success === undefined ? {} : { ...success };
     }),
     completeWithChildSuccess: assign(
@@ -1198,7 +1240,8 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'callCodeAfterDecide',
           sourceItem: 'DEV-4',
           playbookId: 'code',
-          text: codeAfterDecideCallText(context),
+          text: encodeReviewHandoff('code', codeAfterDecideCallText(context),
+            context.designReport && { kind: 'design', report: context.designReport }),
         }),
         onDone: [
           {
@@ -1246,7 +1289,8 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'openPullRequest',
           sourceItem: 'DEV-6',
           playbookId: 'pr',
-          text: pullRequestCallText(context),
+          text: encodeReviewHandoff('pr', pullRequestCallText(context),
+            context.implementationReport && { kind: 'implementation', report: context.implementationReport }),
         }),
         onDone: [
           {

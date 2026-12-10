@@ -15,19 +15,25 @@ import {
   enumerateRootEvents,
 } from './dev.fsm.introspect.js';
 
+const DECIDE_COMMIT = '1'.repeat(40);
+const DESIGN_REVISION = '2'.repeat(64);
+const CODE_COMMIT = '3'.repeat(40);
+const IMPLEMENTATION_REVISION = '4'.repeat(64);
+const BASE_REVISION = '5'.repeat(40);
+
 const CONTEXT: DevContext = {
   runResults: 'unit tests passed',
   developmentRequest: 'Plan the request.',
   discussionContext: renderDiscussionExchange('Narrow or broad?', 'Narrow.'),
   planningResult: 'Proceed with code.',
-  decideCommit: 'decide123',
-  evaluatedRevision: 'rev456',
+  decideCommit: DECIDE_COMMIT,
+  evaluatedRevision: DESIGN_REVISION,
   pullRequestPath: 'code',
   branch: 'issue-12-flaky-retry',
-  baseRevision: 'base789',
+  baseRevision: BASE_REVISION,
   issueSummary: 'Issue #12: the retry loops forever.',
-  lastCodeCommit: 'code123',
-  finalEvaluatedRevision: 'code-rev',
+  lastCodeCommit: CODE_COMMIT,
+  finalEvaluatedRevision: IMPLEMENTATION_REVISION,
 };
 
 describe('DEV FSM introspection', () => {
@@ -84,8 +90,8 @@ describe('DEV FSM introspection', () => {
         playbookId: 'code',
         text: [
           planningRelay,
-          '> DECIDE commit: decide123',
-          '> Evaluated revision: rev456',
+          `> DECIDE commit: ${DECIDE_COMMIT}`,
+          `> Evaluated revision: ${DESIGN_REVISION}`,
           implementationRequirement,
         ].join('\n'),
       },
@@ -100,11 +106,11 @@ describe('DEV FSM introspection', () => {
           '> Planning result: Proceed with code.',
           '> Issue summary: Issue #12: the retry loops forever.',
           '> Branch: issue-12-flaky-retry',
-          '> Base revision: base789',
-          '> CODE commit: code123',
+          `> Base revision: ${BASE_REVISION}`,
+          `> CODE commit: ${CODE_COMMIT}`,
           '> CODE review: passed',
-          '> DECIDE review: passed for decide123 at rev456',
-          '> Evaluated revision: code-rev',
+          `> DECIDE review: passed for ${DECIDE_COMMIT} at ${DESIGN_REVISION}`,
+          `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
         ].join('\n'),
       },
     ]);
