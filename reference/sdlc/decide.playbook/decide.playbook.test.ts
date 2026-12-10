@@ -1186,8 +1186,15 @@ describe('DECIDE parallel proposals and nested REVIEW handoff', () => {
   it('keeps proposals blind, resumes mapped roles, and suspends on exact REVIEW input', async () => {
     const coderProposal = 'Coder proposal with literal <caller-topic> token.';
     const reviewerProposal = 'Reviewer private alternative.';
-    const callerTopic =
-      'Choose <coder-llm> behavior.\nKeep mapped roles shared.';
+    const callerTopic = [
+      'Choose <coder-llm> behavior.',
+      'Keep mapped roles shared.',
+      'Run the role-mapping check before using the design to compare deployment options.',
+    ].join('\n');
+    const simplicityInstruction = [
+      'Prefer the simplest design that reliably meets the request.',
+      'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
+    ].join('\n');
     const proposalResults = {
       coder: deferred<{
         status: 'ok';
@@ -1266,7 +1273,7 @@ describe('DECIDE parallel proposals and nested REVIEW handoff', () => {
       expect(call.prompt).toContain(
         '> Original topic: Choose <coder-llm> behavior.\n> Keep mapped roles shared.',
       );
-      expect(call.prompt).toContain('Propose your design.');
+      expect(call.prompt.split(simplicityInstruction)).toHaveLength(2);
       expect(call.prompt).not.toContain(coderProposal);
       expect(call.prompt).not.toContain(reviewerProposal);
       expect(call.options.resume).toBe(false);
@@ -1302,6 +1309,7 @@ describe('DECIDE parallel proposals and nested REVIEW handoff', () => {
     expect(playerCalls[2].prompt).toContain(
       "Synthesize your independent proposal with Reviewer's proposal below.",
     );
+    expect(playerCalls[2].prompt).not.toContain(simplicityInstruction);
     expect(playerCalls[2].prompt).toContain(
       'Credit every AI that contributed to this commit: Coder GPT-5.6 Sol and Reviewer Claude Opus 5, whose proposal it carries.',
     );
@@ -1320,8 +1328,12 @@ describe('DECIDE parallel proposals and nested REVIEW handoff', () => {
         playbookId: 'review',
         text: [
           'SDLC-Review/1 {"kind":"review-design"}',
+          'Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.',
+          'Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.',
+          '',
           '> Original intent: Choose <coder-llm> behavior.',
           '> Keep mapped roles shared.',
+          '> Run the role-mapping check before using the design to compare deployment options.',
           `> Review scope: the \`decide\`-owned commit ${DEFAULT_COMMIT_OID} and its resulting repository state.`,
           "> Coder's independent proposal: Coder proposal with literal <caller-topic> token.",
           '> Coder output: Committed the synthesis with literal <decide-commit> token.',

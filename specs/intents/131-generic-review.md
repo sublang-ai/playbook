@@ -5,7 +5,7 @@
 
 ## Status
 
-Tasks 1 and 2 are complete on `fix/review-bound-does-not-fail-dev`. Task 3 is next.
+Tasks 1–3 are complete on `fix/review-bound-does-not-fail-dev`. Task 4 is next.
 The design commit is `b117de8b`, evaluated with its review fixes at `4f9adc0c`.
 
 ## Intent
@@ -33,7 +33,7 @@ Keep the IDE's `.gitattributes`, `spex.yaml`, `spex.lock` and `spex-packages/` o
 
 1. [x] **Remove conditional delivery and PR follow-up recording.** Have DEV require a clean implementation for both routes, request review of the full authorized delivery, and pass that reviewed scope with the clean result to PR. In PR remove the report relay, pending-report swap, body recorder and recording-failure terminal. Require the same clean, verified candidate for every sender and ask for the full delivery scope on repair. Update the affected delivery predicates, public PR output, milestone evidence and controlled GitHub tests together. Preserve publication, wait, repair, merge and local-update safeguards. DR-118 records the larger PR simplification for a separate change.
 2. [x] **Remove the host's review-report channel.** Remove report-specific events, Boss reply projection, save/retry handling and persistence from Captain, the CLI and session recovery, including their package entries and smoke probes. Preserve ordinary worker evidence, receipts, bounded history, saved-machine compatibility and delivered-close behavior. Exercise the real shell and session store across interruption and restore.
-3. [ ] **Put instructions with the workflow that owns them.** Have DECIDE and CODE send their criteria and checks in the ordinary request text, and DEV state how it will use the design and assign any settled correction. Put the simplicity instruction once in DECIDE's shared proposal prompt. Consolidate repeated CODE and DEV instructions. Simplify BRANCH's destination input and the draft DOC's repeated commit and review instructions. Audit CAPTAIN, INSPECT and the DOC format guide too. Record any remaining case-specific duplication with its proposed simpler form.
+3. [x] **Put instructions with the workflow that owns them.** Have DECIDE and CODE send their criteria and checks in the ordinary request text, and DEV state how it will use the design and assign any settled correction. Put the simplicity instruction once in DECIDE's shared proposal prompt. Consolidate repeated CODE and DEV instructions. Simplify BRANCH's destination input and the draft DOC's repeated commit and review instructions. Audit CAPTAIN, INSPECT and the DOC format guide too. Record any remaining case-specific duplication with its proposed simpler form.
 4. [ ] **Switch REVIEW and its callers together.** Replace framed entry and mode-specific prompts with one ordinary request and the exact `{verdict,evaluatedRevision,reviewerOutput}` result. Implement the rounds, final states, four CODE and DECIDE result statuses, and retention declarations in the workflow contract [[playbook-41](../packages/playbook.md#playbook-41)]. Update the public catalog and dependent guards in the same commit. Remove the typed relay and design witness from DEV and the matching predicates in PR. Carry the design report to the first task in ordinary text and rely on CODE's single review of the entire scope. Update registry and catalog descriptions with the new interface. Exercise real direct and nested calls, including restored waits, malformed results and control-plane failures.
 5. [ ] **Remove the unused compiler and runtime protocol.** Remove the handoff codec and exports, private nested-entry event, physical-boundary field mapping, and script confirmation and checkpoint fields. Reconcile the four SLC definitions, materializer modes, definition closure inputs, package files, declarations and release smoke probes with DR-118. Preserve generic call correlation, effect reconciliation, script exit handling and unrelated fixes. Test what the installed package exports and what the compiler and linker accept.
 6. [ ] **Prove both incidents end to end.** Implement the composed regression cases below and rewrite the installed live fixtures for the new contract. Execute Verification on the final inputs and record actual results in this IR and the task commit.
@@ -122,3 +122,105 @@ The following groups ran with `pnpm exec vitest run --maxWorkers 1`. The shell s
 `pnpm smoke:release` passed all 11 steps in an isolated install. The smoke compared 195 artifacts byte for byte, checked seven Source/GEARS pairs and passed 2,985 workflow tests, including all 30 required conformance suites. The packed session store and host-capability consumers passed strict declaration checks. Inspection of the actual tarball confirmed the retired report modules were absent and the session-store and ordinary evidence modules were present.
 
 `pnpm exec vitest run --maxWorkers 1 src/package-surface.test.ts` passed all 95 cases after the citation correction. The compact-link-definition suite passed its shipping test and skipped the optional historical experiment, which requires two external baseline inputs. `pnpm check:links` resolved all 6,161 relative links. The cross-reference suite passed 27 cases and `bash scripts/check-spdx.sh` passed for 661 files. `npm run prepush` passed, including TypeScript and Spex lint with 0 errors and 329 warnings. `git diff --cached --check` passed.
+
+## Task 3 verification
+
+DECIDE's shared proposal prompt gives both proposers the DR-118 instruction once.
+Its ordinary REVIEW request asks whether the decision meets the original intent, accounts for the proposal and settles the required choices.
+CODE supplies implementation criteria, check sources, evidence requirements for fixes and any stated use in the ordinary request.
+Its initial and later implementation prompts share the IR-task instructions.
+DEV tells DECIDE which corrections can proceed to implementation, assigns those to the first implementation task and requires independent verification there and at the final revision.
+The framed handoff, witness, old result contracts and REVIEW's duplicate instructions are the coordinated switch in Task 4.
+
+### Source audit and measurements
+
+Counts use `git show "203b953e:$p" | wc -w` and `wc -w < "$p"` for each Source.
+The last three columns identify the Task 3 inputs by Git blob.
+
+| Source | Before | After | Source blob | GEARS blob | FSM TS blob |
+| --- | ---: | ---: | --- | --- | --- |
+| BRANCH | 480 | 471 | `ed6074e4faf0` | `3b65717e1736` | `6e239c4d7fbb` |
+| CODE | 1,983 | 1,898 | `f60b2ca3cede` | `dca42f5efb10` | `799ddee0f61d` |
+| DECIDE | 617 | 450 | `79b736bec432` | `065851f3cb70` | `d98d40c210b0` |
+| DEV | 1,471 | 1,258 | `64c3275fb64e` | `bf1c6846f7b6` | `13df86a3efdc` |
+| DOC | 204 | 166 | `c6c495c87961` | — | — |
+
+- BRANCH checks the repository and base supplied in ordinary request text. Draft DOC shares the commit convention and gives Reviewer one instruction for the selected scope. Its 100-word format guide describes document structure and needs no workflow change.
+- CODE takes IR and check obligations from the request. DECIDE leaves the next step to the requester. DEV states result provenance once and shares planning context and delivery requirements between routes.
+- REVIEW (1,908 words) still has the typed modes, caller prompts and publication assumptions. Task 4 replaces these together with the CODE and DECIDE transport, DEV witness and corresponding registry and catalog descriptions. Task 5 then removes the unused compiler/runtime protocol.
+- PR remains at 7,006 words after Task 1 (originally 7,978). Its length is over-design. DR-118 defers the larger rewrite to share the duplicated wait and pinned Git/GitHub operations while preserving repair, exact-candidate merge and safe local update.
+- CAPTAIN (3,592 words) selects children by catalog intent. Its prompts repeat Boss-facing reply constraints across decision, command and settlement. Those rules could share one instruction while keeping each prompt's evidence and action limits. INSPECT (506 words) takes the subject and available evidence from its request and host. Its checks on attachments and running interfaces depend on the available evidence. Neither Source assumes a calling workflow.
+
+### Compiler and linked verification
+
+The PATH SLC reported 0.1.0.
+For each of the four maintained Sources above, the published SLC 0.24.0 ran `slc playbook <source> --rebuild --link <checkout>/src/runtime.ts` with normal optimization, the configured Codex service and an isolated output directory.
+The scratch compiler resolved its runtime dependency to this checkout (`src/runtime.ts` blob `bc839595a9c1`).
+`SLC_PIPELINE_PATH` selected a byte-identical copy of the candidate definitions (tree `e00c730fc253`, catalog `ea61aff2e64e`).
+Each final Source matched the blob in the table.
+DOC is an uncompiled draft.
+
+All four full compiles exited 1 at the third `text2gears` checking round:
+
+| Source | Unresolved findings on generated GEARS |
+| --- | --- |
+| BRANCH | Line 37, unsupported terminal return condition “the”. |
+| CODE | Generated `code-14` prompt fragments out of Source order. Line 81, unsupported return condition “without”. Line 125, no producer field “a”. |
+| DECIDE | Line 58, unsupported return condition “clean”. Line 64, no producer field “the”. |
+| DEV | Line 45, unsupported return condition “to”. |
+
+For BRANCH, CODE, DECIDE and DEV the maintained GEARS and FSM TypeScript were reconciled by hand.
+The linked modules use the updated FSMs, and TypeScript emitted the four shipping FSM JavaScript files.
+`node scripts/check-slc-source-gears.mjs <source> <gears>` passed for all four.
+The published checker ran `slc check fsm <gears> <fsm.ts>` on each pair in the table with its default limits.
+Stderr was empty in every case.
+The following is its stdout.
+
+**BRANCH** exited 0.
+
+```json
+{"schema":"sublang.slc.check.v1","status":"verified","findings":[]}
+```
+
+**CODE** exited 1.
+
+```json
+{"schema":"sublang.slc.check.v1","status":"failed","category":"unverified","findings":["state reviewIntent: nested playbook onDone arm 0: exhausted 64-attempt path budget","state reviewIntent: nested playbook onDone arm 1: exhausted 64-attempt path budget","code-3: FSM playbook text could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, canonical compact JSON for structured relays, and comma-joined string lists"]}
+```
+
+**DECIDE** exited 1.
+
+```json
+{"schema":"sublang.slc.check.v1","status":"failed","category":"unverified","findings":["state reviewCommit: nested playbook onDone arm 0 has no reachable entry under probing (dead or unsupported entry path)","state reviewCommit: nested playbook onDone arm 0: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state reviewCommit: nested playbook onDone arm 1 has no reachable entry under probing (dead or unsupported entry path)","state reviewCommit: nested playbook onDone arm 1: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state reviewCommit: nested playbook onDone arm 2 has no reachable entry under probing (dead or unsupported entry path)","state reviewCommit: nested playbook onDone arm 2: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state reviewCommit: nested playbook onError arm 0 has no reachable entry under probing (dead or unsupported entry path)","state reviewCommit: nested playbook onError arm 0: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state reviewCommit: nested playbook onError arm 1 has no reachable entry under probing (dead or unsupported entry path)","state reviewCommit: nested playbook onError arm 1: exhausted 8-invocation path depth; exhausted 64-attempt path budget","BOSS_INTERRUPT target synthesizeCommit: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state synthesizeCommit: result \"committed\" remains unproved: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state synthesizeCommit: result \"needsBossReply\" remains unproved: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state synthesizeCommit: onDone arm 0 remains unproved: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state synthesizeCommit: onDone arm 1 remains unproved: exhausted 8-invocation path depth; exhausted 64-attempt path budget","state synthesizeCommit: onError arm 0 remains unproved: exhausted 8-invocation path depth; exhausted 64-attempt path budget","decide-4: FSM playbook text has unsupported composition (input evaluation or literal identity changed)"]}
+```
+
+**DEV** exited 1.
+
+```json
+{"schema":"sublang.slc.check.v1","status":"failed","category":"unverified","findings":["state createBranch: nested playbook onDone arm 0: exhausted 64-attempt path budget","state createBranch: nested playbook onDone arm 1: exhausted 64-attempt path budget","state callCode: nested playbook onDone arm 0: exhausted 64-attempt path budget","state callCode: nested playbook onDone arm 1: exhausted 64-attempt path budget","state callDecide: nested playbook onDone arm 0: exhausted 64-attempt path budget","state callCodeAfterDecide: nested playbook onDone arm 0 has no reachable entry under probing (dead or unsupported entry path)","state callCodeAfterDecide: nested playbook onDone arm 0: exhausted 64-attempt path budget","state callCodeAfterDecide: nested playbook onDone arm 1 has no reachable entry under probing (dead or unsupported entry path)","state callCodeAfterDecide: nested playbook onDone arm 1: exhausted 64-attempt path budget","state callCodeAfterDecide: nested playbook onDone arm 2 has no reachable entry under probing (dead or unsupported entry path)","state callCodeAfterDecide: nested playbook onDone arm 2: exhausted 64-attempt path budget","state callCodeAfterDecide: nested playbook onError arm 0 has no reachable entry under probing (dead or unsupported entry path)","state callCodeAfterDecide: nested playbook onError arm 0: exhausted 64-attempt path budget","state callCodeAfterDecide: nested playbook onError arm 1 has no reachable entry under probing (dead or unsupported entry path)","state callCodeAfterDecide: nested playbook onError arm 1: exhausted 64-attempt path budget","state openPullRequest: nested playbook onDone arm 0 has no reachable entry under probing (dead or unsupported entry path)","state openPullRequest: nested playbook onDone arm 0: exhausted 64-attempt path budget","state openPullRequest: nested playbook onDone arm 1 has no reachable entry under probing (dead or unsupported entry path)","state openPullRequest: nested playbook onDone arm 1: exhausted 64-attempt path budget","state openPullRequest: nested playbook onError arm 0 has no reachable entry under probing (dead or unsupported entry path)","state openPullRequest: nested playbook onError arm 0: exhausted 64-attempt path budget","state openPullRequest: nested playbook onError arm 1 has no reachable entry under probing (dead or unsupported entry path)","state openPullRequest: nested playbook onError arm 1: exhausted 64-attempt path budget","dev-2: FSM playbook text could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, canonical compact JSON for structured relays, and comma-joined string lists","dev-4: FSM playbook text has unsupported composition (input evaluation or literal identity changed)","dev-6: FSM playbook text could not prove the complete expanded GEARS child-input composition; check literal text, relay substitution/quoting/omission, canonical compact JSON for structured relays, and comma-joined string lists"]}
+```
+
+CODE's three findings match Task 1.
+On DECIDE and DEV the published checker produced byte-identical stdout on parent `058828d7`.
+The bounded search leaves nested result arms unproved, including those beyond DECIDE's parallel proposal join.
+The composition probe supplies a string in place of an optional structured handoff and cannot reconstruct DEV's derived delivery scope from a direct context-field substitution.
+The linked suites exercise real child entry, compare the expanded scope and ordinary requests, and consume the results before and after suspension.
+The upstream REVIEW continuation probe concerns a different state and input.
+
+The linked and contract suites ran with `pnpm exec vitest run --maxWorkers 1`:
+
+| Suites | Result |
+| --- | --- |
+| `reference/sdlc/{branch,decide,dev}.playbook` and the six `code.{fsm.coverage,fsm.introspect,gears-fsm,playbook,playbook.contract,prompt-contract}.test.ts` suites | All 450 passed. The cases cover BRANCH's supplied destination, both proposer prompts, direct and IR implementation, complete nested requests with criteria and checks, and both DEV delivery routes. |
+| `src/{slc-source-contract,compiler-nested-calls,compiler-prompt-prefix}.test.ts` | All 64 passed on final inputs. Updating the scope fixture preserved its requirement to include every phase commit. Keeping DECIDE's topic as a standalone relay preserved the existing out-of-order mutation check. |
+| `reference/sdlc/captain.playbook/captain.playbook.integration.test.ts -t 'publishes DECIDE'` | Both shell cases passed. |
+| `reference/sdlc/code.playbook/captain-repository-entry.integration.test.ts` | All 38 passed, including the branch-through-repair path with a reviewed pre-existing commit. |
+| `reference/sdlc/code.playbook/code-intent-review.integration.test.ts` | All 22 passed together with `PLAYBOOK_INTENT_REVIEW_EVIDENCE_DIR` set to task scratch. After two early stops in a previous full run, the standalone follow-up and clean adoption cases passed both in isolation and in the full rerun at their original deadlines. Their cause did not reproduce. |
+| `src/cross-references.test.ts` | All 27 passed. |
+
+Two `pnpm build` runs on final TypeScript passed.
+After staging the emitted files, the second build left `git diff --exit-code -- ':(glob)**/*.js' ':(glob)**/*.d.ts'` empty, and `git ls-files --others --exclude-standard` found no missed outputs.
+`node scripts/check-slc-definition-closure.mjs ../slc slc` passed.
+`pnpm check:links` resolved all 6,161 relative links, and `bash scripts/check-spdx.sh` passed for 661 files.
+`spex lint` reported 0 errors and 329 warnings.
+`npm run prepush` and `git diff --cached --check` passed.

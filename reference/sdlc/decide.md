@@ -9,61 +9,57 @@ Roles:
 - Coder
 - Reviewer
 
-The caller supplies the topic including any specific context.
-
-When the caller gives a topic, Captain shall relay the complete topic in quotes (`>`) to Coder and Reviewer concurrently and independently.
-Captain shall not wait for either proposal before requesting the other.
-Captain shall give the player bound to each role the following instruction:
+When the caller gives a topic, Captain shall relay the complete topic in quotes (`>`) to both roles concurrently and independently with this shared instruction:
 
 > Original topic: <caller-topic>
 
 ```markdown
-Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.
-Propose your design.
-Keep your proposal coherent, focused, and concise.
-Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.
+Propose a concise design and identify the necessary spec items or DRs.
+Prefer the simplest design that reliably meets the request.
+If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
+Consult @specs/map.md and @specs/meta.md as needed.
 Do not change any files.
 ```
 
 Neither role's player shall receive the other role's proposal until both proposals are complete.
-Each proposal is complete only when its player affirmatively provides a complete design proposal.
-A progress report, status update, or promise of a later proposal supports no proposal outcome.
-A Boss interrupt during the parallel proposal pair shall restart the whole pair so both players receive the same new topic and remain independent.
+Only a complete design proposal qualifies. A progress report, status update or promise does not.
+A Boss interrupt during proposals shall restart both independently on the same new topic.
 
-When both proposals are complete, Captain shall give Coder the following instruction, with the complete topic and Reviewer's complete proposal inserted under their own labels in quotes (`>`):
+When both proposals are complete, Captain shall prompt Coder with the complete quoted topic and Reviewer proposal:
 
 ```markdown
 Synthesize your independent proposal with Reviewer's proposal below.
-Keep to the original topic below and follow what it asks.
-Keep the best, essential parts of either proposal and reject any point that is unsound, unnecessary, or outside the topic.
-Turn the resulting design into the necessary DRs and/or spec items.
+Use the sound, essential parts to write the DRs and spec items the topic requires.
 Follow @specs/meta.md and update @specs/map.md when needed.
 Do not change code or implement the design.
 
-Commit the result as one new commit, following @specs/packages/git.md.
-Make the commit message explain concisely what changed and why.
-Identify every new commit you make.
+Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.
 Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.
 
 > Original topic: \<caller-topic\>
 > Reviewer's independent proposal: \<reviewer-proposal\>
 ```
 
-No transition shall depend on a fixed presentation format of either player's reply.
-Captain shall use the repository-effect receipt as the authoritative identity of Coder's new `decide`-owned commit.
+Transitions shall accept either player's reply without a fixed presentation format.
+Captain shall take Coder's `decide`-owned commit from the repository-effect receipt.
 
-After Coder commits, Captain shall call playbook `review` once for a design review whose next step is CODE's first implementation task. Frame the following ordinary request with the `SDLC-Review/1` header `{kind:'review-design'}`, preserving its quotes (`>`):
+After synthesis, Captain shall call `review` once with this request framed by the `SDLC-Review/1` header `{kind:'review-design'}`:
 
-> Original intent: \<caller-topic\>
-> Review scope: the `decide`-owned commit \<decide-commit\> and its resulting repository state.
-> Coder's independent proposal: \<coder-proposal\>
-> Coder output: \<coder-output\>
+```markdown
+Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.
+Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.
 
-On resumption, keep the declaration made when that call started. A saved call predating design declarations can return clean approval only.
-Both DECIDE successes require the result of that design review and its exact evaluated repository revision, which may include review-fix commits. Take `decideCommit` from the synthesis receipt and `evaluatedRevision` from REVIEW.
+> Original intent: <caller-topic>
+> Review scope: the `decide`-owned commit <decide-commit> and its resulting repository state.
+> Coder's independent proposal: <coder-proposal>
+> Coder output: <coder-output>
+```
+
+Resumption preserves the original declaration. Calls predating it can return clean approval only.
+Both successes take `decideCommit` from the synthesis receipt and `evaluatedRevision` from REVIEW, including any review fixes.
 
 - On clean approval, return `{decideCommit,evaluatedRevision,noUnsettledFindings:true}`.
-- On `status:'ready-with-findings'` for `reviewKind:'design'`, return a distinct success with `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}`. Require the producing review's canonical UUID, the full lowercase Git revision and its nonblank report. Preserve the complete report verbatim. Its obligations remain open for CODE's first implementation task.
+- On `status:'ready-with-findings'` for `reviewKind:'design'`, return `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}` with the producing review's canonical UUID, full lowercase Git revision and complete nonblank report verbatim.
 
-When `review` returns an authored abort or failure, or a terminal result that does not establish either success, `decide` shall report the failure and the last `decide`-owned commit to its caller. A clean flag conflicting with a findings report, or a witness belonging to an implementation review, cannot approve this design.
-When the nested `review` call fails outside that authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.
+On authored abort, failure or invalid approval, return the failure and last `decide`-owned commit. A conflicting clean flag or implementation witness invalidates approval.
+On a control-plane error outside that result contract, park as failed and retain the error.

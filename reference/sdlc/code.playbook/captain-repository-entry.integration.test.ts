@@ -52,9 +52,9 @@ const markers = {
   inspect: 'Inspect the requested material',
   branch: 'Prepare a new branch for this work',
   code: 'First determine whether',
-  task: 'Read the identified IR and implement exactly its next unfinished task',
+  task: 'Implement exactly its next unfinished task',
   diagnosis: 'Diagnose the check wait on the pinned pull request',
-  proposals: 'Propose your design.',
+  proposals: 'Propose a concise design',
   synthesis: 'Synthesize your independent proposal',
   review: 'A new review begins for the review scope.',
   reviewDisposition: 'For each review item, accept or reject it.',
@@ -836,7 +836,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   const deliveryScope = 'Delivery scope: The entire authorized change. For this pull request, include the full change ' +
     'from the merge base with the planned target through the candidate, ' +
     `including authorized commits already present at branch creation (${base}).`;
-  const deliveryReview = 'Require a clean independent review of the full delivery scope and passing verification at the final revision.';
+  const deliveryReview = 'Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
   const repairScope = 'Require clean independent review of the full proposed delivery from the merge base ' +
     'with the pinned target branch through the final repaired revision.';
 
@@ -933,7 +933,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         expect(prompt).toContain(`Evaluated revision: ${initial}`);
         expect(prompt).toContain(`Base revision: ${base}`);
         expect(prompt).toContain(deliveryScope);
-        expect(prompt).toContain(deliveryReview);
+        expect(prompt).toContain('CODE review: passed');
         github.local('push', '--quiet', '-u', 'origin', github.branch);
         expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', 'main',
           '--head', github.branch, '--title', 'Report retry status', '--body', passing)).toBe(github.pullRequestUrl);

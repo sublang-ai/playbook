@@ -616,9 +616,9 @@ describe('DECIDE GEARS to FSM compilation', () => {
       header,
       clean,
       ready,
-      'Preserve the complete report verbatim.',
-      'shall report the failure and the last `decide`-owned commit',
-      'shall park as failed and retain the control-plane error',
+      'complete nonblank report verbatim',
+      'return the failure and last `decide`-owned commit',
+      'park as failed and retain the error',
     ]) {
       expect(sourceText).toContain(phrase);
     }
@@ -636,7 +636,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
         'A conflicting clean flag or an implementation verification witness',
       ]],
       ['decide-8', ['shall park as failed and retain the control-plane error']],
-      ['decide-15', [header, "CODE's first implementation task as the next step"]],
+      ['decide-15', [header, 'A resumed call keeps its original declaration']],
     ] as const) {
       const body = itemBodies.find((item) => item.id === id)?.body;
       for (const phrase of phrases) expect(body, id).toContain(phrase);
@@ -754,7 +754,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
     expect(states.done?.description).toContain(
       'review established no unsettled findings',
     );
-    expect(states.passedWithFindings?.description).toMatch(/first implementation task.*remaining corrections/i);
+    expect(states.passedWithFindings?.description).toMatch(/readiness with findings.*remaining corrections/i);
     expect(states.reportedReviewFailure?.description).toContain(
       "reported review's abort, failure, or unestablished result",
     );

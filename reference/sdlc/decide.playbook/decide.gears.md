@@ -6,7 +6,7 @@
 ## Intent
 
 `decide` settles a caller's topic as decision records (DRs) and/or spec items: Coder and Reviewer each propose a design without seeing the other's, Coder synthesizes both proposals into one commit, and `review` examines that commit.
-It returns the reviewed revision and any design findings that CODE can settle in its first implementation task, or reports the review's failure.
+It returns the reviewed revision and any remaining design findings, or reports the review's failure.
 
 Roles:
 
@@ -24,7 +24,7 @@ When a caller starts `decide`, the caller shall supply the topic including any s
 When the correlated design review [[decide-4](#decide-4)] approves the supplied scope, `decide` shall return its receipt-owned `decideCommit` [[decide-14](#decide-14)] and REVIEW's exact `evaluatedRevision`, which may include review-fix commits, in one of two distinct successes:
 
 - Clean approval returns `{decideCommit,evaluatedRevision,noUnsettledFindings:true}`.
-- A `ready-with-findings` design result with the producing Reviewer's canonical UUID, a full lowercase Git revision and a nonblank report returns `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}`. Carry the complete report verbatim with its open obligations for CODE's first implementation task.
+- A `ready-with-findings` design result with the producing Reviewer's canonical UUID, a full lowercase Git revision and a nonblank report returns `{status:'ready-with-findings',decideCommit,evaluatedRevision,sourceReviewId,reviewerOutput}`. Carry the complete report verbatim.
 
 ### decide-7
 
@@ -48,10 +48,10 @@ Parallel group: independent-proposals
 
 When the caller gives a topic [[decide-5](#decide-5)] or a Boss interrupt restarts the parallel proposal pair with a new topic [[decide-9](#decide-9)], Captain shall relay the complete topic to Coder in quotes and prompt Coder:
 
-> Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.
-> Propose your design.
-> Keep your proposal coherent, focused, and concise.
-> Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.
+> Propose a concise design and identify the necessary spec items or DRs.
+> Prefer the simplest design that reliably meets the request.
+> If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
+> Consult @specs/map.md and @specs/meta.md as needed.
 > Do not change any files.
 >
 > > Original topic: <caller-topic>
@@ -65,10 +65,10 @@ Parallel group: independent-proposals
 
 When the caller gives a topic [[decide-5](#decide-5)] or a Boss interrupt restarts the parallel proposal pair with a new topic [[decide-9](#decide-9)], Captain shall relay the complete topic to Reviewer in quotes and prompt Reviewer:
 
-> Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.
-> Propose your design.
-> Keep your proposal coherent, focused, and concise.
-> Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.
+> Propose a concise design and identify the necessary spec items or DRs.
+> Prefer the simplest design that reliably meets the request.
+> If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
+> Consult @specs/map.md and @specs/meta.md as needed.
 > Do not change any files.
 >
 > > Original topic: <caller-topic>
@@ -81,15 +81,11 @@ Results:
 When both proposals are complete [[decide-1](#decide-1)] [[decide-2](#decide-2)], Captain shall relay the complete topic and Reviewer's complete proposal to Coder under their own labels in quotes and prompt Coder:
 
 > Synthesize your independent proposal with Reviewer's proposal below.
-> Keep to the original topic below and follow what it asks.
-> Keep the best, essential parts of either proposal and reject any point that is unsound, unnecessary, or outside the topic.
-> Turn the resulting design into the necessary DRs and/or spec items.
+> Use the sound, essential parts to write the DRs and spec items the topic requires.
 > Follow @specs/meta.md and update @specs/map.md when needed.
 > Do not change code or implement the design.
 >
-> Commit the result as one new commit, following @specs/packages/git.md.
-> Make the commit message explain concisely what changed and why.
-> Identify every new commit you make.
+> Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.
 > Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.
 >
 > > Original topic: <caller-topic>
@@ -102,6 +98,9 @@ Results:
 
 When Coder commits the synthesized result [[decide-3](#decide-3)], Captain shall call playbook `review`:
 
+> Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.
+> Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.
+>
 > > Original intent: <caller-topic>
 > > Review scope: the `decide`-owned commit <decide-commit> and its resulting repository state.
 > > Coder's independent proposal: <coder-proposal>
@@ -129,9 +128,9 @@ Neither role's player shall receive the other role's proposal [[decide-1](#decid
 
 ### decide-15
 
-`decide` shall establish the next-step declaration for its `review` call [[decide-4](#decide-4)] as follows:
+`decide` shall establish the design declaration for its `review` call [[decide-4](#decide-4)] as follows:
 
-- For a fresh call, frame the quoted ordinary request (`>`) with the `SDLC-Review/1` header `{kind:'review-design'}`, declaring CODE's first implementation task as the next step.
+- For a fresh call, frame the ordinary request with the `SDLC-Review/1` header `{kind:'review-design'}`.
 - A resumed call keeps its original declaration, so a saved call predating the header remains eligible only for clean approval [[decide-6](#decide-6)].
 
 ## Verification
@@ -143,7 +142,7 @@ While both players have provided complete proposals and Coder has committed the 
 - relay the caller's complete topic to Coder and to Reviewer [[decide-5](#decide-5)] [[decide-1](#decide-1)] [[decide-2](#decide-2)], requesting each proposal without waiting for the other [[decide-10](#decide-10)];
 - give neither player the other's proposal before both proposals are complete [[decide-11](#decide-11)];
 - prompt Coder to synthesize with the topic and Reviewer's complete proposal [[decide-3](#decide-3)];
-- call `review` once with the design declaration and a quoted request naming the commit identified by the repository receipt [[decide-4](#decide-4)] [[decide-14](#decide-14)] [[decide-15](#decide-15)];
+- call `review` once with the design declaration and a request naming the receipt-owned commit and relaying any criteria, checks and intended use in the caller's topic [[decide-4](#decide-4)] [[decide-14](#decide-14)] [[decide-15](#decide-15)];
 - return that commit with the evaluated revision on clean approval, or with the evaluated revision, exact source ID and complete report on conditional design approval [[decide-6](#decide-6)].
 
 ### decide-17

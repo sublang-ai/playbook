@@ -543,16 +543,15 @@ describe('linked CODE runtime', () => {
     );
     expect(host.playerCalls[0]?.prompt).not.toContain('`Commit: `');
     expect(host.childRequests).toHaveLength(1);
-    expect(host.childRequests[0]).toMatchObject({
-      playbookId: 'review',
-      text: encodeReviewHandoff('review',
-        '> Original intent: Fix the bug.\n' +
+    expect(host.childRequests[0]?.playbookId).toBe('review');
+    const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
+    expect(review.handoff).toEqual({ kind: 'review-implementation' });
+    expect(review.request.endsWith(
+        '\n\n> Original intent: Fix the bug.\n' +
         '> Preserve compatibility.\n' +
         `> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.\n` +
         '> Coder output: Tests passed.',
-        { kind: 'review-implementation' },
-      ),
-    });
+    )).toBe(true);
     expect(host.statuses).toContain('→ directCommit');
     expect(acceptedOutcomes(host)).toContainEqual({
       source: 'firstPhase',
@@ -679,7 +678,7 @@ describe('linked CODE runtime', () => {
       for (const call of host.playerCalls) {
         expect(call.prompt).toContain('After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work;');
         expect(call.prompt).toContain('they imply an unfinished IR task only when the IR assigns that work to a remaining task.');
-        expect(call.prompt).toContain('in ordinary prose without a required marker.');
+        expect(call.prompt).toContain('Report what the IR and completed work establish in ordinary prose.');
       }
       expect(host.judgePrompts).toHaveLength(2);
       outputs.forEach((output, index) => expect(host.judgePrompts[index]).toContain(output));
@@ -1354,16 +1353,16 @@ describe('linked CODE runtime', () => {
     // DR-102: one REVIEW after the final task names every phase commit oldest
     // first and relays the IR number; the reentered IR-task leaf ran the
     // second task as its own governed player call before it.
-    expect(host.childRequests.map(({ text }) => text)).toEqual([
-      encodeReviewHandoff('review',
-        '> Original intent: Implement the large change.\n' +
-          `> Review scope: all requested work, including ${host.commitOids.join(', ')} and the resulting repository state.\n` +
-          '> Coder output: Completed task 2.\n' +
-          '\n' +
-          '> IR number: 040',
-        { kind: 'review-implementation' },
-      ),
-    ]);
+    expect(host.childRequests).toHaveLength(1);
+    const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
+    expect(review.handoff).toEqual({ kind: 'review-implementation' });
+    expect(review.request.endsWith(
+      '\n\n> Original intent: Implement the large change.\n' +
+        `> Review scope: all requested work, including ${host.commitOids.join(', ')} and the resulting repository state.\n` +
+        '> Coder output: Completed task 2.\n' +
+        '\n' +
+        '> IR number: 040',
+    )).toBe(true);
     expect(host.commitOids).toHaveLength(3);
     for (const call of host.playerCalls) {
       expect(call.prompt).not.toContain('Previous phase review');
@@ -1456,6 +1455,7 @@ describe('linked CODE runtime', () => {
       const savedCall = historical.suspendedCall!;
       const { request, handoff } = decodeReviewHandoff('review', savedCall.text);
       expect(handoff).toEqual({ kind: 'review-implementation' });
+      const historicalRequest = request.slice(request.indexOf('> Original intent:'));
       const machine = historical.machine as unknown as {
         context: { reviewDeclared?: true; firstImplementationCommit?: string };
         children: Record<string, { snapshot: { input?: { text?: string } } }>;
@@ -1464,8 +1464,8 @@ describe('linked CODE runtime', () => {
       if (invocation?.snapshot.input === undefined) throw new Error('Expected the persisted REVIEW invocation');
       delete machine.context.reviewDeclared;
       delete machine.context.firstImplementationCommit;
-      invocation.snapshot.input.text = request;
-      historical.suspendedCall = { ...savedCall, text: request };
+      invocation.snapshot.input.text = historicalRequest;
+      historical.suspendedCall = { ...savedCall, text: historicalRequest };
 
       if (restored.restore === undefined) throw new Error('Expected CODE snapshot restore');
       await restored.restore(session, historical);
@@ -1815,7 +1815,7 @@ describe('linked CODE runtime', () => {
       expect(host.playerCalls[0]?.prompt).toContain(`> Inherited design findings: ${report.reviewerOutput.replaceAll('\n', '\n> ')}`);
       expect(host.judgePrompts).toHaveLength(1);
       const offeredOutcome = host.judgePrompts[0]?.split('\n').find(line => line.startsWith(`- \`${guard}\` — `));
-      expect(offeredOutcome).toContain('its commit accounts for every finding with the correction\'s location or evidence that the stated condition already holds, and Coder\'s result reports every disposition.');
+      expect(offeredOutcome).toContain("The commit accounts for every obligation due in this phase, including any inherited design findings, with each correction's location or evidence that it already holds. Coder's result reports each disposition.");
       expect(host.judgePrompts[0]).toContain(finalText);
       expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
       expect(runtime.describe?.().lastError?.message).toContain(reading.account);
@@ -1918,9 +1918,15 @@ describe('linked CODE runtime', () => {
   );
 
   const apparentHeader = encodeReviewHandoff('code', 'This is ordinary request text.', { kind: 'design', report: DESIGN_REPORT });
+  const ordinaryRequest = [
+    'Add the flag and keep the existing default. Review the full parser change since the merge base.',
+    'Require `pnpm test` at the final revision and verify the default at the first implementation commit.',
+    'Use the assessment to decide whether to start a documentation pilot.',
+  ].join('\n');
   it.each([
     ['a direct request with an apparent header', false, apparentHeader, apparentHeader],
-    ['an ordinary nested request', true, 'Make the change.\nSecond line.', 'Make the change.\nSecond line.'],
+    ['an ordinary direct request', false, ordinaryRequest, ordinaryRequest],
+    ['an ordinary nested request', true, ordinaryRequest, ordinaryRequest],
     ['an escaped nested request', true, encodeReviewHandoff('code', apparentHeader), apparentHeader],
   ] as const)('preserves %s as ordinary text', async (_label, nested, text, request) => {
     const host = await harness({
@@ -1940,6 +1946,11 @@ describe('linked CODE runtime', () => {
       const review = decodeReviewHandoff('review', host.childRequests[0]!.text);
       expect(review.handoff).toEqual({ kind: 'review-implementation' });
       expect(review.request).toContain(`> Original intent: ${quotedRequest}`);
+      expect(review.request).toContain(`> Review scope: all requested work, including ${host.commitOids[0]} and the resulting repository state.`);
+      expect(review.request).toContain('meets the stated acceptance and review criteria.');
+      expect(review.request).toContain('Count a pass only while the check definition and repository inputs match the evaluated revision.');
+      expect(review.request).toContain('When making a review fix, rerun required checks whose definitions or inputs changed');
+      expect(review.request).toContain('Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.');
     } finally {
       await runtime.dispose();
     }
@@ -2179,7 +2190,7 @@ describe('linked CODE runtime', () => {
       expect(host.playerCalls).toHaveLength(1);
       const firstPrompt = host.playerCalls[0]?.prompt;
       expect(firstPrompt).toContain('ask one question naming the affected paths and the alternatives before acting on them');
-      expect(firstPrompt).toContain("also execute the original change's relayed checks and retain its IR reference");
+      expect(firstPrompt).toContain('also run every required check supplied in the request and retain any supplied IR reference');
       for (const line of [
         ...request.split('\n'), '- modified: retry.json', '- staged: boss-notes.txt', '- untracked: local-ide.txt',
       ]) {

@@ -102,7 +102,7 @@ When Analyst chooses the code path [[dev-1](#dev-1)] or `branch` succeeds on the
 > > Planning result: <planning-result>
 > > Delivery scope: <delivery-scope>
 > > Implementation requirement: Create or continue an IR for this change, even for a single task.
-> > Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.
+> > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
 ### dev-3
 
@@ -111,6 +111,7 @@ When Analyst chooses the decide then code path [[dev-1](#dev-1)] or `branch` suc
 > > Original request: <development-request>
 > > Prior discussion: <discussion-context>
 > > Planning result: <planning-result>
+> > Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.
 
 ### dev-4
 
@@ -121,9 +122,10 @@ When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call
 > > Planning result: <planning-result>
 > > DECIDE commit: <decide-commit>
 > > Evaluated revision: <evaluated-revision>
+> > Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.
 > > Delivery scope: <delivery-scope>
 > > Implementation requirement: Create or continue an IR for this change, even for a single task.
-> > Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.
+> > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
 ### dev-5
 
@@ -144,7 +146,6 @@ While the selected path is code via pull request or decide then code via pull re
 > > Branch: <branch>
 > > Base revision: <base-revision>
 > > Delivery scope: <delivery-scope>
-> > Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.
 > > CODE commit: <last-code-commit>
 > > CODE review: passed
 > > Evaluated revision: <final-evaluated-revision>
@@ -198,7 +199,7 @@ When `branch` succeeds [[dev-5](#dev-5)] [[dev-35](#dev-35)], `dev` shall contin
 
 ### dev-25
 
-`dev` shall not separately call `review` for the design scope [[dev-4](#dev-4)] already reviewed by `decide` [[dev-3](#dev-3)].
+Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` [[dev-3](#dev-3)] as its sole design assessment.
 
 ### dev-26
 
@@ -248,10 +249,10 @@ While Analyst has chosen the code path, when `code` succeeds [[dev-35](#dev-35)]
 
 While Analyst has chosen the decide then code path and `decide` has succeeded, when `code` succeeds [[dev-35](#dev-35)], a `dev` run shall:
 
-- call `decide` with the request, the discussion context, and the planning note [[dev-3](#dev-3)];
+- call `decide` with the request, the discussion context, the planning note, and how the decision will be used [[dev-3](#dev-3)];
 - call `code` after `decide` succeeds [[dev-4](#dev-4)], requiring an IR and adding the `decide`-owned commit and evaluated revision from the canonical structured result of `decide` [[dev-26](#dev-26)];
-- send the ordinary CODE call on clean DECIDE success and frame it with the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
-- make no call of its own to `review` [[dev-25](#dev-25)] and none to `branch` or `pr` [[dev-24](#dev-24)];
+- send the ordinary CODE call on clean DECIDE success and frame it with the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)], requiring corrections in the first implementation task and independent verification at that commit and the final evaluated revision [[dev-4](#dev-4)];
+- use DECIDE's result as the sole design assessment before CODE [[dev-25](#dev-25)] and call neither `branch` nor `pr` [[dev-24](#dev-24)];
 - complete with clean CODE success, carrying the matching design witness when the design report was sent [[dev-35](#dev-35)] and returning that successful result [[dev-8](#dev-8)].
 
 ### dev-29

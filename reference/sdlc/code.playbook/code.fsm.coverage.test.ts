@@ -5,7 +5,7 @@ import { createActor, fromPromise, waitFor } from 'xstate';
 import { describe, expect, it } from 'vitest';
 
 import { ACCEPTED_OUTCOME_ACTION_TYPE } from '../../../src/accepted-outcome.js';
-import { encodeReviewHandoff } from '../../../src/review-handoff.js';
+import { decodeReviewHandoff } from '../../../src/review-handoff.js';
 import {
   codeMachine,
   type CodeContext,
@@ -554,12 +554,13 @@ describe('CODE FSM transition coverage', () => {
       allReviewsPassed: true,
     });
     // A direct intent names its one commit and relays no IR block.
-    expect(workflow.reviewInputs[0]?.text).toBe(encodeReviewHandoff('review',
-      '> Original intent: Fix the bug.\n' +
+    const review = decodeReviewHandoff('review', workflow.reviewInputs[0]!.text);
+    expect(review.handoff).toEqual({ kind: 'review-implementation' });
+    expect(review.request.endsWith(
+      '\n\n> Original intent: Fix the bug.\n' +
         '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
         '> Coder output: Committed the change.',
-      { kind: 'review-implementation' },
-    ));
+    )).toBe(true);
     expect(snapshot.context.codeCommits).toEqual(['abc123']);
   });
 
@@ -616,14 +617,15 @@ describe('CODE FSM transition coverage', () => {
     ]);
     // CODE-3 names every phase commit oldest first and relays the IR number
     // as the Source's second, separate quote block.
-    expect(workflow.reviewInputs[0]?.text).toBe(encodeReviewHandoff('review',
-      '> Original intent: Large change.\n' +
+    const review = decodeReviewHandoff('review', workflow.reviewInputs[0]!.text);
+    expect(review.handoff).toEqual({ kind: 'review-implementation' });
+    expect(review.request.endsWith(
+      '\n\n> Original intent: Large change.\n' +
         '> Review scope: all requested work, including ir040, task1, task2 and the resulting repository state.\n' +
         '> Coder output: Completed task 2.\n' +
         '\n' +
         '> IR number: 040',
-      { kind: 'review-implementation' },
-    ));
+    )).toBe(true);
     expect(snapshot.context.codeCommits).toEqual(['ir040', 'task1', 'task2']);
   });
 

@@ -77,14 +77,19 @@ const PLANNING_RELAY_TEMPLATE = [
 ];
 const IMPLEMENTATION_REQUIREMENT =
   '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-const REVIEW_REQUIREMENT =
-  '> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.';
-const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', IMPLEMENTATION_REQUIREMENT, REVIEW_REQUIREMENT];
+const DELIVERY_USE =
+  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
+const DESIGN_USE =
+  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
+const DESIGN_CORRECTIONS =
+  '> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.';
+const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', IMPLEMENTATION_REQUIREMENT, DELIVERY_USE];
 const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, ...CODE_REQUIREMENTS];
 const CODE_AFTER_DECIDE_TEMPLATE = [
   ...PLANNING_RELAY_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
+  DESIGN_CORRECTIONS,
   ...CODE_REQUIREMENTS,
 ];
 
@@ -337,20 +342,17 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     ).toBe(false);
   });
 
-  it('compiles the planning relays and the IR requirement on both CODE calls', () => {
+  it('compiles the planning relays and each child request’s use and requirements', () => {
     expect(byId.get('dev-2')?.prompt).toEqual(CODE_TEMPLATE);
-    expect(byId.get('dev-3')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
+    expect(byId.get('dev-3')?.prompt).toEqual([...PLANNING_RELAY_TEMPLATE, DESIGN_USE]);
     expect(byId.get('dev-4')?.prompt).toEqual(CODE_AFTER_DECIDE_TEMPLATE);
     expect(byId.get('dev-5')?.prompt).toEqual(PLANNING_RELAY_TEMPLATE);
     expect(byId.get('dev-6')?.prompt).toEqual([
-      '> Original request: <development-request>',
-      '> Prior discussion: <discussion-context>',
-      '> Planning result: <planning-result>',
+      ...PLANNING_RELAY_TEMPLATE,
       '> Issue summary: <issue-summary>',
       '> Branch: <branch>',
       '> Base revision: <base-revision>',
       '> Delivery scope: <delivery-scope>',
-      REVIEW_REQUIREMENT,
       '> CODE commit: <last-code-commit>',
       '> CODE review: passed',
       '> Evaluated revision: <final-evaluated-revision>',
@@ -374,14 +376,14 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
         planningRelay,
         '> Delivery scope: The entire authorized change.',
         IMPLEMENTATION_REQUIREMENT,
-        REVIEW_REQUIREMENT,
+        DELIVERY_USE,
       ].join('\n'),
     });
     expect(nested.get('callDecide')).toEqual({
       stateId: 'callDecide',
       sourceItem: 'DEV-3',
       playbookId: 'decide',
-      text: planningRelay,
+      text: [planningRelay, DESIGN_USE].join('\n'),
     });
     expect(nested.get('callCodeAfterDecide')).toEqual({
       stateId: 'callCodeAfterDecide',
@@ -391,9 +393,10 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
         planningRelay,
         `> DECIDE commit: ${CONTEXT.decideCommit}`,
         `> Evaluated revision: ${CONTEXT.evaluatedRevision}`,
+        DESIGN_CORRECTIONS,
         `> Delivery scope: The entire authorized change. Include the decision commit ${CONTEXT.decideCommit} and its review fixes through ${CONTEXT.evaluatedRevision}.`,
         IMPLEMENTATION_REQUIREMENT,
-        REVIEW_REQUIREMENT,
+        DELIVERY_USE,
       ].join('\n'),
     });
 
@@ -451,17 +454,16 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
 
   it('pins every authored child outcome to its compiled route', () => {
     for (const clause of [
-      '`dev` completes with the successful result of its final child call.',
-      'An authored child abort, failure or insufficient success stops the path and relays the canonical result.',
+      "`dev` completes with its final child's successful result.",
+      'An authored child abort, failure or insufficient success stops the path and relays its canonical result.',
       'An out-of-contract call failure parks `dev` with its control-plane error.',
-      "Use only each child's canonical structured result, with full lowercase Git OIDs for every revision.",
-      'After `decide` succeeds, `dev` shall call playbook `code`',
-      '`dev` makes no separate design review call.',
-      'For code via pull request and decide then code via pull request, `dev` shall first call playbook `branch`',
-      'After `branch` succeeds, continue with the corresponding calls above.',
+      "`dev` shall use each child's canonical structured result as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision",
+      'For code, or after any required decision succeeds, `dev` calls `code`',
+      'DECIDE gives the sole design assessment before implementation',
+      'On either pull-request path, `dev` first calls `branch`',
+      'On success it continues with the corresponding plain path through implementation.',
       'Clean, verified CODE success completes a plain path.',
-      'On a PR path it authorizes the call to `pr`',
-      'A plain path calls neither `branch` nor `pr`.',
+      'On a PR path, call `pr` with the common context',
     ]) {
       expect(source).toContain(clause);
     }
@@ -485,7 +487,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       }
     }
     expect(gearsSection('dev-25')).toContain(
-      '`dev` shall not separately call `review` for the design scope [[dev-4](#dev-4)] already reviewed by `decide` [[dev-3](#dev-3)].',
+      'Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` [[dev-3](#dev-3)] as its sole design assessment.',
     );
     // Only after `decide` succeeds does `dev` call `code`, with the
     // `decide`-owned commit and evaluated revision from `decide`'s result.

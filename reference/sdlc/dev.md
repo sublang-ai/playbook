@@ -50,65 +50,47 @@ The session Captain shall present that response to Boss and, after Boss replies,
 Discussion complete is available only after a Boss reply, when that reply settles that no repository work should follow.
 It completes `dev` without a child call or repository change.
 
-For code, `dev` shall call playbook `code` with this request in quotes (`>`):
-
-> Original request: <development-request>
-> Prior discussion: <discussion-context>
-> Planning result: <planning-result>
-> Delivery scope: <delivery-scope>
-> Implementation requirement: Create or continue an IR for this change, even for a single task.
-> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.
-
-For decide then code, `dev` shall call playbook `decide` with the development request, relevant discussion context, and planning result in quotes (`>`).
+Every child request begins with this common context in quotes (`>`):
 
 > Original request: <development-request>
 > Prior discussion: <discussion-context>
 > Planning result: <planning-result>
 
-After `decide` succeeds, `dev` shall call playbook `code` with this request in quotes (`>`):
+On either pull-request path, `dev` first calls `branch` with the common context, including the planned destination. On success it continues with the corresponding plain path through implementation.
 
-> Original request: <development-request>
-> Prior discussion: <discussion-context>
-> Planning result: <planning-result>
+For decide then code, `dev` calls `decide` and adds this use in quotes (`>`):
+
+> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.
+
+After `decide` succeeds, prepend these design details to the CODE delivery requirements in quotes (`>`):
+
 > DECIDE commit: <decide-commit>
 > Evaluated revision: <evaluated-revision>
+> Design corrections: If a design report accompanies this request, record every remaining correction in the IR and settle it in the first implementation task. Require independent verification of the corrections at that commit and at the final evaluated revision.
+
+For code, or after any required decision succeeds, `dev` calls `code` with the common context, any design details, and these shared delivery requirements in quotes (`>`):
+
 > Delivery scope: <delivery-scope>
 > Implementation requirement: Create or continue an IR for this change, even for a single task.
-> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.
+> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
-The delivery scope covers the entire authorized change. When `decide` ran, include its decision commit and review fixes through its evaluated revision. For PR delivery include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch creation. Use the same scope in both the CODE and PR requests.
-`dev` makes no separate design review call.
+The scope covers the entire authorized change, including any decision commit and its review fixes through its evaluated revision. For PR delivery include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch creation. Use the same scope in both the CODE and PR requests.
 
-For code via pull request and decide then code via pull request, `dev` shall first call playbook `branch` with the development request, relevant discussion context, and planning result in quotes (`>`).
+Clean, verified CODE success completes a plain path. On a PR path, call `pr` with the common context and these delivery details in quotes (`>`), using CODE's clean result as its sole review evidence:
 
-> Original request: <development-request>
-> Prior discussion: <discussion-context>
-> Planning result: <planning-result>
-
-After `branch` succeeds, continue with the corresponding calls above.
-
-Clean, verified CODE success completes a plain path. On a PR path it authorizes the call to `pr` with this ordinary request in quotes (`>`) and CODE's clean result as its sole review evidence:
-
-> Original request: <development-request>
-> Prior discussion: <discussion-context>
-> Planning result: <planning-result>
 > Issue summary: <issue-summary>
 > Branch: <branch>
 > Base revision: <base-revision>
 > Delivery scope: <delivery-scope>
-> Review requirement: Require a clean independent review of the full delivery scope and passing verification at the final revision.
 > CODE commit: <last-code-commit>
 > CODE review: passed
 > Evaluated revision: <final-evaluated-revision>
 
-A plain path calls neither `branch` nor `pr`.
+`dev` shall use each child's canonical structured result as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision:
 
-`dev` completes with the successful result of its final child call.
-`dev` shall accept DECIDE's exact clean or ready-with-findings shape. A ready-with-findings result requires a canonical source review UUID and nonblank Reviewer output.
-`dev` shall require CODE's exact `complete` result with `allReviewsPassed: true` on both routes. Its `verifiedDesign` witness is required only when CODE received a design report and must match the report's `sourceReviewId` and `evaluatedRevision` as `designRevision`, with a full `firstImplementationCommit` OID. Otherwise omit the witness.
-`dev` shall accept PR success only with a confirmed merge, the pull request number and URL, and whether the local default branch was updated.
-An authored child abort, failure or insufficient success stops the path and relays the canonical result. An out-of-contract call failure parks `dev` with its control-plane error.
+- BRANCH gives the issue or request summary, branch and branch base.
+- DECIDE gives the sole design assessment before implementation, with the decision commit and evaluated revision in its exact clean or ready-with-findings shape. On clean success, send the ordinary CODE request. On ready-with-findings success, frame the CODE request with the typed `design` header using DECIDE's canonical `sourceReviewId` UUID, `evaluatedRevision` and nonblank verbatim `reviewerOutput`.
+- CODE gives the implementation commit and final evaluated revision in its exact `complete` result with `allReviewsPassed: true` on both routes. Require `verifiedDesign` only when CODE received a design report. Its `sourceReviewId` and `designRevision` match the report's ID and evaluated revision, and its `firstImplementationCommit` is a full Git OID. Otherwise require the witness to be absent.
+- PR proves the merge, the pull request number and URL, and whether the local default branch was updated.
 
-Take the issue or request summary, branch and branch base from BRANCH, the decision commit and evaluated revision from DECIDE, and the implementation commit and final evaluated revision from CODE. Use only each child's canonical structured result, with full lowercase Git OIDs for every revision.
-
-On ready-with-findings DECIDE success, frame the CODE request with the typed `design` header using DECIDE's `sourceReviewId`, `evaluatedRevision` and verbatim `reviewerOutput`. On clean DECIDE success, send the ordinary request.
+`dev` completes with its final child's successful result. An authored child abort, failure or insufficient success stops the path and relays its canonical result. An out-of-contract call failure parks `dev` with its control-plane error.

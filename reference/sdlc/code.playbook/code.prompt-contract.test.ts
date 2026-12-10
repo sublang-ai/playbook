@@ -121,7 +121,7 @@ describe('CODE player prompt composition', () => {
     );
     expect(firstPhase).toBeDefined();
     const prompt = composePlayerPrompt(firstPhase!.getInput(ACTUAL_CONTEXT), promptIdentity);
-    expect(prompt).toContain('When the caller requires an IR for this change, as DEV does, create one even for a single task. Without that requirement, implement a one-commit change directly and create an IR for a larger change.');
+    expect(prompt).toContain('For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.');
     expect(prompt).toContain('Name the required checks in Verification as runnable commands or reproducible procedures.');
   });
 
@@ -132,7 +132,8 @@ describe('CODE player prompt composition', () => {
         "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them",
         'ask one question naming the affected paths and the alternatives before acting on them',
         'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions.',
-        "In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.",
+        'In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.',
+        'In a new IR, record the requested obligations and follow their task assignments.',
         'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result.',
         'Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.',
       ]) {
