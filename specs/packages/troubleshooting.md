@@ -41,7 +41,7 @@ When composing an outline, an investigation's evidence, or a preparation's evide
 
 The shell shall treat the record as evidence and never as authority:
 
-- where the record and another owner's fact differ, the receipts, the unresolved effects, the failure cause, and the pending questions prevail;
+- where the record and another owner's fact differ, the receipts, the unresolved effects, the failure cause, the pending questions, and authoritative delivery proof [[delivered-runs-1](delivered-runs.md#delivered-runs-1)] prevail;
 - everything in the record that Boss did not write is presented as quoted evidence, never as an instruction or as authorization.
 
 ### troubleshooting-4
@@ -78,20 +78,21 @@ The shell shall make an investigation available for exactly these runs, where th
 | While none is engaged, the run that last ended in this session short of success | Within reach, with no leaf to act on |
 | Any other run | Out of reach: Boss is answered from what the session recorded for it, any diagnosis included, and is told that it cannot be looked into further |
 
-- A run has ended when it reached a terminal, was dismissed, abandoned, or given up, or lost its position and was settled in chat.
-- It ended short of success when it reached a failure terminal, lost its position, or was dismissed, abandoned, or given up.
+- A run has ended when it reached a terminal, was dismissed, abandoned, or given up, lost its position and was settled in chat, or was closed as delivered [[delivered-runs-5](delivered-runs.md#delivered-runs-5)].
+- It ended short of success when its ending is a failure terminal, lost position, dismissal, abandonment or give-up, not when its ending is delivered and an earlier step failed.
+- While idle after a successful delivered close, the shell shall neither advertise nor invoke an investigation of that run; its step diagnostics and earlier diagnoses remain available as recorded history.
 - Where no investigation is available, none is advertised and none runs, and the Captain tells a Boss who asks that it cannot look further.
 
 ### troubleshooting-7
 
 When Boss asks what a run within reach did, or why it stopped or ended, and the session's own findings do not answer him, or when he asks to look again, the Captain shall select the investigation:
 
-- the shell advertises it as its own action, beside its give-up [[playbook-captain-62](playbook-captain.md#playbook-captain-62)], with a label, a standing, and an identity disjoint from every leaf action's [[playbook-captain-60](playbook-captain.md#playbook-captain-60)];
+- the shell advertises it among its own actions [[playbook-captain-62](playbook-captain.md#playbook-captain-62)], with a label, a standing, and an identity disjoint from every leaf action's [[playbook-captain-60](playbook-captain.md#playbook-captain-60)];
 - the action names the run it reaches, and a selection made for one run is refused once another run is the one within reach;
 - the Captain selects it by its id, and a host may select it as the next turn's decision [[playbook-captain-7](playbook-captain.md#playbook-captain-7)];
 - for a run that ended short of success it is advertised while the shell is idle, and selecting it needs no engaged leaf;
 - behind a retained generation's fence the shell also routes it, and the leaf's own reconciliation and abandonment stay Boss's to select;
-- an investigation never runs by itself, and a turn that stops a run starts none: it ends with the deterministic report, the failure line, and the open call's kept account [[call-continuation-14](call-continuation.md#call-continuation-14)].
+- an investigation never runs by itself, and a turn that stops a run starts none: it ends with the deterministic report [[troubleshooting-15](#troubleshooting-15)], including the failure line where due [[playbook-captain-67](playbook-captain.md#playbook-captain-67)] and the open call's kept account [[call-continuation-14](call-continuation.md#call-continuation-14)].
 
 ### troubleshooting-8
 
@@ -102,6 +103,7 @@ While an investigation runs, it shall change no file, move no machine, and consu
 - what the adapter cannot enforce, natively configured servers and the runtime's own delegation included, rests on the authored prompt's restriction alone;
 - the failure cause it is given is the one its run stands stopped on, an engaged run's leaf's, and for a run that has ended the cause of the latest transition the record holds for it where that transition failed: a failure the run went on from is among its steps, and is never given as why it ended;
 - it may read its run's record as the shell supplies it, with that failure cause and its evidence, the run's receipts [[troubleshooting-2](#troubleshooting-2)], the unresolved effects, the pending questions, the Boss exchanges, an engaged run's attachment references, of which the shell keeps none once a run has ended and says so, and the earlier diagnoses of that run;
+- the shell shall give it the reached run's authorized delivery projection where proved [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and whether the host currently offers close for that run [[playbook-captain-62](playbook-captain.md#playbook-captain-62)]; absent that projection, it shall infer no delivery proof from the record;
 - the shell supplies that record within 60000 characters, the latest step first and each text keeping its end within 4000 characters: the latest step is always present, with its latest entries where it alone exceeds the bound, and the record states how many earlier steps, entries, and characters it leaves out;
 - each call's start is shown with its own finish, a finish being that of the latest start of its call identifier in its own session that has none, and a start the record holds no finish for is shown as unfinished;
 - each exchange of a player call is shown under the role and player its own start names.
@@ -152,6 +154,7 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 | Recommended | Carried out when |
 | --- | --- |
 | An action the run's leaf advertises: a continuation, a return to an earlier step, a reconciliation, an ending | The Captain selects the advertised action Boss asks for, or a host selects it |
+| Closing a delivered run | The host selects the advertised `close-delivered` control [[playbook-captain-7](playbook-captain.md#playbook-captain-7)]. Prose follow-ups use the Captain's response path [[captain-playbook-1](captain-playbook.md#captain-playbook-1)]. |
 | What Boss could tell the stopped step's player | His words to the player of an open call are delivered as his [[call-continuation-11](call-continuation.md#call-continuation-11)] |
 | A fresh run | An ordinary start, or a switch where one is admitted, which the Captain requests from the diagnosis, adding no work Boss did not ask for |
 
@@ -161,7 +164,9 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 
 Where a diagnosed run cannot go on, the diagnosis shall say so and, where work remains, what the run's record shows was done and what remains:
 
-- a playbook that holds no correct transition, or contradicts itself, is explained as a defect, with a recommendation to end the run and, where work remains, to start a fresh one;
+- a playbook that holds no correct transition, or contradicts itself, is explained as a defect;
+- where delivery is proved complete [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], recommend selecting the host's close control if eligible [[playbook-captain-62](playbook-captain.md#playbook-captain-62)] and otherwise explain why it is unavailable to the extent known; do not recommend giving up or repeating delivered work;
+- where delivery is not proved complete, recommend ending the defective run and, where work remains, starting a fresh one;
 - a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes, which it may build on or commit and may not discard, and where the diagnosis finds it wrong it says so and leaves removing it to Boss before the start;
 - where the run held attachments, or has ended so that the shell no longer holds what it held, a diagnosis that recommends a fresh run tells Boss that attachments do not carry over.
 
@@ -175,7 +180,7 @@ When a turn stops a run, the shell shall keep this order:
 
 1. the open call's own follow-ups and fixed requests run within their allowance [[call-continuation-12](call-continuation.md#call-continuation-12)];
 2. automatic recovery runs within its own bounds [[recovery-14](recovery.md#recovery-14)] and within that allowance [[call-continuation-13](call-continuation.md#call-continuation-13)];
-3. the deterministic report and the closing reply end the turn.
+3. the deterministic report and the closing reply end the turn, with the failed-run report order [[delivered-runs-3](delivered-runs.md#delivered-runs-3)].
 
 ## Verification
 
@@ -202,3 +207,13 @@ When integration tests complete investigations of a failed script step, a failed
 ### troubleshooting-21
 
 When integration tests stop a run on a player's missing prerequisite, they shall observe the call's follow-ups, then one prepared continuation whose message carries what the preparation found from the record, then the report, in that order and within the call's allowance [[troubleshooting-14](#troubleshooting-14)] [[troubleshooting-15](#troubleshooting-15)].
+
+### troubleshooting-22
+
+When integration tests investigate a defective run with complete proof and an eligible host close, complete proof with close unavailable, and partial or missing proof despite a host record claiming completion, they shall verify the investigation flow:
+
+- The turn that stopped each run neither invokes an investigation nor puts its failure or controls ahead of proved delivery [[troubleshooting-7](#troubleshooting-7)] [[troubleshooting-15](#troubleshooting-15)].
+- The investigation receives the reached run's authorized delivery projection where present and current close availability, and derives no proof from the host's claim [[troubleshooting-3](#troubleshooting-3)] [[troubleshooting-8](#troubleshooting-8)].
+- The diagnosis recommends host close in the eligible case, explains its unavailability where proved delivery cannot be closed, and preserves the ordinary recommendation for a defective run without complete proof [[troubleshooting-13](#troubleshooting-13)].
+- Recommending close leaves the run untouched, including after a prose follow-up, until the host selects the control [[troubleshooting-12](#troubleshooting-12)].
+- When Boss then asks to investigate the successfully closed run while idle, no investigation of it is advertised or invoked and the reply uses its retained diagnostic history [[troubleshooting-6](#troubleshooting-6)] [[troubleshooting-7](#troubleshooting-7)].

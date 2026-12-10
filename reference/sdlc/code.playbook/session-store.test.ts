@@ -7064,6 +7064,137 @@ describe('exclusive Captain session leases (PBCLI-23/24)', () => {
   });
 });
 
+describe('prior delivery in the progress journal (recovery-18, recovery-27)', () => {
+  const ownerSessionId = '80000000-0000-4000-8000-0000000000d1';
+  const rootScopeId = '80000000-0000-4000-8000-0000000000d2';
+  const childScopeId = '80000000-0000-4000-8000-0000000000d3';
+  const newScopeId = '80000000-0000-4000-8000-0000000000d4';
+  const priorDelivery = {
+    ownerSessionId,
+    path: [{ scopeId: rootScopeId, relay: true }, { scopeId: childScopeId }],
+  } as const;
+
+  async function beginLossTurn() {
+    const { sessionsDir } = await fixtureDir();
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const execution = retentionExecutionProjection();
+    await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    await lease.beginTurn({ input: 'start work', attemptId: attempt1, attemptedExecutionProjection: execution });
+    const [root, child] = retainedCodeGeneration().frames;
+    const snapshot = {
+      ...shellSnapshot(execution, 1),
+      mode: 'engaged.parked',
+      issuedSessionIds: [captainRuntimeId, frameRuntimeId, childFrameRuntimeId],
+      frames: [root, {
+        ...child,
+        runtime: {
+          ...child.runtime,
+          delivery: {
+            scopeId: childScopeId,
+            milestones: [{
+              key: 'review/accepted', meaning: 'Review accepted', complete: true,
+              identifiers: [{ name: 'revision', value: 'abcd' }],
+            }],
+            boundaryIds: [],
+          },
+        },
+      }],
+    };
+    await lease.settle({ attemptId: attempt1, snapshot, unresolvedEffects: [] });
+    const baseline = await lease.beginTurn({ input: 'continue work', attemptId: attempt2, attemptedExecutionProjection: execution });
+    return { sessionsDir, lease, baseline };
+  }
+
+  it('preserves a relayed witness across a result save and reopen, and replaces or clears it on snapshot writes', async () => {
+    const { sessionsDir, lease, baseline } = await beginLossTurn();
+    expect(baseline.snapshot.frames[0].runtime).not.toHaveProperty('delivery');
+    expect(baseline.snapshot.issuedSessionIds).not.toContain(ownerSessionId);
+    await lease.recordProgress({ snapshot: null, priorDelivery });
+    expect((await lease.read()).uncertain.progress).toMatchObject({ steps: [], priorDelivery });
+
+    const step = {
+      id: '60000000-0000-4000-8000-0000000000d1', kind: 'script',
+      stateId: 'validate', runtimeSessionId: ownerSessionId, playbookId: 'review',
+    };
+    await lease.recordProgress({ snapshot: null, step, priorDelivery });
+    const result = { ...step, result: { exitCode: 0 } };
+    await lease.recordProgress({ step: result });
+    await lease.release();
+
+    const store = fixedStore(sessionsDir, tokenN);
+    expect((await store.read(sessionId)).uncertain.progress).toEqual({
+      snapshot: null, positionStepId: null, steps: [result], priorDelivery,
+    });
+    const reopened = await store.acquire(sessionId);
+    const prefix = { ownerSessionId: frameRuntimeId, path: [{ scopeId: rootScopeId }] };
+    await reopened.recordProgress({ snapshot: null, priorDelivery: prefix });
+    expect((await reopened.read()).uncertain.progress.priorDelivery).toEqual(prefix);
+    await reopened.recordProgress({ snapshot: null });
+    expect((await reopened.read()).uncertain.progress).not.toHaveProperty('priorDelivery');
+    await reopened.recordProgress({ snapshot: null, priorDelivery });
+    await reopened.recordProgress({ snapshot: baseline.snapshot });
+    expect((await reopened.read()).uncertain.progress).toEqual({
+      snapshot: baseline.snapshot, positionStepId: null, steps: [result],
+    });
+    await reopened.release();
+  });
+
+  it('rejects malformed, stale and misplaced witnesses without changing progress', async () => {
+    const { lease, baseline } = await beginLossTurn();
+    const snapshot = structuredClone(baseline.snapshot);
+    snapshot.frames[1].runtime.delivery.scopeId = newScopeId;
+    await lease.recordProgress({ snapshot });
+    const saved = await lease.read();
+    const [root, child] = priorDelivery.path;
+    for (const invalid of [
+      null,
+      { path: [root, child] },
+      { ...priorDelivery, ownerSessionId: 'invalid' },
+      { ...priorDelivery, resumeToken: 'extra field' },
+      { ...priorDelivery, path: {} },
+      { ...priorDelivery, path: [] },
+      { ...priorDelivery, path: [root, child, child] },
+      { ...priorDelivery, path: [root, {}] },
+      { ...priorDelivery, path: [root, { scopeId: 'invalid' }] },
+      { ...priorDelivery, path: [root, { ...child, extra: true }] },
+      { ...priorDelivery, path: [{ scopeId: childScopeId }, { scopeId: rootScopeId }] },
+      { ...priorDelivery, path: [root, { scopeId: newScopeId }] },
+      { ...priorDelivery, path: [{ ...root, relay: false }, child] },
+      { ...priorDelivery, path: [{ ...root, relay: null }, child] },
+      { ...priorDelivery, path: [{ ...root, relay: 'true' }, child] },
+      { ...priorDelivery, path: [root] },
+      { ...priorDelivery, path: [root, { ...child, relay: true }] },
+    ]) {
+      await expect(lease.recordProgress({ snapshot: null, priorDelivery: invalid })).rejects.toThrow(/priorDelivery/);
+    }
+    await expect(lease.recordProgress({ priorDelivery })).rejects.toThrow(/priorDelivery requires snapshot: null/);
+    await expect(lease.recordProgress({ snapshot, priorDelivery })).rejects.toThrow(/priorDelivery requires snapshot: null/);
+    expect(await lease.read()).toEqual(saved);
+    await lease.recordProgress({ snapshot: null, priorDelivery });
+    expect((await lease.read()).snapshot).toEqual(baseline.snapshot);
+    await lease.release();
+  });
+
+  it('rejects malformed, stale and misplaced witnesses in a stored record on reopen', async () => {
+    const { sessionsDir, lease, baseline } = await beginLossTurn();
+    await lease.recordProgress({ snapshot: null, priorDelivery });
+    await lease.release();
+    const path = join(sessionsDir, `${sessionId}.json`);
+    const manifest = await readFixtureManifest(path);
+    const store = fixedStore(sessionsDir, tokenN);
+    for (const change of [
+      { priorDelivery: { ...priorDelivery, extra: true } },
+      { priorDelivery: { ...priorDelivery, path: [priorDelivery.path[0], { scopeId: newScopeId }] } },
+      { snapshot: baseline.snapshot },
+    ]) {
+      const invalid = structuredClone(manifest);
+      Object.assign(invalid.uncertain.progress, change);
+      await writeFixtureFile(path, `${JSON.stringify(invalid)}\n`, 'utf8');
+      await expect(store.read(sessionId)).rejects.toThrow(/priorDelivery/);
+    }
+  });
+});
+
 describe('player exchanges in the progress journal (recovery-18, call-continuation-16)', () => {
   const operationId = '70000000-0000-4000-8000-0000000000e1';
   const step = (id: string, ordinal: number, allowance: boolean) => ({

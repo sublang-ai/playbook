@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-034](034-durable-failure-retry-continuity.md).
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md).
 
 ## Context
 
@@ -34,7 +34,8 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
    When a root starts and reaches a declared unfinished terminal in the same turn, before any work-bearing generation can settle, the Captain settles without a retention update for that root rather than retain the initialized state or clear unfinished retention.
    An existing root whose turn-start stack is fully capability-bearing but whose previous generation cannot be captured safely still leaves a boundary that requires that previous candidate unsettled.
    The linked artifact declares its unfinished final-state ids as link-time metadata beside the resumable-state registry — mechanical metadata, not procedure text.
-   A later settlement of the same root playbook replaces the generation in place; clean completion clears it.
+   A later settlement that retains a generation for the same root playbook replaces it in place.
+   Clean runtime completion clears retention, and a successful host-selected close as delivered clears the closed run’s retained generation ([DR-117](117-close-a-delivered-run.md)).
    Host settlement of lost progress clears only the retained generations containing a runtime that owns the changed evidence, never attributing session-level evidence to a workflow merely because it was active earlier ([DR-073](073-durable-step-progress.md)).
 
 3. **A retained generation may cross sessions under an exact structural envelope and single-transfer ownership.**

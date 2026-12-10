@@ -1,5 +1,5 @@
 import { type AnyActorRef, type PromiseActorLogic, type SnapshotFrom } from 'xstate';
-import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookScriptConfirmation, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
+import type { CaptainResult, JsonValue, NormalizedError, PlaybookFailureCause, PlaybookCallRequest, PlaybookCallResult, PlaybookCallStart, PlaybookPendingCall, PlaybookChildDelivery, PlaybookDeliveryRecord, PlaybookEffectBoundary, PlaybookEffectLedger, PlaybookRepositoryDisposition, PlaybookRepositoryReceipt, PlaybookRuntimeSnapshot, PlaybookScriptConfirmation, PlaybookSession, PlaybookState, PlaybookSuspendedCall, PlayerResult } from './runtime.js';
 export * from './xstate-playbook-runtime.js';
 export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
 export type { ReviewHandoff, ReviewReport } from './review-handoff.js';
@@ -194,6 +194,8 @@ export interface PlaybookRuntimeSnapshotValidationOptions {
      */
     allowSuspendedCall?: boolean;
 }
+/** Validate and detach evidence from a live runtime against its host ledger. */
+export declare function assertPlaybookDeliveryRecord(value: unknown, effectLedger: PlaybookEffectLedger): PlaybookDeliveryRecord;
 export declare function assertPlaybookRuntimeSnapshot(value: unknown, expectedPlaybookId: string, options?: PlaybookRuntimeSnapshotValidationOptions): PlaybookRuntimeSnapshot;
 export interface NestedPlaybookInput {
     stateId: string;
@@ -210,6 +212,14 @@ export interface PlaybookCallFinished extends PlaybookCallStarted {
     result: PlaybookCallResult;
 }
 export interface NestedPlaybookBridgeOptions {
+    /** The caller's scope and the host's actual child frame at return. */
+    delivery?: {
+        callerScopeId(): string;
+        relays(stateId: string): boolean;
+        readChild(callId: string): PlaybookChildDelivery | undefined;
+        ledger(): PlaybookEffectLedger;
+        accept(child: PlaybookDeliveryRecord, relay: boolean): void;
+    };
     nextCallId(): string;
     /** Active public runtime boundary whose abort also owns a new child call. */
     getBoundarySignal?(): AbortSignal | undefined;
@@ -242,6 +252,8 @@ export interface NestedPlaybookBridge<TInput extends NestedPlaybookInput = Neste
     confirmRestore(): void;
     /** Complete durable identity; undefined until a normal or restored call suspends. */
     getSuspendedCall(): PlaybookSuspendedCall | undefined;
+    getDeliveryRelay(): PlaybookPendingCall | undefined;
+    acceptChildDelivery(input: PlaybookChildDelivery): void;
     checkpointCall(child: PlaybookPendingCall): PlaybookSuspendedCall | undefined;
     resume(input: {
         callId: string;

@@ -18,16 +18,19 @@ import {
 import { runPlaybookCli } from './bin/playbook.js';
 import code from './code.registry.js';
 import review from '../review.playbook/review.registry.js';
-import { createSessionStore, isUncertainTurnDiscardable } from './session-store.js';
+import { createSessionStore, isUncertainTurnDiscardable, type SessionRecovery } from './session-store.js';
 import { openSessionHost } from './session-host.js';
-import { executionConfigFromPlan } from './bin/run.js';
+import { executionConfigFromPlan, restoreInterruptedProgress } from './bin/run.js';
 import { _internal } from './playbook-captain.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 
 const meta = (stateId: string) => ({
   playbook: { stateId, description: stateId },
 });
-function entry(id: string, commit: boolean, child = false, counts = false, keepsError = false) {
+const PR_OPENED = 'PR opening reported and accepted';
+const PR_URL = 'https://example.invalid/project/pull/27';
+function entry(id: string, commit: boolean, child = false, counts = false, keepsError = false, delivery?: 'relay' | 'call' | 'pr') {
+  const workTarget = child ? 'child' : delivery === 'pr' ? 'opened' : 'done';
   const factory = createXStatePlaybookRuntime(
     createMachine(
       {
@@ -60,18 +63,25 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
                 sourceItem: 'FLOW-1',
                 role: 'worker',
                 prompt: `${id} work: ${context.task}`,
-                result: { done: 'Work complete.' },
+                result: { done: delivery === 'pr' ? 'PR opened. Output shall include `url: <PR URL>`.' : 'Work complete.' },
               }),
               onDone: {
-                target: child ? 'child' : 'done',
-                actions: {
+                ...(delivery === 'pr' ? { guard: ({ event }: any) => event.output.guard === 'done' } : {}),
+                target: workTarget,
+                actions: [{
                   type: 'playbook.acceptedOutcome',
                   params: {
                     source: 'work',
-                    target: child ? 'child' : 'done',
+                    target: workTarget,
                     acceptedOutcome: 'done',
                   },
-                },
+                }, ...(delivery === 'pr' ? [{
+                  type: 'playbook.deliveryMilestone',
+                  params: {
+                    key: 'pr', meaning: PR_OPENED, complete: false,
+                    identifiers: [{ name: 'url', from: 'result', path: ['url'] }],
+                  },
+                }] : [])],
               },
               // A compiled machine keeps the failure as a JSON-safe
               // `lastError`, from which the runtime publishes its cause.
@@ -91,14 +101,14 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
           ...(child
             ? {
                 child: {
-                  meta: meta('child'),
+                  meta: { playbook: { ...meta('child').playbook, ...(delivery === 'relay' ? { delivery: { relay: true } } : {}) } },
                   tags: ['playbook.suspended'],
                   invoke: {
                     src: 'playbook',
                     input: ({ context }: any) => ({
                       stateId: 'child',
                       sourceItem: 'FLOW-2',
-                      playbookId: 'leaf',
+                      playbookId: delivery === 'relay' || delivery === 'call' ? 'pr' : 'leaf',
                       text: context.task,
                     }),
                     onDone: counts ? 'finish' : 'done',
@@ -107,6 +117,44 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
                 },
               }
             : {}),
+          ...(delivery === 'pr' ? {
+            opened: {
+              meta: meta('opened'),
+              tags: ['playbook.parked'],
+              on: {
+                CHECK_MERGE: 'checkMerge',
+                RESTART: { target: 'checkMerge', actions: { type: 'playbook.resetDelivery' } },
+                FINISH: 'done',
+              },
+            },
+            checkMerge: {
+              meta: { playbook: { ...meta('checkMerge').playbook, role: 'worker' } },
+              tags: ['playbook.busy'],
+              invoke: {
+                src: 'player',
+                input: {
+                  stateId: 'checkMerge', sourceItem: 'FLOW-4', role: 'worker',
+                  prompt: 'Confirm the PR merge.',
+                  result: { merged: 'Merge independently confirmed. Output shall include `url: <PR URL>`.' },
+                },
+                onDone: {
+                  guard: ({ event }: any) => event.output.guard === 'merged',
+                  target: 'opened',
+                  actions: [
+                    { type: 'playbook.acceptedOutcome', params: { source: 'checkMerge', target: 'opened', acceptedOutcome: 'merged' } },
+                    {
+                      type: 'playbook.deliveryMilestone',
+                      params: {
+                        key: 'pr', meaning: 'Pull request merged', complete: true,
+                        identifiers: [{ name: 'url', from: 'result', path: ['url'] }],
+                      },
+                    },
+                  ],
+                },
+                onError: 'failed',
+              },
+            },
+          } : {}),
           ...(counts
             ? {
                 finish: {
@@ -141,7 +189,11 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
           done: { meta: meta('done'), type: 'final' },
         },
       },
-      { actions: { 'playbook.acceptedOutcome': () => {} } },
+      { actions: {
+        'playbook.acceptedOutcome': () => {},
+        'playbook.deliveryMilestone': () => {},
+        'playbook.resetDelivery': () => {},
+      } },
     ),
     {
       label: id,
@@ -149,8 +201,14 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
       snapshotOptions: () => ({}),
       unfinishedFinalStateIds: new Set<string>(),
       entryEvent: { type: 'START', textField: 'text' },
+      ...(delivery === 'pr' ? {
+        classifyBossText: async (text: string) => ({
+          type: text === 'restart delivery' ? 'RESTART' : text === 'finish' ? 'FINISH' : text === 'confirm merge' ? 'CHECK_MERGE' : 'START',
+        }),
+      } : {}),
       roleStates: {
         work: { role: 'worker', label: 'Do the work' },
+        ...(delivery === 'pr' ? { checkMerge: { role: 'worker', label: meta('checkMerge').playbook.description } } : {}),
         ...(counts
           ? { finish: { role: 'worker', label: 'Finish parent work' } }
           : {}),
@@ -159,12 +217,15 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
         governedPlayerStates: {
           work: {
             done: {
-              fields: {},
+              fields: delivery === 'pr' ? { url: 'semantic' } : {},
               repositoryDisposition: commit
                 ? 'one-descendant-commit'
                 : 'unchanged',
             },
           },
+          ...(delivery === 'pr' ? {
+            checkMerge: { merged: { fields: { url: 'semantic' }, repositoryDisposition: 'unchanged' } },
+          } : {}),
           ...(counts
             ? {
                 finish: {
@@ -655,6 +716,250 @@ it.each([
   },
   30_000,
 );
+
+describe('delivery after losing a recoverable position (recovery-27, recovery-32)', () => {
+  it.each([
+    { scenario: 'same request', input: '/pr confirm merge', projects: true },
+    { scenario: 'later unconfirmed merge claim', input: '/pr confirm merge', projects: true },
+    { scenario: 'call without a declared relay', input: '/pr confirm merge', projects: true },
+    { scenario: 'caller step after PR returns', input: '/pr finish', projects: true },
+    { scenario: 'unrelated new root', input: '/other inspect another request', projects: false },
+    { scenario: 'unknown legacy owner', input: '/pr confirm merge', projects: false },
+    { scenario: 'restarted child scope', input: '/pr restart delivery', projects: false },
+  ])('recovers in chat after loss with $scenario', async ({ scenario, input, projects }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'captain-delivery-loss-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    const relay = scenario !== 'call without a declared relay';
+    const returned = scenario === 'caller step after PR returns';
+    const mergeClaim = 'The PR was merged.';
+    const prompts: string[] = [];
+    const records: any[] = [];
+    let armed = false;
+    let lost = false;
+    let progressWrites = 0;
+    let displaced: SessionRecovery['snapshot'] | undefined;
+    let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
+    class Adapter {
+      readonly agent = 'claude-code';
+      async *run(prompt: string) {
+        prompts.push(prompt);
+        let result = 'Work complete.';
+        if (prompt.includes('An action just settled')) {
+          result = 'The turn stopped.';
+        } else if (prompt.includes('This is hidden control work.')) {
+          result = prompt.includes('Merge independently confirmed')
+            ? JSON.stringify({ reading: 'none-can-fit', account: 'There is no independent merge confirmation.' })
+            : JSON.stringify({ guard: 'done', ...(prompt.includes('PR opened.') ? { url: PR_URL } : {}) });
+        } else if (prompt.includes('pr work:')) {
+          await writeFile(join(dir, 'change.txt'), 'The requested change.\n');
+          git('add', 'change.txt');
+          git('commit', '-qm', 'PR change');
+          result = `Opened ${PR_URL}.`;
+        } else if (prompt.includes('Confirm the PR merge.')) {
+          result = scenario === 'later unconfirmed merge claim' ? mergeClaim : 'Merge status unavailable.';
+        } else if (prompt.includes('Finish parent')) {
+          throw new Error('The caller stopped after PR returned.');
+        } else if (prompt.includes('other work:')) {
+          throw new Error('The unrelated worker stopped.');
+        }
+        yield createEvent('done', this.agent, {
+          status: 'success', result, resumeToken: 'fixture-token', usage: { toolUses: 0 }, durationMs: 1,
+        }, 'test-session');
+      }
+    }
+
+    try {
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.invalid');
+      git('config', 'commit.gpgsign', 'false');
+      const entries = [
+        entry('flow', false, true, returned, false, relay ? 'relay' : 'call'),
+        entry('pr', true, false, false, false, 'pr'),
+        entry('other', false),
+      ];
+      const configPath = join(dir, 'config.yaml');
+      await writeFile(configPath, [
+        'captain: { adapter: claude, model: fixture-model }',
+        'players:',
+        ...entries.map(({ id }) => `  ${id}.worker: { adapter: claude, model: fixture-model }`),
+        'playbooks:',
+        ...entries.map(({ id }) => `  ${id}: { from: "mod://${id}", roles: { worker: ${id}.worker } }`),
+        '',
+      ].join('\n'));
+      await writeFile(join(dir, '.gitignore'), 'sessions/\n');
+      git('add', 'config.yaml', '.gitignore');
+      git('commit', '-qm', 'config');
+      const loadModule = async (specifier: string) => {
+        const registered = entries.find(({ id }) => specifier === `mod://${id}`)!;
+        return { default: {
+          ...registered,
+          createRuntime(...args: Parameters<typeof registered.createRuntime>) {
+            const runtime = registered.createRuntime(...args);
+            return { ...runtime, init: (session: Parameters<typeof runtime.init>[0]) => runtime.init({
+              ...session,
+              ports: { ...session.ports, recordStep: (step, position) =>
+                session.ports.recordStep!(step, armed ? undefined : position) },
+            }) };
+          },
+        } };
+      };
+      const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
+      const wrappedStore = {
+        ...store,
+        async acquire(id: string) {
+          const lease = await store.acquire(id);
+          return {
+            ...lease,
+            async recordProgress(change: Parameters<typeof lease.recordProgress>[0]) {
+              progressWrites++;
+              if (armed && lost && change.snapshot !== undefined) throw new Error('Process lost before another position could be saved');
+              if (armed && change.snapshot === null && change.step?.kind === 'player') {
+                // The host is saving a real step start without a supported position.
+                displaced = (await lease.read())?.uncertain?.progress?.snapshot ?? undefined;
+                lost = true;
+                if (scenario === 'unknown legacy owner') {
+                  const { priorDelivery, ...legacy } = change;
+                  expect(priorDelivery?.ownerSessionId).toBe(change.step.runtimeSessionId);
+                  return lease.recordProgress(legacy);
+                }
+              }
+              await lease.recordProgress(change);
+            },
+            async settle(point: Parameters<typeof lease.settle>[0]) {
+              if (armed) throw new Error('Process lost before settlement');
+              return lease.settle(point);
+            },
+          };
+        },
+      };
+      const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
+      const options = {
+        store: wrappedStore, config, loadModule, cwd: dir,
+        adapterImports: { claude: async () => Adapter } as never,
+        observers: [{ onRecord: (record: any) => { records.push(record); } }],
+      };
+      controller = await openSessionHost({ ...options, mode: 'new' });
+      const opened = await controller.handleBossTurn('/flow deliver the change');
+      const [root, pr] = opened.snapshot.frames;
+      const oid = git('rev-parse', 'HEAD');
+      const milestone = { key: 'pr/pr', meaning: PR_OPENED, complete: false, identifiers: [{ name: 'url', value: PR_URL }] };
+      const commit = opened.effectLedger.boundaries.find(({ boundaryId }: any) => pr.runtime.delivery.boundaryIds.includes(boundaryId));
+      expect(opened.snapshot.mode).toBe('engaged.parked');
+      expect(root.runtime.suspendedCall).toMatchObject({ playbookId: 'pr', callId: pr.parentCallId, childSessionId: pr.sessionId });
+      expect(pr.runtime.delivery.milestones).toEqual([milestone]);
+      expect(commit).toMatchObject({ runtimeSessionId: pr.sessionId, physicalReceipt: { commitOid: oid } });
+
+      armed = true;
+      await expect(controller.handleBossTurn(input)).rejects.toThrow('Process lost before settlement');
+      const interrupted = (await controller.read())!;
+      expect(interrupted.state).toBe('uncertain');
+      expect(interrupted.snapshot).toEqual(opened.snapshot);
+      const progress = interrupted.uncertain!.progress!;
+      expect(progress.snapshot).toBeNull();
+      expect(displaced?.mode).toBe('engaged.parked');
+      const [step] = progress.steps;
+      if (scenario === 'unrelated new root') {
+        expect(step).toMatchObject({ kind: 'player', playbookId: 'other' });
+        expect([root.sessionId, pr.sessionId]).not.toContain(step.runtimeSessionId);
+      } else if (returned) {
+        expect(step).toMatchObject({ kind: 'player', playbookId: 'flow', runtimeSessionId: root.sessionId, stateId: 'finish' });
+        expect(displaced?.frames.map(({ sessionId }: any) => sessionId)).toEqual([root.sessionId]);
+        expect(displaced?.frames[0].runtime.delivery).toMatchObject({
+          scopeId: root.runtime.delivery.scopeId,
+          milestones: [milestone],
+          boundaryIds: expect.arrayContaining([commit!.boundaryId]),
+        });
+      } else {
+        expect(step).toMatchObject({ kind: 'player', playbookId: 'pr', runtimeSessionId: pr.sessionId, stateId: 'checkMerge' });
+        expect(displaced?.frames.at(-1).sessionId).toBe(pr.sessionId);
+      }
+      if (scenario === 'later unconfirmed merge claim') {
+        expect(interrupted.effectLedger.boundaries.at(-1)).toMatchObject({ finalText: mergeClaim });
+        expect(step.result).toMatchObject({ exchange: 'none-can-fit' });
+      }
+      if (scenario === 'restarted child scope') {
+        expect(displaced?.frames.at(-1).runtime.delivery).toBeUndefined();
+      }
+      if (projects) {
+        expect(progress.priorDelivery).toEqual({
+          ownerSessionId: returned ? root.sessionId : pr.sessionId,
+          path: [
+            { scopeId: root.runtime.delivery.scopeId, ...(relay ? { relay: true } : {}) },
+            { scopeId: pr.runtime.delivery.scopeId },
+          ],
+        });
+      } else if (scenario === 'unknown legacy owner') {
+        expect(progress).not.toHaveProperty('priorDelivery');
+      }
+
+      const sessionId = controller.sessionId;
+      await controller.dispose();
+      armed = false;
+      records.length = 0;
+      const callsBeforeRecovery = prompts.length;
+      const writesBeforeRecovery = progressWrites;
+      controller = await openSessionHost({ ...options, sessionId, mode: 'recover' });
+      const recovered = await controller.recover();
+      expect(recovered.state).toBe('settled');
+      expect(recovered.snapshot.mode).toBe('chat');
+      expect(recovered.snapshot.frames).toBeUndefined();
+      expect(controller.listShellActions().map(({ id }) => id)).not.toContain('close-delivered');
+      expect(controller.listRuntimeActions()).toEqual([]);
+      expect(prompts).toHaveLength(callsBeforeRecovery);
+      expect(progressWrites).toBe(writesBeforeRecovery);
+      expect(recovered.effectLedger).toEqual(interrupted.effectLedger);
+      expect(git('rev-parse', 'HEAD')).toBe(oid);
+
+      const projection = {
+        rootSessionId: root.sessionId, command: '/flow', complete: false,
+        milestones: relay ? [milestone] : [], commits: [{ oid, standing: 'made', branch: 'main' }],
+      };
+      if (scenario === 'same request') {
+        const effectOnly = structuredClone({
+          ...interrupted,
+          uncertain: { ...interrupted.uncertain!, progress: { ...progress, steps: [] } },
+        });
+        expect(restoreInterruptedProgress(effectOnly, effectOnly.effectLedger).report.delivery).toEqual(projection);
+
+        const unmatched = structuredClone(effectOnly);
+        // The root is on the saved path, but only the PR owns this turn's changed effects.
+        unmatched.uncertain.progress.priorDelivery = { ...progress.priorDelivery!, ownerSessionId: root.sessionId };
+        const withoutOwner = restoreInterruptedProgress(unmatched, unmatched.effectLedger);
+        expect(withoutOwner.snapshot.mode).toBe('chat');
+        expect(withoutOwner.report).not.toHaveProperty('delivery');
+      }
+      const expected = projects ? [projection] : [];
+      const persisted = (await controller.read())!.snapshot;
+      const turn = persisted.journal.filter(({ turnId }: any) => turnId === persisted.sequences.turn);
+      const journalProjections = turn.filter(({ kind, payload }: any) => kind === 'outcome' && payload?.delivery !== undefined)
+        .map(({ payload }: any) => payload.delivery);
+      const telemetry = records.filter(({ type, topic, payload }) => type === 'captain_telemetry' &&
+        topic === 'playbook.captain.fsm.state' && payload.delivery !== undefined).map(({ payload }) => payload);
+      const replies = turn.filter(({ kind }: any) => kind === 'reply').map(({ payload }: any) => payload as string);
+      expect(replies).toHaveLength(1);
+      const [reply] = replies;
+      const prefix = [
+        ...(relay ? [`Progress /flow: ${PR_OPENED} · url=${PR_URL}`] : []),
+        `Commits /flow: made ${oid} ⎇ main`,
+      ];
+      const lines = reply.split('\n');
+      expect(lines.filter((line) => /^(Delivered|Progress|Commits) \//.test(line))).toEqual(projects ? prefix : []);
+      if (projects) {
+        expect(lines.slice(0, prefix.length)).toEqual(prefix);
+        expect(lines.slice(prefix.length).join('\n')).toMatch(/pre-turn snapshot/i);
+      }
+      expect(reply).toMatch(/later delivery (?:is )?unknown/i);
+      expect(reply).not.toMatch(/close (?:the run )?as delivered/i);
+      expect(journalProjections).toEqual(expected);
+      expect(telemetry.map(({ delivery }) => delivery)).toEqual(expected);
+      if (projects) expect(telemetry[0]).toMatchObject({ to: 'chat' });
+    } finally {
+      await controller?.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
 
 // recovery-7, -8, -14, -18, -27; call-continuation-12, -13, -15, -16;
 // troubleshooting-15: the shell continues a stopped player call through
@@ -1820,7 +2125,20 @@ describe('the answer to a deferred question lost with the process', () => {
       h.order.length = 0;
       const refused = await h.controller.recover('Retry the step.');
       expect(refused.snapshot.journal.filter(({ kind }: any) => kind === 'outcome').at(-1).payload)
-        .toEqual(['Rejected: /flow offers no recovery preparation.']);
+        .toEqual({
+          facts: ['Rejected: /flow offers no recovery preparation.'],
+          delivery: {
+            rootSessionId: asked.snapshot.frames[0].sessionId,
+            command: '/flow',
+            complete: false,
+            milestones: [],
+            commits: [{
+              oid: h.git('rev-parse', 'HEAD'),
+              standing: 'made',
+              branch: h.git('rev-parse', '--abbrev-ref', 'HEAD'),
+            }],
+          },
+        });
       expect(refused.snapshot.frames[0].runtime.state.stateId).toBe('failed');
       expect(h.order).not.toContain('player');
       expect(h.preparations).toHaveLength(0);
