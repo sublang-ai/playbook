@@ -49,7 +49,7 @@ export declare function normalizePlaybookSnapshot(snapshot: unknown, options?: S
 export declare function detachPersistedMachineSnapshot(persisted: unknown, completion?: {
     readonly lastError?: NormalizedError;
 }): JsonValue;
-/** Validate and detach the evidence emitted by a declared recording script. */
+/** Validate and detach evidence carried by an accepted recording result. */
 export declare function assertPlaybookScriptConfirmation(value: unknown, path?: string): PlaybookScriptConfirmation;
 /** Authority for one governed delegated-player output field (DR-040 §1). */
 export type PlaybookSemanticFieldAuthority = 'presentation' | 'semantic' | 'effect' | 'runtime';

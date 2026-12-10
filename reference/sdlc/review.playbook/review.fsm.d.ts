@@ -135,6 +135,9 @@ export type ReviewOutput = {
 /** The machine reads no input: the caller input arrives on `START_REVIEW`. */
 export type ReviewInput = Readonly<Record<never, never>>;
 export interface ReviewContext {
+    /** Caller declaration retained when a first-round restart drops any inference. */
+    readonly declaredReviewKind?: ReviewKind;
+    /** Kind currently used in round prompts and terminal output. */
     readonly reviewKind?: ReviewKind;
     readonly verifyDesign?: DesignVerification;
     readonly sourceReviewId?: string;

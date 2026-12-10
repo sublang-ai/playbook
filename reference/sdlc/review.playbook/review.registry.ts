@@ -56,6 +56,7 @@ export const reviewStateCountLabels = {
 
 export const reviewCopyPasteGuardNames = [
   'hasFindings',
+  'readyWithFindings',
   'committed',
   'rejectedAll',
 ] as const;

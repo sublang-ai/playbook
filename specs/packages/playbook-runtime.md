@@ -13,8 +13,12 @@ This package specifies the host-facing and internal contracts of linked playbook
 
 #### playbook-runtime-1
 
-Where a fresh nonempty Boss turn reaches CODE, REVIEW, or DECIDE while the runtime is ready, failed, or terminal and has no pending Boss question and no call parked open [[call-continuation-14](call-continuation.md#call-continuation-14)], the runtime shall send the artifact's deterministic initial event with the exact Boss text in its declared input field: `START_CODE.callerInput`, `START_REVIEW.callerInput`, or `START_DECIDE.callerTopic`, except that a governed artifact-schema-3 failure-state retry shall remain unmapped when the automatic-replay fence of [[playbook-runtime-71](#playbook-runtime-71)] does not authorize it.
-The runtime shall make no judge call for that entry and shall treat slash-prefixed text that reaches it as ordinary Boss text. The first delivery to a fresh child with a declared typed nested entry uses that mapping under [[compiler-nested-calls-5](compiler-nested-calls.md#compiler-nested-calls-5)].
+Where a fresh nonempty Boss turn reaches CODE, REVIEW, or DECIDE while the runtime is ready, failed, or terminal and has no pending Boss question and no call parked open [[call-continuation-14](call-continuation.md#call-continuation-14)], the runtime shall send the artifact's deterministic initial event with the exact Boss text in its declared input field (`START_CODE.callerInput`, `START_REVIEW.callerInput`, or `START_DECIDE.callerTopic`), subject to these entry cases:
+
+- The first delivery to a freshly initialized child with a declared typed nested entry uses its private event and text field, as determined by the startup position and host-bound child identity [[compiler-nested-calls-5](compiler-nested-calls.md#compiler-nested-calls-5)].
+- A governed artifact-schema-3 failure-state retry remains unmapped when the automatic-replay fence does not authorize it [[playbook-runtime-71](#playbook-runtime-71)].
+
+The runtime shall make no judge call for these deterministic entries and shall treat slash-prefixed text on the ordinary entry as ordinary Boss text.
 
 #### playbook-runtime-2
 
@@ -621,8 +625,8 @@ When a script actor's shell exits with no abort observed, the runtime shall emit
 
 When a linked script invocation declares `confirmOnZero`, the runtime shall deliver that typed confirmation with its accepted zero exit on the step-record port [[recovery-1](recovery.md#recovery-1)] ([DR-118](../decisions/118-review-at-the-round-bound.md)):
 
-- The shared `assertPlaybookScriptConfirmation` validator detaches and validates the declaration. The only supported declaration is the closed object `{kind:'pr-recorded',sourceReviewId,evaluatedRevision,pullRequestUrl,publishedHead}`. Bind its fields in the invocation input from the pending report and the same raw URL and head values that supply the command, before shell quoting. Require a UUID, full equal Git OIDs and a nonblank PR URL.
-- Check the declaration and the presence of a step recorder before external execution. After an accepted zero exit, attach the detached value as `confirmation` on the result-bearing `PlaybookStepRecord` with the original script step ID. Await its acknowledgement before delivering the ordinary actor result. A start, nonzero exit, abort before acceptance, or undeclared invocation supplies no confirmation.
+- The only supported declaration is the closed object `{kind:'pr-recorded',sourceReviewId,evaluatedRevision,pullRequestUrl,publishedHead}`. Bind its fields in the invocation input from the pending report and the same raw URL and head values that supply the command, before shell quoting. Before external execution, detach the declaration, require a UUID, two full Git OIDs and a nonblank PR URL, and require a step recorder.
+- After a zero exit, require the two Git OIDs to match under `assertPlaybookScriptConfirmation` before accepting the result. Attach the validated value as `confirmation` on the result-bearing `PlaybookStepRecord` with the original script step ID and await its acknowledgement before delivering the ordinary actor result. A start, nonzero exit, abort before acceptance, or undeclared invocation supplies no confirmation. A nonzero exit supplies its ordinary result even when the two OIDs differ.
 - This is evidence on the host port only. The actor result remains exactly its guard and exit status. Script output remains telemetry [[playbook-runtime-108](#playbook-runtime-108)].
 
 #### playbook-runtime-111
@@ -1259,6 +1263,7 @@ When the runtime suite runs real commands through a player-and-script machine, i
 
 When integration drives a linked recording script through the real step-record port, the suite shall verify that one accepted zero exit delivers the declared pins under the original step ID before continuation, even when stdout contains different values [[playbook-runtime-112](#playbook-runtime-112)].
 The suite shall verify that abort before acceptance and nonzero exit deliver no confirmation, a later abort preserves an acknowledged result, a malformed declaration or missing recorder starts no command, and rejection of the result save prevents continuation [[playbook-runtime-112](#playbook-runtime-112)].
+With unequal full OIDs, the suite shall verify that a zero exit cannot deliver a result or confirmation and a nonzero exit delivers its ordinary result, including on replay [[playbook-runtime-112](#playbook-runtime-112)].
 
 #### playbook-runtime-110
 
@@ -1506,7 +1511,7 @@ When the integration suite drives a direct-Captain state that reads a go/no-go a
 #### playbook-runtime-24
 
 
-When the integration suite drives a fresh nonempty Boss turn through CODE, REVIEW, and DECIDE, it shall fail unless each runtime sends its declared deterministic initial event with the exact Boss text and no judge call (verifying [[playbook-runtime-1](#playbook-runtime-1)]).
+When the integration suite drives a fresh nonempty Boss turn through CODE, REVIEW and DECIDE, it shall verify ordinary deterministic entry with the exact Boss text and no judge call, and verify the private deterministic mapping of the same raw text for the first delivery to a fresh nested child that declares it [[playbook-runtime-1](#playbook-runtime-1)].
 
 #### playbook-runtime-25
 

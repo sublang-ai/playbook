@@ -902,6 +902,7 @@ interface ActiveTurn {
   startedEngagement?: boolean;
   countedSummary?: ActiveTurnSummary;
   readonly interruptedReport?: InterruptedReport;
+  reviewEvidenceSaveFailed?: boolean;
   readonly progressBase?: PlaybookCaptainShellSnapshot;
   readonly id: number;
   readonly stoppedFrames: Set<string>;
@@ -7479,10 +7480,9 @@ export function createPlaybookCaptainShell(
     abandonmentSettlementUnsafe = false;
   };
 
-  async function acceptReviewEvidence(frame: EngagementFrame, result: Extract<PlaybookRunResult, { outcome: 'terminal' }>): Promise<void> {
-    if (!['review', 'code', 'dev'].includes(frame.entry.id)) return;
-    const ledger = currentEffectLedger();
-    const batch = qualifyReviewTerminal({
+  function terminalReviewEvents(frame: EngagementFrame, result: Extract<PlaybookRunResult, { outcome: 'terminal' }>): readonly ReviewEvent[] {
+    if (!['review', 'code', 'dev'].includes(frame.entry.id)) return [];
+    return qualifyReviewTerminal({
       playbookId: frame.entry.id,
       runtimeSessionId: frame.sessionId,
       effectOwnerSessionId: frame.effectOwnerSessionId,
@@ -7493,16 +7493,23 @@ export function createPlaybookCaptainShell(
       acceptedTransition: frame.reviewTransition,
       workerStep: frame.reviewWorkerStep,
       verifyDesign: frame.verifyDesign,
-      ledger,
+      ledger: currentEffectLedger(),
       events: reviewState.reviewEvents,
     });
+  }
+
+  async function acceptReviewEvidence(batch: readonly ReviewEvent[], completion?: ProgressChange['step']): Promise<void> {
     if (batch.length === 0) return;
-    const reviewEvents = mergeReviewEvents(reviewState.reviewEvents, batch, ledger);
-    if (reviewEvents.length === reviewState.reviewEvents.length) return;
+    const reviewEvents = mergeReviewEvents(reviewState.reviewEvents, batch, currentEffectLedger());
     try {
-      await recordProgress?.({ reviewEvents: batch });
+      if (completion) {
+        await saveProgress(undefined, completion, true, batch);
+      } else if (reviewEvents.length !== reviewState.reviewEvents.length) {
+        await recordProgress?.({ reviewEvents: batch });
+      }
     } catch (error) {
-      abortPreparation?.('Review evidence could not be saved before returning the result');
+      if (activeTurn) activeTurn.reviewEvidenceSaveFailed = true;
+      if (!completion) abortPreparation?.('Review evidence could not be saved before returning the result');
       throw error;
     }
     reviewState = { ...reviewState, reviewEvents };
@@ -7727,13 +7734,32 @@ export function createPlaybookCaptainShell(
       return;
     }
     if (result.outcome === 'terminal') {
+      const description = result.stateDescription ?? result.terminal?.description ?? leafStateDescription(frame);
+      // Retention is a prerequisite for settling a root. A failure here must
+      // leave its frame in place, even when the terminal carries no findings.
+      const update = frame.parent ? undefined : terminalRetentionUpdate(frame, result);
+      let completion: ProgressChange['step'];
+      if (!frame.parent) {
+        const retention = (update ?? pendingRetentionUpdates.get(frame.entry.id))?.kind === 'clear' ? 'clear' : 'keep';
+        completion = {
+          id: randomUUID(), kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed',
+          runtimeSessionId: frame.sessionId, playbookId: frame.entry.id,
+          result: snapshotJsonValue({ state: result.state, retention,
+            ...(description === undefined ? {} : { description }),
+            ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }),
+          }),
+        };
+      }
+      let savedWithCompletion = false;
       try {
-        await acceptReviewEvidence(frame, result);
+        const events = terminalReviewEvents(frame, result);
+        savedWithCompletion = completion !== undefined && events.some((event) => event.kind === 'local-due');
+        await acceptReviewEvidence(events, savedWithCompletion ? completion : undefined);
       } catch (error) {
         // A final actor cannot be parked for retry. Return a failed call to
         // a suspended caller, or close a rejected root without claiming its
         // authored completion. An interrupted save keeps its recovery point.
-        if (context.signal.aborted) throw error;
+        if (context.signal.aborted || activeTurn?.reviewEvidenceSaveFailed) throw error;
         if (frame.parent) return returnBoundaryFailure(frame, error, context);
         if (!runtimeRetainsGenerations(frame.runtime) ||
             retainedGenerationCandidates.get(frame.entry.id)?.status === 'captured') {
@@ -7742,6 +7768,7 @@ export function createPlaybookCaptainShell(
         await runEffect(() => disposeStack('failure'));
         throw error;
       }
+      if (update !== undefined) pendingRetentionUpdates.set(frame.entry.id, update);
       if (frame.parent) {
         await resumeParent(frame, callResultFor(frame, result), context);
       } else {
@@ -7749,14 +7776,11 @@ export function createPlaybookCaptainShell(
         // authoritative boundary that can retain the Boss-facing meaning its
         // runtime publishes before disposal removes the frame. Raw output
         // does not enter the result-phase prompt (CAPPLAY-10).
-        const description = result.stateDescription ?? result.terminal?.description ?? leafStateDescription(frame);
         activeTurn?.settlementFacts.push(rootCompletionFact(frame, { ...result, ...(description === undefined ? {} : { stateDescription: description }) }));
         // DR-107: beside the failure terminal's authored meaning, what the
         // turn's last script step ran and how it exited — never what it printed.
         const scriptFact = result.terminal?.kind === 'failure' ? failedScriptStepFact(frame, activeTurn?.lastScriptStep) : undefined;
         if (scriptFact !== undefined) activeTurn?.settlementFacts.push(scriptFact);
-        recordTerminalRetention(frame, result);
-        const retention = pendingRetentionUpdates.get(frame.entry.id)?.kind === 'clear' ? 'clear' : 'keep';
         let terminalText: string | undefined;
         if (activeTurn && frame.entry.id === presentTerminalOutputFor && result.terminal?.kind === 'success') {
           const output = result.output;
@@ -7770,8 +7794,10 @@ export function createPlaybookCaptainShell(
         }
         await runEffect(() => disposeStack('final'));
         if (activeTurn && terminalText !== undefined) activeTurn.terminalText = terminalText;
-        try { await saveProgress(undefined, { id: randomUUID(), kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed', runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, result: snapshotJsonValue({ state: result.state, retention, ...(description === undefined ? {} : { description }), ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }) }) }, false); }
-        catch { /* The last acknowledged step result remains available. */ }
+        if (!savedWithCompletion) {
+          try { await saveProgress(undefined, completion, false); }
+          catch { /* The last acknowledged step result remains available. */ }
+        }
       }
       return;
     }
@@ -7917,7 +7943,7 @@ export function createPlaybookCaptainShell(
         () => { resumeCancellation = parent.pauseCancellation?.(); childAccepted = true; },
       );
       if (result.outcome === 'terminal' || (result.outcome === 'aborted' && (!childAccepted || child.runtime.exportSnapshot?.() === undefined))) {
-        if (result.outcome === 'terminal') await acceptReviewEvidence(child, result);
+        if (result.outcome === 'terminal') await acceptReviewEvidence(terminalReviewEvents(child, result));
         const callResult = callResultFor(child, result);
         returnStatusHandled = true;
         const returned = await popChild(
@@ -7956,6 +7982,9 @@ export function createPlaybookCaptainShell(
       retainedChild = true;
       return { state: 'suspended', childSessionId: child.sessionId };
     } catch (error) {
+      // The acknowledged player step still owns recovery. Popping a child
+      // here would overwrite that position with an aborted parent call.
+      if (activeTurn?.reviewEvidenceSaveFailed) throw error;
       if (childAccepted && !(error instanceof VisibilityControlError) && !invocationSignal.aborted && leafFrame() === child) {
         try {
           const view = child.runtime.describe?.();
@@ -10085,6 +10114,7 @@ export function createPlaybookCaptainShell(
     starting?: { frame: EngagementFrame; position?: PlaybookRuntimeSnapshot },
     step?: ProgressChange['step'],
     required = true,
+    reviewEvents?: readonly ReviewEvent[],
   ): Promise<void> => {
     const turn = activeTurn;
     if (!turn || turn.interruptedReport || !recordProgress) return;
@@ -10092,7 +10122,8 @@ export function createPlaybookCaptainShell(
     if (step?.result !== undefined && !['completion', 'answer'].includes(step.kind)) { await recordProgress({ step }); return; }
     const base = turn.progressBase;
     if (!base) throw new Error('Cannot save progress without the turn baseline');
-    const captured = mode === 'chat' && !starting ? [] : captureFrameSnapshots(!starting, starting);
+    const completed = step?.kind === 'completion';
+    const captured = completed || (mode === 'chat' && !starting) ? [] : captureFrameSnapshots(!starting, starting);
     if (!captured && !starting && !step) return;
     if (!captured && step?.kind === 'preparation') throw new Error('Cannot save the paused step before preparation');
     const { pendingBossQuestions: _questions, lastError: _error,
@@ -10102,14 +10133,14 @@ export function createPlaybookCaptainShell(
       mode: captured.length ? 'engaged.parked' : 'chat',
       ...(captured.length ? { frames: captured } : {}),
       effectLedger: currentEffectLedger(), playerSessions: playerLedgerRecord(), issuedSessionIds: [...issuedSessionIds],
-      ...(!starting && pendingBossQuestions !== undefined ? { pendingBossQuestions } : {}),
-      ...(!starting && lastError !== undefined ? { lastError } : {}),
+      ...(!completed && !starting && pendingBossQuestions !== undefined ? { pendingBossQuestions } : {}),
+      ...(!completed && !starting && lastError !== undefined ? { lastError } : {}),
       ...(retainedEffectReconciliation === undefined ? {} : { retainedEffectReconciliation }),
     });
     // Save start/position together. A result never moves the saved position.
     // The closing digest sees pending changes; durable retention waits for settlement.
     const updates = decidedRetentionUpdates();
-    await recordProgress({ snapshot, ...(step ? { step } : {}) });
+    await recordProgress({ snapshot, ...(step ? { step } : {}), ...(reviewEvents ? { reviewEvents } : {}) });
     for (const update of updates) applyRetentionUpdateToCatalog(update);
     } catch (error) {
       if (required) abortPreparation?.('Progress could not be saved; no further work will start');
@@ -12062,17 +12093,13 @@ export function createPlaybookCaptainShell(
     }
   };
 
-  const recordTerminalRetention = (
+  const terminalRetentionUpdate = (
     root: EngagementFrame,
     result: Extract<PlaybookRunResult, { outcome: 'terminal' }>,
-  ): void => {
+  ): PlaybookCaptainRetentionUpdate | undefined => {
     const rootPlaybookId = root.entry.id;
     if (!runtimeRetainsGenerations(root.runtime)) {
-      pendingRetentionUpdates.set(rootPlaybookId, {
-        kind: 'clear',
-        rootPlaybookId,
-      });
-      return;
+      return { kind: 'clear', rootPlaybookId };
     }
     const terminalStateId = result.state.stateId;
     if (
@@ -12091,13 +12118,9 @@ export function createPlaybookCaptainShell(
       // A root opened and terminated within this turn has no pre-turn,
       // work-bearing generation. Leave any earlier store entry untouched.
       if (!retainedGenerationCandidates.has(rootPlaybookId)) return;
-      retainOrClearDisposedRoot(root);
-    } else {
-      pendingRetentionUpdates.set(rootPlaybookId, {
-        kind: 'clear',
-        rootPlaybookId,
-      });
+      return retentionUpdateForPriorGeneration(root);
     }
+    return { kind: 'clear', rootPlaybookId };
   };
 
   const exportShellSnapshot = (): PlaybookCaptainShellSnapshot | undefined => {

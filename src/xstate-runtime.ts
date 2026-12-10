@@ -49,6 +49,7 @@ import type {
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
 export * from './xstate-playbook-runtime.js';
+import { readScriptConfirmationPins } from './review-handoff.js';
 export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
 export type { ReviewHandoff, ReviewReport } from './review-handoff.js';
 
@@ -996,35 +997,16 @@ function effectUuid(value: unknown, path: string): string {
   return id;
 }
 
-/** Validate and detach the evidence emitted by a declared recording script. */
+/** Validate and detach evidence carried by an accepted recording result. */
 export function assertPlaybookScriptConfirmation(
   value: unknown,
   path = 'script confirmOnZero',
 ): PlaybookScriptConfirmation {
-  const confirmation = snapshotJsonValue(value, path);
-  if (!isRecord(confirmation)) {
-    throw new TypeError(`${path} must be an object`);
-  }
-  rejectUnknownKeys(confirmation, ['kind', 'sourceReviewId', 'evaluatedRevision', 'pullRequestUrl', 'publishedHead'], path);
-  if (confirmation.kind !== 'pr-recorded') {
-    throw new TypeError(`${path}.kind must be pr-recorded`);
-  }
-  const sourceReviewId = effectUuid(confirmation.sourceReviewId, `${path}.sourceReviewId`);
-  const revision = requireNonEmptyString(confirmation.evaluatedRevision, `${path}.evaluatedRevision`);
-  if (!EFFECT_OID_PATTERN.test(revision)) {
-    throw new TypeError(`${path}.evaluatedRevision must be a full lowercase Git OID`);
-  }
-  if (confirmation.publishedHead !== revision) {
+  const confirmation = readScriptConfirmationPins(value, path);
+  if (confirmation.publishedHead !== confirmation.evaluatedRevision) {
     throw new TypeError(`${path}.publishedHead must equal evaluatedRevision`);
   }
-  const pullRequestUrl = requireNonEmptyString(confirmation.pullRequestUrl, `${path}.pullRequestUrl`);
-  return Object.freeze({
-    kind: 'pr-recorded',
-    sourceReviewId,
-    evaluatedRevision: revision,
-    pullRequestUrl,
-    publishedHead: revision,
-  });
+  return confirmation;
 }
 
 function effectInteger(value: unknown, path: string, minimum = 0): number {

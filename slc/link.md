@@ -1838,10 +1838,13 @@ without invoking the classifier. Root deliveries and later Boss turns on the
 child use the ordinary Boss-event mapping. Restored and adopted children
 continue from their saved position and do not receive this initial event.
 
-The shared bridge and host carry the entire text unchanged. All decoding,
-quote processing, validation against typed pins, and accepted handoff state
-belong to the FSM. The linker supplies event metadata and the runtime delivers
-the text without inspecting the wire format.
+The shared bridge and host shall carry the entire text unchanged and shall
+never parse the frame for routing, admission, or mutation. The FSM owns those
+decisions, quote processing, validation against typed pins, and accepted
+handoff state. The linker supplies event metadata and the runtime delivers
+the text without inspecting the wire format. The host may decode
+caller-declared fields solely to retain evidence for comparison with a later
+typed result.
 
 ## Nested playbook bridge
 

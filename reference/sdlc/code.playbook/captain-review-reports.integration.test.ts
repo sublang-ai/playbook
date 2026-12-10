@@ -16,7 +16,7 @@ import pr from '../pr.playbook/pr.registry.js';
 import review from '../review.playbook/review.registry.js';
 import type { PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore, type SessionRecovery, type SessionStep } from './session-store.js';
-import { executionConfigFromPlan, loadLaunchPlan, openSessionHost, type SessionHostController } from './session-host.js';
+import { executionConfigFromPlan, loadLaunchPlan, openSessionHost, type OpenSessionHostOptions, type SessionHostController } from './session-host.js';
 
 const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) =>
@@ -128,9 +128,11 @@ function alterTerminal(result: PlaybookRunResult, badSource: BadSource | undefin
 
 interface FixtureOptions {
   blocked?: boolean;
+  roundTwoReady?: boolean;
   changeRepository?: boolean;
   badSource?: BadSource;
   closingFailure?: boolean;
+  interruptClosing?: boolean;
   parkAfterFailure?: boolean;
   relayUnsuppliedText?: boolean;
 }
@@ -158,6 +160,7 @@ async function fixture(options: FixtureOptions = {}) {
   const closingProgress: (NonNullable<SessionRecovery['uncertain']>['progress'])[] = [];
   let rounds = 0;
   let finalReviewerCalls = 0;
+  let closingInterrupted = false;
   let nestedReview = false;
   let reviewKind: 'design' | 'implementation' = 'design';
   let publication: { report?: ReviewReport } | undefined;
@@ -174,11 +177,19 @@ async function fixture(options: FixtureOptions = {}) {
         rounds++;
         if (rounds === 3) finalReviewerCalls++;
         expect(rounds).toBeLessThanOrEqual(3);
-        expectedJudgeResult = rounds === 1 && !nestedReview
-          ? { guard: 'hasFindings', reviewKind }
-          : { guard: rounds < 3 || options.blocked ? 'hasFindings' : 'readyWithFindings' };
-        result = rounds === 3 || options.badSource === 'boundary'
-          ? finalReport : `Round ${rounds} · Earlier scope finding. ${'Evidence for this finding. '.repeat(440)}`;
+        if (options.roundTwoReady && rounds === 2) {
+          expectedJudgeResult = { guard: 'readyWithFindings' };
+          result = 'The design is ready for implementation. CODE can update the stale citation and check that the link resolves.';
+        } else if (options.roundTwoReady && rounds === 3) {
+          expectedJudgeResult = { guard: 'noFindings' };
+          result = 'The citation now resolves to the intended rule. The review is complete with no unsettled findings.';
+        } else {
+          expectedJudgeResult = rounds === 1 && !nestedReview
+            ? { guard: 'hasFindings', reviewKind }
+            : { guard: rounds < 3 || options.blocked ? 'hasFindings' : 'readyWithFindings' };
+          result = rounds === 3 || options.badSource === 'boundary'
+            ? finalReport : `Round ${rounds} · Earlier scope finding. ${'Evidence for this finding. '.repeat(440)}`;
+        }
       } else if (agentOptions?.model === 'report-coder') {
         if (prompt.includes('Publish the branch and open its pull request')) {
           expectedJudgeResult = {
@@ -209,6 +220,11 @@ async function fixture(options: FixtureOptions = {}) {
         } else if (prompt.includes('An action just settled for the current Boss turn')) {
           closingPrompts.push(prompt);
           closingProgress.push((await host.read())?.uncertain?.progress);
+          if (options.interruptClosing && nestedReview && !closingInterrupted) {
+            closingInterrupted = true;
+            host.host.abortActiveTurn('Interrupted before the closing reply');
+            throw new Error('Interrupted before the closing reply');
+          }
           if (options.closingFailure) throw new Error('Injected Captain closing transport failure');
           result = options.relayUnsuppliedText && closingPrompts.length === 1
             ? 'The worker reported: The final exact observation is {"action":"start"}.'
@@ -296,14 +312,21 @@ playbooks:
       };
     },
   };
-  host = await openSessionHost({
-    mode: 'new', cwd, config, loadModule, store: hostStore,
+  const hostOptions: OpenSessionHostOptions = {
+    cwd, config, loadModule, store: hostStore,
     adapterImports: { claude: async () => Adapter },
     observers: [{ onRecord(record) { records.push(record); } }],
-  });
+  };
+  host = await openSessionHost({ ...hostOptions, mode: 'new' });
   return {
     dir, cwd, baseline, host, records, captainPrompts, closingPrompts, closingProgress,
     finalReviewerCalls: () => finalReviewerCalls,
+    async reopen() {
+      const { sessionId } = host;
+      await host.dispose();
+      host = await openSessionHost({ ...hostOptions, mode: 'continue', sessionId });
+      return host;
+    },
     async runReview({ nested = false, kind = 'design' }: { nested?: boolean; kind?: typeof reviewKind } = {}) {
       rounds = 0;
       nestedReview = nested;
@@ -449,6 +472,19 @@ describe('complete REVIEW reports through the shared Captain host (playbook-capt
     expect(quoteLines(f.replies().at(-1)!)).toEqual([]);
   }, 45_000);
 
+  it('counts the round-two ready findings handed to Coder as a saved copy-paste', async () => {
+    const f = await fixture({ roundTwoReady: true, changeRepository: true });
+    const result = await f.runReview({ kind: 'design' });
+    expect(result.effectLedger.boundaries.map(({ sourceStateId, semanticCandidate }) => [sourceStateId, semanticCandidate?.guard])).toEqual([
+      ['firstReviewUnclassified', 'hasFindings'],
+      ['fixFindings', 'committed'],
+      ['reviewAfterFix', 'readyWithFindings'],
+      ['fixFindings', 'committed'],
+      ['reviewAfterFix', 'noFindings'],
+    ]);
+    expect(f.closingPrompts.at(-1)).toContain('Saved you 5 interruptions and 4 copy-pastes across 3 rounds of reviews/rebuttals.');
+  }, 45_000);
+
   it('keeps separate sources for equal Reviewer reports at the same HEAD', async () => {
     const f = await fixture();
     const first = await f.runReview({ kind: 'design' });
@@ -475,6 +511,55 @@ describe('complete REVIEW reports through the shared Captain host (playbook-capt
       kind: 'blocked', sourceReviewId: source.boundaryId, producerId: source.boundaryId,
     }]);
   }, 30_000);
+
+  it('recovers only the owed blocker after nested REVIEW returns and its parent fails', async () => {
+    const f = await fixture({ blocked: true, changeRepository: true, interruptClosing: true });
+    const previous = await f.runReview();
+    const prior = previous.effectLedger.boundaries.at(-1)!;
+    const priorIdentity = { kind: 'blocked', sourceReviewId: prior.boundaryId, producerId: prior.boundaryId };
+    expect(previous.snapshot.reportedReviewEvents).toEqual([priorIdentity]);
+
+    await expect(f.runReview({ nested: true, kind: 'implementation' })).rejects.toBeDefined();
+    const saved = (await f.host.read())!;
+    expect(saved.state).toBe('settled');
+    expect(saved.snapshot.reportedReviewEvents).toEqual([priorIdentity]);
+    expect(f.replies().map(quoteLines)).toEqual([[{ sourceReviewId: prior.boundaryId, reviewerOutput: finalReport }]]);
+    const source = saved.effectLedger.boundaries.at(-1)!;
+    const evaluatedRevision = await git(f.cwd, 'rev-parse', 'HEAD');
+    expect(source).toMatchObject({
+      playbookId: 'review', roleId: 'reviewer', sourceStateId: 'reviewAfterFix', finalText: finalReport,
+      physicalReceipt: { classification: 'unchanged', after: { head: evaluatedRevision } },
+    });
+    const identity = { kind: 'blocked', sourceReviewId: source.boundaryId, producerId: source.boundaryId };
+    const event = { ...identity, evaluatedRevision, reviewerOutput: finalReport };
+    const progress = f.closingProgress.at(-1)!;
+    expect(progress.reviewEvents).toEqual([event]);
+    const parentCompletion = progress.steps.find((step) => step.kind === 'completion' && step.playbookId === 'caller');
+    expect(parentCompletion).toMatchObject({
+      stateId: 'failed', result: { terminalOutcome: { stateId: 'failed', kind: 'failure' } },
+    });
+
+    expect(saved.snapshot.reviewEvents).toEqual([...previous.snapshot.reviewEvents!, event]);
+    const recovered = await (await f.reopen()).handleBossTurn('What happened to the review?');
+    expect(recovered.state).toBe('settled');
+    const report = f.replies().at(-1)!;
+    expect(f.replies()).toHaveLength(2);
+    expect(quoteLines(report)).toEqual([{ sourceReviewId: source.boundaryId, reviewerOutput: finalReport }]);
+    expect(report).toContain(`review at ${evaluatedRevision}`);
+    expect(report).toContain('blocked the next step');
+    expect(report).not.toMatch(/^(?:✕|▸|✓) fabricated-/m);
+    expect(recovered.snapshot.reportedReviewEvents).toEqual([priorIdentity, identity]);
+
+    const continued = await f.reopen();
+    const next = await continued.handleBossTurn('What is the saved status?');
+    expect(f.replies()).toHaveLength(3);
+    expect(quoteLines(f.replies().at(-1)!)).toEqual([]);
+    expect(next.snapshot.reportedReviewEvents).toEqual([priorIdentity, identity]);
+    expect(next.effectLedger.boundaries).toEqual(saved.effectLedger.boundaries);
+    expect(f.finalReviewerCalls()).toBe(2);
+    expect(f.captainPrompts.at(-1)).not.toMatch(/^Review findings$/m);
+    expect(f.captainPrompts.at(-1)).not.toContain('The final exact observation');
+  }, 45_000);
 
   it.each([
     { badSource: 'player', nested: true },

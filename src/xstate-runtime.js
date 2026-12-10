@@ -9,6 +9,7 @@ import { baselineWithAdmittedEntries, lastPassingObservation, preparationAdmitte
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
 export * from './xstate-playbook-runtime.js';
+import { readScriptConfirmationPins } from './review-handoff.js';
 export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
 const BUSY_TAG = 'playbook.busy';
 const SUSPENDED_TAG = 'playbook.suspended';
@@ -678,32 +679,13 @@ function effectUuid(value, path) {
     }
     return id;
 }
-/** Validate and detach the evidence emitted by a declared recording script. */
+/** Validate and detach evidence carried by an accepted recording result. */
 export function assertPlaybookScriptConfirmation(value, path = 'script confirmOnZero') {
-    const confirmation = snapshotJsonValue(value, path);
-    if (!isRecord(confirmation)) {
-        throw new TypeError(`${path} must be an object`);
-    }
-    rejectUnknownKeys(confirmation, ['kind', 'sourceReviewId', 'evaluatedRevision', 'pullRequestUrl', 'publishedHead'], path);
-    if (confirmation.kind !== 'pr-recorded') {
-        throw new TypeError(`${path}.kind must be pr-recorded`);
-    }
-    const sourceReviewId = effectUuid(confirmation.sourceReviewId, `${path}.sourceReviewId`);
-    const revision = requireNonEmptyString(confirmation.evaluatedRevision, `${path}.evaluatedRevision`);
-    if (!EFFECT_OID_PATTERN.test(revision)) {
-        throw new TypeError(`${path}.evaluatedRevision must be a full lowercase Git OID`);
-    }
-    if (confirmation.publishedHead !== revision) {
+    const confirmation = readScriptConfirmationPins(value, path);
+    if (confirmation.publishedHead !== confirmation.evaluatedRevision) {
         throw new TypeError(`${path}.publishedHead must equal evaluatedRevision`);
     }
-    const pullRequestUrl = requireNonEmptyString(confirmation.pullRequestUrl, `${path}.pullRequestUrl`);
-    return Object.freeze({
-        kind: 'pr-recorded',
-        sourceReviewId,
-        evaluatedRevision: revision,
-        pullRequestUrl,
-        publishedHead: revision,
-    });
+    return confirmation;
 }
 function effectInteger(value, path, minimum = 0) {
     if (!Number.isSafeInteger(value) || value < minimum) {

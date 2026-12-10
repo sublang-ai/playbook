@@ -74,7 +74,8 @@ Only after `decide` succeeds shall `dev` call playbook `code` with the developme
 > Evaluated revision: <evaluated-revision>
 > Implementation requirement: Create or continue an IR for this change, even for a single task.
 
-On conditional DECIDE success, frame the ordinary CODE request with the typed `design` header. Copy the source review ID, evaluated revision and verbatim Reviewer output from DECIDE’s result into its report.
+When DECIDE returns a ready-with-findings success, `dev` shall frame the ordinary CODE request with the typed `design` header, copying `sourceReviewId`, `evaluatedRevision` and the verbatim `reviewerOutput` from the accepted DECIDE result into the report.
+When DECIDE returns a clean success, `dev` shall send the ordinary CODE request.
 
 `dev` shall not separately call `review` for the design scope already reviewed by `decide`.
 
@@ -100,13 +101,18 @@ On a pull-request path, only after `code` succeeds shall `dev` call playbook `pr
 > DECIDE review: <design-review>
 > Evaluated revision: <final-evaluated-revision>
 
-Render the CODE review as `passed` or `ready with findings` according to CODE's result. When DECIDE ran, render its corresponding verdict with the decision commit and design review revision. Only conditional CODE success frames the PR request with an `implementation` header, using CODE's source review ID, final evaluated revision and verbatim Reviewer output.
+`dev` shall render the CODE review as `passed` or `ready with findings` according to CODE's result.
+When DECIDE ran, `dev` shall render its corresponding verdict with the decision commit and design review revision.
+When CODE returns a ready-with-findings success, `dev` shall frame the ordinary PR request with the typed `implementation` header, copying `sourceReviewId`, `finalEvaluatedRevision` as the report's `evaluatedRevision`, and the verbatim `reviewerOutput` from the accepted CODE result.
+When CODE returns a clean success, `dev` shall send the ordinary PR request.
 
 A plain path calls neither `branch` nor `pr`.
 
 `dev` completes with the successful result of its final child call.
-For DECIDE and CODE, require the exact clean or ready-with-findings result shape with full lowercase Git OIDs. A conditional result requires a canonical source review UUID and nonblank Reviewer output. When DEV gave CODE a design report, require either CODE success to include a verifiedDesign witness with that report’s source ID and design revision and a full first implementation commit OID. A witness without an inherited design report is an insufficient result.
-PR success reports a confirmed merge with the pull request number, URL and whether the local default branch was updated.
+`dev` shall accept DECIDE and CODE success only with the child's exact clean or ready-with-findings result shape and full lowercase Git OIDs, requiring a canonical source review UUID and nonblank Reviewer output on a ready-with-findings result.
+When `dev` gave CODE a design report, `dev` shall require either CODE success to include a `verifiedDesign` witness with the report's `sourceReviewId` and `evaluatedRevision` as `designRevision`, and a full `firstImplementationCommit` OID.
+When `dev` gave CODE no design report, `dev` shall require CODE success to omit `verifiedDesign`.
+`dev` shall accept PR success only with a confirmed merge, the pull request number and URL, and whether the local default branch was updated.
 If a child returns an authored abort or failure, or a terminal result that does not prove the success required for the selected path, `dev` shall start no later child and shall relay that canonical result; a `branch` or `pr` failure ends `dev` under this same rule.
 If a child call fails outside its authored result contract, `dev` shall park as failed and retain the control-plane error.
 `dev` shall consume commit, revision, branch, and pull-request identities only from each child's canonical structured result, never from player prose.

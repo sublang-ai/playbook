@@ -59,6 +59,7 @@ const gearsText = readFileSync(
 // requirement and test items carry no prompt.
 const gearsItems = gearsActionItems(gearsText);
 const gears = new Map(gearsItems.map((item) => [item.id, item]));
+const gearsBodies = gearsItemBodies(gearsText);
 // A state's `sourceItem` cites its item ignoring ASCII letter case (DR-108 §4).
 const gearsItem = (sourceItem: string) => gearsItemFor(gearsItems, sourceItem);
 
@@ -138,7 +139,7 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
     {
       guard: '<inline>',
       target: '#firstReview',
-      context,
+      context: { ...context, declaredReviewKind: 'implementation' },
       event: interrupt('firstReview'),
     },
     {
@@ -497,7 +498,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
     ]);
     // Every other item is a requirement or test item: no prompt, no result
     // contract.
-    for (const { id, body } of gearsItemBodies(gearsText)) {
+    for (const { id, body } of gearsBodies) {
       if (gears.has(id)) continue;
       expect(body, id).not.toMatch(/^>/m);
       expect(body, id).not.toMatch(/^Results:/m);
@@ -530,20 +531,23 @@ describe('REVIEW GEARS to FSM compilation', () => {
   });
 
   it('preserves each authored result contract and adds only Boss suspension', () => {
+    const entry = gearsBodies.find(({ id }) => id === 'review-23');
+    const addedCriterion = entry?.body.match(/^  - Add before the output sentence: (.+)$/m)?.[1];
+    const replacementOutput = entry?.body.match(/^  - Replace the output sentence with: (.+)$/m)?.[1];
+    expect(addedCriterion).toBeDefined();
+    expect(replacementOutput).toBeDefined();
     for (const [stateId, sourceItem] of expected) {
       const input = states[stateId]?.invoke?.input?.({ context });
       const entries = Object.entries(input?.result ?? {});
       const authored = (gearsItem(sourceItem)?.results ?? []).map(
-        ({ guard, description }: { guard: string; description: string }) => [guard, description],
+        ({ guard, description }: { guard: string; description: string }) => [
+          guard,
+          stateId === 'firstReviewUnclassified' && guard === 'hasFindings'
+            ? description.replace(/Output shall include .+$/, `${addedCriterion} ${replacementOutput}`)
+            : description,
+        ],
       );
-      if (stateId === 'firstReviewUnclassified') {
-        const findings = input?.result.hasFindings;
-        expect(findings).toContain('Reviewer resolved the next step as design for implementation or implementation for delivery.');
-        expect(findings).toContain('`reviewKind: <design or implementation>`');
-        expect(entries.slice(1, -1)).toEqual(authored.slice(1));
-      } else {
-        expect(entries.slice(0, -1)).toEqual(authored);
-      }
+      expect(entries.slice(0, -1)).toEqual(authored);
       expect(entries.at(-1)?.[0]).toBe('needsBossReply');
     }
   });
@@ -995,7 +999,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
     actor.stop();
   });
 
-  it('restarts the round count only on a Boss jump to the first review', async () => {
+  it('keeps the current round and inferred kind on redo and resets them on first-round restart', async () => {
     const { actor, inputs } = scriptedActor([
       { guard: 'hasFindings', reviewKind: 'implementation', reviewerOutput: '1. Round one finding' },
       commit,
@@ -1015,16 +1019,27 @@ describe('REVIEW GEARS to FSM compilation', () => {
       latestCommit: commit.latestCommit,
       coderOutput: commit.coderOutput,
     });
-    // A jump that redoes a later round keeps that round's ordinal ...
     actor.send({ type: 'BOSS_INTERRUPT', targetId: 'reviewAfterFix' });
     const redone = await waitFor(actor, () => inputs.length === 4);
     expect(redone.value).toBe('reviewAfterFix');
-    expect(redone.context.round).toBe(2);
-    // ... and a jump back to the first review restarts the count.
-    actor.send({ type: 'BOSS_INTERRUPT', targetId: 'firstReview' });
+    expect(redone.context).toMatchObject({
+      round: 2,
+      reviewKind: 'implementation',
+      reviewerOutput: '1. Round one finding',
+      latestCommit: commit.latestCommit,
+      coderOutput: commit.coderOutput,
+    });
+    actor.send({ type: 'BOSS_INTERRUPT', targetId: 'firstReviewUnclassified' });
     const restarted = await waitFor(actor, () => inputs.length === 5);
-    expect(restarted.value).toBe('firstReview');
-    expect(restarted.context.round).toBe(1);
+    expect(restarted.value).toBe('firstReviewUnclassified');
+    expect(restarted.context).toMatchObject({
+      round: 1,
+      reviewKind: undefined,
+      reviewerOutput: undefined,
+      latestCommit: undefined,
+      coderOutput: undefined,
+      coderOutcome: undefined,
+    });
     actor.stop();
   });
 
@@ -1047,7 +1062,8 @@ describe('REVIEW GEARS to FSM compilation', () => {
     expect(enterable(request)).toEqual(['firstReviewUnclassified']);
     // Findings and a Coder disposition exist, but no disposition is recorded,
     // so neither follow-up round can be entered.
-    expect(enterable(context)).toEqual(['firstReview', 'fixFindings']);
+    expect(enterable(context)).toEqual(['firstReviewUnclassified', 'fixFindings']);
+    expect(enterable({ ...context, declaredReviewKind: 'implementation' })).toEqual(['firstReview', 'fixFindings']);
   });
 
   it('requires receipt-derived identities before accepting commit or completion', () => {

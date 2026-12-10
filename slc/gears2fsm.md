@@ -720,7 +720,9 @@ For this review protocol generated FSMs may import the stateless
 and the `ReviewHandoff` and `ReviewReport` types from
 `@sublang/playbook/xstate-runtime`. The FSM owns route predicates, typed state,
 and validation failure routing. The bridge, shell, acting roles, and scripts
-never parse the wire frame.
+shall never parse the frame for routing, admission, or mutation. A host may
+decode caller-declared fields solely to retain evidence for comparison with
+a later typed result.
 
 ## Context and prompts
 

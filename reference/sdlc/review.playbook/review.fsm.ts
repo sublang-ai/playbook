@@ -194,6 +194,9 @@ export type ReviewOutput =
 export type ReviewInput = Readonly<Record<never, never>>;
 
 export interface ReviewContext {
+  /** Caller declaration retained when a first-round restart drops any inference. */
+  readonly declaredReviewKind?: ReviewKind;
+  /** Kind currently used in round prompts and terminal output. */
   readonly reviewKind?: ReviewKind;
   readonly verifyDesign?: DesignVerification;
   readonly sourceReviewId?: string;
@@ -340,15 +343,20 @@ const REVIEW_AFTER_REJECTION_PROMPT = [
 const NEEDS_BOSS_REPLY_DESCRIPTION =
   "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
 
+const FIRST_FINDINGS_CRITERIA =
+  'Reviewer resolved the requested scope and reported findings. A progress report, status update or promise of a later result supports no review outcome. Finding numbering and presentation format do not determine the verdict.';
+
 const FIRST_REVIEW_RESULT = {
-  hasFindings: "Reviewer resolved the requested scope and reported findings. A progress report, status update or promise of a later result supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>`.",
+  hasFindings: FIRST_FINDINGS_CRITERIA + ' Output shall include `reviewerOutput: <verbatim final text>`.',
   noFindings: "Reviewer resolved the requested scope and affirmatively completed the review with no unsettled findings. All previous findings are accounted for and every required check passes on this revision. When the step's instruction supplies inherited design findings, Reviewer explicitly checked every item at the first implementation commit and the evaluated revision. A progress report, status update or promise of a later result supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `evaluatedRevision: <repository revision>`.",
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
 const UNCLASSIFIED_REVIEW_RESULT = {
   ...FIRST_REVIEW_RESULT,
-  hasFindings: "Reviewer resolved the requested scope and reported findings. A progress report, status update or promise of a later result supports no review outcome. Finding numbering and presentation format do not determine the verdict. Reviewer resolved the next step as design for implementation or implementation for delivery. Output shall include `reviewKind: <design or implementation>` and `reviewerOutput: <verbatim final text>`.",
+  hasFindings: FIRST_FINDINGS_CRITERIA +
+    ' Reviewer resolved the next step as design for implementation or implementation for delivery.' +
+    ' Output shall include `reviewKind: <design or implementation>` and `reviewerOutput: <verbatim final text>`.',
 } as const;
 
 const FIX_FINDINGS_RESULT = {
@@ -529,8 +537,8 @@ const emptyBossReply = (args: MachineArgs): boolean =>
 
 /** Typed context each jumpable working leaf needs to be entered safely. */
 const INTERRUPT_PRECONDITIONS = {
-  firstReview: (context: ReviewContext) => isNonEmptyString(context.callerInput) && context.reviewKind !== undefined,
-  firstReviewUnclassified: (context: ReviewContext) => isNonEmptyString(context.callerInput) && context.reviewKind === undefined,
+  firstReview: (context: ReviewContext) => isNonEmptyString(context.callerInput) && context.declaredReviewKind !== undefined,
+  firstReviewUnclassified: (context: ReviewContext) => isNonEmptyString(context.callerInput) && context.declaredReviewKind === undefined,
   fixFindings: (context: ReviewContext) =>
     isNonEmptyString(context.callerInput) &&
     isNonEmptyString(context.reviewerOutput),
@@ -701,7 +709,7 @@ const finalMeta = (stateId: 'done' | 'passedWithFindings' | 'unsettled', termina
 
 function newReview(callerInput: string): ReviewContext {
   return {
-    callerInput, round: 1, reviewKind: undefined, verifyDesign: undefined,
+    callerInput, round: 1, declaredReviewKind: undefined, reviewKind: undefined, verifyDesign: undefined,
     reviewerOutput: undefined, coderOutput: undefined, latestCommit: undefined,
     coderOutcome: undefined, sourceReviewId: undefined, evaluatedRevision: undefined,
     findingsUnsettled: undefined, passedWithFindings: undefined,
@@ -769,24 +777,32 @@ export const reviewMachine = setup({
       try {
         const { request, handoff } = decodeReviewHandoff('review', event.wire);
         if (!isNonEmptyString(request)) throw new Error('The review request is empty');
+        const declaredReviewKind: ReviewKind | undefined = handoff === undefined
+          ? undefined : handoff.kind === 'review-design' ? 'design' : 'implementation';
         return {
           ...newReview(request),
-          reviewKind: handoff === undefined ? undefined : handoff.kind === 'review-design' ? 'design' as const : 'implementation' as const,
+          declaredReviewKind,
+          reviewKind: declaredReviewKind,
           verifyDesign: handoff?.kind === 'verify-design' ? handoff : undefined,
         };
       } catch (error) {
         return { ...newReview(''), lastError: errorRecord(error) };
       }
     }),
-    // A jump back to the first review restarts the round count; a jump into a
-    // later round redoes that round and keeps it.
     resetForInterrupt: assign(({ context, event }) => {
       const restart = event.type === 'BOSS_INTERRUPT' &&
         (event.targetId === 'firstReview' || event.targetId === 'firstReviewUnclassified');
       return {
-        ...(restart ? { reviewerOutput: undefined, coderOutput: undefined, coderOutcome: undefined, latestCommit: undefined } : {}),
+        ...(restart ? {
+          round: 1,
+          reviewKind: context.declaredReviewKind,
+          reviewerOutput: undefined,
+          coderOutput: undefined,
+          coderOutcome: undefined,
+          latestCommit: undefined,
+        } : {}),
         sourceReviewId: undefined, evaluatedRevision: undefined, findingsUnsettled: undefined,
-        passedWithFindings: undefined, round: restart ? 1 : roundOf(context),
+        passedWithFindings: undefined,
         lastError: undefined, pendingBossQuestion: undefined, bossReply: undefined,
       };
     }),
@@ -950,7 +966,7 @@ export const reviewMachine = setup({
       description: STATE_DESCRIPTIONS.checkEntry,
       always: [
         { guard: ({ context }) => context.lastError !== undefined, target: 'failed' },
-        { guard: ({ context }) => context.reviewKind !== undefined, target: 'firstReview' },
+        { guard: ({ context }) => context.declaredReviewKind !== undefined, target: 'firstReview' },
         { target: 'firstReviewUnclassified' },
       ],
     },

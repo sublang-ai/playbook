@@ -206,12 +206,14 @@ When a system test kills a host after a step's receipt proves a commit that carr
 When loss instead occurs in the sequential step after the join, they shall verify restoration of that step without repeating its proposals [[recovery-1](#recovery-1)] [[recovery-27](#recovery-27)].
 When system tests lose the host with a saved review event and no supported position, they shall verify that an acknowledged event survives repeated report recovery, that the interrupted report and the settled snapshot retain its source evidence without rerunning the producing step, that a saved `local-due` can discharge only on the recovered reply's settlement, and that a recovered result lacking proof of an event adds none [[recovery-27](#recovery-27)].
 
-When the final Reviewer result is saved before its terminal transition, an explicit retry after reopening shall report the same exchange once without calling Reviewer again. A result missing the saved worker reference shall supply no new source [[recovery-27](#recovery-27)].
+When the final Reviewer result is saved before its terminal transition, an explicit retry after reopening shall report the same exchange once without calling Reviewer again, including when a nested REVIEW’s terminal event write fails before it can return to its caller [[recovery-18](#recovery-18)] [[recovery-27](#recovery-27)].
+A result missing the saved worker reference shall supply no new source [[recovery-27](#recovery-27)].
 
 ### recovery-25
 
 When integration tests validate progress, they shall isolate controller, journal, identity, current-ledger, monotonic extension, step kind, playbook id, completion and answer shape, position-step identity, exact current-turn worker-evidence references, duplicate-reference rejection and immutable-result checks with otherwise-valid snapshots and verify that failed optional stopped-position saves preserve the action result [[recovery-18](#recovery-18)].
 After rejection or loss of acknowledgement of a script confirmation save, the suite shall verify that draining and then restoring cannot advance on a bare zero, and that retry consumes a durably acknowledged pair or repeats readback when neither was saved [[recovery-1](#recovery-1)] [[recovery-18](#recovery-18)].
+The tests shall interrupt standalone CODE’s local delivery on both sides of the required write and verify that the completed root and its local follow-up become durable together [[recovery-18](#recovery-18)].
 The tests shall verify atomic save of a producing result and its review event, idempotent acknowledgement of a repeat, rejection of a conflicting event or a change to the settled review baseline, and refusal of discard where an event is the only recorded progress [[recovery-18](#recovery-18)].
 
 ### recovery-26

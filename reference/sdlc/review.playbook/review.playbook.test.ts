@@ -1095,6 +1095,94 @@ describe('linked REVIEW runtime', () => {
     }
   });
 
+  it.each(['undeclared', 'verify-design'] as const)('uses the original %s entry contract on REVIEW restart', async (entry) => {
+    const declared = entry === 'verify-design';
+    const playerCalls: PlayerCall[] = [];
+    const firstFindings = 'F1 · Check the previous review scope before handing it off.';
+    const rejection = 'I rejected the earlier finding using the committed validation evidence.';
+    const designFindings = 'D1 · Correct the stale design citation in the first implementation commit.';
+    const verification = declared ? ' I verified D1 in the first implementation commit and the evaluated revision.' : '';
+    const closingReport = `Delivery can proceed with F1 recorded. Update the citation and verify the link.${verification}`;
+    const finding = (finalText: string) => ({ status: 'ok' as const, finalText });
+    const firstVerdict = (reviewKind: 'design' | 'implementation') => JSON.stringify({
+      guard: 'hasFindings', ...(declared ? {} : { reviewKind }),
+    });
+    const host = await harness({
+      playerCalls,
+      playerResults: [
+        finding(firstFindings),
+        finding(rejection),
+        finding('Which scope should this round use?'),
+        finding('Which scope should this round use?'),
+        finding('F1 · The delivery notes still have a stale citation.'),
+        finding('The notes are unchanged. F1 can be recorded for follow-up.'),
+        finding(closingReport),
+        finding('The earlier evidence still supports deferring F1.'),
+        finding(closingReport),
+      ],
+      judgeReplies: [
+        firstVerdict('design'), '{"guard":"rejectedAll"}', '{"guard":"needsBossReply"}',
+        '{"guard":"needsBossReply"}', firstVerdict('implementation'), '{"guard":"rejectedAll"}',
+        '{"guard":"readyWithFindings"}', '{"guard":"rejectedAll"}', '{"guard":"readyWithFindings"}',
+      ],
+    });
+    const report = { sourceReviewId: randomUUID(), evaluatedRevision: host.baseCommit, reviewerOutput: designFindings };
+    const evaluatedRevision = declared
+      ? await commitFile(host.repo, 'contract.md', 'Rule A.\nSee Rule A.\n', 'D1: Correct the design citation')
+      : host.baseCommit;
+    const request = `Review the committed work at ${evaluatedRevision}.`;
+    const text = declared
+      ? encodeReviewHandoff('review', request, { kind: 'verify-design', report, firstImplementationCommit: evaluatedRevision })
+      : request;
+    const runtime = registeredRuntime(host);
+    try {
+      await runtime.init(declared ? nestedSession(host.ports) : session(host.ports));
+      const signal = new AbortController().signal;
+      const parked = await runtime.handleBossInput({ text, signal });
+      expect(parked).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+      expect(runtime.describe!().context).toEqual({ round: 2 });
+      const redo = await runtime.apply!({ actionId: 'jump:reviewAfterRejection', key: randomUUID(), signal });
+      expect(redo).toMatchObject({ disposition: 'executed', run: { outcome: 'quiescent', state: { stateId: 'awaitBossReply' } } });
+      expect(runtime.describe!().context).toEqual({ round: 2 });
+      expect(playerCalls[3]?.prompt).toContain(`> Previous findings: ${firstFindings}`);
+      expect(playerCalls[3]?.prompt).toContain(`> Coder output: ${rejection}`);
+      expect(playerCalls[3]?.prompt).toContain(declared ? 'Implementation for delivery.' : "Design for CODE's first implementation task.");
+
+      const firstRound = declared ? 'firstReview' : 'firstReviewUnclassified';
+      const jump = (state: string) => `jump:${state}`;
+      const actions = runtime.describe!().actions.map(({ id }) => id);
+      expect(actions).toContain(jump(firstRound));
+      expect(actions).not.toContain(jump(declared ? 'firstReviewUnclassified' : 'firstReview'));
+      const restart = await runtime.apply!({ actionId: jump(firstRound), key: randomUUID(), signal });
+      expect(restart).toMatchObject({ disposition: 'executed', run: { outcome: 'terminal', state: { stateId: 'passedWithFindings' } } });
+      if (restart.disposition !== 'executed' || restart.run.outcome !== 'terminal') throw new Error('Expected a completed review');
+      assertWorkflowTerminal('review', restart.run);
+      expect(restart.run.output).toEqual({
+        status: 'ready-with-findings', reviewKind: 'implementation', evaluatedRevision,
+        sourceReviewId: closingReviewerBoundary(host, 'reviewAfterRejection', evaluatedRevision),
+        reviewerOutput: closingReport,
+        ...(declared ? { verifiedDesign: {
+          sourceReviewId: report.sourceReviewId, designRevision: report.evaluatedRevision, firstImplementationCommit: evaluatedRevision,
+        } } : {}),
+      });
+      const restarted = playerCalls.slice(4);
+      expect(restarted.map(({ playerId }) => playerId)).toEqual(['reviewer', 'coder', 'reviewer', 'coder', 'reviewer']);
+      expect(restarted[0]?.prompt).toContain(`> Original request: ${request}`);
+      expect(restarted[0]?.prompt).not.toContain(firstFindings);
+      expect(restarted[0]?.prompt).not.toContain(rejection);
+      expect(restarted[0]?.prompt).toContain(declared ? 'Implementation for delivery.' : 'Identify whether the scope is design');
+      expect(acceptedOutcomes(host).at(-5)).toEqual({ source: firstRound, target: 'fixFindings', acceptedOutcome: 'hasFindings' });
+      if (declared) {
+        for (const { prompt } of restarted) {
+          expect(prompt).toContain(`> Inherited design findings: ${designFindings}`);
+          expect(prompt).toContain(`> First implementation commit: ${evaluatedRevision}`);
+        }
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('keeps a Reviewer outcome unresolved after any repository change', async () => {
     const playerCalls: PlayerCall[] = [];
     const host = await harness({
@@ -1420,7 +1508,7 @@ describe('linked REVIEW runtime', () => {
     // typed context exists; no reconciliation action is offered.
     expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
       'retry:step',
-      'jump:firstReview',
+      'jump:firstReviewUnclassified',
       'jump:fixFindings',
     ]);
     await runtime.dispose();
