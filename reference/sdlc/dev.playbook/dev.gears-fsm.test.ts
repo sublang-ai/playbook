@@ -130,8 +130,8 @@ const CONTEXT: DevContext = {
   developmentRequest: 'Plan the request.',
   discussionContext: '',
   planningResult: 'Proceed with code.',
-  decideCommit: 'abc123',
-  evaluatedRevision: 'def456',
+  decideCommit: 'a'.repeat(40),
+  evaluatedRevision: 'b'.repeat(64),
 };
 
 describe('DEV Source, GEARS, and FSM agreement', () => {
@@ -309,7 +309,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       '> Branch: <branch>',
       '> Base revision: <base-revision>',
       '> CODE commit: <last-code-commit>',
-      '> CODE review: passed',
+      '> CODE review: <code-review>',
       '> DECIDE review: <design-review>',
       '> Evaluated revision: <final-evaluated-revision>',
     ]);
@@ -340,8 +340,8 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       playbookId: 'code',
       text: [
         planningRelay,
-        '> DECIDE commit: abc123',
-        '> Evaluated revision: def456',
+        `> DECIDE commit: ${CONTEXT.decideCommit}`,
+        `> Evaluated revision: ${CONTEXT.evaluatedRevision}`,
         IMPLEMENTATION_REQUIREMENT,
       ].join('\n'),
     });
@@ -430,6 +430,7 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-4')).toContain(
       'When `decide` succeeds [[dev-3](#dev-3)] [[dev-35](#dev-35)], Captain shall call playbook `code`:',
     );
+    expect(gearsSection('dev-26')).toContain('typed `design` header');
     expect(gearsSection('dev-26')).toContain(
       '- the `decide`-owned commit and exact evaluated repository revision passed to `code` [[dev-4](#dev-4)], from the result of `decide` [[dev-3](#dev-3)];',
     );
@@ -445,6 +446,8 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
     expect(gearsSection('dev-6')).toContain(
       'While the selected path is code via pull request or decide then code via pull request, when `code` succeeds [[dev-2](#dev-2)] [[dev-4](#dev-4)] [[dev-35](#dev-35)], Captain shall call playbook `pr`:',
     );
+    expect(gearsSection('dev-26')).toContain('conditional CODE success frames the PR request [[dev-6](#dev-6)] with an `implementation` header');
+    expect(gearsSection('dev-35')).toContain('require either CODE success to include a verifiedDesign witness');
     // Only after `branch` succeeds does `dev` continue with `code`, or with
     // `decide` and then `code`, through the plain path's own call.
     expect(gearsSection('dev-2')).toContain(

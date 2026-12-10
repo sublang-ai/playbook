@@ -3344,6 +3344,7 @@ void inspectCapabilities;
         `${CODE_BASE}worker-evidence.d.ts`,
         `${CODE_BASE}ledger-facts.js`,
         `${CODE_BASE}ledger-facts.d.ts`,
+        `${CODE_BASE}review-event-types.d.ts`,
         `${CODE_BASE}review-events.js`,
         `${CODE_BASE}review-events.d.ts`,
         `${CODE_BASE}run-record.js`,

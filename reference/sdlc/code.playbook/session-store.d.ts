@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import type { AssetAbortSignal, AssetId, AssetImport, AssetFile, AssetReader, SessionAssetRef } from './asset-types.js';
-import type { ReviewEvent, ReviewEventIdentity } from './review-events.js';
+import type { ReviewEvent, ReviewEventIdentity } from './review-event-types.js';
 export type { AssetId, AssetImport, AssetFile, AssetReader, SessionAssetRef, SessionTurnInput } from './asset-types.js';
 
 export interface SessionBundle {

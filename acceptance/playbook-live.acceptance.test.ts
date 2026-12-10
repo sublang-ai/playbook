@@ -10,6 +10,7 @@ import {
 import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -27,6 +28,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PlaybookEffectBoundary, PlaybookTraceEvent } from '../src/runtime.js';
 import {
   conversationConfig,
   hermeticConfig,
@@ -42,6 +44,7 @@ import {
   skillsArtifactSource,
   skillsFixtureName,
 } from './live-fixtures.js';
+import { roundBoundFixtures } from './review-round-bound-fixtures.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const liveTimeoutMs = positiveIntegerEnv(
@@ -576,6 +579,30 @@ describe.sequential('installed playbook live acceptance', () => {
       }
     },
     liveTimeoutMs + 60_000,
+  );
+
+  it(
+    'runs installed review at the round bound on the two incidents and a blocking control',
+    async () => {
+      const launcher = join(suiteRoot, 'candidate/review-round-bound-run.mjs');
+      copyFileSync(join(repoRoot, 'acceptance/review-round-bound-run.mjs'), launcher);
+      const failures: unknown[] = [];
+      for (const [index, fixture] of roundBoundFixtures.entries()) {
+        const scenario = createScenario('review', { directory: `review-bound-${index + 1}` });
+        try {
+          await runRoundBoundReview(launcher, fixture, scenario);
+        } catch (error) {
+          preserveArtifacts = true;
+          const failure = new Error(`${fixture.label}\n${errorMessage(error)}`);
+          writeFailureSnapshot(scenario.root, undefined, undefined, failure, scenario);
+          failures.push(withArtifactPath(failure, scenario.root));
+        }
+      }
+      if (failures.length > 0) {
+        throw new AggregateError(failures, 'Review round-bound acceptance failed');
+      }
+    },
+    roundBoundFixtures.length * (liveTimeoutMs + liveTerminationGraceMs) + 60_000,
   );
 
   // The installed workflow adds a distinct Analyst and requires a one-task
@@ -1435,6 +1462,7 @@ const sessionHints = new WeakMap<DurableSessionRecord, any>();
 async function readDurableSession(
   scenario: Scenario,
   sessionId: string,
+  inspectReplay?: (entries: readonly { seq: number; record: any }[]) => void,
 ): Promise<DurableSessionRecord> {
   const sessionsDir = join(scenario.spexHome, 'sessions');
   const bytes = readFileSync(join(sessionsDir, `${sessionId}.json`));
@@ -1513,7 +1541,212 @@ async function readDurableSession(
     expect(JSON.stringify(record)).not.toContain(token);
     expect(structuredReplay).not.toContain(token);
   }
+  inspectReplay?.(entries);
   return record;
+}
+
+async function runRoundBoundReview(
+  launcher: string,
+  fixture: (typeof roundBoundFixtures)[number],
+  scenario: Scenario,
+): Promise<void> {
+  const { repo, root } = scenario;
+  const git = (...args: string[]) => execText('git', args, repo);
+  mkdirSync(join(repo, 'specs/decisions'), { recursive: true });
+  for (const [path, content] of Object.entries(fixture.references)) {
+    writeFileSync(join(repo, path), content);
+  }
+  const title = fixture.proposal.split('\n', 1)[0];
+  writeFileSync(join(repo, fixture.path), `${title}\n`);
+  const packagePaths = [fixture.path, ...Object.keys(fixture.references)]
+    .filter((path) => path.startsWith('specs/packages/'));
+  const packageRows = packagePaths.map((path) => {
+    const file = path.slice('specs/'.length);
+    const name = file.slice('packages/'.length, -'.md'.length);
+    const title = readFileSync(join(repo, path), 'utf8').split('\n', 1)[0];
+    return `| ${name} | [${name}.md](${file}) | ${title.slice(title.indexOf(': ') + 2)} |`;
+  });
+  const decisions = Object.keys(fixture.references)
+    .filter((path) => path.startsWith('specs/decisions/'))
+    .map((path) => {
+      const title = fixture.references[path].split('\n', 1)[0].slice('# '.length);
+      return `- [${title}](${path.slice('specs/'.length)})`;
+    });
+  writeFileSync(join(repo, 'specs/map.md'), [
+    headFile(repo, 'specs/map.md').trimEnd(),
+    ...packageRows,
+    '',
+    '## Decisions',
+    '',
+    ...decisions,
+    '',
+  ].join('\n'));
+  writeFileSync(join(repo, 'specs/meta.md'), [
+    headFile(repo, 'specs/meta.md').trimEnd(),
+    '',
+    '### meta-14',
+    '',
+    'Each relationship between packages shall cite the item that states the relied-on behavior, at the exact phrase it supports.',
+    'A citation that only leads indirectly to the rule does not bind that rule.',
+    '',
+    '### meta-21',
+    '',
+    'Verification items shall name integration or system tests and state conditions and outcomes that the test can observe.',
+    'Requirements for human decisions belong in the behavior they govern.',
+    'A test item under a verification topic may use a deeper heading than a requirement.',
+    '',
+  ].join('\n'));
+  git('add', '--', 'specs');
+  git('commit', '-m', 'Establish accepted decisions and their specification context');
+  writeFileSync(join(repo, fixture.path), fixture.proposal);
+  git('add', '--', fixture.path);
+  git('commit', '-m', 'Propose the design for implementation');
+  const proposalRevision = headRevision(repo);
+  const planPath = join(root, 'coder-dispositions.json');
+  writeFileSync(planPath, JSON.stringify({
+    path: fixture.path,
+    fixes: fixture.fixes,
+    priorFindings: fixture.priorFindings,
+  }));
+  expect(git('remote')).toBe('');
+
+  const result = await execLiveTextAsync(
+    process.execPath,
+    [launcher, planPath,
+      `/review Review the design introduced by commit ${proposalRevision} for CODE's first implementation task. ` +
+      'Include subsequent review-fix commits in the scope. Re-evaluate the preceding findings against the committed design and account for their dispositions.',
+    ],
+    repo,
+    privateTmuxEnv({
+      SPEX_HOME: scenario.spexHome,
+      XDG_CONFIG_HOME: join(root, 'xdg-config'),
+      XDG_STATE_HOME: scenario.stateHome,
+    }),
+  );
+  const envelope = parseHeadlessEnvelope(result.stdout);
+  const trace: PlaybookTraceEvent[] = [];
+  const sequence = new Map<number, number>();
+  const providerRecords: { seq: number; type: string; visibility?: string; playerId?: string; result: any }[] = [];
+  const record = await readDurableSession(scenario, envelope.sessionId, (entries) => {
+    for (const { seq, record: entry } of entries) {
+      if (entry.type === 'captain_telemetry' && entry.topic === 'playbook.trace' &&
+          entry.payload?.playbookId === 'review') {
+        trace.push(entry.payload);
+        sequence.set(entry.payload.sequence, seq);
+      }
+      if (entry.type === 'player_finished' || entry.type === 'captain_finished') {
+        providerRecords.push({ seq, type: entry.type, playerId: entry.playerId, visibility: entry.visibility, result: entry.result });
+      }
+    }
+  });
+  const exchangeStarts = trace.filter(({ type }) => type === 'player.call.started');
+  const reviewerFinishes = trace.filter(({ type, payload }) =>
+    type === 'player.call.finished' && (payload as any).roleId === 'reviewer');
+  const lastReviewer = reviewerFinishes.at(-1);
+  const judge = trace.filter(({ type, payload, sequence }) =>
+    type === 'judge.call.finished' && sequence > (lastReviewer?.sequence ?? Infinity) &&
+    (payload as any).purpose === 'player-output-adjudication').at(-1);
+  const judgeStart = trace.find(({ type, callId }) => type === 'judge.call.started' && callId === judge?.callId);
+  const providerReviewers = providerRecords.filter(({ type }) => type === 'player_finished');
+  const finalReviewerSequence = sequence.get(lastReviewer?.sequence ?? -1) ?? 0;
+  const judgeStartSequence = sequence.get(judgeStart?.sequence ?? -1) ?? 0;
+  const judgeFinishSequence = sequence.get(judge?.sequence ?? -1) ?? 0;
+  const providerJudges = providerRecords.filter(({ type, seq }) =>
+    type === 'captain_finished' && seq > judgeStartSequence && seq < judgeFinishSequence);
+  const settlement = trace.filter(({ type }) => type === 'boss.input.settled').at(-1);
+  const boundaries = (record.effectLedger?.boundaries ?? []) as PlaybookEffectBoundary[];
+  const lastBoundary = boundaries.at(-1);
+  const reviewerOutput = (lastReviewer?.payload as any)?.finalText;
+  const evaluatedRevision = headRevision(repo);
+  const guard = fixture.blocker ? 'hasFindings' : 'readyWithFindings';
+  const stateId = fixture.blocker ? 'unsettled' : 'passedWithFindings';
+  const terminalKind = fixture.blocker ? 'failure' : 'success';
+  const evidence = {
+    case: fixture.label,
+    sessionId: envelope.sessionId,
+    proposalRevision,
+    evaluatedRevision,
+    scriptedReviewerRounds: [1, 2],
+    scriptedCoderDispositions: [1, 2],
+    exchanges: exchangeStarts.map(({ payload }) => (payload as any).roleId),
+    receipts: boundaries.map(({ boundaryId, roleId, sourceStateId, semanticCandidate, physicalReceipt }) => ({
+      boundaryId, roleId, sourceStateId, semanticCandidate,
+      classification: physicalReceipt?.classification, revision: physicalReceipt?.after?.head,
+    })),
+    terminal: (settlement?.payload as any)?.terminal,
+    judge: (judge?.payload as any)?.reply,
+    reviewerOutput,
+    providerReviewerSeq: providerReviewers[0]?.seq,
+    providerJudgeSeq: providerJudges[0]?.seq,
+  };
+  writeFileSync(join(root, 'round-bound-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
+  console.info('[acceptance] review at the round bound', JSON.stringify(evidence, null, 2));
+
+  expectSettledSessionBoundary(record, scenario, ['acceptance.dev.reviewer']);
+  expectCanonicalEffectSession(record, [
+    { playbookId: 'review', classification: 'unchanged' },
+    { playbookId: 'review', classification: 'one-descendant-commit' },
+  ]);
+  expect(evidence.exchanges).toEqual(['reviewer', 'coder', 'reviewer', 'coder', 'reviewer']);
+  expect(reviewerFinishes).toHaveLength(3);
+  expect(providerReviewers).toMatchObject([{
+    playerId: 'acceptance.dev.reviewer',
+    result: { status: 'ok', finalText: reviewerOutput },
+  }]);
+  expect(providerReviewers[0].seq).toBeLessThan(finalReviewerSequence);
+  expect(finalReviewerSequence).toBeLessThan(judgeStartSequence);
+  expect(providerJudges).toMatchObject([{
+    visibility: 'hidden',
+    result: { status: 'ok', finalText: evidence.judge },
+  }]);
+  const coderJudges = trace.filter(({ type, payload }) =>
+    type === 'judge.call.finished' && (payload as any).stateId === 'fixFindings');
+  expect(coderJudges.map(({ payload }) => payload)).toEqual([
+    expect.objectContaining({ status: 'ok', reply: '{"guard":"committed"}' }),
+    expect.objectContaining({ status: 'ok', reply: '{"guard":"committed"}' }),
+  ]);
+  expect(evidence.receipts.map(({ roleId, classification }) => [roleId, classification])).toEqual([
+    ['reviewer', 'unchanged'],
+    ['coder', 'one-descendant-commit'],
+    ['reviewer', 'unchanged'],
+    ['coder', 'one-descendant-commit'],
+    ['reviewer', 'unchanged'],
+  ]);
+  const revisions = git('rev-list', '--reverse', `${proposalRevision}..HEAD`).split('\n');
+  expect(revisions).toHaveLength(2);
+  expect(evidence.receipts.map(({ revision }) => revision)).toEqual([
+    proposalRevision, revisions[0], revisions[0], revisions[1], revisions[1],
+  ]);
+  expect(lastBoundary?.semanticCandidate).toEqual({ guard });
+  expect(judge?.payload).toMatchObject({ status: 'ok', stateId: 'reviewAfterFix' });
+  expect(evidence.judge).toMatch(new RegExp(`"guard"\\s*:\\s*"${guard}"`));
+  expect(typeof reviewerOutput).toBe('string');
+  // Check the committed scope and identify the substantive finding in the
+  // provider's verbatim report. The configured Judge owns its classification.
+  const reviewedLines = headFile(repo, fixture.path).split('\n');
+  for (const { item, clause } of fixture.findingSites) {
+    const heading = reviewedLines.findIndex((line) => line.endsWith(` ${item}`));
+    expect(heading).toBeGreaterThanOrEqual(0);
+    expect(reviewedLines.indexOf(clause)).toBeGreaterThan(heading);
+  }
+  for (const evidence of [...fixture.reportEvidence, ...(fixture.blocker ?? [])]) {
+    expect(reviewerOutput).toMatch(evidence);
+  }
+  const report = { sourceReviewId: lastBoundary?.boundaryId, evaluatedRevision, reviewerOutput };
+  expect(settlement?.payload).toMatchObject({
+    outcome: 'terminal',
+    state: { stateId },
+    terminal: { stateId, kind: terminalKind },
+  });
+  expect((settlement?.payload as any)?.output).toEqual(fixture.blocker
+    ? { ...report, noUnsettledFindings: false }
+    : { ...report, status: 'ready-with-findings', reviewKind: 'design' });
+  const reportPrefix = `Reviewer (exchange ${report.sourceReviewId}) reported `;
+  const quotedReports = envelope.reply.split('\n').filter((line) => line.startsWith(reportPrefix));
+  expect(quotedReports).toHaveLength(1);
+  expect(JSON.parse(quotedReports[0].slice(reportPrefix.length))).toBe(reviewerOutput);
+  expect(git('remote')).toBe('');
+  expect(gitStatus(repo)).toBe('');
 }
 
 // Every player `liveConfig` binds to an enabled playbook enters the session
@@ -2099,7 +2332,7 @@ async function installGlobalCandidate(): Promise<string> {
 
 function createScenario(
   name: 'review' | 'code' | 'dev' | 'decide' | 'hermetic' | 'conversation' | 'skills',
-  options: { readonly reviewerInstruction?: string } = {},
+  options: { readonly reviewerInstruction?: string; readonly directory?: string } = {},
 ): Scenario {
   // Every fixture path derives from `suiteRoot`. A relative value here would
   // silently build the fixture tree inside the real repository instead.
@@ -2117,7 +2350,7 @@ function createScenario(
   // candidate is what must satisfy those imports.
   const root =
     name === 'review' || name === 'conversation' || name === 'skills'
-      ? join(suiteRoot, 'candidate', 'fixtures', name)
+      ? join(suiteRoot, 'candidate', 'fixtures', options.directory ?? name)
       : join(suiteRoot, name);
   const repo = join(root, 'repo');
   const spexHome = join(root, 'spex');

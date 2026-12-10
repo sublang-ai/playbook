@@ -1,38 +1,8 @@
 import type { AcceptedOutcomeReceipt } from '../../../src/accepted-outcome.js';
 import type { ReviewHandoff } from '../../../src/review-handoff.js';
 import type { PlaybookEffectLedger, PlaybookRecoveryCheckpoint, PlaybookRunResult, PlaybookScriptConfirmation, PlaybookStepRecord } from '../../../src/runtime.js';
-interface ReviewRevision {
-    readonly evaluatedRevision: string;
-}
-interface ReviewSource extends ReviewRevision {
-    readonly reviewerOutput: string;
-}
-type ReviewEventFields = {
-    'design-open': ReviewSource;
-    'implementation-open': ReviewSource;
-    blocked: ReviewSource;
-    'design-verified': {
-        readonly firstImplementationCommit: string;
-        readonly finalEvaluatedRevision: string;
-    };
-    'pr-recorded': ReviewRevision & {
-        readonly pullRequestUrl: string;
-        readonly publishedHead: string;
-    };
-    'local-due': ReviewRevision;
-    'local-recorded': ReviewRevision;
-};
-type ReviewEventKind = keyof ReviewEventFields;
-export interface ReviewEventIdentity {
-    readonly sourceReviewId: string;
-    readonly kind: ReviewEventKind;
-    readonly producerId: string;
-}
-export type ReviewEvent = {
-    [Kind in ReviewEventKind]: ReviewEventIdentity & {
-        readonly kind: Kind;
-    } & ReviewEventFields[Kind];
-}[ReviewEventKind];
+import type { ReviewEvent, ReviewEventIdentity } from './review-event-types.js';
+export type { ReviewEvent, ReviewEventIdentity } from './review-event-types.js';
 export declare function isRecordingStep(step: {
     kind: string;
     playbookId: string;
@@ -100,4 +70,3 @@ export declare function compactReviewState({ reviewEvents, reportedReviewEvents 
 export declare function mergeReviewEvents(base: readonly ReviewEvent[], batch: unknown, ledger: PlaybookEffectLedger): readonly ReviewEvent[];
 /** Keep the outstanding evidence in acceptance order, including due local delivery. */
 export declare function owedReviewEvents(events: readonly ReviewEvent[], reported: readonly ReviewEventIdentity[]): readonly ReviewEvent[];
-export {};
