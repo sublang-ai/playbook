@@ -36,7 +36,8 @@ Before completing implementation, the Coder fixes failures and records passing r
 The final phase commit identifies the IR and records the checks.
 CODE calls REVIEW once over all its implementation commits.
 A review fix that changes test inputs requires fresh evidence within that REVIEW, so the passing results cover the exact revision delivered.
-DECIDE retains its independent design review.
+DEV requests DECIDE's independent design review for the next implementation task and permits that task to take on remaining nonblocking corrections whose intent is settled under [DR-118](118-review-at-the-round-bound.md).
+Default delivery requires a clean implementation assessment and passing verification for the exact revision delivered under [DR-118](118-review-at-the-round-bound.md).
 
 ### Repository entry
 
@@ -66,17 +67,17 @@ When inclusion or displacement requires a choice of scope, ask one question nami
 
 ### Checks and merge
 
-On direct PR entry the attached non-default branch and its HEAD are candidates for publication only after review and passing verification for that exact scope and revision are established.
+On direct PR entry the attached non-default branch and its HEAD are candidates for publication only after a clean assessment and passing verification for that exact scope and revision are established.
 Before pushing, PR resolves the merge method from Boss's instructions and repository requirements, asking one question if they conflict.
 PR opens or reuses the intended pull request and confirms the remote branch and head before waiting for checks.
 The accepted opening result supplies the GitHub destination, branch and merge policy, and its unchanged receipt supplies the head under [DR-045](045-unchanged-receipt-revision-authority.md).
 An actionable check failure goes to CODE with the original verification obligations.
-Only CODE's reviewed `finalEvaluatedRevision`, once pushed and confirmed by GitHub, replaces the published head.
+PR requires a clean implementation assessment and passing verification at CODE's exact `finalEvaluatedRevision` under [DR-118](118-review-at-the-round-bound.md).
+Only that revision, once pushed and confirmed by GitHub, replaces the published head.
 One transient observation may restart the wait per published revision, including across resumption.
 Each further repair needs evidence for an actionable remedy that prior attempts have not exhausted.
 Different failures can surface in succession, so there is no fixed count of repairs.
 When the wait allowance is spent and no actionable remedy remains, PR reports the blocker and pull-request URL.
-When CODE returns an implementation follow-up, PR records it in the open pull request under [DR-118](118-review-at-the-round-bound.md) after confirming publication and before waiting for checks.
 Merge requires the verified head, the intended default base and passing checks.
 PR honors a merge method required by Boss or the repository, including this project's merge-commit policy in [DR-095](095-merge-on-green.md).
 PR uses the queue where the base requires one.

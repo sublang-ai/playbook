@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-035](035-truthful-terminal-meaning.md).
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-118](118-review-at-the-round-bound.md).
+Amended by [DR-040](040-outcome-authority-effect-reconciliation.md).
 
 ## Context
 
@@ -26,7 +26,7 @@ Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-118](11
 2. **The shell consumes terminal meaning before disposal.**
    A terminal root's completion fact shall prefer the terminal result's `stateDescription`.
    For compatibility with an older runtime that omits the new optional field, the shell may read the still-live control view and shall otherwise retain the honest no-description fallback.
-   The shell shall escape and bound the description without deriving the completion fact from opaque terminal output.
+   The shell shall continue to escape and bound the text and shall never expose terminal output as Captain evidence.
 
 3. **Control capabilities remain independent.**
    The result field supplies only the terminal outcome already computed by the runtime and creates no action, idempotency, mid-run inspection, telemetry, or snapshot contract.
@@ -35,7 +35,7 @@ Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-118](11
 
 Considered and rejected: requiring the control-surface pair solely for terminal meaning — terminal meaning needs no action semantics, and a runtime without the pair still publishes it.
 Considered and rejected: adding descriptions to `PlaybookState`, telemetry, or durable snapshots — that would broaden every state boundary to solve a terminal-only gap.
-Considered and rejected: using opaque `PlaybookRunResult.output` to supply a missing state description, since the final state owns the completion fact.
+Considered and rejected: deriving meaning from `PlaybookRunResult.output` — machine output is runtime-to-runtime data and is not authorized Boss-facing evidence under [DR-029](029-session-scoped-conversational-captain.md).
 
 ## Consequences
 
