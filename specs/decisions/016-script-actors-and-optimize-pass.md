@@ -5,8 +5,8 @@
 
 ## Status
 
-Accepted (2026-07-17); revised (2026-12-09).
-Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-118](118-review-at-the-round-bound.md).
+Accepted (2026-07-17); revised (2026-12-10).
+Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md).
 
 ## Context
 
@@ -26,7 +26,7 @@ That needs an execution primitive the definitions do not have: a state kind that
 - GEARS gains an optimizer-introduced item kind, written `Captain shall run:` with a blockquoted POSIX shell script and exactly two `Results:` guards — first zero exit status, second nonzero ([slc/text2gears.md "Script behaviors"](../../slc/text2gears.md#script-behaviors-optimizer-introduced)).
   `text2gears` itself never emits the kind; only the optimize pass introduces it.
   The script is static apart from `<placeholder>`s relaying runtime values the machine retains; each occupies a single-quoted shell word and binds as a single-quoted literal, so reported text stays data, and the script still reads no conversation and produces no prose ([DR-050](050-pull-request-delivery.md)).
-- `gears2fsm` compiles a script item to a `script` actor invocation with typed `ScriptInput` (`stateId`, `sourceItem`, `command`, `result`, and an optional zero-exit confirmation under [DR-118](118-review-at-the-round-bound.md)) and discriminated `ScriptOutput` carrying `exitStatus` ([slc/gears2fsm.md "Setup"](../../slc/gears2fsm.md#setup)).
+- `gears2fsm` compiles a script item to a `script` actor invocation with typed `ScriptInput` (`stateId`, `sourceItem`, `command`, `result`) and discriminated `ScriptOutput` carrying `exitStatus` ([slc/gears2fsm.md "Setup"](../../slc/gears2fsm.md#setup)).
   Script states are not agent-invoking: no `needsBossReply`, no resume registration.
 - The shared linked-runtime factory provides the `script` actor implementation, so the linker emits no executor inside a factory-backed module ([DR-019](019-shared-linked-runtime-factory.md)): `sh -c` execution in the runtime's working directory (`PlaybookRuntimeOptions.cwd`, defaulting to the process working directory), mechanical exit-status-to-guard mapping, no player or adjudication, abort by child termination ([slc/link.md "Script execution"](../../slc/link.md#script-execution)).
 
@@ -43,14 +43,11 @@ That needs an execution primitive the definitions do not have: a state kind that
   A rewrite preserves the source's exact environmental predicate and effect, including resource location: being inside an ancestor's Git working tree does not satisfy an explicit requirement for the current directory to be its own repository root.
 - A script item is its own provenance: the pass appends no `## Optimizations` section, and nothing requires or preserves one ([DR-108](108-compiled-gears-is-a-spec-package.md)).
 - The definition ships beside the other phase definitions under `./slc/*` and is compilable by `slc slc` like any phase definition.
-  The compile must run `optimize` where Source requires a zero-exit confirmation under [DR-118](118-review-at-the-round-bound.md), since the pass introduces the script result that carries it.
-  The Playbook pipeline runs optimization by default under [DR-065](065-prompt-prefix-pass.md).
-  A workflow without a required zero-exit confirmation may compile with `--no-optimize`.
+  The Playbook pipeline runs optimization by default and allows `--no-optimize` under [DR-065](065-prompt-prefix-pass.md).
 
 ### 4. Contract impact
 
-- A declared zero-exit confirmation travels on the existing step-record port under [DR-118](118-review-at-the-round-bound.md).
-  The `script` actor is runtime-internal; `node:child_process` is imported by the shared engine rather than per artifact.
+- The shared engine imports `node:child_process` for its internal `script` actor and uses the existing runtime ports and methods.
 - `PlaybookRuntimeOptions` for a script-bearing playbook gains an optional `cwd` knob, emitted per playbook by the linker as with other per-run options.
 
 ## Consequences

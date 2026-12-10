@@ -11,12 +11,7 @@ This package defines the optional phase-owned helper of [DR-058](../decisions/05
 
 ### link-materialization-1
 
-The `slc/materialize-link.mjs` helper shall support the following invocations.
-
-| Invocation | Operation |
-| --- | --- |
-| `--fsm <path> --out <path>` | Consume one JSON descriptor from standard input and emit one erasable TypeScript module at the declared target using the shared factory and contract imports [[playbook-runtime-5](playbook-runtime.md#playbook-runtime-5)], without adding a runtime dependency on the helper. For a declared script confirmation, check the optimized GEARS supplied by `--gears <path>` before emission [[compiler-optimization-4](compiler-optimization.md#compiler-optimization-4)]. |
-| `--verify-script-confirmations --fsm <path> --gears <path>` | Apply the same confirmation check for ordinary linking, without emitting a module. |
+When invoked with `--fsm <path>` and `--out <path>`, the `slc/materialize-link.mjs` helper shall consume one JSON descriptor from standard input and emit one erasable TypeScript module at the declared target using the shared factory and contract imports [[playbook-runtime-5](playbook-runtime.md#playbook-runtime-5)], without adding a runtime dependency on the helper.
 
 ### link-materialization-2
 
@@ -28,7 +23,7 @@ The helper shall accept only schema `sublang.playbook.link.v1`, profiles `flat-d
 
 ### link-materialization-4
 
-The descriptor shall carry the exact erased and authored metadata through these required members, including the source-derived outcome authorities, runtime field source maps, and repository dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
+The descriptor shall carry the exact erased and authored metadata through these required members, including the source-derived outcome authorities and repository dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]:
 
 | Member | Shape |
 | --- | --- |
@@ -37,9 +32,8 @@ The descriptor shall carry the exact erased and authored metadata through these 
 | `options` | Option-name map of `{ type: 'string' \| 'boolean' \| 'number', required: boolean }`; constrained primitive types require ordinary linking. |
 | `inputMapping` | FSM input-field to declared option-name map; every non-`cwd` option is mapped. |
 | `entryEvent` | `{ type, textField, contextField? }` strings, or explicit null. |
-| `nestedEntryEvent` | Optional private initial event mapping under [[compiler-nested-calls-5](compiler-nested-calls.md#compiler-nested-calls-5)]. A descriptor declaring it requires an installed engine with the review handoff codec. |
 | `bossEvents` | Exact additional event contracts with `type` and optional `fields` mapping each field to `{ source: 'judge' \| 'text', required?: boolean, values?: string[] }`. |
-| `outcomeAuthority` | `{ governedPlayerStates: { [state]: { [outcome]: { fields, repositoryDisposition, runtimeFieldSources? } } } }` with the exact schema-3 authorities, dispositions, and source maps [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
+| `outcomeAuthority` | `{ governedPlayerStates: { [state]: { [outcome]: { fields, repositoryDisposition } } } }` with the existing schema-3 authorities and dispositions [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
 | `placeholderFields` | Authored placeholder-token to input-field string map. |
 | `resumableStateIds` | Explicit duplicate-free delegated-player state ids allowed to suspend for and resume from a Boss reply, according to the FSM's resumption registry or `BOSS_REPLY` branches, independently of its interrupt targets. |
 | `transitionEventFields`, `verbatimPayloadFields`, `unfinishedFinalStateIds`, `controlContextFields` | Explicit duplicate-free string arrays, including empty arrays. |
@@ -141,10 +135,7 @@ Where the real CLI emits an ordinary workflow against the actual shared engine, 
 
 When the integration suite invokes the real CLI over supported and unsupported source loading, profile, topology, actor, option shape, invalid metadata and output failure cases, it shall verify each diagnostic and existing-target preservation [[link-materialization-2](#link-materialization-2)] [[link-materialization-3](#link-materialization-3)] [[link-materialization-5](#link-materialization-5)] [[link-materialization-10](#link-materialization-10)] [[link-materialization-11](#link-materialization-11)].
 It shall also verify that a declared `fsmSpecifier` is emitted verbatim as the FSM import of a module materialized from a TypeScript FSM and that one naming another directory or basename is rejected with the target preserved [[link-materialization-4](#link-materialization-4)].
-It shall exercise the private entry of an emitted module and verify that a malformed or conflicting declaration preserves the existing target [[link-materialization-4](#link-materialization-4)] [[link-materialization-11](#link-materialization-11)].
-It shall also verify that the CLI preserves a declared runtime field source map through emission and shared-factory preflight, accepts an older descriptor without such a map, and rejects an unknown source or a map that disagrees with the FSM's declarations with the existing target preserved [[link-materialization-4](#link-materialization-4)] [[link-materialization-9](#link-materialization-9)] [[link-materialization-11](#link-materialization-11)].
 It shall also verify that a compiled two-region root parallel state is emitted with its region working leaves as role states and loads and constructs with the shared engine, while a malformed parallel state fails factory preflight with the target preserved [[link-materialization-3](#link-materialization-3)] [[link-materialization-6](#link-materialization-6)] [[link-materialization-9](#link-materialization-9)].
-It shall verify that materialization with `--gears` emits a linked module for a matching zero-exit confirmation, that `--verify-script-confirmations` with the same FSM and optimized GEARS succeeds without emitting a module, and that both invocations reject a mismatch while preserving an existing target [[link-materialization-1](#link-materialization-1)] [[link-materialization-11](#link-materialization-11)].
 
 ### link-materialization-19
 

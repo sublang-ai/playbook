@@ -7,7 +7,7 @@
 
 Accepted (2026-10-01).
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-049](049-portable-session-contract.md).
-Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-113](113-the-captain-converses-freely.md), [DR-118](118-review-at-the-round-bound.md).
+Amended by [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-113](113-the-captain-converses-freely.md).
 
 ## Context
 
@@ -22,13 +22,11 @@ Accepted session inputs and observed output evidence reference bytes copied into
 Session bundles, deletion and relocation include that directory; absolute materialization paths never become durable attachment references.
 Replay retains its opaque version-1 envelope, while known host records externalize binary media before append.
 A separate visible evidence record preserves the producing actor, call and turn without exposing hidden controller traffic.
-The host supplies attributed, bounded excerpts of visible player prose for ordinary Captain reporting only after it matches an accepted outcome to its acknowledged repository receipt and producing invocation.
-The Captain may summarize those excerpts and relays an accepted worker answer for Boss as supplied ([DR-113](113-the-captain-converses-freely.md)).
-The shell quotes a qualified review event's complete report in a separate Boss-facing block under [DR-118](118-review-at-the-round-bound.md) without enlarging the evidence supplied to Captain.
+Captain reporting may summarize attributed, bounded excerpts of visible player prose only after the host matches an accepted outcome to its acknowledged repository receipt and producing invocation; a report whose product is an answer for Boss relays that accepted worker report as supplied instead of summarizing it ([DR-113](113-the-captain-converses-freely.md)).
 A diagnosis may also quote, as attributed and bounded evidence, the text of a player call or of a playbook's visible Captain step that no accepted outcome carries, and the judge reply behind a judge's failure ([DR-112](112-the-captain-troubleshoots-a-stopped-run.md)).
 These quotes establish what was reported, never repository effects, authorization or completion; those remain authoritative settlement facts.
 A host-owned reference saved atomically with the accepted player-step result binds that exact producing boundary and player, including when adopted frames have been disposed.
-Recovery reconstructs ordinary worker excerpts only through that reference, and older unreferenced or ambiguous results contribute no report.
+Recovery reconstructs quotes only through that reference; older unreferenced or ambiguous results contribute no report.
 The reference copies no report text and changes no compiler or runtime port contract.
 
 Text and attachment references are independent input fields.

@@ -7,7 +7,6 @@
 
 This package specifies the text-to-GEARS producer's acting-result boundary, preservation of source-authored terminal returns, authored Boss-question field declarations, and the separation of separately stated behaviors into their own action items, without changing prompts or outcomes.
 The package also reserves output-clause backticks for unambiguous field declarations.
-It covers how gears2fsm and link preserve a result field’s declared source for the producing boundary’s UUID.
 The Results-boundary guidance is retained after a matched phase comparison; it does not guarantee a compilation-time reduction.
 
 ## External Behavior
@@ -56,16 +55,6 @@ Where Source states two acting behaviors separately, each with its own trigger a
 ### compiler-results-17
 
 Where Source requires the complete received Boss input or reply retained for a later call, when text2gears emits GEARS, it shall state that input-owned retention and its Source-authored acceptance condition in a requirement item, without declaring a Judge-extracted echo property; the acting result contract retains the semantic approval or refusal ([DR-082](../decisions/082-retain-input-owned-boss-replies.md), [DR-108](../decisions/108-compiled-gears-is-a-spec-package.md)).
-
-### compiler-results-22
-
-Where Source requires a delegated-player result field to carry the UUID of its accepted producing physical boundary, the compiler phases shall preserve the binding through to the linked artifact as follows:
-
-| Phase | Required behavior |
-| --- | --- |
-| text2gears | Use the authored field name in the form `fieldName: <accepted physical boundary ID>` within a complete backticked field declaration [[compiler-results-7](#compiler-results-7)]. |
-| gears2fsm | Preserve the annotation in the corresponding result description and declare the field as a string in that arm's actor output type. For an annotated player whose invocation computes its input, use the same constant result map for the input and the state's `meta.playbook.result` so the factory can check the declaration before execution. |
-| [link](../../slc/link.md) | Direct the linker to emit `fields[fieldName] = 'runtime'` and `runtimeFieldSources[fieldName] = 'acceptedPhysicalBoundaryId'` on exactly the annotated state and outcome, independently of the field name [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)] [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)]. Require link conformance to compare the field authorities and source maps to the exact compiled result annotations, rejecting missing or additional mappings, unknown sources, and maps on fields of another authority before artifact acceptance. Omit the map for unannotated outcomes and keep their existing runtime field sources [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)]. |
 
 ## Verification
 
@@ -123,13 +112,3 @@ When the integration suite reads the shipped text2gears definition and compares 
 ### compiler-results-19
 
 When the conformance suite parses every published reference GEARS artifact, compares CODE's real FSM result maps with its GEARS, and evaluates every maintained non-controller workflow's acting-state inputs, it shall verify that no GEARS result declares the framework-owned `needsBossReply`, that CODE's domain result maps equal its authored GEARS results, and that every acting state retains the compiler's exact standard Boss-question description [[compiler-results-5](#compiler-results-5)].
-
-### compiler-results-23
-
-When the integration suite drives the published SLC phases over a delegated outcome needing the producing boundary's UUID, it shall verify the linked binding in each case [[compiler-results-22](#compiler-results-22)]:
-
-| Case | Required result |
-| --- | --- |
-| An arbitrary authored field name | The annotation survives from Source through GEARS and typed FSM output, the shipped link definition requires and checks the exact authority and source map, and the linked result supplies the physical boundary's UUID through the shared engine. |
-| An old artifact with `sourceReviewId` declared as runtime-owned without the annotation | The linked field keeps its previous evidence contract and has no implicit source mapping. |
-| Missing, extra, unknown, or wrongly owned source binding | Link conformance rejects the artifact. |
