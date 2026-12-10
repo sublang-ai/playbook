@@ -13,33 +13,6 @@ import ts from 'typescript';
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const engineRoot = process.env.PLAYBOOK_MATERIALIZATION_ENGINE ?? packageRoot;
 const cli = join(packageRoot, 'slc/materialize-link.mjs');
-const phase = (name: string) => readFileSync(join(packageRoot, 'slc', `${name}.md`), 'utf8')
-  .split('### Zero-exit publication confirmation\n')[1];
-const recordingExamples = [...phase('text2gears').matchAll(/~~~markdown\n([\s\S]*?)\n~~~/g)]
-  .map(([, example]) => example);
-const optimizedRecording = phase('optimize').match(/~~~markdown\n([\s\S]*?)\n~~~/)![1];
-const recordingInput = phase('gears2fsm').match(/~~~typescript\n([\s\S]*?)\n~~~/)![1];
-const recordingAnnotation = recordingExamples[1].match(/`confirmOnZero:[^`]+`/)![0];
-const publicationPins = {
-  pendingReport: {
-    sourceReviewId: 'c522b042-2589-4d40-aa46-1f1016cc7d49',
-    evaluatedRevision: 'a'.repeat(40),
-    reviewerOutput: "The report's exact text.",
-  },
-  pullRequestUrl: "https://example.invalid/pull/1?title=reviewer's",
-  publishedHead: 'a'.repeat(40),
-};
-const removeConfirmProperty = (source: string) => source.replace(/\n    confirmOnZero: \{[\s\S]*?\n    \},/, '');
-const worktreeHostSetup = `
-  import { execFileSync } from 'node:child_process';
-  import { randomUUID } from 'node:crypto';
-  import { createWorktreeHostCapabilities } from '@sublang/playbook/host-capabilities';
-  const git = (...args) => execFileSync('git', args, { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
-  git('init', '--quiet');
-  git('add', '.');
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Initial fixture');
-  const hostCapabilities = await createWorktreeHostCapabilities({ cwd: process.cwd(), playbookId: 'fixture', requiredRoleIds: ['coder'] });
-`;
 
 function fixture(player = true, actor = 'player'): string {
   return `import { assign, fromPromise, setup } from 'xstate';
@@ -59,37 +32,6 @@ export const fixtureMachine = setup({ actors: { script: fromPromise(async () => 
     done: { id: 'done', type: 'final', meta: meta('done', { terminal: 'success' }) }
   }
 });\n`;
-}
-
-function recordingFixture(input = recordingInput, actor = 'script'): string {
-  const base = fixture(false, 'player')
-    .replaceAll("'setup'", "'recordFollowUp'")
-    .replace('    setup: ', '    recordFollowUp: ')
-    .replace("...input, bossIntent: ''", `...input, ...${JSON.stringify(publicationPins)}, bossIntent: ''`)
-    .replace("event.output.guard === 'ok'", "event.output.guard === 'recorded'");
-  const wrapped = base.replace(/src: 'script', input:.*\n/, `src: '${actor}', ${input}\n`);
-  return ts.transpileModule(wrapped, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-}
-
-function recordingGears(): string {
-  return `# recording: Record a follow-up
-
-## Intent
-
-Record a pending follow-up.
-
-## External Behavior
-
-## Internal Behavior
-
-${optimizedRecording}
-
-${recordingExamples[1]}
-
-## Verification
-`;
 }
 
 function runtimeSourceFixture(done: string): string {
@@ -221,14 +163,8 @@ describe('optional link materialization integration', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  function emit(value = descriptor(), gears?: string) {
-    const args = [cli, '--fsm', fsm, '--out', out];
-    if (gears) args.push('--gears', gears);
-    return spawnSync(process.execPath, args, { cwd: root, input: JSON.stringify(value), encoding: 'utf8' });
-  }
-  function verifyRecording(gears: string, helper = cli, artifact = fsm) {
-    return spawnSync(process.execPath, [helper, '--verify-script-confirmations', '--fsm', artifact, '--gears', gears],
-      { cwd: root, encoding: 'utf8' });
+  function emit(value = descriptor()) {
+    return spawnSync(process.execPath, [cli, '--fsm', fsm, '--out', out], { cwd: root, input: JSON.stringify(value), encoding: 'utf8' });
   }
   function execute(code: string) {
     // Execute the normal compiled-JavaScript host profile too, including on
@@ -254,9 +190,16 @@ describe('optional link materialization integration', () => {
     expect(result.status, result.stderr).toBe(0);
     execute(`
       import assert from 'node:assert/strict';
+      import { execFileSync } from 'node:child_process';
+      import { randomUUID } from 'node:crypto';
+      import { createWorktreeHostCapabilities } from '@sublang/playbook/host-capabilities';
       import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-      ${worktreeHostSetup}
+      const git = (...args) => execFileSync('git', args, { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+      git('init', '--quiet');
+      git('add', '.');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Initial fixture');
       const head = git('rev-parse', 'HEAD');
+      const hostCapabilities = await createWorktreeHostCapabilities({ cwd: process.cwd(), playbookId: 'fixture', requiredRoleIds: ['coder'] });
       const runtime = createRuntime({ configuredOptions: {}, hostCapabilities });
       const question = 'Promote verified-promotion 1.0.0?\\nPreserve $& and <literal>.';
       const answer = 'Approve exactly 1.0.0.\\nKeep $& and <literal> unchanged.';
@@ -478,47 +421,8 @@ void missing;
     `);
   });
 
-  it('links a private nested entry and rejects an ambiguous declaration before replacing the module', () => {
-    writeFileSync(fsm, fixture(false)
-      .replace("id: 'fixture', initial: 'ready',", "id: 'fixture', initial: 'ready', output: ({ context }) => context.bossIntent,")
-      .replace("on: { BOSS_TASK:", "on: { FROM_CALL: { target: 'done', actions: assign({ bossIntent: ({ event }) => event.rawText }) }, BOSS_TASK:"));
-    const value = descriptor(false);
-    value.nestedEntryEvent = { type: 'FROM_CALL', textField: 'rawText' };
-    const emitted = emit(value);
-    expect(emitted.status, emitted.stderr).toBe(0);
-    execute(`
-      import assert from 'node:assert/strict';
-      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
-      const forbid = () => { throw new Error('unexpected host boundary'); };
-      const runtime = createRuntime({ configuredOptions: { enabled: true },
-        hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
-      await runtime.init({ sessionId: 'child', parentSessionId: 'root', parentCallId: 'call', rootSessionId: 'root', depth: 1,
-        playbookId: 'fixture', ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid,
-          emitStatus: () => {}, emitTelemetry: () => {} } });
-      try {
-        const text = 'SDLC-Review/1 {"kind":"review-design"}\\n> preserve this text\\n';
-        const result = await runtime.handleBossInput({ text, signal: new AbortController().signal });
-        assert.equal(result.outcome, 'terminal');
-        assert.equal(result.output, text);
-      } finally { await runtime.dispose(); }
-    `);
-    const previous = readFileSync(out, 'utf8');
-    for (const invalid of [
-      { type: 'FROM_CALL', textField: 'rawText', extra: true },
-      { type: 'ABSENT', textField: 'rawText' },
-      { type: 'BOSS_TASK', textField: 'rawText' },
-      { type: 'FROM_CALL', textField: 'type' },
-    ]) {
-      const refused = emit({ ...value, nestedEntryEvent: invalid });
-      expect(refused.status, refused.stderr).toBe(1);
-      expect(JSON.parse(refused.stderr).message).toContain('nestedEntryEvent');
-      expect(readFileSync(out, 'utf8')).toBe(previous);
-    }
-  });
-
-  it('runs an emitted script-only workflow through the real shared engine', () => {
-    writeFileSync(fsm, fixture(false));
+  it.each([0, 7])('routes an emitted script-only workflow by exit status %i through the real shared engine', (exitStatus) => {
+    writeFileSync(fsm, fixture(false).replace("materialized.txt'", `materialized.txt; exit ${exitStatus}'`));
     const result = emit(descriptor(false));
     expect(result.status, result.stderr).toBe(0);
     execute(`
@@ -526,167 +430,19 @@ void missing;
       import createRuntime, { _internal } from ${JSON.stringify(pathToFileURL(out).href)};
       import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
       const forbid = () => { throw new Error('unexpected host boundary'); };
-      const events = [];
+      const scriptEvents = [];
       const runtime = createRuntime({ configuredOptions: { enabled: true, cwd: ${JSON.stringify(root)} }, hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
       await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
-        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: () => {}, emitTelemetry: ({ topic }) => events.push(topic) } });
+        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: () => {}, emitTelemetry: ({ topic, payload }) => { if (topic === 'playbook.script') scriptEvents.push(payload); } } });
       const result = await runtime.handleBossInput({ text: 'run script', signal: new AbortController().signal });
-      assert.equal(result.outcome, 'terminal');
-      assert.equal(result.terminal.kind, 'success');
-      assert(events.includes('playbook.script'));
+      assert.equal(result.outcome, ${JSON.stringify(exitStatus === 0 ? 'terminal' : 'failed')});
+      assert.equal(result.state.stateId, ${JSON.stringify(exitStatus === 0 ? 'done' : 'failed')});
+      if (${exitStatus} === 0) assert.equal(result.terminal.kind, 'success');
+      assert.deepEqual(scriptEvents.map(({ exitStatus }) => exitStatus), [${exitStatus}]);
       assert.equal(Object.hasOwn(_internal, 'composePlayerPrompt'), false);
       await runtime.dispose();
     `);
     expect(readFileSync(join(root, 'materialized.txt'), 'utf8')).toBe('materialized');
-  });
-
-  it('preserves the published recording examples through a real link and keeps raw confirmation pins (compiler-optimization-5)', () => {
-    const [source, requirement] = recordingExamples;
-    expect(source).toMatch(/zero exit shall confirm `pr-recorded` for the pending report/);
-    expect(requirement).toContain('[[recording-1](#recording-1)]');
-    expect(source.match(/<[\w-]+>/g)).toEqual(requirement.match(/<[\w-]+>/g));
-    const results = optimizedRecording.split('Results:\n')[1].trim().split('\n');
-    expect(results).toEqual([
-      `- \`recorded\`: The command exits zero. ${recordingAnnotation}`,
-      '- `recordFailed`: The command exits nonzero.',
-    ]);
-    const gears = join(root, 'recording.gears.md');
-    writeFileSync(gears, recordingGears());
-    writeFileSync(fsm, recordingFixture());
-    writeFileSync(join(root, 'record-follow-up'), '#!/bin/sh\nprintf "%s\\n" "$@" > recorded.txt\n', { mode: 0o755 });
-    writeFileSync(out, 'existing target');
-    const verified = verifyRecording(gears);
-    expect(verified.status, verified.stderr).toBe(0);
-    expect(readFileSync(out, 'utf8')).toBe('existing target');
-    const copiedHelper = join(root, 'materialize-link.mjs');
-    writeFileSync(copiedHelper, readFileSync(cli, 'utf8'));
-    const copied = verifyRecording(gears, copiedHelper);
-    expect(copied.status, copied.stderr).toBe(0);
-    const linked = emit(descriptor(false), gears);
-    expect(linked.status, linked.stderr).toBe(0);
-    const actual = JSON.parse(execute(`
-      import assert from 'node:assert/strict';
-      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-      import { fixtureMachine } from ${JSON.stringify(pathToFileURL(fsm).href)};
-      import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
-      process.env.PATH = ${JSON.stringify(root)} + ':' + process.env.PATH;
-      const context = ${JSON.stringify(publicationPins)};
-      const invocation = fixtureMachine.config.states.recordFollowUp.invoke.input({ context });
-      const forbid = () => { throw new Error('unexpected host boundary'); };
-      const runtime = createRuntime({
-        configuredOptions: { enabled: true, cwd: ${JSON.stringify(root)} },
-        hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } },
-      });
-      await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
-        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid,
-          emitStatus: () => {}, emitTelemetry: () => {}, recordStep: () => {} } });
-      const result = await runtime.handleBossInput({ text: 'record the report', signal: new AbortController().signal });
-      assert.equal(result.outcome, 'terminal');
-      assert.equal(result.terminal.kind, 'success');
-      await runtime.dispose();
-      console.log(JSON.stringify(invocation));
-    `));
-    expect(actual.confirmOnZero).toEqual({
-      kind: 'pr-recorded',
-      sourceReviewId: publicationPins.pendingReport.sourceReviewId,
-      evaluatedRevision: publicationPins.pendingReport.evaluatedRevision,
-      pullRequestUrl: publicationPins.pullRequestUrl,
-      publishedHead: publicationPins.publishedHead,
-    });
-    expect(actual.command).toContain("reviewer'\\''s");
-    expect(actual.result.recorded).toContain(recordingAnnotation);
-    expect(readFileSync(join(root, 'recorded.txt'), 'utf8').trimEnd().split('\n')).toEqual([
-      '--url', publicationPins.pullRequestUrl, '--head', publicationPins.publishedHead,
-      '--body', publicationPins.pendingReport.reviewerOutput,
-    ]);
-  });
-
-  it('links an unannotated dynamic script with or without optimized GEARS (compiler-optimization-5)', () => {
-    writeFileSync(fsm, '// The ordinary script has no confirmOnZero property.\n' + fixture(false).replace(
-      "input: () => ({ stateId: 'setup'", "input: ({ context }) => ({ cwd: context.cwd, stateId: 'setup'",
-    ).replace('Exit status zero.', 'The confirmOnZero field is unused. The command exits zero.'));
-    const gears = join(root, 'ordinary.gears.md');
-    const ordinary = recordingGears().replace(recordingExamples[1], '').replace(recordingAnnotation, '');
-    writeFileSync(gears, ordinary);
-    expect(verifyRecording(gears).status).toBe(0);
-    for (const source of [gears, undefined]) {
-      const linked = emit(descriptor(false), source);
-      expect(linked.status, linked.stderr).toBe(0);
-    }
-    execute(`
-      import assert from 'node:assert/strict';
-      import ${JSON.stringify(pathToFileURL(out).href)};
-      import { fixtureMachine } from ${JSON.stringify(pathToFileURL(fsm).href)};
-      assert(!Object.hasOwn(fixtureMachine.config.states.setup.invoke.input({ context: {} }), 'confirmOnZero'));
-    `);
-  });
-
-  it.each([
-    ['missing declaration', removeConfirmProperty(recordingInput)],
-    ['missing declaration and FSM annotation', removeConfirmProperty(recordingInput).replace(recordingAnnotation, '')],
-    ['extra field', recordingInput.replace("kind: 'pr-recorded',\n", "kind: 'pr-recorded',\n      extra: 'x',\n")],
-    ['malformed kind', recordingInput.replace("kind: 'pr-recorded',\n", "kind: 'unknown',\n")],
-    ['unrecognized source item', recordingInput.replace("sourceItem: 'recording-1'", "sourceItem: 'recording-3'")],
-    ['wrong state identity', recordingInput, 'script', 'otherState'],
-    ['misplaced on nonzero', recordingInput.replace(recordingAnnotation, '').replace(
-      "recordFailed: 'The command exits nonzero.'", `recordFailed: "The command exits nonzero. ${recordingAnnotation}"`,
-    )],
-    ['differently bound confirmation', recordingInput.replace("pullRequestUrl: raw['pr-url']", "pullRequestUrl: raw['published-head']")],
-    ['differently bound command', recordingInput.replace("quote(raw['pr-url'])", "quote(raw['published-head'])")],
-    ['differently bound report', recordingInput.replace('context.pendingReport.evaluatedRevision', 'context.otherReport.evaluatedRevision')],
-    ['report identity in place of its text', recordingInput.replace('context.pendingReport.reviewerOutput', 'context.pendingReport.sourceReviewId')],
-    ['another report’s text', recordingInput.replace('context.pendingReport.reviewerOutput', 'context.otherReport.reviewerOutput')],
-    ['wrong actor kind', recordingInput, 'player'],
-  ])('rejects %s via either link path and preserves the existing target (compiler-optimization-5)', (_label, input, actor, stateKey) => {
-    const gears = join(root, 'recording.gears.md');
-    writeFileSync(gears, recordingGears());
-    const compiled = recordingFixture(input, actor);
-    writeFileSync(fsm, stateKey ? compiled.replace('recordFollowUp: {', `${stateKey}: {`) : compiled);
-    writeFileSync(out, 'existing target');
-    for (const result of [verifyRecording(gears), emit(descriptor(false), gears)]) {
-      expect(result.status, result.stderr).toBe(1);
-      expect(JSON.parse(result.stderr)).toMatchObject({
-        status: 'error', message: expect.stringContaining('confirmOnZero'),
-      });
-    }
-    expect(readFileSync(out, 'utf8')).toBe('existing target');
-  });
-
-  it.each([
-    ['no requirement or annotation', recordingGears().replaceAll(recordingAnnotation, '')],
-    ['lost annotation', recordingGears().replace(recordingAnnotation, '')],
-    ['duplicate annotation', recordingGears().replace(recordingAnnotation, `${recordingAnnotation} ${recordingAnnotation}`)],
-    ['malformed annotation', recordingGears().replaceAll('confirmOnZero: {', 'confirmOnZero = {')],
-    ['nonzero annotation', recordingGears().replace(recordingAnnotation, '').replace(
-      '- `recordFailed`: The command exits nonzero.', `- \`recordFailed\`: The command exits nonzero. ${recordingAnnotation}`,
-    )],
-  ])('rejects optimized GEARS with %s (compiler-optimization-5)', (_label, invalidGears) => {
-    const gears = join(root, 'recording.gears.md');
-    writeFileSync(fsm, recordingFixture());
-    writeFileSync(gears, invalidGears);
-    const result = verifyRecording(gears);
-    expect(result.status, result.stderr).toBe(1);
-    expect(JSON.parse(result.stderr).message).toContain('confirmOnZero');
-  });
-
-  it('requires optimized GEARS when materializing an annotated invocation', () => {
-    writeFileSync(fsm, recordingFixture());
-    const result = emit(descriptor(false));
-    expect(result.status, result.stderr).toBe(1);
-    expect(JSON.parse(result.stderr).message).toContain('supply the optimized GEARS');
-  });
-
-  it('rejects a declaration on an object outside the compiled machine', () => {
-    const gears = join(root, 'recording.gears.md');
-    writeFileSync(gears, recordingGears());
-    const detached = ts.transpileModule(
-      `const detached = { invoke: { src: 'script', ${recordingInput} } };`,
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
-    ).outputText;
-    writeFileSync(fsm, recordingFixture(removeConfirmProperty(recordingInput).replace(recordingAnnotation, '')) + detached);
-    const result = verifyRecording(gears);
-    expect(result.status, result.stderr).toBe(1);
-    expect(JSON.parse(result.stderr).message).toContain('missing declaration for recording-1');
   });
 
   it.each([false, true])('respects entry guard ordering with a genuine required option (fixed=%s)', (fixed) => {
@@ -846,112 +602,56 @@ void missing;
     expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 
-  it.each([
-    { field: 'origin', annotation: ': <accepted physical boundary ID>', mapped: true },
-    { field: 'sourceReviewId', annotation: '', mapped: false },
-  ])('emits an outcome declaring the runtime field $field', ({ field, annotation, mapped }) => {
-    writeFileSync(fsm, runtimeSourceFixture(`Review complete. Output shall include \`${field}${annotation}\`.`));
+  it('emits an explicitly declared runtime-owned field', () => {
+    writeFileSync(fsm, runtimeSourceFixture('Review complete. Output shall include `runtimeEvidence`.'));
     const value = descriptor();
     const outcomes = value.outcomeAuthority.governedPlayerStates.work;
-    outcomes.done = {
-      fields: { [field]: 'runtime' }, repositoryDisposition: 'unchanged',
-      ...(mapped ? { runtimeFieldSources: { [field]: 'acceptedPhysicalBoundaryId' } } : {}),
-    };
+    outcomes.done = { fields: { runtimeEvidence: 'runtime' }, repositoryDisposition: 'unchanged' };
     outcomes.needsBossReply.repositoryDisposition = 'unchanged';
 
     const result = emit(value);
-
     expect(result.status, result.stderr).toBe(0);
-    const generated = readFileSync(out, 'utf8');
-    expect(generated).toContain(`"${field}": "runtime"`);
-    if (!mapped) {
-      expect(generated).not.toContain('runtimeFieldSources');
-      const observation = execute(`
-        import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-        console.log(JSON.stringify(createRuntime.compat));
-      `);
-      expect(JSON.parse(observation)).toEqual({ artifactSchema: 3, runtimeAbi: 1 });
-      return;
-    }
-
-    expect(generated).toMatch(/"runtimeFieldSources": \{\s+"origin": "acceptedPhysicalBoundaryId"\s+\}/);
-    execute(`
-      import assert from 'node:assert/strict';
+    expect(readFileSync(out, 'utf8')).toContain('"runtimeEvidence": "runtime"');
+    const observation = execute(`
       import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
-      ${worktreeHostSetup}
-      const runtime = createRuntime({ configuredOptions: { enabled: true }, hostCapabilities });
-      const steps = [];
-      const forbid = async () => { throw new Error('unexpected port'); };
-      const sessionId = randomUUID();
-      await runtime.init({ sessionId, playbookId: 'fixture', rootSessionId: sessionId, depth: 0,
-        roleBindings: { coder: { playerId: 'fixture.coder', promptIdentity: 'Fixture Coder' } },
-        ports: {
-          callPlayer: async () => ({ status: 'ok', finalText: 'Review complete.' }),
-          callJudge: async () => JSON.stringify({ guard: 'done' }),
-          callCaptain: forbid, callPlaybook: forbid,
-          emitStatus: async () => {}, emitTelemetry: async () => {},
-          recordStep: async step => { if (step.result !== undefined) steps.push(step); },
-        }
-      });
-      try {
-        const run = await runtime.handleBossInput({ text: 'Review the work.', signal: new AbortController().signal });
-        assert.equal(run.outcome, 'terminal');
-        assert.equal(run.state.stateId, 'done');
-        const { boundaries } = hostCapabilities.effectLedger.snapshot();
-        assert.equal(boundaries.length, 1);
-        const [physical] = boundaries;
-        assert.equal(physical.physicalReceipt.classification, 'unchanged');
-        assert.equal(steps.length, 1);
-        assert.equal(steps[0].kind, 'player');
-        assert.deepEqual(steps[0].result, { guard: 'done', origin: physical.boundaryId });
-        assert.equal(git('status', '--porcelain'), '');
-      } finally { await runtime.dispose(); }
+      console.log(JSON.stringify(createRuntime.compat));
     `);
+    expect(JSON.parse(observation)).toEqual({ artifactSchema: 3, runtimeAbi: 1 });
   });
 
-  it.each([
-    { label: 'non-object map', sources: [], diagnostic: 'must be a plain object' },
-    { label: 'empty map', sources: {}, diagnostic: 'must not be empty' },
-    { label: 'unknown source', sources: { origin: 'physicalBoundaryId' }, diagnostic: 'must equal acceptedPhysicalBoundaryId' },
-    { label: 'undeclared field', sources: { other: 'acceptedPhysicalBoundaryId' }, diagnostic: 'must name a declared runtime-owned payload field' },
-    { label: 'presentation field', sources: { report: 'acceptedPhysicalBoundaryId' }, diagnostic: 'must name a declared runtime-owned payload field' },
-    { label: 'discriminator', sources: { guard: 'acceptedPhysicalBoundaryId' }, diagnostic: 'must name a declared runtime-owned payload field' },
-  ])('refuses a runtime field source declaration with $label and preserves the target', ({ sources, diagnostic }) => {
+  it('refuses retired descriptor members before replacing a target', () => {
+    writeFileSync(fsm, runtimeSourceFixture('Review complete. Output shall include `origin: <accepted physical boundary ID>`.'));
     const value = descriptor();
-    const outcome = value.outcomeAuthority.governedPlayerStates.work.done;
-    outcome.fields = { origin: 'runtime', report: 'presentation' };
-    outcome.runtimeFieldSources = sources;
+    const outcomes = value.outcomeAuthority.governedPlayerStates.work;
+    outcomes.done = { fields: { origin: 'runtime' }, repositoryDisposition: 'unchanged' };
+    outcomes.needsBossReply.repositoryDisposition = 'unchanged';
     writeFileSync(out, 'existing target\n');
 
-    const result = emit(value);
+    const nestedEntry = emit({ ...value, nestedEntryEvent: { type: 'FROM_CALL', textField: 'rawText' } });
+    expect(nestedEntry.status, nestedEntry.stderr).toBe(1);
+    expect(JSON.parse(nestedEntry.stderr)).toMatchObject({ status: 'error', message: 'descriptor.nestedEntryEvent is not declared' });
 
-    expect(result.status, result.stderr).toBe(1);
-    expect(JSON.parse(result.stderr)).toMatchObject({ status: 'error', message: expect.stringContaining(diagnostic) });
+    outcomes.done.runtimeFieldSources = { origin: 'acceptedPhysicalBoundaryId' };
+    const fieldSources = emit(value);
+    expect(fieldSources.status, fieldSources.stderr).toBe(1);
+    expect(JSON.parse(fieldSources.stderr)).toMatchObject({ status: 'error', message: 'outcomeAuthority.work.done.runtimeFieldSources is not declared' });
     expect(readFileSync(out, 'utf8')).toBe('existing target\n');
     expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 
-  it.each([
-    { label: 'missing map', fields: { origin: 'runtime', other: 'runtime' }, sources: undefined },
-    { label: 'extra entry', fields: { origin: 'runtime', other: 'runtime' }, sources: { origin: 'acceptedPhysicalBoundaryId', other: 'acceptedPhysicalBoundaryId' } },
-    { label: 'unannotated outcome', fields: { origin: 'runtime', other: 'runtime' }, sources: { origin: 'acceptedPhysicalBoundaryId' }, annotated: false },
-    { label: 'semantic ownership on an annotated field', fields: { origin: 'semantic', other: 'runtime' }, sources: undefined },
-  ])('refuses a source declaration that disagrees with the FSM ($label) and preserves the target', ({ fields, sources, annotated = true }) => {
-    const origin = annotated ? '`origin: <accepted physical boundary ID>`' : '`origin`';
-    writeFileSync(fsm, runtimeSourceFixture(`Review complete. Output shall include ${origin} and \`other\`.`));
-    const value = descriptor();
-    const outcome = value.outcomeAuthority.governedPlayerStates.work.done;
-    outcome.fields = fields;
-    if (sources !== undefined) outcome.runtimeFieldSources = sources;
+  it('refuses the retired confirmation CLI modes before replacing a target', () => {
+    const gears = join(root, 'fixture.gears.md');
+    writeFileSync(gears, '# fixture\n');
     writeFileSync(out, 'existing target\n');
-
-    const result = emit(value);
-
-    expect(result.status, result.stderr).toBe(1);
-    expect(JSON.parse(result.stderr)).toMatchObject({
-      status: 'error', message: expect.stringMatching(/runtimeFieldSources|accepted physical boundary ID/),
-    });
-    expect(readFileSync(out, 'utf8')).toBe('existing target\n');
+    for (const args of [
+      ['--fsm', fsm, '--out', out, '--gears', gears],
+      ['--verify-script-confirmations', '--fsm', fsm, '--gears', gears],
+    ]) {
+      const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, input: JSON.stringify(descriptor()), encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({ status: 'error', message: expect.stringContaining('Usage:') });
+      expect(readFileSync(out, 'utf8')).toBe('existing target\n');
+    }
     expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 

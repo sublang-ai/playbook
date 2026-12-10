@@ -81,9 +81,7 @@ const runResults = { options: { runResults: { type: 'string', required: false } 
 const code = fixture('code', {
   machineExport: 'codeMachine', ...runResults, verbatimPayloadFields: ['coderOutput'],
   resumableStateIds: ['firstPhase', 'irTaskPhase'], unfinishedFinalStateIds: ['reviewFailed'],
-  nestedEntryEvent: { type: 'START_NESTED_CODE', textField: 'wire' },
-  omitEmptyRelayLines: ['> Run results: <run-results>', '> Inherited design findings: <design-findings>'],
-  identityPlaceholders: { 'coder-llm': 'coder' },
+  omitEmptyRelayLines: ['> Run results: <run-results>'], identityPlaceholders: { 'coder-llm': 'coder' },
 });
 const dev = fixture('dev', {
   machineExport: 'devMachine', ...runResults, verbatimPayloadFields: ['planningResult'],

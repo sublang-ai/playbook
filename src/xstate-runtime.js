@@ -9,8 +9,6 @@ import { baselineWithAdmittedEntries, lastPassingObservation, preparationAdmitte
 // in the sibling module and are re-exported here so linked artifacts import
 // one shared engine surface.
 export * from './xstate-playbook-runtime.js';
-import { readScriptConfirmationPins } from './review-handoff.js';
-export { encodeReviewHandoff, decodeReviewHandoff } from './review-handoff.js';
 const BUSY_TAG = 'playbook.busy';
 const SUSPENDED_TAG = 'playbook.suspended';
 function deferred() {
@@ -685,14 +683,6 @@ function effectUuid(value, path) {
     }
     return id;
 }
-/** Validate and detach evidence carried by an accepted recording result. */
-export function assertPlaybookScriptConfirmation(value, path = 'script confirmOnZero') {
-    const confirmation = readScriptConfirmationPins(value, path);
-    if (confirmation.publishedHead !== confirmation.evaluatedRevision) {
-        throw new TypeError(`${path}.publishedHead must equal evaluatedRevision`);
-    }
-    return confirmation;
-}
 function effectInteger(value, path, minimum = 0) {
     if (!Number.isSafeInteger(value) || value < minimum) {
         throw new TypeError(`${path} must be an integer greater than or equal to ${minimum}`);
@@ -1278,28 +1268,6 @@ function finalTextNamesCommit(finalText, oid) {
     }
     return false;
 }
-function acknowledgedPhysicalBoundaryId(input, receipt, candidate) {
-    try {
-        const source = snapshotJsonValue(input.producingBoundary, 'producing boundary evidence');
-        if (!isRecord(source) || !isRecord(source.boundary))
-            return undefined;
-        const sequence = effectInteger(source.boundary.sequence, 'producing boundary sequence', 1);
-        const boundary = effectBoundary(source.boundary, sequence - 1);
-        if (boundary.boundaryId !== source.expectedBoundaryId ||
-            boundary.physicalReceipt === undefined ||
-            boundary.check === 'failed' ||
-            !isRecord(boundary.sourceOutcomeSchema) ||
-            !own(boundary.sourceOutcomeSchema, String(candidate.guard)) ||
-            boundary.finalText !== input.finalText ||
-            !isDeepStrictEqual(boundary.semanticCandidate, candidate) ||
-            !isDeepStrictEqual(boundary.callReceipt ?? boundary.physicalReceipt, receipt))
-            return undefined;
-        return boundary.boundaryId;
-    }
-    catch {
-        return undefined;
-    }
-}
 /**
  * Reconcile one exact semantic candidate with host-owned effect evidence.
  * Presentation prose remains opaque: it is retained verbatim and only its
@@ -1387,21 +1355,10 @@ export function reconcilePlaybookSemanticEvidence(input) {
         }
     }
     const declaredRuntimeFields = Object.entries(outcome.fields)
-        .filter(([field, authority]) => authority === 'runtime' && !Object.hasOwn(outcome.runtimeFieldSources ?? {}, field))
+        .filter(([, authority]) => authority === 'runtime')
         .map(([field]) => field);
     if (Object.keys(runtimeFields).some((field) => !declaredRuntimeFields.includes(field))) {
         return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-    }
-    const sources = outcome.runtimeFieldSources;
-    let producingId;
-    if (sources !== undefined) {
-        if (input.producingBoundary === undefined) {
-            return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
-        }
-        producingId = acknowledgedPhysicalBoundaryId(input, receipt, candidate);
-        if (producingId === undefined) {
-            return unresolvedSemanticEvidence('inconsistent-runtime-evidence', evidence);
-        }
     }
     const output = {};
     defineEnumerableDataProperty(output, 'guard', candidate.guard);
@@ -1433,9 +1390,6 @@ export function reconcilePlaybookSemanticEvidence(input) {
             if (value === undefined) {
                 return unresolvedSemanticEvidence('missing-effect-evidence', evidence);
             }
-        }
-        else if (sources !== undefined && Object.hasOwn(sources, field)) {
-            value = producingId;
         }
         else {
             const runtimeValue = Object.hasOwn(runtimeFields, field) ? runtimeFields[field] : undefined;
@@ -2304,7 +2258,7 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         if ((state.stateId !== 'failed' && pendingBossQuestions.length === 0) || !isRecord(checkpoint)) {
             throw new TypeError('runtime recoveryCheckpoint requires an interrupted state and an object');
         }
-        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'confirmation', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
+        rejectUnknownKeys(checkpoint, ['stateId', 'prompt', 'machine', 'boundaryPrefix', 'result', 'id', 'delivered', 'call'], 'runtime recoveryCheckpoint');
         const stateId = requireNonEmptyString(checkpoint.stateId, 'recoveryCheckpoint.stateId');
         const prompt = requireNonEmptyString(checkpoint.prompt, 'recoveryCheckpoint.prompt');
         const boundaryPrefix = checkpoint.boundaryPrefix;
@@ -2316,14 +2270,6 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         }
         if (own(checkpoint, 'delivered') && checkpoint.delivered !== true) {
             throw new TypeError('recoveryCheckpoint.delivered must be true');
-        }
-        const id = own(checkpoint, 'id') ? effectUuid(checkpoint.id, 'recoveryCheckpoint.id') : undefined;
-        const confirmation = own(checkpoint, 'confirmation')
-            ? assertPlaybookScriptConfirmation(checkpoint.confirmation, 'recoveryCheckpoint.confirmation')
-            : undefined;
-        if (confirmation !== undefined && (id === undefined || checkpoint.delivered === true ||
-            !isRecord(checkpoint.result) || checkpoint.result.exitStatus !== 0)) {
-            throw new TypeError('recoveryCheckpoint.confirmation requires an undelivered zero result under a step ID');
         }
         // recovery-2: a player invocation's call — its stable UUID and the
         // count of its exchanges started, zero until its host admits the first.
@@ -2350,9 +2296,8 @@ export function assertPlaybookRuntimeSnapshot(value, expectedPlaybookId, options
         }
         recoveryCheckpoint = Object.freeze({
             stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine),
-            ...(id === undefined ? {} : { id }),
+            ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}),
             ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}),
-            ...(confirmation === undefined ? {} : { confirmation }),
             ...(checkpoint.delivered === true ? { delivered: true } : {}),
             ...(call === undefined ? {} : { call }),
         });

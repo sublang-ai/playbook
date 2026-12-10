@@ -1,6 +1,6 @@
 import type { AnyStateMachine, EventObject, PromiseActorLogic } from 'xstate';
-import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticOutcomeSpec, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
-import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookScriptConfirmation, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
+import { type PlaybookSemanticContradiction, type PlaybookSemanticReading, type PlaybookSemanticValueShape, type PlaybookSemanticValueShapes } from './xstate-runtime.js';
+import type { CaptainResult, JsonValue, PlaybookBossExchange, PlaybookEffectBoundary, PlaybookEffectBoundaryStart, PlaybookEffectLedger, PlaybookEffectLedgerCapability, NormalizedError, PlaybookFailureCause, PlaybookPendingBossQuestion, PlaybookPorts, PlaybookRepositoryReceipt, PlaybookRuntimeFactory, PlaybookSession, PlaybookState, PlaybookNoOutcomeReply, PlayerBackgroundTask, PlayerResult } from './runtime.js';
 export interface PlaybookPendingBossQuestionContext {
     questionId: string;
     resumeStateId: string;
@@ -40,7 +40,6 @@ export interface PlaybookScriptInput {
     sourceItem: string;
     command: string;
     result: Readonly<Record<string, string>>;
-    confirmOnZero?: PlaybookScriptConfirmation;
 }
 /** Adjudicated actor output: the selected guard plus payload fields. */
 export type PlaybookActorOutput = Record<string, unknown> & {
@@ -454,7 +453,6 @@ export type XStateRepositoryDisposition = 'unchanged' | 'one-descendant-commit' 
 export interface XStateGovernedOutcomeSpec {
     readonly fields: Readonly<Record<string, XStateOutcomeFieldAuthority>>;
     readonly repositoryDisposition: XStateRepositoryDisposition;
-    readonly runtimeFieldSources?: PlaybookSemanticOutcomeSpec['runtimeFieldSources'];
 }
 /**
  * Schema-3 authority metadata, keyed first by player state and then by its
@@ -543,11 +541,6 @@ interface XStatePlaybookRuntimeSpecBase<TOptions> {
         textField: string;
         /** @deprecated Step checkpoints now carry the accepted input directly. */
         contextField?: string;
-    };
-    /** Private text entry declared by the FSM for a freshly called child. */
-    nestedEntryEvent?: {
-        type: string;
-        textField: string;
     };
     /**
      * Exact flat Boss-event contracts whose non-text fields the judge may

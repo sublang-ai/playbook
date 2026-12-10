@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assign, createMachine } from 'xstate';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CAPTAIN_FOLLOW_UP_MARK,
   createXStatePlaybookRuntime,
@@ -20,7 +20,6 @@ import {
   PLAYER_GO_ON_REQUEST,
   playerReceiptAccount,
   RUNTIME_ABI,
-  type PlaybookSemanticOutcomeSpec,
 } from './xstate-runtime.js';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import { createRepositoryEffectCapabilities } from '../reference/sdlc/code.playbook/bin/repository-effects.js';
@@ -54,11 +53,7 @@ const OUTCOMES = {
     'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
 } as const;
 
-const continuationMachine = (
-  outcomes: Readonly<Record<keyof typeof OUTCOMES, string>> = OUTCOMES,
-  acceptCommitted = true,
-  outputField?: string,
-) => createMachine(
+const machine = createMachine(
   {
     id: 'continuation-flow',
     initial: 'ready',
@@ -75,7 +70,6 @@ const continuationMachine = (
         | undefined,
       bossReply: undefined as string | undefined,
       lastError: undefined as unknown,
-      boundarySource: undefined as string | undefined,
     },
     states: {
       ready: {
@@ -90,12 +84,7 @@ const continuationMachine = (
       },
       work: {
         tags: ['playbook.busy'],
-        meta: {
-          playbook: {
-            ...metadata('work', 'Make the step commit', 'worker').playbook,
-            ...(outcomes === OUTCOMES ? {} : { result: outcomes }),
-          },
-        },
+        meta: metadata('work', 'Make the step commit', 'worker'),
         invoke: {
           src: 'player',
           input: ({ context }) => ({
@@ -110,7 +99,7 @@ const continuationMachine = (
                   bossReply: context.bossReply,
                 }
               : {}),
-            result: outcomes,
+            result: OUTCOMES,
           }),
           onDone: [
             {
@@ -138,7 +127,6 @@ const continuationMachine = (
               ],
             },
             {
-              guard: () => acceptCommitted,
               target: 'done',
               actions: [
                 {
@@ -152,13 +140,9 @@ const continuationMachine = (
                 assign({
                   pendingBossQuestion: () => undefined,
                   bossReply: () => undefined,
-                  boundarySource: ({ event }) => outputField === undefined
-                    ? undefined
-                    : (event.output as Record<string, string>)[outputField],
                 }),
               ],
             },
-            { target: 'failed' },
           ],
           onError: {
             target: 'failed',
@@ -185,26 +169,14 @@ const continuationMachine = (
       },
       done: { type: 'final', meta: metadata('done', 'Finished') },
     },
-    ...(outputField === undefined
-      ? {}
-      : { output: ({ context }: { context: { boundarySource?: string } }) => ({ [outputField]: context.boundarySource }) }),
   },
   { actions: { 'playbook.acceptedOutcome': () => undefined } },
 );
-const machine = continuationMachine();
 
 type Disposition = 'unchanged' | 'one-descendant-commit' | 'deferred';
 
-const runtimeWith = (
-  committed: Disposition,
-  needsBossReply: Disposition,
-  linkedMachine = machine,
-  committedOutcome: PlaybookSemanticOutcomeSpec = {
-    fields: {},
-    repositoryDisposition: committed,
-  },
-) =>
-  createXStatePlaybookRuntime(linkedMachine, {
+const runtimeWith = (committed: Disposition, needsBossReply: Disposition) =>
+  createXStatePlaybookRuntime(machine, {
     label: 'continuation-flow',
     compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
@@ -213,7 +185,7 @@ const runtimeWith = (
     outcomeAuthority: {
       governedPlayerStates: {
         work: {
-          committed: committedOutcome,
+          committed: { fields: {}, repositoryDisposition: committed },
           needsBossReply: {
             fields: { question: 'presentation' },
             repositoryDisposition: needsBossReply,
@@ -228,27 +200,6 @@ const createRuntime = runtimeWith('one-descendant-commit', 'unchanged');
 const createDeferredRuntime = runtimeWith('one-descendant-commit', 'deferred');
 // A step that may change nothing.
 const createReadOnlyRuntime = runtimeWith('unchanged', 'unchanged');
-
-const outcomeWithBoundarySource = (field: string) => ({
-  ...OUTCOMES,
-  committed: `${OUTCOMES.committed} Output shall include \`${field}: <accepted physical boundary ID>\`.`,
-});
-
-const runtimeWithBoundarySource = (
-  field: string,
-  disposition: Disposition,
-  acceptCommitted = true,
-) =>
-  runtimeWith(
-    disposition,
-    'unchanged',
-    continuationMachine(outcomeWithBoundarySource(field), acceptCommitted, field),
-    {
-      fields: { [field]: 'runtime' },
-      repositoryDisposition: disposition,
-      runtimeFieldSources: { [field]: 'acceptedPhysicalBoundaryId' },
-    },
-  );
 
 type PlayerScript = (
   prompt: string,
@@ -4023,221 +3974,6 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       });
     }
   });
-});
-
-describe('runtime-owned producing boundary (playbook-runtime-78)', () => {
-  const proseId = '11000000-0000-4000-8000-000000000001';
-  const finalText = `The work is complete. My reference is ${proseId}.`;
-  const unchanged: PlayerScript = () => ({ status: 'ok', finalText });
-  const outcomesAccepted = (h: Harness) =>
-    h.traces.filter(({ type }) => type === 'outcome.accepted');
-  const delivered = ({ result }: PlaybookStepRecord): boolean =>
-    (result as { guard?: string } | undefined)?.guard === 'committed';
-
-  it('validates the exact authored map before the artifact starts (playbook-runtime-54)', () => {
-    const annotated = continuationMachine(outcomeWithBoundarySource('origin'));
-    const unannotated = continuationMachine({
-      ...OUTCOMES,
-      committed: `${OUTCOMES.committed} Output shall include \`sourceReviewId: <review reference>\`.`,
-    });
-    const legacy = { fields: { sourceReviewId: 'runtime' }, repositoryDisposition: 'unchanged' } as const;
-    const mapped = {
-      fields: { origin: 'runtime' },
-      repositoryDisposition: 'unchanged',
-      runtimeFieldSources: { origin: 'acceptedPhysicalBoundaryId' },
-    } as const;
-    expect(() => runtimeWith('unchanged', 'unchanged', annotated, mapped)).not.toThrow();
-    expect(() => runtimeWith('unchanged', 'unchanged', unannotated, legacy)).not.toThrow();
-    expect(() => runtimeWith('unchanged', 'unchanged', unannotated, {
-      ...legacy, runtimeFieldSources: { sourceReviewId: 'acceptedPhysicalBoundaryId' },
-    })).toThrow(/runtimeFieldSources/);
-
-    const getter = vi.fn(() => 'acceptedPhysicalBoundaryId');
-    const accessor = Object.defineProperty({}, 'origin', { get: getter, enumerable: true });
-    const { runtimeFieldSources: _source, ...noSource } = mapped;
-    for (const invalid of [
-      noSource,
-      { ...mapped, runtimeFieldSources: {} },
-      { ...mapped, runtimeFieldSources: accessor },
-      { ...mapped, fields: { origin: 'semantic' } },
-      { ...mapped, runtimeFieldSources: { origin: 'untrustedSource' } },
-      { ...mapped, runtimeFieldSources: { origin: 'acceptedPhysicalBoundaryId', extra: 'acceptedPhysicalBoundaryId' } },
-      { ...mapped, runtimeFieldSources: { guard: 'acceptedPhysicalBoundaryId' } },
-    ]) {
-      expect(() => runtimeWith('unchanged', 'unchanged', annotated, invalid as PlaybookSemanticOutcomeSpec))
-        .toThrow(/runtimeFieldSources/);
-    }
-    expect(getter).not.toHaveBeenCalled();
-  });
-
-  it.each(['origin', 'reviewWitness'])('delivers the acknowledged physical UUID in %s', async (field) => {
-    await withHarness([unchanged], [guard('committed')], async (h) => {
-      const atDelivery: Array<{ result: unknown; boundaryId: string | undefined }> = [];
-      h.onStep = (step) => {
-        if (delivered(step)) {
-          const acknowledged = h.hostCapabilities.effectLedger.snapshot().boundaries[0];
-          expect(acknowledged?.physicalReceipt?.classification).toBe('unchanged');
-          expect(acknowledged?.semanticCandidate).toEqual({ guard: 'committed' });
-          atDelivery.push({ result: step.result, boundaryId: acknowledged?.boundaryId });
-        }
-      };
-      const result = await h.turn('review the work');
-      const [boundary] = h.hostCapabilities.effectLedger.snapshot().boundaries;
-      expect(boundary?.boundaryId).toMatch(UUID);
-      expect(boundary?.boundaryId).not.toBe(proseId);
-      expect(boundary?.finalText).toBe(finalText);
-      expect(result).toMatchObject({ outcome: 'terminal', output: { [field]: boundary?.boundaryId } });
-      expect(atDelivery).toEqual([{
-        result: { guard: 'committed', [field]: boundary?.boundaryId },
-        boundaryId: boundary?.boundaryId,
-      }]);
-      expect(h.judgePrompts).toHaveLength(1);
-      expect(outcomesAccepted(h)).toHaveLength(1);
-    }, runtimeWithBoundarySource(field, 'unchanged'));
-  });
-
-  it('rejects a Judge-supplied mapped field before the FSM can accept it', async () => {
-    const claimed = { guard: 'committed', origin: proseId };
-    const corrected = { guard: 'committed', origin: randomUUID() };
-    await withHarness([unchanged], [() => JSON.stringify(claimed), () => JSON.stringify(corrected)], async (h) => {
-      await expect(h.turn('review the work')).resolves.toMatchObject({
-        outcome: 'failed',
-        state: { stateId: 'failed' },
-        error: { cause: { code: 'judge-failed' } },
-      });
-      expect(h.judgePrompts).toHaveLength(2);
-      expect(h.judgePrompts[1]).toContain('origin');
-      expect(h.steps.some(({ step }) => delivered(step))).toBe(false);
-      expect(outcomesAccepted(h)).toEqual([]);
-      expect(h.hostCapabilities.effectLedger.snapshot().boundaries).toEqual([
-        expect.objectContaining({
-          initialSemanticCandidate: claimed,
-          semanticCandidate: corrected,
-          correctionBudget: { limit: 1, spent: true },
-        }),
-      ]);
-    }, runtimeWithBoundarySource('origin', 'unchanged'));
-  });
-
-  it('publishes no accepted outcome when the machine takes the unmarked fallback', async () => {
-    await withHarness([unchanged], [guard('committed')], async (h) => {
-      await expect(h.turn('review the work')).resolves.toMatchObject({ state: { stateId: 'failed' } });
-      const [boundary] = h.hostCapabilities.effectLedger.snapshot().boundaries;
-      expect(h.steps.filter(({ step }) => delivered(step)).map(({ step }) => step.result))
-        .toEqual([{ guard: 'committed', origin: boundary?.boundaryId }]);
-      expect(outcomesAccepted(h)).toEqual([]);
-    }, runtimeWithBoundarySource('origin', 'unchanged', false));
-  });
-
-  it('revalidates the saved result of an interrupted step against its completed boundary', async () => {
-    await withHarness([unchanged], [guard('committed')], async (h) => {
-      h.onStep = (step) => {
-        if (delivered(step)) throw new Error('lost acknowledgement of the step result');
-      };
-      await expect(h.turn('review the work')).resolves.toMatchObject({ outcome: 'failed' });
-      expect(outcomesAccepted(h)).toEqual([]);
-      h.onStep = undefined;
-
-      const snapshot = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
-      const checkpoint = snapshot.recoveryCheckpoint!;
-      const [boundary] = snapshot.effectLedger.boundaries;
-      expect(checkpoint.result).toEqual({ guard: 'committed', origin: boundary!.boundaryId });
-      const retry = () => h.runtime.apply!({
-        actionId: 'retry:START', key: 'saved result', signal: new AbortController().signal,
-      });
-      await expect(h.restart({
-        ...snapshot, recoveryCheckpoint: { ...checkpoint, result: { guard: 'committed' } },
-      })).rejects.toThrow('saved step result is missing origin');
-      await h.restart({
-        ...snapshot, recoveryCheckpoint: { ...checkpoint, result: { guard: 'committed', origin: proseId } },
-      });
-      await retry();
-      expect(h.runtime.describe!().state.stateId).toBe('failed');
-      expect(outcomesAccepted(h)).toEqual([]);
-      await h.restart(snapshot);
-      await expect(retry()).resolves.toMatchObject({
-        disposition: 'executed', run: { outcome: 'terminal', output: { origin: boundary!.boundaryId } },
-      });
-      expect(outcomesAccepted(h)).toHaveLength(1);
-      expect(h.playerCalls).toHaveLength(1);
-      expect(h.judgePrompts).toHaveLength(1);
-      expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(snapshot.effectLedger);
-    }, runtimeWithBoundarySource('origin', 'unchanged'));
-  });
-
-  it.each(['live', 'restored'] as const)(
-    'uses the closing exchange UUID with a cumulative receipt (%s)',
-    async (mode) => {
-      let harness: Harness | undefined;
-      await withHarness(
-        [
-          commitStep(() => harness!.git, () => harness!.cwd, 'Committed the edits. I am still checking them.'),
-          unchanged,
-        ],
-        [notYet('The checks are still running.', 'Finish checking and report the result.'), guard('committed')],
-        async (h) => {
-          harness = h;
-          const interruption = new Error('interrupted before FSM delivery');
-          if (mode === 'restored') {
-            h.onStep = (step) => {
-              if (delivered(step)) throw interruption;
-            };
-            await expect(h.turn('change the file')).resolves.toMatchObject({
-              outcome: 'failed', error: { message: interruption.message },
-            });
-            expect(outcomesAccepted(h)).toEqual([]);
-          } else {
-            await expect(h.turn('change the file')).resolves.toMatchObject({ outcome: 'terminal' });
-          }
-          const ledger = h.hostCapabilities.effectLedger.snapshot();
-          expect(ledger.boundaries).toHaveLength(2);
-          const [first, second] = ledger.boundaries;
-          expect(first!.physicalReceipt?.classification).toBe('one-descendant-commit');
-          expect(second!.physicalReceipt?.classification).toBe('unchanged');
-          expect(second!.callReceipt?.classification).toBe('one-descendant-commit');
-          expect(second!.boundaryId).not.toBe(first!.boundaryId);
-          expect(second!.boundaryId).not.toBe(proseId);
-          expect(ledger.logicalOperations[0]?.boundaryIds).toEqual([first!.boundaryId, second!.boundaryId]);
-          if (mode === 'restored') {
-            // Restore the active machine from the invocation checkpoint and
-            // bind it to the completed host ledger, before any accepted marker.
-            const { position: saved, boundaries } = h.positions.at(-1)!;
-            const workState = h.traces
-              .filter(({ type }) => type === 'fsm.transition')
-              .map(({ payload }) => (payload as { state: PlaybookRuntimeSnapshot['state'] }).state)
-              .find(({ stateId }) => stateId === 'work')!;
-            const { recoveryCheckpoint, failedEffectAttempt: _attempt, ...snapshot } = saved;
-            expect(recoveryCheckpoint?.stateId).toBe('work');
-            expect(recoveryCheckpoint?.call?.exchanges).toBe(1);
-            expect(boundaries).toBe(first!.sequence);
-            h.onStep = undefined;
-            // The rejected progress write did not commit the step's result.
-            const rejected = h.steps.findIndex(({ step }) => delivered(step));
-            expect(rejected).toBeGreaterThanOrEqual(0);
-            h.steps.splice(rejected, 1);
-            await h.restart(JSON.parse(JSON.stringify({
-              ...snapshot,
-              machine: recoveryCheckpoint!.machine,
-              state: workState,
-              effectLedger: ledger,
-            })));
-            await vi.waitFor(() => expect(h.runtime.describe!().state.stateId).toBe('done'));
-          }
-          expect(h.runtime.describe!().state.stateId).toBe('done');
-          expect(h.steps.filter(({ step }) => delivered(step)).map(({ step }) => step.result))
-            .toEqual([{ guard: 'committed', origin: second!.boundaryId }]);
-          expect(outcomesAccepted(h)).toHaveLength(1);
-          expect(h.playerCalls).toHaveLength(2);
-          expect(h.judgePrompts).toHaveLength(2);
-          expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(ledger);
-        },
-        runtimeWithBoundarySource('origin', 'one-descendant-commit'),
-        undefined,
-        undefined,
-        true,
-      );
-    },
-  );
 });
 
 // playbook-runtime-77 / -69 (DR-115): a commit outcome resolved by the commit

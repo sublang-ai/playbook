@@ -315,11 +315,6 @@ The annotation makes the field runtime-owned: the adjudicator selects the result
 A distinct typed field extracted from that response remains judge-authored even when a later prompt quotes its exact value; quoting a field does not turn it into the player's whole final response.
 One property name shall not be annotated as verbatim in one result contract and judge-authored in another; text2gears shall choose distinct properties or report that the Source cannot be represented by the current contract.
 
-Where Source requires a delegated-player result field to carry the UUID of its accepted producing physical boundary, use the authored property name in a complete backticked declaration such as `` `origin: <accepted physical boundary ID>` `` inside `Output shall include` on the producing result bullet.
-Keep the marker `<accepted physical boundary ID>` in its fixed English form.
-The field belongs to the linked runtime, so the acting prompt and the judge contract request no value for it.
-A property name alone does not declare this source.
-
 A Source statement that qualifies an authored domain outcome's evidence — what affirmatively
 supports it, what supports no outcome, such as "a progress report, status
 update, or promise of a later result supports no review outcome" — shall be
@@ -428,7 +423,7 @@ When Boss gives a topic, Captain shall prompt Coder:
 Where Source requires one playbook to call a statically known playbook,
 text2gears shall emit an item whose behavior uses
 `Captain shall call playbook <playbook-id>:` and whose blockquote is the
-complete JSON-safe ordinary request template for that call.
+complete JSON-safe request template for that call.
 The literal target id shall be a stable configured playbook id, not a slash
 command or module specifier.
 In both literal and dynamic nested-call forms, the behavior's verb phrase shall
@@ -460,7 +455,7 @@ first-class dynamic form
 The backtick-delimited name identifies a typed FSM context field whose runtime
 value is the target playbook id; it is not itself a target id.
 The blockquote shall be exactly one placeholder naming the typed context field
-whose runtime string supplies the complete ordinary request.
+whose runtime string supplies the complete child request.
 
 Example:
 
@@ -476,23 +471,6 @@ Here `nextPlaybookId` and `nextPlaybookInput` are stable context-field names.
 The dynamic form shall not use a slash command, module specifier, opaque
 expression, or prose from which a downstream compiler would have to infer
 either field.
-
-#### Typed text handoffs
-
-Where Source declares a typed handoff on a nested call, keep the ordinary
-request in the call's blockquote. State the wire format and exact variants,
-which sender paths require each variant, the accepted typed result fields and
-receipt-owned pins each variant takes in requirement items citing the call.
-Bind the receiver's validation and rejection checks to its entry in receiving
-requirements. Preserve the authored meaning of each variant, including any review kind,
-next step, or report obligation it establishes. State the required stop before
-child invocation if a required handoff cannot be formed and before the receiver
-acts or publishes if validation fails.
-
-Preserve the Source's target-aware literal escape and ordinary paths, including
-direct entry and later Boss turns. Keep the wire frame out of the request
-blockquote and acting prompts. If an acting prompt needs the report, relay its
-Source-declared text field through the usual quoted placeholder.
 
 ### Script behaviors (optimizer-introduced)
 
@@ -520,32 +498,6 @@ fixed interpretation: the first guard reports the script exiting with status
 zero, the second reports a nonzero exit status.
 No other result, and no `needsBossReply`, applies to a script item — a script
 has no agent to surface questions.
-
-#### Zero-exit publication confirmation
-
-When Source requires a recording step's zero exit to confirm `pr-recorded`,
-it shall name the pending report, its source review ID and evaluated revision,
-and the retained pull request URL and published head.
-Preserve one GEARS requirement item citing the recording action and naming
-the same report, the zero exit and the four bindings. Write the declaration
-as in the example, with a distinct placeholder token for each named value.
-Keep it outside the action's prompt and result descriptions. The
-[optimizer](optimize.md#zero-exit-publication-confirmation) places the
-annotation on the script result.
-
-Example Source requirement:
-
-~~~markdown
-The recording step's zero exit shall confirm `pr-recorded` for the pending report's source review ID `<review-id>` and evaluated revision `<review-revision>`, with the pull request URL `<pr-url>` and published head `<published-head>`.
-~~~
-
-Corresponding GEARS requirement:
-
-~~~markdown
-### recording-2
-
-When recording the pending report [[recording-1](#recording-1)] exits zero, `recording` shall confirm that report against the retained publication pins using `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <review-id>, evaluatedRevision: <review-revision>, pullRequestUrl: <pr-url>, publishedHead: <published-head>}`.
-~~~
 
 Example:
 

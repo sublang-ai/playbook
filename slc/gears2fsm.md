@@ -209,11 +209,6 @@ authored question shall name `question`. A vague description such as
 fields. Deterministic verification synthesizes valid actor output from this
 local result contract and shall not infer hidden guard payloads from guard
 source text.
-For a delegated-player result declaring `` `origin: <accepted physical boundary ID>` ``, preserve that complete declaration verbatim in the corresponding `invoke.input.result` description and declare the authored property as a required `string` in that guard's `PlayerOutput` arm.
-Apply the rule to any authored field name with the exact marker, only on the arm that declares it.
-Consume the value from `event.output` wherever the workflow needs it; [link](link.md#captain-adjudication) binds its runtime source.
-If an annotated delegated player's `invoke.input` is a function, define the complete result map once as a plain JSON constant and use that same constant in `invoke.input.result` and `meta.playbook.result`.
-Static `invoke.input` exposes the result map directly and needs no metadata copy.
 
 For the default generic Captain decide-call-observe pattern, the local guard
 discriminants are a stable compiler contract, not names the compiler may
@@ -282,14 +277,12 @@ Each state shall declare:
 - a stable `id` (for `#id` targeting and Boss interrupts);
 - an intuitive state key (the property name under `states: { ... }`);
 - a one-line `description` (for inspector tools and documentation);
-- JSON-safe `meta: { playbook: { stateId, description, role?, result? } }` naming the
+- JSON-safe `meta: { playbook: { stateId, description, role? } }` naming the
   state's public playbook identity per the identity rule below and repeating
   its description so linked runtimes can discover active public
   identities through `snapshot.getMeta()` without private XState nodes. A
   delegated-role state shall also carry the canonical lowercase source role id in
-  `meta.playbook.role`; every other state shall omit `role`. Supply
-  `meta.playbook.result` only for annotated dynamic player inputs as specified
-  in the result contract above;
+  `meta.playbook.role`; every other state shall omit `role`;
 - if it invokes the direct `captain` actor: `invoke.input` carrying
   `sourceItem`, `prompt`, and `result` (per [Setup](#setup));
 - if it invokes the delegated `player` actor: `invoke.input` additionally
@@ -380,62 +373,6 @@ Per text2gears [composition](text2gears.md#composition), each action item alread
 The FSM compiler shall not concatenate prompts across items, re-compose them, or silently dedupe.
 An action item that still contains duplicate prompt lines is malformed; the compiler shall reject or flag it rather than silently propagate the duplication into `invoke.input.prompt`.
 
-### Zero-exit publication confirmation
-
-When the [optimized script](optimize.md#zero-exit-publication-confirmation)
-declares `confirmOnZero`, preserve the exact annotation in `invoke.input.result`
-on its first guard. Reject a GEARS package whose recording requirement has no
-cited, annotated recording action. The script input type shall admit the optional closed
-declaration `{kind: 'pr-recorded', sourceReviewId: string, evaluatedRevision: string, pullRequestUrl: string, publishedHead: string}`.
-On that invocation, bind it from the retained report and the same raw
-publication pins used for the command, before shell quoting. Ordinary script
-invocations shall omit the property.
-
-Use an inline script input callback as below so
-[link conformance](link.md#zero-exit-publication-confirmation) can check the
-actual bindings without evaluating the callback. Declare the script state
-within the machine's inline `createMachine` configuration, with the script
-input's `stateId` equal to its containing state's playbook identity. Gather named raw values in
-the first `const raw` object, using the exact GEARS placeholder tokens as keys
-and direct retained context property paths as values. Read the source review
-ID, evaluated revision and command's verbatim `reviewerOutput` from the same
-report. Use the literal quoting
-helper shown here and interpolate every used command placeholder as
-`quote(raw["token"])` without its original surrounding shell quotes. Keep
-the rest of the template exactly as the optimized GEARS command. Read the
-confirmation fields directly from `raw`. Return both result descriptions in
-one inline literal result map. The invoking state's authored entry guards
-still govern when the retained report and publication data are available.
-
-~~~typescript
-input: ({ context }): ScriptInput => {
-  const raw = {
-    'review-id': context.pendingReport.sourceReviewId,
-    'review-revision': context.pendingReport.evaluatedRevision,
-    'pr-url': context.pullRequestUrl,
-    'published-head': context.publishedHead,
-    'report-text': context.pendingReport.reviewerOutput,
-  };
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  return {
-    stateId: 'recordFollowUp',
-    sourceItem: 'recording-1',
-    command: `record-follow-up --url ${quote(raw['pr-url'])} --head ${quote(raw['published-head'])} --body ${quote(raw['report-text'])}`,
-    result: {
-      recorded: "The command exits zero. `confirmOnZero: {kind: 'pr-recorded', sourceReviewId: <review-id>, evaluatedRevision: <review-revision>, pullRequestUrl: <pr-url>, publishedHead: <published-head>}`",
-      recordFailed: 'The command exits nonzero.',
-    },
-    confirmOnZero: {
-      kind: 'pr-recorded',
-      sourceReviewId: raw['review-id'],
-      evaluatedRevision: raw['review-revision'],
-      pullRequestUrl: raw['pr-url'],
-      publishedHead: raw['published-head'],
-    },
-  };
-},
-~~~
-
 ## Parallel groups
 
 Items carrying the same `Parallel group: <id>` metadata shall compile into one
@@ -488,11 +425,10 @@ predicate; do not infer field names from the desired meaning or inspect the
 callee implementation. A local basename or a custom target reusing an id does
 not establish that dependency binding.
 The shared bridge correlates the invocation and its supplied input scope.
-Use the declared REVIEW result variant and its `evaluatedRevision`; a clean
-result's `noUnsettledFindings: true` does not belong to a conditional success.
-Do not invent `reviewedCommit` or require the final
-evaluated revision to equal the caller's earlier commit, since REVIEW may make
-its own fixes. Retain every Source-authored predicate on the declared fields.
+For a catalog-bound REVIEW call, preserve the Source-authored predicates on
+the declared assessment `{ verdict, evaluatedRevision, reviewerOutput }`.
+Use its exact `evaluatedRevision`, which may include REVIEW-owned fixes after
+the caller's earlier commit. The catalog declares no `reviewedCommit` field.
 If an output-dependent call needs an external interface that is unavailable or
 inconsistent with the declared dependency, report `BLOCKED` with that missing
 compiler input rather than inventing fields or asking the source author to
@@ -515,9 +451,8 @@ for `captain` and `player`; the linked runtime provides the actor
 implementation.
 
 A literal call shall retain the existing representation: `playbookId` is the
-literal target and `text` is the composed GEARS blockquote, framed or escaped
-only as required under [Typed text handoffs](#typed-text-handoffs).
-Composing the ordinary request follows the quoted-relay rules of [link](link.md): a
+literal target and `text` is the composed GEARS blockquote.
+Composing that text follows the quoted-relay rules of [link](link.md): a
 relayed value that is empty contributes no line, a multi-line value is quoted
 line by line, and the composer inserts no empty quoted line of its own.
 
@@ -680,50 +615,6 @@ validation state between the Captain actor and the call state: it obscures the
 authored Captain entry edge from deterministic coverage and adds no XState
 safety beyond the guarded direct transition.
 
-### Typed text handoffs
-
-Compile GEARS handoff requirements into typed FSM state and transitions. For
-each required sender path, form the declared variant only from typed values
-retained after the authored acceptance checks and from the applicable scope,
-revision, and commit pins. Prose, including report text, cannot decide the
-variant or supply a missing field or pin. Stop on the authored failure path
-before entering the call state if any required data is absent or invalid.
-Compose the ordinary request first, then encode it with the handoff and pass
-the complete text to the `playbook` actor. For a dynamic call, prepare that
-complete text in the named `textContext` field before the invoke mapper reads it.
-
-When the resolved dependency's entry recognizes the protocol, escape an
-ordinary nested request beginning with the reserved `SDLC-Review/` prefix as
-`literal`. Pass ordinary requests without the prefix unchanged. A dependency
-whose entry does not recognize the protocol receives unchanged ordinary text
-even when it starts with the prefix. Use the actual dependency binding to
-determine which entry recognizes the protocol. Pass the bound protocol target
-to the codec; a custom dependency does not acquire protocol support by reusing
-a builtin call id.
-
-Compile a distinct typed entry event for the raw complete nested text. In the
-FSM entry path, decode and validate it exactly once before removing any quote
-layer, deriving a labelled section, or starting an acting call or publication.
-Reject unsupported versions, malformed or inapplicable variants, and conflicts
-with supplied typed revision or commit pins through the authored failure path.
-Preserve the exact ordinary request separately from the accepted handoff and its
-report. Use the decoded variant and validated pins for routing, and derive
-labelled sections from the decoded request alone. A marker exposed by
-dequoting, or contained anywhere in the decoded request or report, is data.
-Relay or publish a report from its report text field alone. Ordinary Boss
-entry, including later Boss turns, never decodes an apparent header. Restore
-and adoption continue with the saved typed state.
-
-For this review protocol generated FSMs may import the stateless
-`encodeReviewHandoff(target, request, handoff?)`,
-`decodeReviewHandoff(target, text, pins?)` (returning `{ request, handoff? }`),
-and the `ReviewHandoff` and `ReviewReport` types from
-`@sublang/playbook/xstate-runtime`. The FSM owns route predicates, typed state,
-and validation failure routing. The bridge, shell, acting roles, and scripts
-shall never parse the frame for routing, admission, or mutation. A host may
-decode caller-declared fields solely to retain evidence for comparison with
-a later typed result.
-
 ## Context and prompts
 
 Context fields used to drive guards or compose prompts shall be **typed and named**.
@@ -754,8 +645,7 @@ definition names the label that opens the section and the labels that end it —
 which runs to the `Review scope:` line or to the end of the request. The
 machine derives the field deterministically in the entry action or transition
 that stores the text and again in every action that replaces it, such as a
-fresh entry directive or an interrupt that restarts with new text. For a typed
-nested entry, the input to this derivation is the decoded ordinary request:
+fresh entry directive or an interrupt that restarts with new text:
 
 - the text as read is the text itself, except that where every non-blank line
   begins with `>`, each line is read without that marker and one optional space
