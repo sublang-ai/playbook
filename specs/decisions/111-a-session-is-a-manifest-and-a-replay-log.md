@@ -7,6 +7,7 @@
 
 Accepted (2026-11-25).
 Amends [DR-094](094-bounded-session-persistence.md), [DR-101](101-a-store-rereads-only-what-it-has-not-verified.md), [DR-109](109-a-writer-checkpoints-from-what-it-verified.md).
+Amended by [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -64,8 +65,8 @@ This replaces the chunked physical representation of [DR-094](094-bounded-sessio
   - it verifies the former representation completely and writes the new one under the session's lease;
   - it switches only after the new manifest's logical content, the replay's exact bytes and its cumulative digest equal the former ones;
   - it moves the former files into a `.legacy-sessions/` directory beside that sessions directory, outside the portable session namespace;
-  - it rebinds the session's provider hints to the new manifest;
-  - an interruption before the switch leaves the former session usable. After the switch, rerunning the command completes retirement of the former files and rebinding of provider hints.
+  - it rebinds only the provider hints eligible under the shared hint decoder ([DR-119](119-player-conversations-belong-to-the-root-call.md)) to the new manifest;
+  - an interruption before the switch leaves the former session usable. After the switch, rerunning the command completes retirement of the former files and rebinding of eligible provider hints.
 - The command remains at least until the next major release, when its removal is reconsidered.
 
 ## Consequences

@@ -41,14 +41,15 @@ A deliberate facade module shall be published at a semver-stable subpath and sha
 
 Validators, staging, publication, retirement, effect-ledger writing, and every turn-lifecycle operation — beginning a turn, settling, and discarding — shall stay unexported behind it.
 The published lease is therefore a narrower handle than the internal one, because exposing the turn lifecycle would freeze the whole session lifecycle as public contract.
-The facade shall validate a canonical manifest through the private reader and then return only a detached frozen session summary, so neither the credential-bearing manifest nor its evolving internal schema shape becomes reachable through the public capability.
+The facade shall validate a canonical manifest through the private reader and then return only a detached frozen session summary, keeping the manifest's evolving internal schema private.
 The facade and both front ends shall use the same private store implementation and validators, so an external consumer's validation is the CLI's own validation by construction rather than by resemblance; the front ends retain their richer private leases, and the facade is not their exclusive access path.
 A record below the current schema shall be rejected rather than migrated, consistent with this project's hard-cutover posture.
 [DR-049](049-portable-session-contract.md) gives Playbook the shared session contract and lifecycle on top of this facade, with the default location, persisted replay status, and local hints.
 
 ### 3. A token-free replay projection under one frozen ABI
 
-The stream is a replay projection, never an authority: it is deliberately insufficient to resume anything, and the session record's snapshot remains the only durable home for provider resume tokens under their existing credential posture.
+The stream is a replay projection without recovery authority.
+The shared store keeps provider resume tokens in local hints under [DR-049](049-portable-session-contract.md).
 Before any entry is written, the writer shall strip every `resumeToken` field at any depth and every string-valued `resume` selection, while `resume: false` survives as semantics rather than as a token.
 The following ABI is frozen at the release that ships it:
 
@@ -111,7 +112,7 @@ The key shall never enter a persisted structural or execution projection, and be
 
 - One directory holds canonical Playbook manifests, shared streams, and host sidecars; the Playbook manifest governs Playbook listing and resumption, while sidecar-only sessions remain discoverable only by their owning host.
 - The published surface is deliberately smaller than the module behind it, so internals stay changeable while the facade carries the semver obligation.
-- Neither public projection can leak a conversation credential: the stream is written token-free rather than filtered on read, and the session summary never exposes the credential-bearing manifest.
+- The stored stream and public session summary carry no provider resume tokens.
 - Incompleteness is a mutual blind spot, stated rather than smoothed over: each host latches only in its own live store or process, so a truncated stream is indistinguishable from a normally-ended one to any reader that did not observe the failing process. Under this decision that limit is ours; it is already the dependent host's limit toward us.
 - The frozen content ABI matches what the dependent host writes modulo immaterial JSON member order, while its privacy modes and strict reader remain explicit adoption work and the shared fixture prevents later content drift.
 - Freezing the format and surface makes both a release event: changing either is a recorded decision and a SemVer obligation, not a refactor.

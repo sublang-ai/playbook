@@ -7,7 +7,7 @@
 
 Accepted (2026-09-05).
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-042](042-shared-session-store-and-replay-stream.md).
-Amended by [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-094](094-bounded-session-persistence.md).
+Amended by [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-094](094-bounded-session-persistence.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -19,7 +19,8 @@ Amended by [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-
 
 - Playbook owns the shared session contract and lifecycle [[session-storage-1](../packages/session-storage.md#session-storage-1)] [[session-storage-11](../packages/session-storage.md#session-storage-11)]; application registries remain host-owned.
 - The session manifest binds token-free recovery to a durable replay prefix, in the bounded physical representation of [DR-094](094-bounded-session-persistence.md); context records retain historical participants/settings/graphs under the unchanged v1 envelope [[session-storage-2](../packages/session-storage.md#session-storage-2)] [[session-storage-4](../packages/session-storage.md#session-storage-4)] [[session-storage-5](../packages/session-storage.md#session-storage-5)].
-- Local hints belong to an exact checkpoint and are consumed before use; deferred operations bind player identity, never a provider token [[session-storage-6](../packages/session-storage.md#session-storage-6)] [[session-storage-7](../packages/session-storage.md#session-storage-7)].
+- Local hints belong to an exact checkpoint and are consumed before use, with working-player hints scoped to their root job under [DR-119](119-player-conversations-belong-to-the-root-call.md) [[session-storage-6](../packages/session-storage.md#session-storage-6)].
+- Deferred operations bind player identity without a provider token [[session-storage-7](../packages/session-storage.md#session-storage-7)].
 - Only definite pre-execution session rejection permits one fresh attempt; ambiguous execution preserves uncertainty [[session-storage-8](../packages/session-storage.md#session-storage-8)].
 - The initial format supports no checkpoint path relocation: differing repository/module paths permit history only [[session-storage-9](../packages/session-storage.md#session-storage-9)].
 - Shared opening removes excess permissions from verified owned entries before strict reads or lease admission; unsafe paths still refuse [[session-storage-1](../packages/session-storage.md#session-storage-1)].
