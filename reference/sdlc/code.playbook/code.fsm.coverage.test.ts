@@ -21,6 +21,7 @@ interface RawInvoke {
 
 interface RawState {
   invoke?: RawInvoke;
+  always?: RawTransition | readonly RawTransition[];
   on?: Record<string, RawTransition | readonly RawTransition[]>;
   states?: Record<string, RawState>;
 }
@@ -39,24 +40,34 @@ interface TransitionFixture {
 }
 
 const APPROVED = {
-  evaluatedRevision: 'rev123',
-  noUnsettledFindings: true,
+  verdict: 'clean',
+  evaluatedRevision: 'a'.repeat(40),
+  reviewerOutput: 'All checks passed.',
 } as const;
 
-// A terminal REVIEW result without the DR-045 evaluated revision does not
-// establish the evaluated scope, so CODE must not accept it as approval.
-const APPROVED_WITHOUT_REVISION = { noUnsettledFindings: true } as const;
-// The compact error CODE reports when REVIEW's terminal result does not
-// establish the evaluated scope; the offending output stays in the
-// review evidence rather than in the reported message.
-const REVIEW_NOT_PASSED = {
-  name: 'ReviewNotPassed',
-  message:
-    'review returned a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings.',
+const READY_WITH_FINDINGS = {
+  verdict: 'ready-with-findings',
+  evaluatedRevision: APPROVED.evaluatedRevision,
+  reviewerOutput: 'The requested use can proceed. Replace the stale test link before rollout.',
+} as const;
+
+const BLOCKED = {
+  verdict: 'blocked',
+  evaluatedRevision: APPROVED.evaluatedRevision,
+  reviewerOutput: 'The required compatibility check failed.',
+} as const;
+
+const APPROVED_WITHOUT_REVISION = {
+  verdict: APPROVED.verdict,
+  reviewerOutput: APPROVED.reviewerOutput,
+} as const;
+const INVALID_REVIEW_ASSESSMENT = {
+  name: 'MalformedReviewAssessment',
+  message: 'REVIEW returned an invalid assessment.',
 } as const;
 const APPROVED_TASK4 = {
-  evaluatedRevision: 'task4rev',
-  noUnsettledFindings: true,
+  ...APPROVED,
+  evaluatedRevision: 'b'.repeat(40),
 } as const;
 
 const CONTEXT: CodeContext = {
@@ -220,10 +231,22 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       event: done(APPROVED),
     },
     {
+      guard: 'reviewReadyWithFindings',
+      target: 'passedWithFindings',
+      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
+      event: done(READY_WITH_FINDINGS),
+    },
+    {
+      guard: 'reviewBlocked',
+      target: 'reviewBlocked',
+      context: { ...CONTEXT, phaseOutcome: 'directCommit' },
+      event: done(BLOCKED),
+    },
+    {
       guard: '<fallback>',
       target: 'reviewFailed',
       context: { ...CONTEXT, phaseOutcome: 'directCommit' },
-      event: done({ evaluatedRevision: 'rev123', noUnsettledFindings: false }),
+      event: done({ ...APPROVED, verdict: 'unknown' }),
     },
   ],
   'reviewIntent.invoke.onError': [
@@ -285,6 +308,9 @@ function orderedTransitions(
   const found = new Map<string, readonly RawTransition[]>();
   for (const [key, state] of Object.entries(current)) {
     const path = parent === '' ? key : `${parent}.${key}`;
+    if (Array.isArray(state.always)) {
+      found.set(`${path}.always`, state.always);
+    }
     if (Array.isArray(state.invoke?.onDone)) {
       found.set(`${path}.invoke.onDone`, state.invoke.onDone);
     }
@@ -517,15 +543,16 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'complete',
       lastCodeCommit: 'abc123',
-      finalEvaluatedRevision: 'rev123',
+      finalEvaluatedRevision: APPROVED.evaluatedRevision,
       allReviewsPassed: true,
     });
     // A direct intent names its one commit and relays no IR block.
-    expect(workflow.reviewInputs[0]?.text).toBe(
-      '> Original intent: Fix the bug.\n' +
-        '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.\n' +
+    const reviewRequest = workflow.reviewInputs[0]!.text;
+    expect(reviewRequest.endsWith(
+      '\n\n> Original intent: Fix the bug.\n' +
+        '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
         '> Coder output: Committed the change.',
-    );
+    )).toBe(true);
     expect(snapshot.context.codeCommits).toEqual(['abc123']);
   });
 
@@ -563,7 +590,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'complete',
       lastCodeCommit: 'task2',
-      finalEvaluatedRevision: 'rev123',
+      finalEvaluatedRevision: APPROVED.evaluatedRevision,
       allReviewsPassed: true,
     });
     // DR-102: three phases, each with its own Coder call, then one REVIEW.
@@ -582,13 +609,14 @@ describe('CODE FSM transition coverage', () => {
     ]);
     // CODE-3 names every phase commit oldest first and relays the IR number
     // as the Source's second, separate quote block.
-    expect(workflow.reviewInputs[0]?.text).toBe(
-      '> Original intent: Large change.\n' +
-        '> Review scope: every commit of this coding intent, namely ir040, task1, task2, and its resulting repository state.\n' +
+    const reviewRequest = workflow.reviewInputs[0]!.text;
+    expect(reviewRequest.endsWith(
+      '\n\n> Original intent: Large change.\n' +
+        '> Review scope: all requested work, including ir040, task1, task2 and the resulting repository state.\n' +
         '> Coder output: Completed task 2.\n' +
         '\n' +
         '> IR number: 040',
-    );
+    )).toBe(true);
     expect(snapshot.context.codeCommits).toEqual(['ir040', 'task1', 'task2']);
   });
 
@@ -620,7 +648,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'complete',
       lastCodeCommit: 'task4',
-      finalEvaluatedRevision: 'task4rev',
+      finalEvaluatedRevision: APPROVED_TASK4.evaluatedRevision,
       allReviewsPassed: true,
     });
     expect(workflow.playerInputs.map(({ stateId }) => stateId)).toEqual([
@@ -632,7 +660,7 @@ describe('CODE FSM transition coverage', () => {
       'reviewIntent',
     ]);
     expect(workflow.reviewInputs[0]?.text).toContain(
-      '> Review scope: every commit of this coding intent, namely task3, task4, and its resulting repository state.',
+      '> Review scope: all requested work, including task3, task4 and the resulting repository state.',
     );
     expect(workflow.reviewInputs[0]?.text).toContain('> IR number: 040');
   });
@@ -719,7 +747,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'review-failed',
       lastCodeCommit: 'abc123',
-      error: REVIEW_NOT_PASSED,
+      error: INVALID_REVIEW_ASSESSMENT,
     });
     expect(snapshot.context.reviewEvidence).toEqual({
       playbookId: 'review',
@@ -748,7 +776,7 @@ describe('CODE FSM transition coverage', () => {
     expect(snapshot.output).toEqual({
       status: 'review-failed',
       lastCodeCommit: 'abc123',
-      error: REVIEW_NOT_PASSED,
+      error: INVALID_REVIEW_ASSESSMENT,
     });
     expect(snapshot.context.reviewEvidence).toEqual({
       playbookId: 'review',

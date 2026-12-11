@@ -1047,7 +1047,7 @@ Where the active runtime calls `PlaybookPorts.callPlaybook`, when the
 target id names an enabled registry entry and does not form an
 active-path cycle, the shell shall construct and initialize a distinct child
 runtime, push it above its caller, switch visibility to the child's
-players, and submit the call input as the child's initial Boss text.
+players, and submit the call text unchanged as the child's initial Boss text.
 The child shall retain its own runtime, `PlaybookSession` identity, and explicit role bindings while sharing continuation with another frame only where both maps name the same player id under [[playbook-captain-10](#playbook-captain-10)] and [[playbook-captain-26](#playbook-captain-26)].
 The child `PlaybookSession` shall receive a fresh UUID plus
 `rootSessionId`, `parentSessionId`, `parentCallId`, and depth; the root
@@ -2001,7 +2001,7 @@ durable call (`respond`) with no separate summary call, while an
 acting turn costs two durable calls plus bounded correctives.
 The suite shall fail unless the real compiled DECIDE artifact engaged as leaf exposes its `describe`/`apply` pair, advertises exactly its fenced entry-event retry in an ordinary failure state whose governed boundaries carry complete `unchanged` receipts, and makes zero `apply` calls while that view is presented.
 The suite shall fail unless a status question on that ordinary failed leaf still settles as `respond` — no `deliver`, no FSM event, the leaf snapshot identical before and after — grounded in the exact published ControlView state description and action list ([[playbook-captain-9](playbook-captain.md#playbook-captain-9)]).
-The suite shall further fail unless the real DECIDE runtime reaches both its approval-backed and REVIEW-failure final states with the exact authored `stateDescription` on each terminal result, and the real shell's one completion fact carries that meaning before disposal without reading opaque output (verifying [[playbook-captain-20](#playbook-captain-20)]).
+For every authored DECIDE terminal outcome, including clean success, ready-with-findings success, rejection of an assessment, and authored REVIEW execution failure or abort, the suite shall verify that the real DECIDE runtime returns the reached final state's exact `stateDescription` and the real shell publishes that meaning in one completion fact before disposal without reading opaque output [[playbook-captain-20](#playbook-captain-20)].
 The suite shall fail unless a full Boss turn through the real shell
 and real CODE artifact with a scripted empty-then-text player
 recovers with normal lifecycle markers and exactly one turn summary,
@@ -2253,16 +2253,18 @@ The suite shall further fail unless replacement or clear disposes every retired 
 
 #### playbook-captain-49
 
-Where the retained-resumption end-to-end suite drives the maintained real CODE and REVIEW linked artifacts and the maintained non-adoptable DECIDE runtime, the suite shall fail unless this interruption matrix holds (verifying [[playbook-captain-4](#playbook-captain-4)], [[playbook-captain-7](#playbook-captain-7)], [[playbook-captain-8](#playbook-captain-8)], [[playbook-captain-26](#playbook-captain-26)], [[playbook-captain-29](#playbook-captain-29)], [[playbook-captain-44](#playbook-captain-44)], [[playbook-captain-46](#playbook-captain-46)], and [[playbook-captain-47](#playbook-captain-47)]):
+Where the end-to-end suite drives the real shell with the maintained CODE, REVIEW, and DECIDE linked artifacts, the suite shall fail unless this retention and resumption matrix holds (verifying [[playbook-captain-4](#playbook-captain-4)], [[playbook-captain-7](#playbook-captain-7)], [[playbook-captain-8](#playbook-captain-8)], [[playbook-captain-26](#playbook-captain-26)], [[playbook-captain-29](#playbook-captain-29)], [[playbook-captain-44](#playbook-captain-44)], [[playbook-captain-46](#playbook-captain-46)], and [[playbook-captain-47](#playbook-captain-47)]):
 
-| Interruption class | Required proof |
+| Case | Required proof |
 | --- | --- |
-| Every capability-bearing class | The shell resumes the exact retained mid-state under fresh engagement identities, makes no initial-state classification call, puts the duplicate-effect warning in the resume turn's actual Boss reply, and eventually emits `clear` on clean completion through the state's existing affordance. |
+| Successful retained resumption | The shell resumes the exact retained mid-state under fresh engagement identities, makes no initial-state classification call, puts the duplicate-effect warning in the resume turn's actual Boss reply, and eventually emits `clear` on clean completion through the state's existing affordance. |
 | Boss-question suspension | The pending question survives and the next delivered answer re-enters its originating acting state. |
 | Current parked generation | A quiescent CODE park resumes in place from the generation exported at that settlement. |
 | Recoverable failure | The resumed failure advertises its existing retry, and the shell applies that action once without a fresh start before the engagement completes. |
 | Real nested suspension | The CODE-to-REVIEW stack adopts root to leaf without starting a replacement child, and child completion resumes CODE exactly once. |
-| Artifact-declared unfinished terminal | CODE's `reviewFailed` retains and adopts the preceding active generation rather than a final snapshot. |
+| Artifact-declared unfinished terminal | A REVIEW abort or execution failure that reaches CODE's `reviewFailed` retains the preceding complete active generation, which a later shell adopts. |
+| Direct REVIEW finishes the assessment | After settling at a pending Boss question with a retained generation, REVIEW completes in separate cases with `clean`, `ready-with-findings`, and `blocked`. Each settlement emits `clear` for REVIEW, and the idle shell neither offers nor accepts resumption of that root. |
+| A caller rejects a completed assessment | CODE and DECIDE each reach `reviewBlocked` after their nested REVIEW returns `blocked`. The root settlement emits `clear` for the caller and leaves no caller offer. No separate retained generation or offer is created for the child. |
 | Dismissed root | The exact turn-start generation survives dismissal and later resumes. |
 | Adapter-swap fresh session | Current-ledger binding selects the replacement adapter with a fresh player conversation without returning the machine to its initial state. |
 | Stale external world | Resumed REVIEW surfaces the post-capture change through its ordinary findings round before eventual completion. |

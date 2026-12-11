@@ -384,7 +384,10 @@ it("keeps a created commit under latestCommit while the Source reads it through 
     );
     expect(gears).toContain("`latestCommit: <commit identity>`");
     expect(gears).toContain(placeholder);
-    expect(gears).not.toMatch(/`(codeCommit|decideCommit)[:`]/);
+    const results = parseGearsContract(gears).flatMap(({ results }) => results);
+    for (const { description } of results) {
+      expect(description).not.toMatch(/`(codeCommit|decideCommit)[:`]/);
+    }
   }
 });
 

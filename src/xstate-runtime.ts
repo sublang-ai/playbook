@@ -2111,7 +2111,7 @@ export function reconcilePlaybookSemanticEvidence(
         return unresolvedSemanticEvidence('missing-effect-evidence', evidence);
       }
     } else {
-      const runtimeValue = runtimeFields[field];
+      const runtimeValue = Object.hasOwn(runtimeFields, field) ? runtimeFields[field] : undefined;
       if (runtimeValue === undefined) {
         return unresolvedSemanticEvidence('missing-runtime-evidence', evidence);
       }
@@ -3482,7 +3482,13 @@ export function assertPlaybookRuntimeSnapshot(
         : undefined;
       call = Object.freeze({ operationId: effectUuid(value.operationId, 'recoveryCheckpoint.call.operationId'), exchanges, ...(held === undefined ? {} : { held: Object.freeze(held) }) });
     }
-    recoveryCheckpoint = Object.freeze({stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine), ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}), ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}), ...(checkpoint.delivered === true ? { delivered: true as const } : {}), ...(call === undefined ? {} : { call })});
+    recoveryCheckpoint = Object.freeze({
+      stateId, prompt, boundaryPrefix, machine: snapshotJsonValue(checkpoint.machine),
+      ...(own(checkpoint, 'id') ? { id: effectUuid(checkpoint.id, 'recoveryCheckpoint.id') } : {}),
+      ...(own(checkpoint, 'result') ? { result: snapshotJsonValue(checkpoint.result) } : {}),
+      ...(checkpoint.delivered === true ? { delivered: true as const } : {}),
+      ...(call === undefined ? {} : { call }),
+    });
   }
   // DR-090 §1: the run's Boss exchanges, present only when there is one.
   let bossExchanges: readonly PlaybookBossExchange[] | undefined;

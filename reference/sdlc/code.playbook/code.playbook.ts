@@ -212,8 +212,7 @@ const runtimeSpec = {
   "controlContextFields": [
     "phaseOutcome",
     "irNumber",
-    "codeCommit",
-    "evaluatedRevision"
+    "codeCommit"
   ]
 },
   snapshotOptions: validateOptions,

@@ -424,11 +424,11 @@ output interface before compiling a Source-authored acceptance or relay
 predicate; do not infer field names from the desired meaning or inspect the
 callee implementation. A local basename or a custom target reusing an id does
 not establish that dependency binding.
-The shared bridge correlates the invocation and its supplied input scope;
-the builtin REVIEW result attests to that scope with `noUnsettledFindings: true`
-and `evaluatedRevision`. Do not invent `reviewedCommit` or require the final
-evaluated revision to equal the caller's earlier commit, since REVIEW may make
-its own fixes. Retain every Source-authored predicate on the declared fields.
+The shared bridge correlates the invocation and its supplied input scope.
+For a catalog-bound REVIEW call, preserve the Source-authored predicates on
+the declared assessment `{ verdict, evaluatedRevision, reviewerOutput }`.
+Use its exact `evaluatedRevision`, which may include REVIEW-owned fixes after
+the caller's earlier commit. The catalog declares no `reviewedCommit` field.
 If an output-dependent call needs an external interface that is unavailable or
 inconsistent with the declared dependency, report `BLOCKED` with that missing
 compiler input rather than inventing fields or asking the source author to

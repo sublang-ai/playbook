@@ -44,7 +44,8 @@ describe('PR player prompt composition', () => {
     const prompt = composePlayerPrompt(input);
     expect(prompt).toContain('without changing any file or making any commit.');
     expect(prompt).toContain('Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.');
-    expect(prompt).toContain('Direct entry requires the same evidence.');
+    expect(prompt).toContain('confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID');
+    expect(prompt).toContain('A matching revision alone cannot establish scope.');
     expect(prompt).toContain('Push the full candidate OID');
     expect(prompt).toContain('never force-push.');
     expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');

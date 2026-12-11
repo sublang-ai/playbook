@@ -7,7 +7,7 @@
 
 import { assign, fromPromise, setup } from 'xstate';
 import { validatePlaybookCallResult } from '@sublang/playbook/xstate-runtime';
-import type { PlaybookCallResult } from '@sublang/playbook/runtime';
+import type { PlaybookCallResult, PlaybookTerminalOutcome } from '@sublang/playbook/runtime';
 
 // ---------------------------------------------------------------------------
 // Shared JSON and error shapes (exact readonly variance of the shared boundary)
@@ -102,23 +102,12 @@ const RESUMABLE_STATES = {
 const NEEDS_BOSS_REPLY_DESCRIPTION =
   "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
 
-/** DECIDE-1 blockquote; `<caller-topic>` is carried as `callerTopic`. */
-const CODER_PROPOSAL_PROMPT = [
-  'Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.',
-  'Propose your design.',
-  'Keep your proposal coherent, focused, and concise.',
-  'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
-  'Do not change any files.',
-  '',
-  '> Original topic: <caller-topic>',
-].join('\n');
-
-/** DECIDE-2 blockquote; `<caller-topic>` is carried as `callerTopic`. */
-const REVIEWER_PROPOSAL_PROMPT = [
-  'Assess whether the topic is better expressed as a few spec items under @specs/packages/ or requires one or more DRs under @specs/decisions/.',
-  'Propose your design.',
-  'Keep your proposal coherent, focused, and concise.',
-  'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
+/** Shared by DECIDE-1 and DECIDE-2; `<caller-topic>` is carried as `callerTopic`. */
+const INDEPENDENT_PROPOSAL_PROMPT = [
+  'Propose a concise design and identify the necessary spec items or DRs.',
+  'Prefer the simplest design that reliably meets the request.',
+  'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
+  'Consult @specs/map.md and @specs/meta.md as needed.',
   'Do not change any files.',
   '',
   '> Original topic: <caller-topic>',
@@ -133,15 +122,11 @@ const REVIEWER_PROPOSAL_PROMPT = [
  */
 const SYNTHESIZE_COMMIT_PROMPT = [
   "Synthesize your independent proposal with Reviewer's proposal below.",
-  'Keep to the original topic below and follow what it asks.',
-  'Keep the best, essential parts of either proposal and reject any point that is unsound, unnecessary, or outside the topic.',
-  'Turn the resulting design into the necessary DRs and/or spec items.',
+  'Use the sound, essential parts to write the DRs and spec items the topic requires.',
   'Follow @specs/meta.md and update @specs/map.md when needed.',
   'Do not change code or implement the design.',
   '',
-  'Commit the result as one new commit, following @specs/packages/git.md.',
-  'Make the commit message explain concisely what changed and why.',
-  'Identify every new commit you make.',
+  'Make one new commit following @specs/packages/git.md. Explain what changed and why, and identify the commit.',
   'Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose proposal it carries.',
   '',
   '> Original topic: <caller-topic>',
@@ -168,6 +153,9 @@ const SYNTHESIZE_COMMIT_RESULT = {
 
 /** DECIDE-4 blockquote: the `review` call-text template, verbatim. */
 const REVIEW_COMMIT_TEMPLATE = [
+  'Independently assess whether the decision meets the original intent, accounts for the supplied proposal and settles the choices the topic requires.',
+  'Apply any criteria and required checks in the original intent and assess readiness for its stated use, if supplied.',
+  '',
   '> Original intent: <caller-topic>',
   '> Review scope: the `decide`-owned commit <decide-commit> and its resulting repository state.',
   "> Coder's independent proposal: <coder-proposal>",
@@ -268,11 +256,23 @@ export interface PlaybookInput {
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
 
-/** Public output interface of the packaged builtin `review`. */
-export interface ReviewOutput {
-  readonly noUnsettledFindings: true;
+type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
+
+/** A completed assessment returned by REVIEW, including its full report. */
+export type ReviewOutput = {
+  readonly [Verdict in ReviewVerdict]: {
+    readonly verdict: Verdict;
+    readonly evaluatedRevision: string;
+    readonly reviewerOutput: string;
+  };
+}[ReviewVerdict];
+
+type BlockedAssessment = Extract<ReviewOutput, { verdict: 'blocked' }>;
+
+type CompletedDecision = {
+  readonly decideCommit: string;
   readonly evaluatedRevision: string;
-}
+};
 
 /** Sanitized completed-result evidence of the `review` call that ended DECIDE. */
 export type CompletedReviewResult =
@@ -280,11 +280,12 @@ export type CompletedReviewResult =
       readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
       readonly status: 'ok';
       readonly output?: JsonValue;
+      readonly terminal?: PlaybookTerminalOutcome;
     }
   | {
       readonly playbookId: typeof REVIEW_PLAYBOOK_ID;
       readonly status: 'aborted' | 'error';
-      readonly error: CompactError;
+      readonly error?: CompactError;
     };
 
 // ---------------------------------------------------------------------------
@@ -314,7 +315,7 @@ export interface DecideContext {
   readonly coderOutput: string;
   /** `<decide-commit>`: DECIDE-3's accepted, receipt-owned `latestCommit`. */
   readonly decideCommit: string;
-  /** Revision evaluated by the passing `review`. */
+  /** Revision from the completed assessment. */
   readonly evaluatedRevision: string;
   /** Reported status when `review` did not pass the commit. */
   readonly reviewStatus: ReviewStatus | null;
@@ -347,14 +348,16 @@ export type DecideEvent =
 
 /** Exactly the catalog's public `decide` output interface. */
 export type DecideOutput =
+  | (CompletedDecision & { readonly status: 'complete' })
+  | (CompletedDecision & { readonly status: 'ready-with-findings'; readonly reviewerOutput: string })
   | {
-      readonly decideCommit: string;
-      readonly evaluatedRevision: string;
-      readonly noUnsettledFindings: true;
+      readonly status: 'review-blocked';
+      readonly lastDecideCommit: string;
+      readonly assessment: BlockedAssessment;
     }
   | {
+      readonly status: 'review-failed';
       readonly lastDecideCommit: string;
-      readonly noUnsettledFindings: false;
       readonly reviewStatus: ReviewStatus;
       readonly error?: CompactError;
     };
@@ -387,8 +390,10 @@ const STATE_DESCRIPTIONS = {
   failed:
     'DECIDE parked after a control-plane failure and waits for Boss to restart or resume it.',
   reportedReviewFailure:
-    "DECIDE reported review's abort, failure, or unestablished result to its caller with the last decide-owned commit.",
-  done: 'DECIDE completed: review established no unsettled findings for the decide-owned commit at the reported evaluated revision.',
+    'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
+  reviewBlocked: 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.',
+  done: 'The decision review completed with no remaining findings at the reported evaluated revision.',
+  passedWithFindings: 'The decision review established readiness for the stated use and returned the remaining findings.',
 } as const;
 
 type DescribedStateId = keyof typeof STATE_DESCRIPTIONS;
@@ -404,7 +409,7 @@ function playbookMeta(stateId: DescribedStateId, role?: DecideRoleId) {
 }
 
 function terminalMeta(
-  stateId: 'reportedReviewFailure' | 'done',
+  stateId: 'reportedReviewFailure' | 'reviewBlocked' | 'done' | 'passedWithFindings',
   terminal: 'success' | 'failure',
 ) {
   return {
@@ -641,32 +646,28 @@ export function authoredChildResult(
   }
 }
 
-/**
- * DECIDE-4's acceptance predicate on the builtin `review` public interface:
- * the result gives the exact evaluated repository revision and affirmatively
- * establishes that no unsettled findings remain. The shared bridge correlates
- * the result with the supplied review scope.
- */
-function reviewApprovalFrom(event: unknown): ReviewOutput | undefined {
+const GIT_REVISION = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/** The bridge correlates the call. REVIEW's receipt owns the evaluated revision. */
+function isReviewAssessment(output: unknown): output is ReviewOutput {
+  return isPlainRecord(output) && Reflect.ownKeys(output).length === 3 &&
+    Object.hasOwn(output, 'verdict') && Object.hasOwn(output, 'evaluatedRevision') &&
+    Object.hasOwn(output, 'reviewerOutput') && isJsonValue(output) &&
+    (output.verdict === 'clean' || output.verdict === 'ready-with-findings' || output.verdict === 'blocked') &&
+    typeof output.evaluatedRevision === 'string' && GIT_REVISION.test(output.evaluatedRevision) &&
+    isNonEmptyString(output.reviewerOutput);
+}
+
+function hasReviewVerdict(event: unknown, verdict: ReviewVerdict): boolean {
   const output = actorOutput(event);
-  if (output === undefined) return undefined;
-  if (
-    output.noUnsettledFindings !== true ||
-    !isNonEmptyString(output.evaluatedRevision)
-  ) {
-    return undefined;
-  }
-  return {
-    noUnsettledFindings: true,
-    evaluatedRevision: output.evaluatedRevision,
-  };
+  return isReviewAssessment(output) && output.verdict === verdict;
 }
 
 /** Reported status, compact error, and evidence of an authored review failure. */
 function authoredReviewFailureOf(event: unknown):
   | {
       readonly status: ReviewStatus;
-      readonly error: CompactError;
+      readonly error: CompactError | null;
       readonly evidence: CompletedReviewResult;
     }
   | undefined {
@@ -688,24 +689,27 @@ function authoredReviewFailureOf(event: unknown):
         playbookId: REVIEW_PLAYBOOK_ID,
         status: 'ok',
         ...(result.output === undefined ? {} : { output: result.output }),
+        ...(result.terminal === undefined ? {} : { terminal: result.terminal }),
       },
     };
   }
-  const error: CompactError =
-    result.error !== undefined
-      ? { name: result.error.name, message: result.error.message }
-      : { name: 'AbortError', message: 'The review call was aborted.' };
+  const error = result.error === undefined
+    ? null
+    : { name: result.error.name, message: result.error.message };
   return {
     status: result.status,
     error,
-    evidence: { playbookId: REVIEW_PLAYBOOK_ID, status: result.status, error },
+    evidence: {
+      playbookId: REVIEW_PLAYBOOK_ID,
+      status: result.status,
+      ...(error === null ? {} : { error }),
+    },
   };
 }
 
 const REVIEW_NOT_ESTABLISHED: CompactError = {
   name: 'ReviewNotEstablished',
-  message:
-    'review returned a terminal result that does not establish the exact evaluated repository revision with no unsettled findings.',
+  message: 'The review returned an invalid assessment.',
 };
 
 // ---------------------------------------------------------------------------
@@ -967,9 +971,9 @@ export const decideMachine = setup({
       isNonEmptyString(context.callerTopic) &&
       isNonEmptyString(context.coderProposal),
     needsBossReply: ({ event }: EventArgs) => isNeedsBossReply(event),
-    reviewApproved: ({ context, event }: ContextEventArgs) =>
-      isNonEmptyString(context.decideCommit) &&
-      reviewApprovalFrom(event) !== undefined,
+    reviewClean: ({ event }: EventArgs) => hasReviewVerdict(event, 'clean'),
+    reviewReadyWithFindings: ({ event }: EventArgs) => hasReviewVerdict(event, 'ready-with-findings'),
+    reviewHasBlocker: ({ event }: EventArgs) => hasReviewVerdict(event, 'blocked'),
     authoredReviewFailure: ({ context, event }: ContextEventArgs) =>
       isNonEmptyString(context.decideCommit) &&
       authoredReviewFailureOf(event) !== undefined,
@@ -1122,9 +1126,7 @@ export const decideMachine = setup({
       lastError: errorRecord(actorError(event)),
       ...FAILURE_RESET,
     })),
-    rememberReviewApproval: assign(({ event }) => {
-      const approval = reviewApprovalFrom(event);
-      if (approval === undefined) return {};
+    rememberReviewAssessment: assign(({ event }) => {
       const output = actorOutput(event);
       const reviewEvidence: CompletedReviewResult = {
         playbookId: REVIEW_PLAYBOOK_ID,
@@ -1132,7 +1134,7 @@ export const decideMachine = setup({
         ...(isJsonValue(output) ? { output } : {}),
       };
       return {
-        evaluatedRevision: approval.evaluatedRevision,
+        evaluatedRevision: outputString(event, 'evaluatedRevision') ?? '',
         reviewStatus: null,
         reviewError: null,
         reviewEvidence,
@@ -1140,7 +1142,7 @@ export const decideMachine = setup({
       };
     }),
     rememberUnestablishedReview: assign(({ event }) => {
-      const output = actorOutput(event);
+      const output = isObject(event) ? event.output : undefined;
       const reviewEvidence: CompletedReviewResult = {
         playbookId: REVIEW_PLAYBOOK_ID,
         status: 'ok',
@@ -1182,23 +1184,26 @@ export const decideMachine = setup({
     }
     if (context.reviewStatus !== null) {
       return {
+        status: 'review-failed',
         lastDecideCommit: commit,
-        noUnsettledFindings: false,
         reviewStatus: context.reviewStatus,
         ...(context.reviewError === null ? {} : { error: context.reviewError }),
       };
     }
-    const evaluatedRevision = context.evaluatedRevision;
-    if (!isNonEmptyString(evaluatedRevision)) {
-      throw new Error(
-        'DECIDE completed without the evaluated repository revision',
-      );
+    const evidence = context.reviewEvidence;
+    const assessment = evidence?.status === 'ok' ? evidence.output : undefined;
+    if (!isReviewAssessment(assessment)) {
+      throw new Error('DECIDE reached a final state without a valid review assessment');
     }
-    return {
-      decideCommit: commit,
-      evaluatedRevision,
-      noUnsettledFindings: true,
-    };
+    const { verdict, evaluatedRevision, reviewerOutput } = assessment;
+    switch (verdict) {
+      case 'clean':
+        return { status: 'complete', decideCommit: commit, evaluatedRevision };
+      case 'ready-with-findings':
+        return { status: verdict, decideCommit: commit, evaluatedRevision, reviewerOutput };
+      case 'blocked':
+        return { status: 'review-blocked', lastDecideCommit: commit, assessment };
+    }
   },
   on: {
     BOSS_INTERRUPT: bossInterrupts([
@@ -1242,7 +1247,7 @@ export const decideMachine = setup({
                   stateId: 'askCoderProposal',
                   role: 'coder',
                   sourceItem: 'DECIDE-1',
-                  prompt: CODER_PROPOSAL_PROMPT,
+                  prompt: INDEPENDENT_PROPOSAL_PROMPT,
                   result: CODER_PROPOSAL_RESULT,
                   callerTopic: context.callerTopic,
                   ...bossReplyFields(context, 'askCoderProposal'),
@@ -1312,7 +1317,7 @@ export const decideMachine = setup({
                   stateId: 'askReviewerProposal',
                   role: 'reviewer',
                   sourceItem: 'DECIDE-2',
-                  prompt: REVIEWER_PROPOSAL_PROMPT,
+                  prompt: INDEPENDENT_PROPOSAL_PROMPT,
                   result: REVIEWER_PROPOSAL_RESULT,
                   callerTopic: context.callerTopic,
                   ...bossReplyFields(context, 'askReviewerProposal'),
@@ -1433,9 +1438,19 @@ export const decideMachine = setup({
         }),
         onDone: [
           {
-            guard: 'reviewApproved',
+            guard: 'reviewClean',
             target: 'done',
-            actions: 'rememberReviewApproval',
+            actions: 'rememberReviewAssessment',
+          },
+          {
+            guard: 'reviewReadyWithFindings',
+            target: 'passedWithFindings',
+            actions: 'rememberReviewAssessment',
+          },
+          {
+            guard: 'reviewHasBlocker',
+            target: 'reviewBlocked',
+            actions: 'rememberReviewAssessment',
           },
           {
             target: 'reportedReviewFailure',
@@ -1467,10 +1482,22 @@ export const decideMachine = setup({
       meta: terminalMeta('reportedReviewFailure', 'failure'),
       type: 'final',
     },
+    reviewBlocked: {
+      id: 'reviewBlocked',
+      description: STATE_DESCRIPTIONS.reviewBlocked,
+      meta: terminalMeta('reviewBlocked', 'failure'),
+      type: 'final',
+    },
     done: {
       id: 'done',
       description: STATE_DESCRIPTIONS.done,
       meta: terminalMeta('done', 'success'),
+      type: 'final',
+    },
+    passedWithFindings: {
+      id: 'passedWithFindings',
+      description: STATE_DESCRIPTIONS.passedWithFindings,
+      meta: terminalMeta('passedWithFindings', 'success'),
       type: 'final',
     },
   },

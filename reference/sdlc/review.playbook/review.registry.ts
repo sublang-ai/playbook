@@ -32,7 +32,9 @@ export interface ReviewPlaybookRegistryEntry {
   };
   requiredRoleIds: readonly ['coder', 'reviewer'];
   concurrentRoleSets: readonly [];
-  readonly repositoryEntry: Readonly<{ firstReview: 'existing-work' }>;
+  readonly repositoryEntry: Readonly<{
+    firstReview: 'existing-work';
+  }>;
   summaryPolicy: PlaybookSummaryPolicy;
   validateOptions(optionSlice: unknown): ReviewOptions;
   // The linked module types live authority as opaque (link-materialization);
@@ -52,6 +54,7 @@ export const reviewStateCountLabels = {
 
 export const reviewCopyPasteGuardNames = [
   'hasFindings',
+  'readyWithFindings',
   'committed',
   'rejectedAll',
 ] as const;
@@ -109,7 +112,7 @@ export const reviewPlaybookRegistryEntry: ReviewPlaybookRegistryEntry = {
   id: 'review',
   command: 'review',
   intent:
-    'review committed changes against their intent, verify implementation checks and resolve findings',
+    'assess committed changes against the requested intent, criteria, required checks and intended use',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
@@ -117,7 +120,9 @@ export const reviewPlaybookRegistryEntry: ReviewPlaybookRegistryEntry = {
   }),
   requiredRoleIds: ['coder', 'reviewer'],
   concurrentRoleSets: [],
-  repositoryEntry: Object.freeze({ firstReview: 'existing-work' }),
+  repositoryEntry: Object.freeze({
+    firstReview: 'existing-work',
+  }),
   summaryPolicy: reviewSummaryPolicy,
   validateOptions: validateReviewOptions,
   createRuntime(options, hostCapabilities) {

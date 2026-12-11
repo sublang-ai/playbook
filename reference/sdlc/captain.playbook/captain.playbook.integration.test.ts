@@ -2657,6 +2657,67 @@ function realArtifactHarness(
   });
 }
 
+type ArtifactHarness = ReturnType<typeof realArtifactHarness>;
+
+function traceEvents(harness: ArtifactHarness): PlaybookTraceEvent[] {
+  return harness.telemetry
+    .filter(({ topic }) => topic === 'playbook.trace')
+    .map(({ payload }) => payload as PlaybookTraceEvent);
+}
+
+const REVIEW_ASSESSMENTS = {
+  clean: {
+    terminalId: 'done',
+    guard: 'noFindings',
+    meaning: 'Review complete. No findings remain at the evaluated revision.',
+    report: 'The reviewed change meets the requested criteria.\nThe required check passed and no findings remain.',
+  },
+  'ready-with-findings': {
+    terminalId: 'passedWithFindings',
+    guard: 'readyWithFindings',
+    meaning: 'Review complete. The reviewed scope is ready for the stated use with the reported findings.',
+    report: 'The required check passed. The design is ready to guide implementation.\n1. Clarify the comment in the first implementation task and check it in review.',
+  },
+  blocked: {
+    terminalId: 'unsettled',
+    guard: 'hasFindings',
+    meaning: 'Review complete after three rounds. Remaining findings block readiness at the evaluated revision.',
+    report: 'The required check failed at the evaluated revision.\n1. Restore the missing validation before relying on the change.',
+  },
+} as const;
+
+type ReviewVerdict = keyof typeof REVIEW_ASSESSMENTS;
+
+function reviewRounds(verdict: ReviewVerdict) {
+  const assessment = REVIEW_ASSESSMENTS[verdict];
+  const findings = ['1. Correct the invalid reference.', '1. The required check still needs current evidence.'];
+  const fix = 'Corrected the invalid reference and committed the fix.';
+  const rebuttal = 'The existing check output was supplied for reinspection. No change needed.';
+  let rounds = 0;
+  let dispositions = 0;
+  return {
+    playerReply(prompt: string): PlayerScriptResult {
+      if (prompt.includes('Accept or rebut each finding')) {
+        return okReply(dispositions++ === 0 ? fix : rebuttal);
+      }
+      if (prompt.includes('Begin the review.') ||
+          prompt.includes('Review the cumulative committed scope') ||
+          prompt.includes("Review the same committed scope with Coder's rebuttals")) {
+        return okReply(verdict === 'clean' ? assessment.report : findings[rounds++] ?? assessment.report);
+      }
+      throw new Error(`Unexpected review prompt ${prompt}`);
+    },
+    adjudicate(prompt: string): unknown {
+      const report = judgedOutput(prompt);
+      if (report === assessment.report) return { guard: assessment.guard };
+      if (findings.includes(report)) return { guard: 'hasFindings' };
+      if (report === fix) return { guard: 'committed' };
+      if (report === rebuttal) return { guard: 'rejectedAll' };
+      throw new Error(`Unexpected review report ${report}`);
+    },
+  };
+}
+
 /** The pending question the A29-1 / A29-4 retry parks CODE on. */
 const CODE_PENDING_QUESTION =
   'Should task 4 land the DECIDE row too, or only the CODE rows?';
@@ -2691,8 +2752,6 @@ function retryOrGroundedReply(
 // ---------------------------------------------------------------------------
 
 describe('IR-046 retained resumption on real linked artifacts', () => {
-  type ArtifactHarness = ReturnType<typeof realArtifactHarness>;
-
   const CODE_QUESTION = 'Which target should govern the retained change?';
   const REVIEW_QUESTION = 'Which release target should this review use?';
   const DUPLICATE_EFFECT_WARNING = 'may duplicate external effects';
@@ -2701,11 +2760,6 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     harness.captainCalls
       .map(({ prompt }) => prompt)
       .filter((prompt) => prompt.includes(CLASSIFIER_MARKER));
-
-  const traceEvents = (harness: ArtifactHarness): PlaybookTraceEvent[] =>
-    harness.telemetry
-      .filter(({ topic }) => topic === 'playbook.trace')
-      .map(({ payload }) => payload as PlaybookTraceEvent);
 
   const retainedGeneration = (
     harness: ArtifactHarness,
@@ -2785,7 +2839,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
               resumeToken: 'target-coder-token',
             };
           }
-          if (prompt.includes('A new review begins')) {
+          if (prompt.includes('Begin the review.')) {
             return {
               status: 'ok',
               finalText: 'No unsettled findings.',
@@ -3015,7 +3069,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
               resumeToken: 'source-code-token',
             };
           }
-          if (prompt.includes('A new review begins')) {
+          if (prompt.includes('Begin the review.')) {
             return {
               status: 'ok',
               finalText: REVIEW_QUESTION,
@@ -3073,7 +3127,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       [targetCode, targetReview],
       {
         players: (_playerId, prompt) => {
-          if (prompt.includes('A new review begins')) {
+          if (prompt.includes('Begin the review.')) {
             if (worldRevision !== 'advanced') {
               throw new Error('the external world did not advance after capture');
             }
@@ -3083,14 +3137,14 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
               resumeToken: 'target-review-token-1',
             };
           }
-          if (prompt.includes('For each review item')) {
+          if (prompt.includes('Accept or rebut each finding')) {
             return {
               status: 'ok',
               finalText: 'Accepted and fixed.\nCommit: def456',
               resumeToken: 'target-coder-token',
             };
           }
-          if (prompt.includes('A new review round begins for the review scope')) {
+          if (prompt.includes('Review the cumulative committed scope')) {
             return {
               status: 'ok',
               finalText: 'No unsettled findings.',
@@ -3107,6 +3161,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
         adjudicate: (prompt) => {
           const output = judgedOutput(prompt);
           if (output.includes('stale in the advanced world')) {
+            // The retained CODE call already declared the implementation scope.
             return { guard: 'hasFindings' };
           }
           if (output.includes('Accepted and fixed')) {
@@ -3271,7 +3326,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
               resumeToken: 'source-code-token',
             };
           }
-          if (prompt.includes('A new review begins')) {
+          if (prompt.includes('Begin the review.')) {
             if (breakReview) {
               throw new Error(
                 'the resumed review transport failed before adjudication',
@@ -3314,7 +3369,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     if (dismissed) {
       expect(stopped.mode).toBe('chat');
       expect(source.statuses).toContain('◇ /code finished');
-      expect(source.closingPrompts().at(-1)).toContain("CODE stopped because review did not pass the intent's commits");
+      expect(source.closingPrompts().at(-1)).toContain("CODE stopped without a valid final review assessment");
     } else {
       expect(stopped).toMatchObject({ mode: 'engaged.parked' });
       expect(stopped.mode === 'engaged.parked' && stopped.frames.map(frame => frame.runtime.state.stateId)).toEqual(['reviewIntent', 'failed']);
@@ -3331,7 +3386,7 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
       [targetCode, targetReview],
       {
         players: (_playerId, prompt) => {
-          if (!prompt.includes('A new review begins')) {
+          if (!prompt.includes('Begin the review.')) {
             throw new Error(`unexpected unfinished target prompt: ${prompt}`);
           }
           return {
@@ -3355,6 +3410,101 @@ describe('IR-046 retained resumption on real linked artifacts', () => {
     expectCleanCompletion(target);
     await target.shell.dispose?.();
   });
+
+  it.each<ReviewVerdict>(['clean', 'ready-with-findings', 'blocked'])(
+    'clears direct REVIEW after a Boss question and a %s assessment', async (verdict) => {
+      const { meaning, report, terminalId } = REVIEW_ASSESSMENTS[verdict];
+      const review = realEntry(reviewRegistryEntry);
+      const rounds = reviewRounds(verdict);
+      const answer = 'Use this change to guide implementation.';
+      const resume = 'Resume the last review.';
+      const noRetainedReview = '/review has no resumable retained generation';
+      const harness = realArtifactHarness([review], {
+        players: (_playerId, prompt, index) =>
+          index === 0 ? okReply(REVIEW_QUESTION) : rounds.playerReply(prompt),
+        repositoryClassifications: ['unchanged', 'unchanged', 'one-descendant-commit'],
+        adjudicate: (prompt) => judgedOutput(prompt) === REVIEW_QUESTION
+          ? { guard: 'needsBossReply' }
+          : rounds.adjudicate(prompt),
+        decide: (_prompt, _advertised, boss) => {
+          if (boss === answer) return { action: 'deliver' };
+          expect(boss).toBe(resume);
+          return { action: 'resume', playbookId: 'review' };
+        },
+        closing: (prompt) => {
+          if (prompt.includes(`Player "review-reviewer" reported: ${JSON.stringify(report)}`)) {
+            return `The Reviewer reported:\n\n${report}`;
+          }
+          if (prompt.includes(noRetainedReview)) return 'The completed review cannot be resumed.';
+          return 'The review is waiting for an answer.';
+        },
+      });
+      try {
+        await harness.init();
+        await harness.turn('/review assess the committed change and its required check', 1);
+        expect(review.runtimes[0]?.retainedGenerationMetadata).toEqual({ unfinishedFinalStateIds: [] });
+        expect(retainedGeneration(harness, 'review').frames).toMatchObject([
+          {
+            playbookId: 'review',
+            runtime: {
+              state: { stateId: 'awaitBossReply' },
+              pendingBossQuestions: [expect.objectContaining({ question: REVIEW_QUESTION })],
+            },
+          },
+        ]);
+
+        await harness.turn(answer, 2);
+
+        const expectedRoles = verdict === 'clean'
+          ? ['review-reviewer']
+          : ['review-reviewer', 'review-coder', 'review-reviewer', 'review-coder', 'review-reviewer'];
+        expect(harness.playerCalls).toEqual(['review-reviewer', ...expectedRoles]);
+        expect(harness.playerPrompts[1]).toContain(answer);
+        expect(harness.playerPrompts[1]).toContain(REVIEW_QUESTION);
+        const evaluatedRevision = (verdict === 'clean' ? '1' : '2').padStart(40, '0');
+        const settlement = harness.shell.exportSettlement()!;
+        expect(settlement.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: 'review' }]);
+        const snapshot = harness.shell.exportSnapshot()!;
+        expect(snapshot.mode).toBe('chat');
+        expect(snapshot.effectLedger.boundaries.at(-1)).toMatchObject({
+          finalText: report,
+          physicalReceipt: { classification: 'unchanged', after: { head: evaluatedRevision } },
+        });
+        expect(traceEvents(harness)).toContainEqual(expect.objectContaining({
+          playbookId: 'review',
+          type: 'boss.input.settled',
+          payload: expect.objectContaining({
+            outcome: 'terminal',
+            terminal: { stateId: terminalId, kind: 'success', description: meaning },
+            stateDescription: meaning,
+            output: { verdict, evaluatedRevision, reviewerOutput: report },
+          }),
+        }));
+        const completion = `/review completed; its runtime-published result meaning was "${meaning}".`;
+        expect(snapshot.journal).toContainEqual(expect.objectContaining({
+          turnId: 2, kind: 'outcome', payload: expect.arrayContaining([completion]),
+        }));
+        expect(harness.closingPrompts().at(-1)).toContain(completion);
+        expect(harness.surfaced.at(-1)).toContain(report);
+        expect(harness.shell.describeShellActions!()).toEqual([]);
+
+        await harness.turn(resume, 3);
+
+        expect(harness.decisionPrompts().at(-1)).toContain('Retained resumptions: none.');
+        expect(harness.closingPrompts().at(-1)).toContain(noRetainedReview);
+        expect(harness.surfaced.at(-1)).toContain('The completed review cannot be resumed.');
+        const afterResume = harness.shell.exportSnapshot()!;
+        expect(afterResume).toMatchObject({ mode: 'chat', lastSettlementStatus: 'rejected' });
+        expect(afterResume.journal.slice(0, snapshot.journal.length)).toEqual(snapshot.journal);
+        expect(afterResume.effectLedger).toEqual(snapshot.effectLedger);
+        expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([]);
+        expect(review.runtimes).toHaveLength(1);
+        expect(harness.playerCalls).toHaveLength(expectedRoles.length + 1);
+      } finally {
+        await harness.shell.dispose?.();
+      }
+    },
+  );
 
   it('treats the real non-adoptable DECIDE artifact as fresh behavior', async () => {
     const decideQuestions = (prompt: string): unknown => {
@@ -4081,144 +4231,191 @@ describe('CAPTAIN-37 observe–act–result loop', () => {
   it.each([
     {
       label: 'approval-backed completion',
-      reviewResult: 'approved' as const,
+      reviewResult: 'clean' as const,
       terminalId: 'done',
+      kind: 'success',
       meaning:
-        'DECIDE completed: review established no unsettled findings for the decide-owned commit at the reported evaluated revision.',
-      hiddenOutputKeys: [
-        'decideCommit',
-        'evaluatedRevision',
-        'noUnsettledFindings',
-      ],
+        'The decision review completed with no remaining findings at the reported evaluated revision.',
     },
     {
-      label: 'REVIEW failure report',
+      label: 'readiness with findings',
+      reviewResult: 'ready-with-findings' as const,
+      terminalId: 'passedWithFindings',
+      kind: 'success',
+      meaning: 'The decision review established readiness for the stated use and returned the remaining findings.',
+    },
+    {
+      label: 'rejection of a completed assessment',
+      reviewResult: 'blocked' as const,
+      terminalId: 'reviewBlocked',
+      kind: 'failure',
+      meaning: 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.',
+    },
+    {
+      label: 'authored REVIEW abort',
       reviewResult: 'aborted' as const,
       terminalId: 'reportedReviewFailure',
-      meaning:
-        "DECIDE reported review's abort, failure, or unestablished result to its caller with the last decide-owned commit.",
-      hiddenOutputKeys: [
-        'lastDecideCommit',
-        'noUnsettledFindings',
-        'reviewStatus',
-      ],
+      kind: 'failure',
+      meaning: 'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
+    },
+    {
+      label: 'authored REVIEW execution error',
+      reviewResult: 'error' as const,
+      terminalId: 'reportedReviewFailure',
+      kind: 'failure',
+      meaning: 'DECIDE could not obtain a valid review assessment and reported the last decision commit.',
     },
   ])('publishes DECIDE $label through the real shell', async ({
     reviewResult,
     terminalId,
+    kind,
     meaning,
-    hiddenOutputKeys,
   }) => {
-    let coderCalls = 0;
     const decide = realEntry(decideRegistryEntry);
-    const review = shellEntry('review', 'review', {
-      onInput: (_text, runtime) =>
-        reviewResult === 'approved'
-          ? {
-              outcome: 'terminal',
-              state: {
-                ...runtime.state(),
-                value: 'done',
-                activeStateIds: ['done'],
-                stateId: 'done',
-                status: 'done',
-              },
-              output: {
-                evaluatedRevision: 'e'.repeat(40),
-                noUnsettledFindings: true,
-              },
-            }
-          : { outcome: 'aborted', state: runtime.state() },
-    });
+    const review = realEntry(reviewRegistryEntry);
+    const verdict = reviewResult === 'aborted' || reviewResult === 'error' ? undefined : reviewResult;
+    const assessment = verdict === undefined ? undefined : REVIEW_ASSESSMENTS[verdict];
+    const rounds = reviewRounds(verdict ?? 'clean');
+    const question = 'Which use should govern this design assessment?';
+    const stop = 'Stop the review only.';
+    const executionError = new Error('The REVIEW input could not be recorded.');
     const harness = realArtifactHarness([decide, review], {
-      players: (playerId) => {
-        if (playerId.endsWith('-reviewer')) {
-          return { status: 'ok', finalText: 'Reviewer proposal' };
+      players: (playerId, prompt) => {
+        if (prompt.includes('Propose a concise design')) {
+          return okReply(playerId === 'decide-reviewer' ? 'Reviewer proposal' : 'Coder proposal');
         }
-        coderCalls += 1;
-        return {
-          status: 'ok',
-          finalText:
-            coderCalls === 1
-              ? 'Coder proposal'
-              : 'The spec-design change is committed.',
-        };
+        if (prompt.includes('Synthesize your independent proposal with Reviewer')) {
+          return okReply('The spec-design change is committed.');
+        }
+        if (reviewResult === 'aborted') return okReply(question);
+        if (reviewResult === 'error') throw new Error('The failed REVIEW input must not reach a player.');
+        return rounds.playerReply(prompt);
       },
       repositoryClassifications: [
         'unchanged',
         'one-descendant-commit',
+        'unchanged',
+        'one-descendant-commit',
       ],
       adjudicate: (prompt) => {
-        if (decideSourceItemOf(prompt) === 'DECIDE-3') {
-          return { guard: 'committed' };
-        }
-        if (
-          decideSourceItemOf(prompt) === 'DECIDE-1' ||
-          decideSourceItemOf(prompt) === 'DECIDE-2'
-        ) {
-          return { guard: 'proposed' };
-        }
-        throw new Error(`unexpected DECIDE adjudication prompt: ${prompt}`);
+        const report = judgedOutput(prompt);
+        if (report === 'The spec-design change is committed.') return { guard: 'committed' };
+        if (report === 'Reviewer proposal' || report === 'Coder proposal') return { guard: 'proposed' };
+        return report === question ? { guard: 'needsBossReply' } : rounds.adjudicate(prompt);
       },
-      decide: () => {
-        throw new Error('the parsed /decide start needs no controller decision');
+      decide: (_prompt, _advertised, boss) => {
+        expect(boss).toBe(stop);
+        return { action: 'dismiss' };
       },
-      closing: () => 'DECIDE finished with its authored terminal meaning.',
-    });
-    await harness.init();
-    await harness.turn('/decide choose the durable design', 1);
+      closing: (prompt) => /\/decide completed; its runtime-published result meaning was "([^"\n]+)"\./.exec(prompt)?.[1]
+        ?? 'The review needs an answer.',
+    }, { runRecord: true });
+    try {
+      if (reviewResult === 'error') {
+        // Fail the actual child's first execution boundary before it accepts input.
+        const emitTelemetry = harness.session.emitTelemetry;
+        vi.spyOn(harness.session, 'emitTelemetry').mockImplementation(async (event) => {
+          const trace = event.payload as PlaybookTraceEvent;
+          if (event.topic === 'playbook.trace' && trace.playbookId === 'review' && trace.type === 'boss.input.received') {
+            throw executionError;
+          }
+          await emitTelemetry(event);
+        });
+      }
+      await harness.init();
+      await harness.turn('/decide choose the durable design to guide implementation and assess its required check', 1);
 
-    const runtime = decide.runtimes[0]!;
-    expect(runtime.describe).toBeTypeOf('function');
-    expect(runtime.apply).toBeTypeOf('function');
-    const commitPlayerPrompt = harness.playerPrompts.find((prompt) =>
-      prompt.includes('Turn the resulting design into the necessary DRs and/or spec items.'),
-    );
-    expect(commitPlayerPrompt).toBeDefined();
-    expect(commitPlayerPrompt).not.toContain('Commit:');
-    const commitAdjudicationPrompt = harness.captainCalls.find(
-      ({ prompt }) => decideSourceItemOf(prompt) === 'DECIDE-3',
-    )?.prompt;
-    expect(commitAdjudicationPrompt).toContain(
-      'The spec-design change is committed.',
-    );
-    const terminalStates = harness.telemetry
-      .filter((event) => event.topic === 'playbook.fsm.state')
-      .map(
-        (event) =>
-          (event.payload as { state?: PlaybookState }).state,
-      )
-      .filter((state): state is PlaybookState => state !== undefined);
-    expect(terminalStates).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          status: 'done',
-          activeStateIds: expect.arrayContaining([terminalId]),
-        }),
-      ]),
-    );
-    expect(harness.closingPrompts()).toHaveLength(1);
-    const closing = harness.closingPrompts()[0]!;
-    expect(closing).toContain(
-      `/decide completed; its runtime-published result meaning was "${meaning}".`,
-    );
-    expect(closing).not.toContain(
-      'runtime published no result description',
-    );
-    for (const key of hiddenOutputKeys) expect(closing).not.toContain(key);
-    // CAPTAIN-97/83: the committing step's receipt proves one new commit;
-    // this test host records no repository check for it, so the reply
-    // carries its `~` line and the prompt reads that its maker is not shown.
-    const commitOid = '2'.padStart(40, '0');
-    expect(closing).toContain(
-      `The repository gained one new commit, ${commitOid}, after the step started; its record does not show who made it.`,
-    );
-    const reply = `DECIDE finished with its authored terminal meaning.\n\n~ ${commitOid}`;
-    expect(harness.surfaced).toEqual([
-      reviewResult === 'approved'
-        ? reply
-        : `Commits /decide: gained ${commitOid} (maker unknown)\n\n${reply}`,
-    ]);
+      const runtime = decide.runtimes[0]!;
+      expect(runtime.describe).toBeTypeOf('function');
+      expect(runtime.apply).toBeTypeOf('function');
+      expect(runtime.retainedGenerationMetadata?.unfinishedFinalStateIds).toEqual(['reportedReviewFailure']);
+      const commitPlayerPrompt = harness.playerPrompts.find((prompt) =>
+        prompt.includes('Synthesize your independent proposal with Reviewer'),
+      );
+      expect(commitPlayerPrompt).toBeDefined();
+      expect(commitPlayerPrompt).not.toContain('Commit:');
+      expect(harness.captainCalls.find(({ prompt }) => decideSourceItemOf(prompt) === 'DECIDE-3')?.prompt)
+        .toContain('The spec-design change is committed.');
+
+      let terminalResult: unknown;
+      if (reviewResult === 'aborted') {
+        expect(harness.shell.exportSnapshot()).toMatchObject({
+          mode: 'engaged.parked',
+          pendingBossQuestions: [expect.objectContaining({ question })],
+        });
+        const resume = vi.spyOn(runtime, 'resumePlaybookCall');
+        await harness.turn(stop, 2);
+        expect(resume).toHaveBeenCalledOnce();
+        terminalResult = await resume.mock.results[0]?.value;
+      } else {
+        terminalResult = traceEvents(harness).find(({ playbookId, type }) =>
+          playbookId === 'decide' && type === 'boss.input.settled')?.payload;
+      }
+
+      const decideCommit = '2'.padStart(40, '0');
+      const evaluatedRevision = (reviewResult === 'clean' ? '2' : '3').padStart(40, '0');
+      const childError = { name: executionError.name, message: executionError.message };
+      const childAssessment = assessment === undefined ? undefined : {
+        verdict, evaluatedRevision, reviewerOutput: assessment.report,
+      };
+      expect(terminalResult).toMatchObject({
+        outcome: 'terminal', state: { stateId: terminalId, status: 'done' },
+        stateDescription: meaning, terminal: { stateId: terminalId, kind, description: meaning },
+      });
+      const output = (terminalResult as { output?: unknown }).output;
+      const traces = traceEvents(harness);
+      const returned = traces.filter(({ playbookId, type }) => playbookId === 'decide' && type === 'playbook.call.finished');
+      expect(returned).toHaveLength(1);
+      if (assessment !== undefined) {
+        expect(returned[0]?.payload).toMatchObject({ result: {
+          status: 'ok', playbookId: 'review',
+          terminal: { stateId: assessment.terminalId, kind: 'success', description: assessment.meaning },
+          output: childAssessment,
+        } });
+        if (reviewResult === 'blocked') {
+          expect(output).toEqual({ status: 'review-blocked', lastDecideCommit: decideCommit, assessment: childAssessment });
+        } else {
+          expect(output).toEqual({
+            status: reviewResult === 'clean' ? 'complete' : 'ready-with-findings',
+            decideCommit,
+            evaluatedRevision,
+            ...(reviewResult === 'ready-with-findings' ? { reviewerOutput: assessment.report } : {}),
+          });
+        }
+      } else {
+        const error = reviewResult === 'error' ? { error: childError } : {};
+        expect(returned[0]?.payload).toMatchObject({ result: { status: reviewResult, playbookId: 'review', ...error } });
+        expect(output).toEqual({ status: 'review-failed', lastDecideCommit: decideCommit, reviewStatus: reviewResult, ...error });
+      }
+      expect(traces.filter(({ type, playbookId }) => type === 'session.disposed' && ['decide', 'review'].includes(playbookId))
+        .map(({ playbookId }) => playbookId)).toEqual(['review', 'decide']);
+      expect(harness.statuses).toContain('◇ /decide finished');
+      expect(harness.statuses).toContain(`◇ /review ${assessment ? 'returned' : 'stopped; returning'} to /decide`);
+
+      const completion = `/decide completed; its runtime-published result meaning was "${meaning}".`;
+      expect(harness.closingPrompts()).toHaveLength(reviewResult === 'aborted' ? 2 : 1);
+      const closing = harness.closingPrompts().at(-1)!;
+      expect(closing.split(completion)).toHaveLength(2);
+      for (const key of ['decideCommit', 'lastDecideCommit', 'evaluatedRevision', 'reviewerOutput', 'reviewStatus']) {
+        expect(closing).not.toContain(key);
+      }
+      expect(harness.surfaced.at(-1)).toContain(meaning);
+      expect(harness.surfaced.join('\n')).toContain(`~ ${decideCommit}`);
+      const snapshot = harness.shell.exportSnapshot()!;
+      expect(snapshot.mode).toBe('chat');
+      expect(snapshot.journal).toContainEqual(expect.objectContaining({
+        turnId: reviewResult === 'aborted' ? 2 : 1,
+        kind: 'outcome',
+        payload: kind === 'success' ? expect.arrayContaining([completion])
+          : expect.objectContaining({ facts: expect.arrayContaining([completion]) }),
+      }));
+      expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: 'decide' }]);
+      expect(harness.shell.describeShellActions!()).toEqual(kind === 'success' ? [] : [
+        { id: 'investigate:1', label: 'Investigate the ended /decide run', standing: 'ready' },
+      ]);
+    } finally {
+      await harness.shell.dispose?.();
+    }
   });
 
   // A28-7: an empty `ok` player result gets DR-028's single corrective
@@ -8245,6 +8442,73 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     expect(harness.playerCalls.length).toBeGreaterThan(playerCalls);
     expect(investigations(harness)).toHaveLength(1);
     await harness.shell.dispose?.();
+  });
+
+  it.each(['code', 'decide'] as const)('clears a blocked /%s and keeps its investigation available after a direct blocked REVIEW', async (id) => {
+    const caller = realEntry(id === 'code' ? codeRegistryEntry : decideRegistryEntry);
+    const review = realEntry(reviewRegistryEntry);
+    let askForScope = false;
+    const finding = 'The required check failed at the evaluated revision.';
+    const harness = realArtifactHarness([caller, review], {
+      players: (_player, prompt) => {
+        if (prompt.includes('Propose a concise design')) return okReply('Proposed one decision.');
+        if (prompt.includes('Synthesize your independent proposal')) return okReply('Committed the decision.');
+        if (prompt.includes('First determine whether')) return okReply('Committed the implementation.');
+        if (prompt.includes('Accept or rebut each finding')) return okReply('Rebutted the finding without a commit.');
+        if (askForScope) {
+          askForScope = false;
+          return okReply('Which committed scope should I assess?');
+        }
+        return okReply(finding);
+      },
+      repositoryClassifications: id === 'code' ? ['one-descendant-commit'] : ['unchanged', 'one-descendant-commit'],
+      adjudicate: (prompt) => {
+        const text = judgedOutput(prompt);
+        if (text === 'Proposed one decision.') return { guard: 'proposed' };
+        if (text === 'Committed the decision.') return { guard: 'committed' };
+        if (text === 'Committed the implementation.') return { guard: 'directCommit' };
+        if (text.startsWith('Rebutted')) return { guard: 'rejectedAll' };
+        if (text.startsWith('Which committed')) return { guard: 'needsBossReply' };
+        if (text === finding) return { guard: 'hasFindings' };
+        throw new Error('Unexpected player report: ' + text);
+      },
+      decide: (prompt, _actions, boss) => {
+        if (boss === 'Assess the latest commit.') return { action: 'deliver' };
+        expect(prompt).toContain('/review');
+        return { action: 'respond', text: finding };
+      },
+    }, { runRecord: true });
+    try {
+      await harness.init();
+      await harness.turn('/' + id + ' assess this change', 1);
+      expect(harness.telemetry).toContainEqual(expect.objectContaining({
+        topic: 'playbook.trace', payload: expect.objectContaining({ playbookId: id, type: 'boss.input.settled',
+          payload: expect.objectContaining({ terminal: expect.objectContaining({ stateId: 'reviewBlocked', kind: 'failure' }) }),
+        }),
+      }));
+      expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: id }]);
+      const callerInvestigation = [{ id: 'investigate:1', label: 'Investigate the ended /' + id + ' run', standing: 'ready' }];
+      expect(harness.shell.describeShellActions!()).toEqual(callerInvestigation);
+
+      askForScope = true;
+      await harness.turn('/review assess the change against its required check', 2);
+      expect(harness.shell.describeShellActions!()).toContainEqual({
+        id: 'investigate:2', label: 'Investigate /review', standing: 'ready',
+      });
+      await harness.turn('Assess the latest commit.', 3);
+      expect(harness.telemetry).toContainEqual(expect.objectContaining({
+        topic: 'playbook.trace', payload: expect.objectContaining({ playbookId: 'review', type: 'boss.input.settled',
+          payload: expect.objectContaining({ terminal: expect.objectContaining({ stateId: 'unsettled', kind: 'success' }) }),
+        }),
+      }));
+      expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: 'review' }]);
+      expect(harness.shell.describeShellActions!()).toEqual(callerInvestigation);
+      await harness.turn('What did the direct review find?', 4);
+      expect(harness.surfaced.at(-1)).toContain(finding);
+      expect(investigations(harness)).toHaveLength(0);
+    } finally {
+      await harness.shell.dispose?.();
+    }
   });
 
   it('lets a host select the investigation as the turn\'s decision', async () => {

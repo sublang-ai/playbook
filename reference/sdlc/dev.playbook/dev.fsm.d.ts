@@ -123,6 +123,7 @@ export interface DevContext {
     readonly pullRequestPath?: DevPullRequestPath;
     readonly decideCommit?: string;
     readonly evaluatedRevision?: string;
+    readonly designFindings?: string;
     readonly branch?: string;
     readonly baseRevision?: string;
     readonly issueSummary?: string;

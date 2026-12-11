@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 import createPlaybookRuntime from './code.playbook.js';
-// REVIEW owns and labels its real review rounds. CODE's two suspended wrapper
-// states only delegate to that child and must not double-count those rounds.
+// REVIEW owns the round labels and counts.
 export const codeStateCountLabels = {};
 export const codeCopyPasteGuardNames = [
     'directCommit',
@@ -46,7 +45,7 @@ export function validateCodeOptions(optionSlice) {
 export const codePlaybookRegistryEntry = {
     id: 'code',
     command: 'code',
-    intent: 'implement a coding change directly or task by task through an intent record, verify it and review all implementation commits once',
+    intent: 'implement and verify a coding request directly or through an intent record, then obtain one review of the requested scope and all phase commits',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',

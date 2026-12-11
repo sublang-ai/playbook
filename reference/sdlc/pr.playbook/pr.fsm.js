@@ -13,23 +13,23 @@ const CODE_PLAYBOOK_ID = 'code';
 const OPEN_PULL_REQUEST_PROMPT = [
     'Publish the branch and open its pull request without changing any file or making any commit.',
     'Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.',
-    'Identify the attached non-default branch and its full HEAD OID. On direct entry use them as the candidate branch and revision. Refuse a detached or default-branch checkout.',
-    "Resolve the intended GitHub remote repository and its default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Resolve any supplied base revision and last CODE-owned commit and confirm they occur in that order in the candidate's ancestry. If no base revision was supplied, use the merge base with the intended default branch to identify the proposed changes.",
+    'Use the attached non-default branch and its full HEAD OID as the candidate. Refuse a detached or default-branch checkout.',
+    "Resolve the intended GitHub remote repository and default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Confirm any supplied branch-creation revision and last implementation commit are in the candidate's ancestry, in that order when both are supplied. The proposed delivery is the full change from the merge base with the target branch through the candidate.",
     'Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.',
     'Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.',
     'Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.',
-    'Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Accept canonical review results relayed by DEV as evidence of the corresponding reviews. Before pushing, confirm independent review of the proposed scope and recorded passing verification for the exact candidate OID, including fresh results for any verification inputs changed by a review fix. Direct entry requires the same evidence.',
-    'Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, or the review or verification evidence is missing or stale.',
+    'Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Before pushing, confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID, including fresh results for any verification inputs changed by review fixes. Compare the review request scope with the proposed delivery and the returned evaluated revision with the candidate. A matching revision alone cannot establish scope.',
+    'Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, the review has findings, or the review or verification evidence is missing, stale, or narrower than the proposed delivery.',
     "Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.",
-    'Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the committed changes from the base revision through the evaluated revision, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.',
+    'Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the full proposed delivery, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.',
     'Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.',
-    'Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the review and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last CODE-owned commit.',
+    'Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the clean review scope and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last implementation commit.',
     'If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.',
     '',
     '> Original request: <caller-input>',
 ].join('\n');
 const OPEN_PULL_REQUEST_RESULTS = {
-    opened: "Coder's result affirmatively supports that the exact head had independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <confirmed pull request number as a JSON integer from 1 through 2147483647 or an ASCII decimal digit string representing an integer in that range>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.",
+    opened: "Coder's result affirmatively supports that the full proposed delivery at the exact head had clean independent review and current passing verification, the merge policy was resolved before publication, and GitHub confirmed that head, the intended repository, the base branch, and the delivery branch on the open pull request. Output shall include `pullRequest: <confirmed pull request number as a JSON integer from 1 through 2147483647 or an ASCII decimal digit string representing an integer in that range>`, `pullRequestUrl: <exact pull request URL>`, `pullRequestRepository: <exact GitHub repository as hostname/owner/name>`, `pullRequestBase: <exact base branch name>`, `deliveryBranch: <exact head branch name>`, `mergePolicy: <one of repository, merge, squash, or rebase>`, `publishedHead: <full observed HEAD OID from the matching unchanged repository receipt>`, and `coderOutput: <verbatim final text>`.",
     notPublished: "Coder's result affirmatively supports that the branch or its pull request could not be published and confirmed; the workflow fails and returns Coder's complete result with its reason to its caller. Output shall include `coderOutput: <verbatim final text>`.",
     needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
 };
@@ -642,7 +642,7 @@ const DIAGNOSE_CHECKS_RESULTS = {
     blocked: "Coder identifies an external blocker, mismatched or missing evidence, or absence of a new remedy. Output shall include `coderOutput: <verbatim final text>`.",
     needsBossReply: OPEN_PULL_REQUEST_RESULTS.needsBossReply,
 };
-const FIX_CODING_REQUEST = "Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original verification obligations and IR reference, run the required checks, and have CODE review the complete repair. Return the canonical CODE result for the verified, reviewed revision.";
+const FIX_CODING_REQUEST = "Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.";
 const STATE_DESCRIPTIONS = {
     ready: 'Waiting for a reviewed branch to deliver through a pull request.',
     openPullRequest: 'Coder is confirming the reviewed and verified revision, resolving the merge policy, and publishing the exact revision through a pull request.',
@@ -788,9 +788,11 @@ function bindDeliveryCommand(template, context, head) {
         'reviewed-fix-head': context.reviewedFixHead,
         'merge-policy': context.mergePolicy,
     };
-    return template.replace(/'<([a-z-]+)>'/g, (_, name) => {
+    return template.replace(/'<([a-z-]+)>'/g, (token, name) => {
         const value = pins[name];
-        return shellLiteral(value === undefined || value.includes('\0') ? '' : value);
+        if (value === undefined)
+            return token;
+        return shellLiteral(value.includes('\0') ? '' : value);
     });
 }
 function checkWaitCommand(context, head) {
@@ -914,16 +916,17 @@ function scriptOutcome(guard, exit) {
 function childOutputOf(event) {
     return isRecord(event) ? event.output : undefined;
 }
-/**
- * The public success variant of the `code` output interface: CODE completed
- * with every review passed, naming its last commit and evaluated revision.
- */
+const GIT_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** A repair supplies no inherited design review and requires a clean CODE result. */
 function isCodeSuccess({ event }) {
     const output = childOutputOf(event);
     return (isRecord(output) &&
+        Object.keys(output).length === 4 &&
         output.status === 'complete' &&
-        isNonEmptyString(output.lastCodeCommit) &&
-        isNonEmptyString(output.finalEvaluatedRevision) &&
+        typeof output.lastCodeCommit === 'string' &&
+        GIT_OID.test(output.lastCodeCommit) &&
+        typeof output.finalEvaluatedRevision === 'string' &&
+        GIT_OID.test(output.finalEvaluatedRevision) &&
         output.allReviewsPassed === true);
 }
 /** A delivered CODE result that does not prove success, as valid JSON. */

@@ -64,7 +64,7 @@ export interface ProgressChange {
         readonly path: readonly SavedDeliveryScope[];
     };
     snapshot?: PlaybookCaptainShellSnapshot | null;
-    step?: Omit<PlaybookStepRecord, 'kind'> & {
+    step?: Pick<PlaybookStepRecord, 'id' | 'stateId' | 'result' | 'exchange'> & {
         kind: PlaybookStepRecord['kind'] | 'preparation' | 'investigation' | 'completion' | 'answer';
         runtimeSessionId: string;
         playbookId: string;

@@ -30,9 +30,10 @@ const fixtureFile = fileURLToPath(import.meta.url);
 
 /**
  * Attach a local bare origin to an initialized worktree on main.
- * @param {{ cwd: string, root: string, env?: NodeJS.ProcessEnv, refuseMerge?: boolean }} options
+ * @param {{ cwd: string, root: string, env?: NodeJS.ProcessEnv, refuseMerge?: boolean,
+ *   check?: { file: string, contents: string } }} options
  */
-export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false }) {
+export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false, check }) {
   const fixtureRoot = join(root, 'delivery-remote');
   const origin = join(fixtureRoot, 'origin.git');
   const bin = join(fixtureRoot, 'bin');
@@ -60,6 +61,8 @@ export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false }
     DEV_DELIVERY_STATE: stateFile,
     DEV_DELIVERY_EVENTS: eventsFile,
     DEV_DELIVERY_REFUSE_MERGE: refuseMerge ? '1' : '0',
+    DEV_DELIVERY_CHECK_FILE: check?.file ?? 'retry-status.txt',
+    DEV_DELIVERY_CHECK_CONTENTS: check?.contents ?? 'READY\n',
   };
   /** @param {string} directory @param {...string} args */
   const git = (directory, ...args) =>
@@ -137,10 +140,10 @@ function writePullRequest(state) {
 }
 
 function conclusionAt(head) {
-  const result = spawnSync(process.env.DEV_DELIVERY_GIT, ['show', `${head}:retry-status.txt`], {
+  const result = spawnSync(process.env.DEV_DELIVERY_GIT, ['show', `${head}:${process.env.DEV_DELIVERY_CHECK_FILE}`], {
     cwd: process.env.DEV_DELIVERY_ORIGIN, encoding: 'utf8',
   });
-  return result.status === 0 && result.stdout === 'READY\n' ? 'SUCCESS' : 'FAILURE';
+  return result.status === 0 && result.stdout === process.env.DEV_DELIVERY_CHECK_CONTENTS ? 'SUCCESS' : 'FAILURE';
 }
 
 function pullRequestFacts(state) {

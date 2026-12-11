@@ -107,7 +107,7 @@ The emitted composer preserves the installed shared fresh/resumed Q&A prefix
 and does not modify the original input. Labelled relays, identity-specific
 composition, structured renderers, and other custom strategies require
 ordinary linking; do not select either profile for those requirements.
-Every top-level member is required; unknown members are errors.
+Every top-level member shown is required. Unknown members are errors.
 `options` maps each configured option to `{ "type": "string" | "number" |
 "boolean", "required": true | false }`; `inputMapping` maps each FSM input
 field to its supplying option name.
@@ -1441,9 +1441,10 @@ shall receive the canonical `finalText.trim()` value; every effect-owned
 field shall receive only the qualifying receipt's repository fact selected by
 the accepted outcome's declared disposition — the exact new-descendant commit
 OID on `one-descendant-commit`, or the matching `unchanged` receipt's
-observed HEAD OID on `unchanged` — never a value keyed on the field's name;
-and no authority may supply, overwrite, or contradict another authority's
-field.
+observed HEAD OID on `unchanged` — never a value keyed on the field's name.
+Every runtime-owned field shall receive its exact string only from explicit
+`runtimeFields` evidence. No authority may supply, overwrite, or contradict
+another authority's field.
 It shall reject an absent required field, an undeclared or extra field, a
 field supplied by the wrong authority, an invalid value, or any mutually
 inconsistent candidate before FSM delivery.

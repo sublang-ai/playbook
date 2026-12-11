@@ -1755,6 +1755,9 @@ describe('linked PR runtime', () => {
         'issue #12', 'The following attempts must back off before failing.',
         PULL_REQUEST_URL, BRANCH, originalHead, codeCommit, ORIGINAL_IR, VERIFICATION_RESULT,
       ]) expect(text).toContain(evidence);
+      expect(text).toContain('Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision.');
+      expect(text).toContain('Preserve the original IR reference and Verification obligations.');
+      expect(text).toContain('Run all original and repair verification checks at that revision, including checks whose inputs changed during review.');
     }
     expect(host.childRequests[0]!.text).toContain(ACTIONABLE_REPORT);
     for (const evidence of [secondFailure, ACTIONABLE_REPORT, firstReviewedHead]) {
@@ -1937,12 +1940,11 @@ describe('linked PR runtime', () => {
     await runtime.dispose();
   });
 
-  it('relays a resolved CODE result that does not prove success', async () => {
-    const insufficient = {
-      status: 'review-failed',
-      lastCodeCommit: 'fix123',
-      error: { name: 'Error', message: 'unsettled findings' },
-    };
+  it.each(['review-blocked', 'review-failed'] as const)('relays a resolved %s CODE result', async (status) => {
+    const lastCodeCommit = 'f'.repeat(40);
+    const insufficient = status === 'review-blocked'
+      ? { status, lastCodeCommit, assessment: { verdict: 'blocked', evaluatedRevision: lastCodeCommit, reviewerOutput: 'The required check failed.' } }
+      : { status, lastCodeCommit, error: { name: 'AbortError', message: 'Review interrupted.' } };
     const host = await harness({
       ...diagnose(actionable),
       children: [settledCode(1, insufficient)],
@@ -1968,6 +1970,62 @@ describe('linked PR runtime', () => {
     expect(runtime.describe!().state.stateId).toBe('fixFailed');
     await runtime.dispose();
   });
+
+  it.each(['conditional review', 'unsolicited design witness', 'abbreviated revision'] as const)(
+    'stops a repair with %s before pushing the committed and verified change', async (scenario) => {
+      let repairHead = '';
+      let output: Record<string, unknown> | undefined;
+      const host = await harness({
+        ...diagnose(actionable),
+        children: [async () => {
+          repairHead = await simulateFix(host);
+          output = scenario === 'conditional review' ? {
+            status: 'ready-with-findings',
+            lastCodeCommit: repairHead,
+            finalEvaluatedRevision: repairHead,
+            reviewerOutput: 'A remaining finding needs a correction.',
+          } : scenario === 'unsolicited design witness' ? {
+            ...codeComplete(repairHead),
+            verifiedDesign: {
+              sourceReviewId: '10000000-0000-4000-8000-000000000002',
+              designRevision: originalHead,
+              firstImplementationCommit: repairHead,
+            },
+          } : {
+            ...codeComplete(repairHead),
+            finalEvaluatedRevision: repairHead.slice(0, 8),
+          };
+          return settledCode(1, output);
+        }],
+      });
+      const originalHead = await git(host.repo, 'rev-parse', 'HEAD');
+      await host.setChecks({ rollup: 'FAILURE' });
+      const runtime = linkedRuntime(host);
+      await runtime.init(rootSession(host.ports));
+      try {
+        const result = terminalOf(await runtime.handleBossInput({
+          text: CALLER_INPUT, signal: new AbortController().signal,
+        }));
+        expect(result.terminal).toMatchObject({ stateId: 'fixFailed', kind: 'failure' });
+        expect(result.output).toStrictEqual({
+          status: 'not-merged', reason: 'fix-failed', pullRequest: '12', pullRequestUrl: PULL_REQUEST_URL,
+          childResult: { playbookId: 'code', status: 'ok', output },
+        });
+        expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(repairHead);
+        expect(await git(host.repo, 'log', '-1', '--format=%B')).toContain(VERIFICATION_RESULT);
+        expect(await remoteBranchHead(host)).toBe(originalHead);
+        expect(await host.pushLog()).toHaveLength(1);
+        expect(await host.waitLog()).toEqual([`poll ${originalHead}`]);
+        expect(await mergeSubmissions(host)).toEqual([]);
+        expect(scriptEvents(host)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 1 }]);
+        expect(runtime.describeDelivery!().record.milestones).toEqual([
+          prMilestone(originalHead, OPENING_ACCEPTED, false),
+        ]);
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
 
   it('reports a fix whose push was rejected', async () => {
     const host = await harness({

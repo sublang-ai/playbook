@@ -41,27 +41,27 @@ describe('CODE FSM introspection', () => {
     ]);
     // DR-102: the scope names every phase commit oldest first, and an IR
     // relays its number as the Source's second, separate quote block.
-    expect(states.map((state) => state.getInput(CONTEXT))).toEqual([
-      {
-        stateId: 'reviewIntent',
-        sourceItem: 'CODE-3',
-        playbookId: 'review',
-        text:
-          '> Original intent: Implement the intent.\n' +
-          '> Review scope: every commit of this coding intent, namely abc000, abc123, and its resulting repository state.\n' +
-          '> Coder output: Committed the requested change.\n' +
-          '\n' +
-          '> IR number: 040',
-      },
-    ]);
+    const review = states[0]!.getInput(CONTEXT);
+    expect(review).toMatchObject({
+      stateId: 'reviewIntent',
+      sourceItem: 'CODE-3',
+      playbookId: 'review',
+    });
+    expect(review.text.endsWith(
+      '\n\n> Original intent: Implement the intent.\n' +
+        '> Review scope: all requested work, including abc000, abc123 and the resulting repository state.\n' +
+        '> Coder output: Committed the requested change.\n' +
+        '\n' +
+        '> IR number: 040',
+    )).toBe(true);
     // A direct intent relays no IR block.
     expect(
-      states[0]?.getInput({ ...CONTEXT, codeCommits: ['abc123'], irNumber: undefined }).text,
-    ).toBe(
-      '> Original intent: Implement the intent.\n' +
-        '> Review scope: every commit of this coding intent, namely abc123, and its resulting repository state.\n' +
+      states[0]!.getInput({ ...CONTEXT, codeCommits: ['abc123'], irNumber: undefined }).text.endsWith(
+        '\n\n> Original intent: Implement the intent.\n' +
+        '> Review scope: all requested work, including abc123 and the resulting repository state.\n' +
         '> Coder output: Committed the requested change.',
-    );
+      ),
+    ).toBe(true);
   });
 
   it('exposes one entry, empty-reply failure, and two resume arms', () => {

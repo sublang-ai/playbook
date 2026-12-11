@@ -49,27 +49,6 @@ interface RawReviewState {
   };
 }
 
-// DR-108: the authored outcomes of the one REVIEW call are requirement
-// items of their own, each stating its obligation once.
-const CODE_3_OUTCOMES = [
-  [
-    'code-18',
-    '`code` shall treat the `review` call [[code-3](#code-3)] as passed only on a result that:\n\n- applies to the supplied review scope;\n- returns the exact evaluated repository revision;\n- affirmatively establishes that no unsettled findings remain.',
-  ],
-  [
-    'code-5',
-    'When the `review` call [[code-3](#code-3)] passes [[code-18](#code-18)], `code` shall be complete and return to its caller:\n\n- the exact last `code`-owned commit [[code-19](#code-19)];\n- the exact final evaluated repository revision;\n- the fact that the intent\'s review passed with no unsettled findings.',
-  ],
-  [
-    'code-6',
-    'When `review` [[code-3](#code-3)] returns an authored abort or failure, or a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings [[code-18](#code-18)], `code` shall start no further phase and report the failure and the last `code`-owned commit [[code-19](#code-19)] to its caller.',
-  ],
-  [
-    'code-7',
-    'When the `review` call [[code-3](#code-3)] fails outside the authored result contract [[code-5](#code-5)] [[code-6](#code-6)], `code` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.',
-  ],
-] as const;
-
 // DR-102: a new-IR or nonfinal phase continues without a review. DR-108: the
 // continuation is the later phase's own trigger, and the absence of a review
 // a requirement item.
@@ -187,7 +166,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       '> Run results: <run-results>',
     ]);
     expect(byId.get('code-2')?.prompt[0]).toBe(
-      'Read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.',
+      'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.',
     );
     expect(byId.get('code-2')?.prompt.slice(-3)).toEqual([
       '> Original request: <caller-input>',
@@ -224,7 +203,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       if (state.stateId === 'firstPhase') {
         expect(result.directCommit).toContain('one-commit change with no requirement to use an IR for this change');
         expect(result.directCommit).toContain(`${requiredPass}, or Coder explains why none applies`);
-        expect(result.directCommit).toContain('including the inherited checks and original IR reference when supplied for a CI repair');
+        expect(result.directCommit).toContain('including all required checks and any original IR reference supplied in the request');
         expect(result.irCommit).toContain('one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented.');
       }
     }
@@ -263,8 +242,13 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     })) as CodeContext;
     const current = { ...legacy, codeCommitsText: commits.join(', ') };
     const expected = [
+      'Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.',
+      'Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.',
+      'When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.',
+      'Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.',
+      '',
       '> Original intent: Implement the request.',
-      '> Review scope: every commit of this coding intent, namely first-receipt-oid, second-receipt-oid, and its resulting repository state.',
+      '> Review scope: all requested work, including first-receipt-oid, second-receipt-oid and the resulting repository state.',
       '> Coder output: Completed IR 040 and committed the requested change.',
       '> `pnpm test` passed.',
       '> The CLI exited with status 0 in the fresh-worktree procedure.',
@@ -276,21 +260,15 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     expect(legacy).not.toHaveProperty('codeCommitsText');
   });
 
-  it('pins every authored post-REVIEW outcome to its compiled route', () => {
-    for (const clause of [
-      'When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.',
-      'After the direct phase or the final IR-task phase, Captain shall call the `review` playbook once over every `code`-owned commit of this run and wait until it passes with no unsettled findings.',
-      'When `review` passes, `code` is complete.',
-      'When `review` returns an authored abort or failure, or a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings, `code` shall start no further phase and shall report the failure and the last `code`-owned commit to its caller.',
-      'When the nested `review` call fails outside that authored result contract, `code` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.',
-      'A nested `review` passes only when its result applies to that supplied review scope, returns the exact evaluated repository revision, and affirmatively establishes that no unsettled findings remain.',
-      'On successful completion, `code` returns the exact last `code`-owned commit, the exact final evaluated repository revision, and the fact that the intent\'s review passed with no unsettled findings.',
-    ]) {
-      expect(source).toContain(clause);
-    }
-    for (const [id, outcome] of CODE_3_OUTCOMES) {
-      expect(gearsSection(id), id).toContain(outcome);
-    }
+  it('matches every authored post-REVIEW outcome to its compiled route', () => {
+    expect(source).toContain('When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.');
+    expect(source).toContain('call the `review` playbook once over every `code`-owned commit');
+    expect(source).toContain('A nested REVIEW control-plane failure parks CODE as failed and retains the error.');
+    expect(gearsSection('code-5')).toContain("{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}");
+    expect(gearsSection('code-5')).toContain("{status:'review-blocked',lastCodeCommit,assessment}");
+    expect(gearsSection('code-6')).toContain("{status:'review-failed',lastCodeCommit,error}");
+    expect(gearsSection('code-7')).toContain('retain the control-plane error');
+    expect(gearsSection('code-18')).toContain('`verdict` equal to `clean`, `ready-with-findings` or `blocked`');
     for (const [id, outcome] of PHASE_CONTINUATION_OUTCOMES) {
       expect(gearsSection(id), id).toContain(outcome);
     }
@@ -303,19 +281,31 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     const review = states.reviewIntent?.invoke;
     expect({
       approved: route(review?.onDone?.[0]),
-      invalidApproval: route(review?.onDone?.[1]),
+      approvedWithFindings: route(review?.onDone?.[1]),
+      blockedAssessment: route(review?.onDone?.[2]),
+      invalidAssessment: route(review?.onDone?.[3]),
       authoredFailure: route(review?.onError?.[0]),
       controlFailure: route(review?.onError?.[1]),
     }).toEqual({
       approved: {
         guard: 'reviewPassed',
         target: 'done',
-        actions: 'rememberReviewPass',
+        actions: 'rememberAssessment',
       },
-      invalidApproval: {
+      approvedWithFindings: {
+        guard: 'reviewReadyWithFindings',
+        target: 'passedWithFindings',
+        actions: 'rememberAssessment',
+      },
+      blockedAssessment: {
+        guard: 'reviewBlocked',
+        target: 'reviewBlocked',
+        actions: 'rememberAssessment',
+      },
+      invalidAssessment: {
         guard: undefined,
         target: 'reviewFailed',
-        actions: 'rememberReviewNotPassed',
+        actions: 'rememberInvalidAssessment',
       },
       authoredFailure: {
         guard: 'authoredReviewFailure',
@@ -368,7 +358,7 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
       .filter(([, state]) => state.type === 'final')
       .map(([id]) => id)
       .sort();
-    expect(finalIds).toEqual(['done', 'reviewFailed']);
+    expect(finalIds).toEqual(['done', 'passedWithFindings', 'reviewBlocked', 'reviewFailed']);
 
     const armList = (value: unknown): readonly RawTransition[] =>
       value === undefined
@@ -392,18 +382,17 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
 
     // Every arm entering a terminal state carries that state's own outcome, so
     // the description a host quotes holds however the run arrived there.
-    expect(entering.get('done')).toEqual(['rememberReviewPass']);
+    expect(entering.get('done')).toEqual(['rememberAssessment']);
+    expect(entering.get('passedWithFindings')).toEqual(['rememberAssessment']);
+    expect(entering.get('reviewBlocked')).toEqual(['rememberAssessment']);
     expect(entering.get('reviewFailed')?.sort()).toEqual([
       'rememberAuthoredReviewFailure',
-      'rememberReviewNotPassed',
+      'rememberInvalidAssessment',
     ]);
-    expect(states.done?.description).toContain('no unsettled findings');
-    expect(states.reviewFailed?.description).toContain(
-      "review did not pass the intent's commits",
-    );
-    expect(states.reviewFailed?.description).not.toContain(
-      'no unsettled findings',
-    );
+    expect(states.done?.description).toBe('CODE completed with a clean final review.');
+    expect(states.passedWithFindings?.description).toBe('CODE completed with remaining findings that permit the stated use.');
+    expect(states.reviewBlocked?.description).toBe('CODE stopped because the final review found a blocker.');
+    expect(states.reviewFailed?.description).toBe('CODE stopped without a valid final review assessment.');
   });
 
   it('publishes stable descriptions and the correct runtime tags', () => {
@@ -425,6 +414,8 @@ describe('CODE Source, GEARS, and FSM agreement', () => {
     // through its own error path without reading CODE's output fields.
     const terminalKinds: Readonly<Record<string, 'success' | 'failure'>> = {
       done: 'success',
+      passedWithFindings: 'success',
+      reviewBlocked: 'failure',
       reviewFailed: 'failure',
     };
     expect(

@@ -163,12 +163,15 @@ export function wrapPrDeliveryRegistry(scenario: PrDeliveryFaultScenario) {
       ? { ...entry, createRuntime: createDevRuntime }
       : entry;
   }
-  const stateId = scenario === 'nested-stop' ? 'updateLocalDefault' : 'waitForChecks';
+  const scriptState: Record<typeof scenario, PrScriptState> = {
+    'nested-stop': 'updateLocalDefault',
+    'open-stop': 'waitForChecks',
+  };
   return <T extends PlaybookCaptainRegistryEntry>(entry: T): T => entry.id === 'pr'
     ? {
         ...entry,
         createRuntime(options, hostCapabilities) {
-          return rejectScriptInvocation(entry.createRuntime(options, hostCapabilities), stateId);
+          return rejectScriptInvocation(entry.createRuntime(options, hostCapabilities), scriptState[scenario]);
         },
       }
     : entry;

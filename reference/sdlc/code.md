@@ -8,21 +8,17 @@ Roles:
 
 - Coder
 
-The caller supplies a coding request together with any relevant context.
+A coding request supplies the work, relevant context and any IR requirement, review criteria, checks and intended use. Preserve the request as ordinary text on both direct and nested entry.
 
-A new change intent, including standalone documentation or status maintenance that does not implement an identified unfinished IR task, starts with a new IR when the caller requires one or the work needs multiple commits. Otherwise it follows one direct implementation phase.
+A new change starts with an IR when the request requires one or the work needs multiple commits. Otherwise it follows one direct implementation phase.
 An existing IR follows one IR-task phase for each remaining unfinished task, starting with its next unfinished task.
 Each completed phase ends with one new Coder commit (owned by `code`).
 When a new-IR or a nonfinal IR-task phase completes, Captain shall continue with the next unfinished IR-task phase without a review.
-After the direct phase or the final IR-task phase, Captain shall call the `review` playbook once over every `code`-owned commit of this run and wait until it passes with no unsettled findings.
+After the direct phase or the final IR-task phase, Captain shall call the `review` playbook once over every `code`-owned commit of this run and wait for its result.
 Playbook `review` owns every review round and every review-fix commit.
 Do not rewrite any existing commit.
 
-When `review` passes, `code` is complete.
-When `review` returns an authored abort or failure, or a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings, `code` shall start no further phase and shall report the failure and the last `code`-owned commit to its caller.
-When the nested `review` call fails outside that authored result contract, `code` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.
-
-At the start of the first phase, Captain shall relay to Coder the complete caller input and any relevant run results in quotes (`>`), along with the following instruction:
+At the start of the first phase, Captain shall relay to Coder the complete request and relevant run results in quotes (`>`), with this instruction:
 
 > Original request: <caller-input>
 > Run results: <run-results>
@@ -32,39 +28,34 @@ First determine whether the request starts a new change intent or continues an e
 If the request may continue an existing IR but does not identify it unambiguously, ask Boss before changing files.
 
 Treat standalone documentation or status maintenance that does not implement an identified unfinished IR task as a new change intent, even when it refers to an IR with no unfinished task.
-Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision not supplied by the caller.
+Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision.
 
-For a new change intent, assess whether it can be completed well in one commit.
-When the caller requires an IR for this change, as DEV does, create one even for a single task. Without that requirement, implement a one-commit change directly and create an IR for a larger change.
+For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.
 When creating an IR, add it under @specs/intents, size each task to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.
 For a direct change, update the affected specs and keep @specs/map.md accurate.
 Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.
 
-For an existing IR with unfinished work, read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.
-Do not implement a later task in this phase.
-Mark the IR's progress and deliverables when relevant.
-After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; if so identify the next unfinished task, otherwise state this was the final IR task's Coder work.
-Report pending independent REVIEW, owner acceptance and later delivery/workshop steps separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.
-Report only what the IR and completed work establish, in ordinary prose without a required marker.
-If the IR will be finished after this phase, double-check that all acceptance criteria are met.
-
 Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.
 ```
 
-At the start of every later IR-task phase, Captain shall relay to Coder the original caller input, the IR identity, and any relevant run results in quotes (`>`), along with the following instruction:
+At the start of every later IR-task phase, Captain shall relay to Coder the original request, IR identity and relevant run results in quotes (`>`):
 
 > Original request: <caller-input>
 > IR number: <ir-number>
 > Run results: <run-results>
 
+Captain shall append the IR-task instructions to both Coder prompts:
+
 ```markdown
-Read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.
-Do not implement a later task in this phase.
-Mark the IR's progress and deliverables when relevant.
-After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; if so identify the next unfinished task, otherwise state this was the final IR task's Coder work.
-Report pending independent REVIEW, owner acceptance and later delivery/workshop steps separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.
-Report only what the IR and completed work establish, in ordinary prose without a required marker.
-If the IR will be finished after this phase, double-check that all acceptance criteria are met.
+Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.
+After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.
+Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.
+Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.
+```
+
+Captain shall append this instruction to the later IR-task prompt:
+
+```markdown
 The earlier phases of this intent await the one REVIEW that follows its final task; do not ask Boss to review or approve them.
 ```
 
@@ -74,8 +65,10 @@ At the start of *every* phase, Captain shall append the following instruction:
 Keep to the original intent and follow what it asks.
 Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 
-For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later delivery milestones pending until they occur.
-In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.
+In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.
+
+For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.
+In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.
 Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.
 Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.
 If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.
@@ -90,24 +83,40 @@ Credit every AI that contributed to this commit: Coder <coder-llm>.
 Every new-intent phase has two semantic outcomes: direct implementation and new IR; the new-IR outcome identifies the created IR.
 Every IR-task phase, including the first phase for an existing IR, identifies the IR and the implemented task, and has two semantic outcomes: more tasks and final task.
 The first phase therefore has four semantic outcomes — direct implementation, new IR, more tasks, and final task — plus a question when a required Boss choice prevents completion.
+A new-IR result must establish that the requested obligations and their task assignments are recorded. An implementation result must establish that the phase commit accounts for every obligation due in that phase.
 For any outcome that identifies an IR, `irNumber` from the Judge shall be a nonblank string or a nonnegative JSON safe integer.
 Retain the string verbatim or convert the integer to decimal padded on the left to at least three digits.
 For any outcome that identifies the implemented task, `irTask` from the Judge shall be a nonblank string naming the task or a positive JSON safe integer identifying its ordinal.
 Retain the string verbatim or convert the ordinal to unpadded decimal.
 Each semantic outcome requires affirmative support in Coder's result, but no phase transition shall depend on a fixed presentation format of Coder's reply.
 A commit statement alone does not establish semantic completion, and contradictory or insufficient evidence supports no forced commit outcome.
-Direct implementation requires that the caller allowed the direct path. A direct or final-task result must account for every required check on inputs matching the commit, including inherited CI-repair checks. A missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
+Direct implementation requires that the request allow it. A direct or final-task result must account for every required check on inputs matching the commit. A missing check, unresolved failure or pass dependent on uncommitted content leaves implementation incomplete.
 Captain shall use the repository-effect receipt as the authoritative identity of the phase's new commit, and shall retain every phase's commit in order as this run's `code`-owned commits.
 
-After the direct phase or the final IR-task phase, Captain shall call playbook `review` and input the following in quotes (`>`), where the commits are this run's `code`-owned commits, oldest first:
+After the direct phase or final IR-task phase, Captain shall give playbook `review` these instructions in the ordinary request:
+
+```markdown
+Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.
+Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.
+When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.
+Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.
+```
+
+Captain shall append this context in quotes (`>`), with the `code`-owned commits oldest first:
 
 > Original intent: \<caller-input\>
-> Review scope: every commit of this coding intent, namely \<code-commits\>, and its resulting repository state.
+> Review scope: all requested work, including \<code-commits\> and the resulting repository state.
 > Coder output: \<coder-output\>
 
 For an IR, Captain shall additionally input the following in quotes (`>`):
 
 > IR number: \<ir-number\>
 
-A nested `review` passes only when its result applies to that supplied review scope, returns the exact evaluated repository revision, and affirmatively establishes that no unsettled findings remain.
-On successful completion, `code` returns the exact last `code`-owned commit, the exact final evaluated repository revision, and the fact that the intent's review passed with no unsettled findings.
+Validate the correlated REVIEW result as exactly `{verdict,evaluatedRevision,reviewerOutput}` with a full lowercase Git OID (40 or 64 hexadecimal digits) from the final review receipt and a nonblank report. Take `lastCodeCommit` from the last phase receipt, and copy REVIEW's revision and report verbatim where returned.
+
+- `clean` reaches `done` with `{status:'complete',lastCodeCommit,finalEvaluatedRevision,allReviewsPassed:true}`.
+- `ready-with-findings` reaches `passedWithFindings` with `{status:'ready-with-findings',lastCodeCommit,finalEvaluatedRevision,reviewerOutput}`.
+- `blocked` reaches the failure terminal `reviewBlocked` with `{status:'review-blocked',lastCodeCommit,assessment}`, preserving the entire assessment.
+- An unknown verdict, invalid record, authored abort or authored child failure reaches `reviewFailed` with `{status:'review-failed',lastCodeCommit,error}`. Retain this unfinished final for resumption.
+
+A nested REVIEW control-plane failure parks CODE as failed and retains the error.

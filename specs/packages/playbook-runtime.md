@@ -1829,7 +1829,10 @@ Where the integration suite drives one shared-factory fixture that declares both
 | `ok` with a `failure` terminal record, settled or resumed from suspension | rejects through `onError` carrying that exact public result, with the paired finish trace still recording `status: 'ok'` and the same record |
 | `ok` with no terminal record | resolves through `onDone`, and a fixture declaring no kind publishes no record of its own |
 
-Where the maintained CODE runtime receives a REVIEW completion through that bridge, the integration matrix shall prove that both a declared `success` terminal and an absent terminal record reach CODE's own output guards, which accept complete clean-review evidence, reject missing or invalid evaluated-revision evidence and unsettled findings without another phase, and leave the delivered child's terminal meaning unchanged (verifying [[playbook-runtime-84](#playbook-runtime-84)]).
+When the maintained CODE runtime receives a correlated REVIEW assessment, the integration matrix shall verify that all three verdicts from a declared `success` terminal reach `onDone` with the exact public assessment and terminal record, both on immediate return and on resumption after restoring the suspended call [[playbook-runtime-42](#playbook-runtime-42)].
+The matrix shall verify that an absent terminal record also reaches CODE's output guards, which validate the assessment and route solely by verdict [[playbook-runtime-84](#playbook-runtime-84)].
+It shall verify completion for `clean`, conditional success for `ready-with-findings`, and a stop carrying the exact assessment for `blocked` [[playbook-runtime-84](#playbook-runtime-84)].
+Varying valid report text shall leave the route unchanged, and a malformed assessment shall stop through the invalid-result path [[playbook-runtime-84](#playbook-runtime-84)].
 
 #### playbook-runtime-86
 

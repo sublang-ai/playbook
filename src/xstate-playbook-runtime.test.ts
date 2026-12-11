@@ -5691,13 +5691,17 @@ describe('nested playbook actor over the shared factory', () => {
         playbookId: 'review',
         childSessionId: snapshot.suspendedCall.childSessionId,
         output: {
-          noUnsettledFindings: true,
+          verdict: 'clean',
+          reviewerOutput: 'All requested checks passed.',
           evaluatedRevision: '5'.repeat(40),
         },
       },
       signal: new AbortController().signal,
     });
-    expect(resumed.outcome).toBe('terminal');
+    expect(resumed).toMatchObject({
+      outcome: 'terminal', terminal: { kind: 'success', stateId: 'done' },
+      output: { status: 'complete', finalEvaluatedRevision: '5'.repeat(40), allReviewsPassed: true },
+    });
     const traces = telemetry.map(
       ({ payload }) => payload as PlaybookTraceEvent,
     );
@@ -13527,6 +13531,34 @@ describe('every role hears the Boss (DR-090)', () => {
 
 
 describe('classified entry lifecycle', () => {
+  it.each(['direct', 'nested'] as const)('uses the same classified entry for %s requests', async (entry) => {
+    const request = 'SDLC-Review/1 {"kind":"review-design"}\n\n> Review « accès » 🧪\n';
+    const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(
+      async () => ({ status: 'ok', finalText: 'Complete.' }),
+    );
+    const callJudge = vi.fn(async (prompt: string) => prompt.includes('Classify the following Boss message')
+      ? '{"type":"START","mode":"build"}' : '{"guard":"implemented","summary":"complete"}');
+    const { ports } = makeRecordingPorts({ callPlayer, callJudge });
+    const { runtime } = classifiedEntryFixture(ports);
+    const session = makeSession(ports);
+    const parent = makeSession(ports);
+    await runtime.init(entry === 'direct' ? session : {
+      ...session,
+      depth: 1,
+      rootSessionId: parent.sessionId,
+      parentSessionId: parent.sessionId,
+      parentCallId: 'playbook-1',
+    });
+    try {
+      expect(await runtime.handleBossInput(turn(request))).toMatchObject({ outcome: 'terminal' });
+      expect(callJudge.mock.calls.filter(([prompt]) => prompt.includes('Classify the following Boss message'))).toHaveLength(1);
+      expect(callPlayer).toHaveBeenCalledTimes(1);
+      expect(callPlayer.mock.calls[0]?.[1]).toContain(`Implement this task: ${request}`);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('restarts a finished classified workflow with required mode and exact text', async () => {
     const prompts: string[] = [];
     const { ports } = makeRecordingPorts({
@@ -13873,6 +13905,57 @@ const expectedPublication = {
 describe('governed delivery evidence over the shared factory', () => {
   const publicationSession = (ports: PlaybookPorts): PlaybookSession =>
     ({ ...makeSession(ports), playbookId: 'fixture/delivery' });
+
+  it('resumes a saved publication result using its acknowledged receipt', async () => {
+    const createRuntime = deliveryPublicationFixture();
+    const source = createRuntime();
+    const callPlayer = vi.fn(deliveryPublicationPorts.callPlayer!);
+    const callJudge = vi.fn(deliveryPublicationPorts.callJudge!);
+    const { ports } = makeRecordingPorts({
+      ...deliveryPublicationPorts,
+      callPlayer,
+      callJudge,
+      recordStep: async (step) => {
+        if (step.kind === 'player' && step.result !== undefined) {
+          throw new Error('Lost acknowledgement of the step result.');
+        }
+      },
+    });
+    const session = publicationSession(ports);
+    await source.init(session);
+    let snapshot: PlaybookRuntimeSnapshot;
+    try {
+      await expect(source.handleBossInput(turn('finish'))).resolves.toMatchObject({ outcome: 'failed' });
+      snapshot = JSON.parse(JSON.stringify(source.exportSnapshot!()));
+      const [boundary] = snapshot.effectLedger.boundaries;
+      expect(snapshot.recoveryCheckpoint?.result).toMatchObject({
+        guard: 'published',
+        ref: 'refs/heads/delivery',
+        revision: CODE_EFFECT_OBSERVATION.head,
+      });
+      expect(snapshot.delivery).toMatchObject({ milestones: [], boundaryIds: [boundary!.boundaryId] });
+    } finally {
+      await source.dispose();
+    }
+
+    const restored = createRuntime(snapshot.effectLedger);
+    try {
+      await restored.restore!(session, snapshot);
+      const retry = restored.describe!().actions.find(({ id }) => id.startsWith('retry:'))!;
+      expect(retry.label).toContain('saved result');
+      await expect(restored.apply!({
+        actionId: retry.id, key: 'retry publication', signal: turn('').signal,
+      })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+      expect(restored.describeDelivery!().record).toEqual({
+        ...snapshot.delivery,
+        milestones: [expectedPublication],
+      });
+      expect(callPlayer).toHaveBeenCalledTimes(1);
+      expect(callJudge).toHaveBeenCalledTimes(1);
+    } finally {
+      await restored.dispose();
+    }
+  });
 
   it('publishes reconciled pins before downstream work and exposes a detached, frozen view', async () => {
     const runtime = deliveryPublicationFixture()();

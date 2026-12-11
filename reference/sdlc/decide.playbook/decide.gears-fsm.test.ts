@@ -67,8 +67,7 @@ const machineConfig = (
 ).config;
 const states = machineConfig.states;
 
-// The compiled context is typed and total: every field has its `''`,
-// `false`, `null`, or empty-record default rather than being optional.
+// A synthesis commit and its inputs, before any review assessment.
 const CONTEXT: DecideContext = {
   callerTopic: 'Choose a durable design.',
   stagedCoderProposal: '',
@@ -76,7 +75,7 @@ const CONTEXT: DecideContext = {
   coderProposal: 'Coder proposes package items.',
   reviewerProposal: 'Reviewer proposes one DR.',
   coderOutput: 'Committed the synthesized design.',
-  decideCommit: 'abc123',
+  decideCommit: 'a'.repeat(40),
   evaluatedRevision: '',
   reviewStatus: null,
   reviewError: null,
@@ -261,10 +260,30 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
   ],
   'reviewCommit.invoke.onDone': [
     {
-      guard: 'reviewApproved',
+      guard: 'reviewClean',
       target: 'done',
       context: CONTEXT,
-      event: done({ evaluatedRevision: 'def456', noUnsettledFindings: true }),
+      event: done({ verdict: 'clean', evaluatedRevision: 'b'.repeat(40), reviewerOutput: 'No findings.' }),
+    },
+    {
+      guard: 'reviewReadyWithFindings',
+      target: 'passedWithFindings',
+      context: CONTEXT,
+      event: done({
+        verdict: 'ready-with-findings',
+        evaluatedRevision: 'b'.repeat(40),
+        reviewerOutput: 'The requested use can proceed. Correct the stale citation.',
+      }),
+    },
+    {
+      guard: 'reviewHasBlocker',
+      target: 'reviewBlocked',
+      context: CONTEXT,
+      event: done({
+        verdict: 'blocked',
+        evaluatedRevision: 'b'.repeat(40),
+        reviewerOutput: 'The requested use depends on the unresolved choice.',
+      }),
     },
     {
       // The retired approved-latest shape gives no evaluated revision, so it
@@ -560,22 +579,25 @@ describe('DECIDE GEARS to FSM compilation', () => {
     }
   });
 
-  it('composes DECIDE-4 as the literal REVIEW call after the parallel join', () => {
+  it('relays the authored DECIDE-4 request after the parallel join', () => {
     const state = states.reviewCommit;
     const input = state?.invoke?.input?.({ context: CONTEXT });
-    expect(input).toEqual({
+    expect(input).toMatchObject({
       stateId: 'reviewCommit',
       sourceItem: 'DECIDE-4',
       playbookId: 'review',
-      text: byId
+    });
+    if (input === undefined || !('text' in input)) {
+      throw new Error('DECIDE-4 must supply the nested request text');
+    }
+    expect(input.text).toBe(byId
         .get('decide-4')
         ?.prompt.join('\n')
         .replaceAll('<caller-topic>', CONTEXT.callerTopic)
         .replaceAll('<decide-commit>', CONTEXT.decideCommit)
         .replaceAll('<coder-proposal>', CONTEXT.coderProposal)
-        .replaceAll('<coder-output>', CONTEXT.coderOutput),
-    });
-    expect(input && 'text' in input ? input.text : '').toContain(
+        .replaceAll('<coder-output>', CONTEXT.coderOutput));
+    expect(input.text).toContain(
       "> Coder's independent proposal: Coder proposes package items.",
     );
     expect(tagsOf(state ?? {})).toContain('playbook.suspended');
@@ -588,29 +610,41 @@ describe('DECIDE GEARS to FSM compilation', () => {
   });
 
   it('pins every authored post-REVIEW outcome to its compiled route', () => {
-    for (const clause of [
-      '`decide` is complete only when `review` returns a result that applies to the supplied review scope, gives the exact evaluated repository revision, and affirmatively establishes that no unsettled findings remain.',
-      'It then returns the `decide`-owned commit and that evaluated revision to its caller.',
-      'When `review` returns an authored abort or failure, or a terminal result that does not establish those facts, `decide` shall report the failure and the last `decide`-owned commit to its caller.',
-      'When the nested `review` call fails outside that authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.',
+    const clean = "{status:'complete',decideCommit,evaluatedRevision}";
+    const ready = "{status:'ready-with-findings',decideCommit,evaluatedRevision,reviewerOutput}";
+    const blocked = "{status:'review-blocked',lastDecideCommit,assessment}";
+    const failed = "{status:'review-failed',lastDecideCommit,reviewStatus,error?}";
+    const shape = '{verdict,evaluatedRevision,reviewerOutput}';
+    for (const phrase of [
+      shape,
+      clean,
+      ready,
+      blocked,
+      failed,
+      'copy returned evidence verbatim',
+      'Park on control-plane errors and retain the error',
     ]) {
-      expect(sourceText).toContain(clause);
+      expect(sourceText).toContain(phrase);
     }
-    // DR-108: each post-REVIEW outcome is a requirement item of its own.
-    const itemBody = (id: string) => {
-      const item = itemBodies.find((candidate) => candidate.id === id);
-      expect(item, id).toBeDefined();
-      return item?.body ?? '';
-    };
-    expect(itemBody('decide-6')).toContain(
-      '`decide` shall complete, returning to its caller the `decide`-owned commit [[decide-14](#decide-14)] and the evaluated repository revision, only when `review` returns a result [[decide-4](#decide-4)] that:\n\n- applies to the supplied review scope;\n- gives the exact evaluated repository revision;\n- affirmatively establishes that no unsettled findings remain.',
-    );
-    expect(itemBody('decide-7')).toContain(
-      'When `review` [[decide-4](#decide-4)] returns an authored abort or failure, or a terminal result that leaves unestablished any fact that completion requires [[decide-6](#decide-6)], `decide` shall report the failure and the last `decide`-owned commit [[decide-14](#decide-14)] to its caller.',
-    );
-    expect(itemBody('decide-8')).toContain(
-      'When the nested `review` call [[decide-4](#decide-4)] fails outside its authored result contract, `decide` shall park as failed and retain the control-plane error instead of reporting an authored review outcome.',
-    );
+    for (const [id, phrases] of [
+      ['decide-6', [
+        shape,
+        clean,
+        ready,
+        blocked,
+        'copying returned review evidence verbatim',
+      ]],
+      ['decide-7', [
+        'returns an authored failure or returns invalid output',
+        failed,
+        'omitting the error for an abort without one',
+      ]],
+      ['decide-8', ['shall park as failed and retain the control-plane error']],
+      ['decide-15', ['only the `review-failed` final', 'unfinished for retained resumption']],
+    ] as const) {
+      const body = itemBodies.find((item) => item.id === id)?.body;
+      for (const phrase of phrases) expect(body, id).toContain(phrase);
+    }
 
     const review = states.reviewCommit?.invoke;
     const route = (transition: RawTransition | undefined) => ({
@@ -619,10 +653,14 @@ describe('DECIDE GEARS to FSM compilation', () => {
       actions: transition?.actions,
     });
     expect({
-      approved: route(
+      clean: route(
         Array.isArray(review?.onDone) ? review.onDone[0] : review?.onDone,
       ),
-      invalid: route(Array.isArray(review?.onDone) ? review.onDone[1] : undefined),
+      readyWithFindings: route(
+        Array.isArray(review?.onDone) ? review.onDone[1] : undefined,
+      ),
+      blocked: route(Array.isArray(review?.onDone) ? review.onDone[2] : undefined),
+      invalid: route(Array.isArray(review?.onDone) ? review.onDone[3] : undefined),
       authoredFailure: route(
         Array.isArray(review?.onError) ? review.onError[0] : review?.onError,
       ),
@@ -630,10 +668,20 @@ describe('DECIDE GEARS to FSM compilation', () => {
         Array.isArray(review?.onError) ? review.onError[1] : undefined,
       ),
     }).toEqual({
-      approved: {
-        guard: 'reviewApproved',
+      clean: {
+        guard: 'reviewClean',
         target: 'done',
-        actions: 'rememberReviewApproval',
+        actions: 'rememberReviewAssessment',
+      },
+      readyWithFindings: {
+        guard: 'reviewReadyWithFindings',
+        target: 'passedWithFindings',
+        actions: 'rememberReviewAssessment',
+      },
+      blocked: {
+        guard: 'reviewHasBlocker',
+        target: 'reviewBlocked',
+        actions: 'rememberReviewAssessment',
       },
       invalid: {
         guard: '<fallback>',
@@ -658,7 +706,7 @@ describe('DECIDE GEARS to FSM compilation', () => {
       .filter(([, state]) => state.type === 'final')
       .map(([id]) => id)
       .sort();
-    expect(rootFinals).toEqual(['done', 'reportedReviewFailure']);
+    expect(rootFinals).toEqual(['done', 'passedWithFindings', 'reportedReviewFailure', 'reviewBlocked']);
 
     // DR-048: each final state also declares whether its outcome means the
     // workflow succeeded or failed, so DEV routes DECIDE's reported failure
@@ -670,10 +718,24 @@ describe('DECIDE GEARS to FSM compilation', () => {
         terminal: 'success',
       },
     });
+    expect(states.passedWithFindings?.meta).toEqual({
+      playbook: {
+        stateId: 'passedWithFindings',
+        description: states.passedWithFindings?.description,
+        terminal: 'success',
+      },
+    });
     expect(states.reportedReviewFailure?.meta).toEqual({
       playbook: {
         stateId: 'reportedReviewFailure',
         description: states.reportedReviewFailure?.description,
+        terminal: 'failure',
+      },
+    });
+    expect(states.reviewBlocked?.meta).toEqual({
+      playbook: {
+        stateId: 'reviewBlocked',
+        description: states.reviewBlocked?.description,
         terminal: 'failure',
       },
     });
@@ -700,19 +762,20 @@ describe('DECIDE GEARS to FSM compilation', () => {
 
     // Every arm entering a terminal state carries that state's own outcome, so
     // the description a host quotes holds however the run arrived there.
-    expect(entering.get('done')).toEqual(['rememberReviewApproval']);
+    expect(entering.get('done')).toEqual(['rememberReviewAssessment']);
+    expect(entering.get('passedWithFindings')).toEqual(['rememberReviewAssessment']);
+    expect(entering.get('reviewBlocked')).toEqual(['rememberReviewAssessment']);
     expect(entering.get('reportedReviewFailure')?.sort()).toEqual([
       'rememberAuthoredReviewFailure',
       'rememberUnestablishedReview',
     ]);
     expect(states.done?.description).toContain(
-      'review established no unsettled findings',
+      'no remaining findings at the reported evaluated revision',
     );
+    expect(states.passedWithFindings?.description).toMatch(/readiness for the stated use.*remaining findings/i);
+    expect(states.reviewBlocked?.description).toMatch(/issues that block readiness.*complete assessment/i);
     expect(states.reportedReviewFailure?.description).toContain(
-      "reported review's abort, failure, or unestablished result",
-    );
-    expect(states.reportedReviewFailure?.description).not.toContain(
-      'established no unsettled findings',
+      'could not obtain a valid review assessment',
     );
   });
 

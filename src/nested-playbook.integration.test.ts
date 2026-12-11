@@ -525,6 +525,7 @@ interface Harness {
     resume: string | false;
   }>;
   routerDecisions: CaptainRunResult[];
+  replies: string[];
 }
 
 function createHarness(
