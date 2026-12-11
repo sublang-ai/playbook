@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-07-17); revised (2026-12-10).
 Amended by [DR-019](019-shared-linked-runtime-factory.md), [DR-050](050-pull-request-delivery.md), [DR-106](106-a-script-step-records-its-output.md), [DR-108](108-compiled-gears-is-a-spec-package.md).
 
 ## Context
@@ -15,7 +15,7 @@ Some compiled behaviors need none of that.
 A workflow that commits to Git implicitly requires its working directory to be a repository; the setup step that checks and establishes that state is a fixed shell command with a success/failure outcome — no judgment, no language, no context.
 Running it through an LLM burns tokens and latency on a deterministic action, and makes the playbook's cheapest step its least reliable one.
 
-slc is growing an LLVM-style optimization surface: format-preserving *pass phases* that a compile opts into (slc DR-013 [[1]]), sitting between ordinary phases.
+SLC supports format-preserving optimization passes between ordinary phases (slc DR-013 [[1]]).
 The natural pass for the `playbook` pipeline rewrites mechanical GEARS items so the linked runtime executes them directly.
 That needs an execution primitive the definitions do not have: a state kind that runs without any agent.
 
@@ -28,7 +28,7 @@ That needs an execution primitive the definitions do not have: a state kind that
   The script is static apart from `<placeholder>`s relaying runtime values the machine retains; each occupies a single-quoted shell word and binds as a single-quoted literal, so reported text stays data, and the script still reads no conversation and produces no prose ([DR-050](050-pull-request-delivery.md)).
 - `gears2fsm` compiles a script item to a `script` actor invocation with typed `ScriptInput` (`stateId`, `sourceItem`, `command`, `result`) and discriminated `ScriptOutput` carrying `exitStatus` ([slc/gears2fsm.md "Setup"](../../slc/gears2fsm.md#setup)).
   Script states are not agent-invoking: no `needsBossReply`, no resume registration.
-- The shared linked-runtime factory provides the `script` actor implementation, so the linker emits no executor inside a factory-backed module ([DR-019](019-shared-linked-runtime-factory.md)): `sh -c` execution in the runtime's working directory (`PlaybookRuntimeOptions.cwd`, defaulting to the process working directory), mechanical exit-status-to-guard mapping, no port call, no adjudication, abort by child termination ([slc/link.md "Script execution"](../../slc/link.md#script-execution)).
+- The shared linked-runtime factory provides the `script` actor implementation, so the linker emits no executor inside a factory-backed module ([DR-019](019-shared-linked-runtime-factory.md)): `sh -c` execution in the runtime's working directory (`PlaybookRuntimeOptions.cwd`, defaulting to the process working directory), mechanical exit-status-to-guard mapping, no player or adjudication, abort by child termination ([slc/link.md "Script execution"](../../slc/link.md#script-execution)).
 
 ### 2. Observability without new trace types
 
@@ -39,15 +39,15 @@ That needs an execution primitive the definitions do not have: a state kind that
 ### 3. The `optimize` pass definition
 
 - A new definition `slc/optimize.md` (gears → gears, format-preserving) rewrites eligible items into script items: mechanical, static-command, environment-only effects, two-way exit-status outcome.
-  Uncertain items stay unchanged — the pass is conservative by construction, and an unoptimized playbook has identical observable behavior.
+  Uncertain items stay unchanged.
   A rewrite preserves the source's exact environmental predicate and effect, including resource location: being inside an ancestor's Git working tree does not satisfy an explicit requirement for the current directory to be its own repository root.
 - A script item is its own provenance: the pass appends no `## Optimizations` section, and nothing requires or preserves one ([DR-108](108-compiled-gears-is-a-spec-package.md)).
-- The definition ships in the package beside the other three (`./slc/*` export) and is compilable by `slc slc` like any phase definition; whether and when a compile runs it is the driver's concern (slc `-O`), not the definitions'.
+- The definition ships beside the other phase definitions under `./slc/*` and is compilable by `slc slc` like any phase definition.
+  The Playbook pipeline runs optimization by default and allows `--no-optimize` under [DR-065](065-prompt-prefix-pass.md).
 
 ### 4. Contract impact
 
-- No change to `@sublang/playbook/runtime`: no new port, no new runtime method.
-  The `script` actor is runtime-internal; `node:child_process` is imported by the shared engine rather than per artifact.
+- The shared engine imports `node:child_process` for its internal `script` actor and uses the existing runtime ports and methods.
 - `PlaybookRuntimeOptions` for a script-bearing playbook gains an optional `cwd` knob, emitted per playbook by the linker as with other per-run options.
 
 ## Consequences
@@ -55,7 +55,6 @@ That needs an execution primitive the definitions do not have: a state kind that
 - Deterministic setup steps stop costing agent calls; a compiled workflow's Git bootstrap runs in milliseconds with a mechanical outcome.
 - Hosts and trace consumers need no changes; a checker can observe scripted execution through the `playbook.script` telemetry topic and the status line.
 - The GEARS item-syntax contract now has four behavior kinds; conformance tooling that parses acting clauses adds one literal form (`Captain shall run:`).
-- Optimization is opt-in per compile: pipelines and hosts that never request the pass see byte-identical behavior to today.
 
 ## References
 

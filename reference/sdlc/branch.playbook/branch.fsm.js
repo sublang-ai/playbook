@@ -12,7 +12,7 @@ export const concurrentRoleSets = [];
 const CREATE_BRANCH_PROMPT = [
     'Prepare a new branch for this work without changing any file or making any commit.',
     "Record the starting HEAD commit. Identify the GitHub repository from the delivery remote's push URL and confirm that `gh` is authenticated for its host.",
-    'Query that repository with `gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef`. Confirm that the repository and default branch match any destination in the request or planning result.',
+    'Query that repository with `gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef`. Confirm that the repository and default branch match the requested destination, if supplied.',
     'If the destination, issue, or work is ambiguous, ask Boss one specific question before creating anything.',
     'If an issue is named, read it with `gh issue view --comments --json title,body,comments`. Use the issue URL as given, or resolve a bare issue number in the confirmed repository with `--repo`.',
     'Name the branch `issue-N-short-kebab-slug` for issue number N, otherwise a short kebab-case slug of the request.',

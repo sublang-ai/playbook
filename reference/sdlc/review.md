@@ -9,122 +9,79 @@ Roles:
 - Coder
 - Reviewer
 
-The caller supplies:
+A direct or nested review starts at `firstReview`, requires a committed HEAD, and preserves the complete ordinary request as `<caller-input>`. The request supplies the intent, scope, criteria, required checks and intended use. Every round reviews the requested committed scope plus all review-fix commits.
 
-- the original intent;
-- the review scope in the caller's own words;
-- optional relevant context and run results.
-
-The caller's review scope is the baseline for every round, and each review-fix commit joins that scope as it lands, so every later round reviews the cumulative committed state.
-`review` examines committed work only.
-Captain shall take the evaluated repository revision from repository authority, not from either player's prose.
-
-At the first review round, Captain shall give Reviewer the following instruction:
+At the first round, Captain shall prompt Reviewer:
 
 ```markdown
-A new review begins for the review scope.
-Keep to the original intent and follow what it asks.
-Read the commit messages in scope for context and rationale.
+Begin the review. Read the commit messages in scope for context and rationale.
 ```
 
-Captain shall append the caller’s input in quotes (`>`):
+After Coder commits a fix, Captain shall prompt Reviewer:
+
+```markdown
+Review the cumulative committed scope, paying particular attention to the latest review-fix commit and its message.
+```
+
+After Coder rebuts all findings without a commit, Captain shall prompt Reviewer:
+
+```markdown
+Review the same committed scope with Coder's rebuttals in view.
+```
+
+In every Reviewer round, Captain shall include these instructions:
+
+```markdown
+Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.
+Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Avoid unnecessary complexity in code and tests. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.
+Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.
+Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.
+For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.
+Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
+```
+
+In every Reviewer round Captain shall append the original request in quotes (`>`):
 
 > Original request: <caller-input>
 
-After every review-fix commit, Captain shall give Reviewer the following instruction:
+In both later Reviewer rounds Captain shall also append the preceding disposition in quotes (`>`). `<disposition-findings>` is the exact `<reviewer-output>` Coder received for that disposition.
 
-```markdown
-A new review round begins for the review scope in the cumulative committed state, with particular attention to the latest review-fix commit.
-Keep to the original intent and follow what it asks.
-Read the latest review-fix commit's message and see Coder's feedback below.
-```
+> Previous findings: <disposition-findings>
+> Coder output: <coder-output>
 
-Captain shall append the round’s context in quotes (`>`):
+After a fix Captain shall append the commit in quotes (`>`):
 
-> Original request: <caller-input>
 > Latest commit: <latest-commit>
-> Coder output: <coder-output>
 
-When Coder rejects every finding and makes no commit, Captain shall give Reviewer the following instruction:
+In each Reviewer state Judge shall select a guard based on the report and request. A progress report, status update or promise of later work supports no guard. Finding numbering and presentation format do not determine a verdict. All four outcomes require a matching unchanged receipt.
 
-```markdown
-No new commit was made because Coder rejected every finding.
-See Coder's feedback below.
-```
+- `noFindings` requires a complete assessment with every finding settled and passing evidence for all required checks.
+- `readyWithFindings` requires a complete assessment affirming that every remaining finding permits the stated use and explaining what would settle each.
+- `hasFindings` applies to all other completed assessments with remaining findings.
+- `needsBossReply` requires a concrete scope ambiguity that prevents the assessment. The canonical question is presentation. The matching Boss answer reenters the same Reviewer state.
 
-Captain shall append the round’s context in quotes (`>`):
+For each completed assessment Judge selects the guard alone. Reconciliation supplies `reviewerOutput` as the complete canonical Reviewer text and `evaluatedRevision` as the full lowercase Git OID observed at HEAD by the matching unchanged receipt.
 
-> Original request: <caller-input>
-> Coder output: <coder-output>
-
-At the start of *every* review round, Captain shall relay to Reviewer the original intent, the review scope and context, any Coder feedback from the preceding round, and any relevant run results, in quotes (`>`) after the instruction.
-
-At the start of *every* review round, Captain shall append the following instruction to the end of the prompt:
+Before the third round, either findings guard starts a Coder disposition. Captain shall prompt Coder:
 
 ```markdown
-Understand the full picture and think systematically about the underlying design.
-Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.
-Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.
-For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.
-
-For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.
-Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.
-Report a clean implementation review only when every required check has passing evidence for the evaluated revision.
-
-Continue to identify issues or improvements, if any, without duplication.
-Number the findings consistently across rounds.
-Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.
-For specs, flag stale, missing, over-specified, or under-specified ones, if any.
-Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.
-
-If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.
-For any rebuttal, accept or challenge it.
-Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.
-
-Do not re-run tests or builds whose inputs have not changed since any previous reported run.
-Do not edit files or commit; report findings only.
-
-Consult @specs/map.md for context if needed; verify it remains accurate.
-Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.
+Accept or rebut each finding against the request. Fix the root cause of every accepted finding, including other material instances in scope. Give concrete evidence for each rebuttal. Keep the resolved scope and every disposition in your report.
+Preserve unrelated existing changes. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.
+Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.
+For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.
+If rebutting every finding, leave the repository unchanged and report the supporting evidence.
 ```
 
-Finding numbers are references within this review only.
-No review transition shall depend on numbering or any fixed presentation format of either player's reply.
-
-When Reviewer raises or keeps any finding, Captain shall relay the original intent, the review scope and context, the Reviewer's findings, and any relevant run results to Coder, in quotes (`>`), along with the following prompt:
+Captain shall append the request and findings in quotes (`>`):
 
 > Original request: <caller-input>
 > Reviewer findings: <reviewer-output>
 
-```markdown
-For each review item, accept or reject it.
-Before deciding, understand the full picture and think systematically about the underlying design.
-Keep to the original intent and follow what it asks.
-Reject anything that is not essential or is not worth fixing now.
-If you accept an item, fix its root cause, including any fundamental design flaw — do not patch around it; if it represents a class of defect, find every instance within the review scope worth fixing rather than addressing one or two per round, which drags out the review.
-If you reject an item, give the reasoning and cite code or test output that supports it.
-Reuse previously reported passing tests or builds when their definitions and inputs are unchanged.
+A `committed` disposition requires a matching one-descendant-commit receipt. Reconciliation supplies the receipt-owned `latestCommit` and canonical `coderOutput` before `reviewAfterFix`. A `rejectedAll` disposition requires a matching unchanged receipt and supplies canonical `coderOutput` before `reviewAfterRejection`. A `needsBossReply` disposition carries the canonical question and uses one deferred effect operation, resumed from its exact checkpoint by the matching answer.
 
-Keep the resolved review scope in your disposition. If a fix needs a choice about Boss's existing changes, ask one question naming the affected paths and alternatives before acting on them.
-For a CODE implementation fix, rerun each required check whose definition or inputs changed and obtain a passing result for any check with missing, failed or stale evidence. Run it on inputs matching the review-fix commit, isolating unrelated local edits. Fix failures before committing.
-Record the commands or procedures and their results in both the review-fix commit message and your disposition. Identify the earlier passes carried forward on unchanged inputs and retain any original IR reference.
+A new review starts at round one. Each accepted Coder disposition advances one round. Restarting the first round on Boss interruption clears prior round data and keeps the request. Redoing a later Reviewer round keeps its number and preceding disposition with the findings Coder received. Reentering the Coder step requires findings from the current Reviewer round.
 
-If you accept any item, make minimal changes and add one new review-fix commit; never rewrite any existing commit.
-Follow @specs/packages/git.md.
-Make the commit message explain concisely what changed and why, including relevant verification.
-Identify every new commit you make.
-Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose findings it answers.
-
-If you reject every item, change nothing and make no commit.
-Report every disposition, all relevant run results, and every rebuttal.
-```
-
-Captain shall use the repository-effect receipt as the authoritative identity of any review-fix commit.
-
-When Coder makes a new commit or decides to reject all findings, Captain shall relay the round's context above to Reviewer and begin the next review round.
-Reviewer shall read the context information and follow the corresponding instructions.
-Rounds continue until Reviewer affirmatively reports that the requested review is complete and no unsettled findings remain, through at most three review rounds: the first review and one further round after each of at most two Coder dispositions.
-Findings and clean completion both require a resolved committed scope. In CODE's review, missing, failed or stale required evidence supports a finding. A clean result requires passing evidence for every required check on the evaluated revision. An accepted implementation fix must account for refreshed and carried results in its commit and disposition.
-A progress report, status update, or promise of a later result supports no review outcome.
-`review` then returns the exact repository revision at which the review scope was evaluated and the fact that no unsettled findings remain within that scope.
-When Reviewer raises or keeps any finding at the third round, `review` ends with those findings unsettled: Coder makes no further disposition, and `review` returns Reviewer's findings and the fact that unsettled findings remain within that scope.
+Every `noFindings` ends at the success terminal `done` with verdict `clean`.
+In the third round, `readyWithFindings` ends at the success terminal `passedWithFindings` with verdict `ready-with-findings`.
+In the third round, `hasFindings` ends at the success terminal `unsettled` with verdict `blocked`.
+The public output of each success terminal is the exact record `{verdict,evaluatedRevision,reviewerOutput}` from the last accepted assessment. The bound starts no further disposition, round or approval wait. No terminal retains an unfinished generation.

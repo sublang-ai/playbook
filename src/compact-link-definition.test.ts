@@ -36,8 +36,7 @@ it('ships the full contract and keeps the rejected compact recipe outside the pa
     expect(full).toContain('## Optional deterministic materialization');
     expect(full).not.toContain('## Supported recipe');
     expect(sha(recipe)).toBe('a00a5b7996d1449bff312299f804906256c6dcd5fef18d472dd99833c6d0f7dc');
-    // The current helper includes an accepted labelled/nested CODE profile.
-    // Frozen historical inputs remain unshipped reproduction artifacts.
+    // Pin the shipped helper separately from the frozen experiment.
     expect(sha(read('slc/materialize-link.mjs'))).toBe('60d4254c37d64454da9160fbb0d8f63911ca73a78fe927be94ee2073646c12d1');
     expect(sha(read('scripts/experiments/materialize-link-v2.mjs'))).toBe('fe7336bc4c1511c4170ac3cdaeda4ffc30f3848b40ae7301f6660c20067e58e0');
     // Historical bytes are checked in the archive-only test below. The live

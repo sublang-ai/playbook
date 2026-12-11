@@ -86,11 +86,16 @@ export interface PlaybookInput {
 }
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
-/** Public output interface of the packaged builtin `review`. */
-export interface ReviewPassOutput {
-    readonly noUnsettledFindings: true;
+type ReviewAssessment = {
     readonly evaluatedRevision: string;
-}
+    readonly reviewerOutput: string;
+} & ({
+    readonly verdict: 'clean';
+} | {
+    readonly verdict: 'ready-with-findings';
+} | {
+    readonly verdict: 'blocked';
+});
 export interface CompactError {
     readonly name: string;
     readonly message: string;
@@ -117,6 +122,17 @@ export type CodeOutput = {
     readonly finalEvaluatedRevision: string;
     readonly allReviewsPassed: true;
 } | {
+    readonly status: 'ready-with-findings';
+    readonly lastCodeCommit: string;
+    readonly finalEvaluatedRevision: string;
+    readonly reviewerOutput: string;
+} | {
+    readonly status: 'review-blocked';
+    readonly lastCodeCommit: string;
+    readonly assessment: Extract<ReviewAssessment, {
+        verdict: 'blocked';
+    }>;
+} | {
     readonly status: 'review-failed';
     readonly lastCodeCommit: string;
     readonly error: CompactError;
@@ -130,6 +146,7 @@ export interface CodeContext {
     readonly runResults: string;
     /** `<caller-input>`: the caller's coding request and relevant context. */
     readonly callerInput?: string;
+    readonly assessment?: ReviewAssessment;
     /** The accepted `latestCommit` of the latest phase: the last `code`-owned commit. */
     readonly codeCommit?: string;
     /** `<code-commits>`: every phase's accepted commit of this run, oldest first. */
@@ -144,8 +161,6 @@ export interface CodeContext {
     readonly irTask?: string;
     /** The accepted outcome of the latest phase. */
     readonly phaseOutcome?: PhaseOutcome;
-    /** Revision evaluated by the passing review. */
-    readonly evaluatedRevision?: string;
     /** Compact failure CODE reports when review did not pass a phase. */
     readonly reviewError?: CompactError;
     /** Sanitized evidence of the review result that ended CODE. */
@@ -229,10 +244,10 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
         readonly resumeStateId: ResumableStateId;
     };
 } | {
-    type: "rememberReviewPass";
+    type: "rememberAssessment";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberReviewNotPassed";
+    type: "rememberInvalidAssessment";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "rememberMalformedBossReply";
@@ -253,10 +268,10 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
     type: "authoredReviewFailure";
     params: unknown;
 } | {
-    type: "needsBossReplyWithQuestion";
+    type: "reviewBlocked";
     params: unknown;
 } | {
-    type: "reviewPassed";
+    type: "needsBossReplyWithQuestion";
     params: unknown;
 } | {
     type: "validStartCode";
@@ -264,11 +279,28 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
 } | {
     type: "emptyBossReply";
     params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "firstPhase" | "irTaskPhase" | "reviewIntent" | "reviewFailed", string, CodeInput, {
+} | {
+    type: "reviewPassed";
+    params: unknown;
+} | {
+    type: "reviewReadyWithFindings";
+    params: unknown;
+}, never, "done" | "failed" | "ready" | "awaitBossReply" | "firstPhase" | "irTaskPhase" | "reviewIntent" | "reviewBlocked" | "reviewFailed" | "passedWithFindings", string, CodeInput, {
     readonly status: "complete";
     readonly lastCodeCommit: string;
     readonly finalEvaluatedRevision: string;
     readonly allReviewsPassed: true;
+} | {
+    readonly status: "ready-with-findings";
+    readonly lastCodeCommit: string;
+    readonly finalEvaluatedRevision: string;
+    readonly reviewerOutput: string;
+} | {
+    readonly status: "review-blocked";
+    readonly lastCodeCommit: string;
+    readonly assessment: Extract<ReviewAssessment, {
+        verdict: "blocked";
+    }>;
 } | {
     readonly status: "review-failed";
     readonly lastCodeCommit: string;
@@ -294,11 +326,17 @@ export declare const codeMachine: import("xstate").StateMachine<CodeContext, {
         readonly failed: {
             id: "failed";
         };
+        readonly reviewBlocked: {
+            id: "reviewBlocked";
+        };
         readonly reviewFailed: {
             id: "reviewFailed";
         };
         readonly done: {
             id: "done";
+        };
+        readonly passedWithFindings: {
+            id: "passedWithFindings";
         };
     };
 }>;

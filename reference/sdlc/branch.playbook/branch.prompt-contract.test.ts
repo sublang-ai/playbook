@@ -53,6 +53,7 @@ describe('BRANCH player prompt composition', () => {
     for (const clause of [
       "delivery remote's push URL",
       'gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef',
+      'match the requested destination, if supplied',
       'gh issue view --comments --json title,body,comments',
       'ask Boss one specific question before creating anything',
       'free both locally and on the delivery remote',

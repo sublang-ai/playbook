@@ -8,6 +8,7 @@ export const reviewStateCountLabels = {
 };
 export const reviewCopyPasteGuardNames = [
     'hasFindings',
+    'readyWithFindings',
     'committed',
     'rejectedAll',
 ];
@@ -47,7 +48,7 @@ export function validateReviewOptions(optionSlice) {
 export const reviewPlaybookRegistryEntry = {
     id: 'review',
     command: 'review',
-    intent: 'review committed changes against their intent, verify implementation checks and resolve findings',
+    intent: 'assess committed changes against the requested intent, criteria, required checks and intended use',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
@@ -55,7 +56,9 @@ export const reviewPlaybookRegistryEntry = {
     }),
     requiredRoleIds: ['coder', 'reviewer'],
     concurrentRoleSets: [],
-    repositoryEntry: Object.freeze({ firstReview: 'existing-work' }),
+    repositoryEntry: Object.freeze({
+        firstReview: 'existing-work',
+    }),
     summaryPolicy: reviewSummaryPolicy,
     validateOptions: validateReviewOptions,
     createRuntime(options, hostCapabilities) {

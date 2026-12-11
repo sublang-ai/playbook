@@ -194,7 +194,12 @@ When integration tests build records for a fresh run, a resumed run, an adopted 
 
 ### troubleshooting-18
 
-When integration tests have Boss ask why a parked run stopped, why a run that ended at a failure terminal ended, and about an earlier run, they shall observe the investigation selected by its id for the first two and refused for the third, a selection made for one run refused once another is within reach, a host selection deciding the turn, none started by the turn that stopped the run, and a pending question still pending afterwards [[troubleshooting-6](#troubleshooting-6)] [[troubleshooting-7](#troubleshooting-7)].
+When the integration suite drives the real shell, it shall verify investigation reach and selection in each case [[troubleshooting-6](#troubleshooting-6)] [[troubleshooting-7](#troubleshooting-7)]:
+
+| Case | Required proof |
+| --- | --- |
+| Parked run, run that reached a failure terminal, and earlier run | Boss's question selects the investigation by id for the first two and is refused for the third. A selection made for one run is refused once another is within reach. A host selection decides its turn. The turn that stops a run starts no investigation. An investigation leaves a pending question pending. |
+| Caller ends at a failure terminal after its nested REVIEW returns `blocked`, then a direct REVIEW waits on a question and completes with `blocked` | The direct run is within reach while its question is pending. Once idle, the shell offers the caller root's investigation. A question about the completed direct assessment is answered from the session's recorded history, with no investigation of that run advertised or invoked. |
 
 ### troubleshooting-19
 

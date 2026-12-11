@@ -423,7 +423,7 @@ When Boss gives a topic, Captain shall prompt Coder:
 Where Source requires one playbook to call a statically known playbook,
 text2gears shall emit an item whose behavior uses
 `Captain shall call playbook <playbook-id>:` and whose blockquote is the
-complete JSON-safe input-text template for that call.
+complete JSON-safe request template for that call.
 The literal target id shall be a stable configured playbook id, not a slash
 command or module specifier.
 In both literal and dynamic nested-call forms, the behavior's verb phrase shall
@@ -455,7 +455,7 @@ first-class dynamic form
 The backtick-delimited name identifies a typed FSM context field whose runtime
 value is the target playbook id; it is not itself a target id.
 The blockquote shall be exactly one placeholder naming the typed context field
-whose runtime string is the complete child input text.
+whose runtime string supplies the complete child request.
 
 Example:
 
