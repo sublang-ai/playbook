@@ -151,7 +151,7 @@ Where `PlaybookSession.playerSessions` is supplied, the `PlayerSessionStore` sha
 | `update(roleId: string, resumeToken?: string): void` | Replace that local role's token with the supplied nonempty token, or clear it when the validated `ok` result authorizes an omitted token; aborted/error omission does not call `update`. |
 | `snapshot(): Readonly<Record<string, string>>` | Return the complete current view as local-role keys mapped to nonempty tokens. |
 | `restore(tokens: Readonly<Record<string, string>>): void` | Replace the complete current view by clearing every binding visible to the frame and then installing exactly the supplied local-role entries. |
-| Host-provided frame view | Reject an unknown local role, map every accepted local role through the frame's explicit player binding before accessing the Captain-session ledger of [[playbook-captain-26](playbook-captain.md#playbook-captain-26)], reject inconsistent restored tokens when two local roles map to one player, and leave players outside that frame view unchanged during `restore`. |
+| Host-provided frame view | Reject an unknown local role, map every accepted local role through the frame's explicit player binding before accessing that root call’s player ledger under [[playbook-captain-26](playbook-captain.md#playbook-captain-26)], reject inconsistent restored tokens when two local roles map to one player, and leave players outside that frame view unchanged during `restore`. |
 
 ### Runtime compatibility
 
@@ -968,11 +968,9 @@ Fresh adoption identity, counters, and trace lineage shall follow [[playbook-run
 
 #### playbook-runtime-63
 
-Where an adopted runtime whose target session supplies `roleBindings` and a `PlayerSessionStore` frame-local view of the target Captain-session player ledger later invokes a local role, it shall derive the player id and prompt identity exclusively from those detached target bindings and shall select continuation from that target ledger view at the invocation boundary, immediately before the player start trace and host call ([[playbook-runtime-15](#playbook-runtime-15)], [[playbook-runtime-55](#playbook-runtime-55)], and [[playbook-captain-26](playbook-captain.md#playbook-captain-26)]).
-The selected current token shall be passed through exactly, while `false` shall start a fresh conversation; the adopted snapshot's inert `roleResumeTokens` shall never be a fallback for either result ([[playbook-runtime-61](#playbook-runtime-61)] and [DR-038](../decisions/038-universal-run-resumption.md) §4).
-The player-start trace shall carry the target binding's player id and the selected continuation ([[playbook-runtime-37](#playbook-runtime-37)]).
-Where that post-adoption call returns a validated nonempty replacement token, the runtime shall update the same target ledger view ([[playbook-runtime-58](#playbook-runtime-58)]).
-Thus a shared player that advanced after retention shall continue from its newer ledger token, while a replacement player whose current ledger selection is `false` shall use its new player and prompt identities and start fresh.
+When an adopted runtime invokes a local role, it shall take the player id and prompt identity from the target role binding [[playbook-runtime-15](#playbook-runtime-15)] and select continuation immediately before the start trace and host call from the supplied frame view of the adopted job’s ledger [[playbook-runtime-55](#playbook-runtime-55)] [[playbook-captain-47](playbook-captain.md#playbook-captain-47)].
+The start trace and host call shall use the selected token or explicit `false` [[playbook-runtime-37](#playbook-runtime-37)], and a validated replacement token shall update that same view [[playbook-runtime-58](#playbook-runtime-58)].
+The retained runtime snapshot’s role-token projection shall remain inert [[playbook-runtime-61](#playbook-runtime-61)].
 Where the target session supplies no `PlayerSessionStore`, adoption shall leave runtime-private continuation empty, so the first post-adoption call starts fresh ([[playbook-runtime-38](#playbook-runtime-38)]).
 
 #### playbook-runtime-65
@@ -1668,7 +1666,7 @@ When the integration suite initializes a runtime with valid and malformed `Playb
 
 #### playbook-runtime-56
 
-Where the integration suite initializes a runtime with a fake `PlayerSessionStore` and drives a host-mapped nested frame, it shall fail unless the declared store methods have the exact synchronous signatures of [[playbook-runtime-58](#playbook-runtime-58)], every call uses the frame-local role key, the host view maps that key to the Captain-session player ledger, selection occurs before the player-start trace and call, replacement or authorized `ok` clearing occurs before the player-finish trace and adjudication, aborted/error omission performs no update, snapshot returns local-role keys, aliased roles cannot restore conflicting tokens, restore replaces exactly the frame view without clearing another player, and a rejected host call preserves the prior selection (verifying [[playbook-runtime-55](#playbook-runtime-55)] and [[playbook-runtime-58](#playbook-runtime-58)]).
+Where the integration suite initializes a runtime with a fake `PlayerSessionStore` and drives a host-mapped nested frame, it shall fail unless the declared store methods have the exact synchronous signatures of [[playbook-runtime-58](#playbook-runtime-58)], every call uses the frame-local role key, the host view maps that key to the bound player in the root call’s ledger, selection occurs before the player-start trace and call, replacement or authorized `ok` clearing occurs before the player-finish trace and adjudication, aborted/error omission performs no update, snapshot returns local-role keys, aliased roles cannot restore conflicting tokens, restore replaces exactly the frame view without clearing another player, and a rejected host call preserves the prior selection (verifying [[playbook-runtime-55](#playbook-runtime-55)] and [[playbook-runtime-58](#playbook-runtime-58)]).
 
 #### playbook-runtime-106
 
@@ -1800,7 +1798,7 @@ It shall fail unless adopting a suspended nested snapshot reconstructs the exact
 
 #### playbook-runtime-64
 
-Where the integration suite adopts one parked snapshot into fresh target sessions, it shall fail unless an unchanged player's current ledger token is selected exactly, a shared player's newer ledger token after adoption wins over the retained projection, and a replacement player with a `false` current selection starts fresh under the target binding's player and prompt identities (verifying [[playbook-runtime-63](#playbook-runtime-63)]).
+Where the integration suite adopts one parked snapshot into fresh target sessions, it shall fail unless a bound player selects its exact token from the adopted job’s store even when its retained frame projects an older token, and a target binding with a `false` selection starts fresh with its current player and prompt identities even when the retained frame projects a token (verifying [[playbook-runtime-63](#playbook-runtime-63)]).
 For every supplied-store case, it shall fail unless adoption itself performs no selection, restore, or update (verifying [[playbook-runtime-61](#playbook-runtime-61)] and [[playbook-runtime-63](#playbook-runtime-63)]).
 It shall fail unless the first resumed player invocation selects exactly once before its start trace and host call, the start trace names the target player and selected continuation, and a validated result carrying a replacement token updates that same target store (verifying [[playbook-runtime-55](#playbook-runtime-55)] and [[playbook-runtime-63](#playbook-runtime-63)]).
 It shall also fail unless the storeless adoption path starts fresh rather than seeding private continuation from the retained projection (verifying [[playbook-runtime-61](#playbook-runtime-61)] and [[playbook-runtime-63](#playbook-runtime-63)]).

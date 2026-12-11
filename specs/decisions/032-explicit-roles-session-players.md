@@ -5,15 +5,15 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-08-12).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-009](009-generic-playbook-cli-and-registry.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-015](015-per-run-agent-tuning.md), [DR-018](018-gears-grammar-provenance-from-spex.md), [DR-019](019-shared-linked-runtime-factory.md), [DR-021](021-inline-agent-settings.md), [DR-022](022-runtime-compatibility-contract.md), [DR-031](031-shared-captain-session-front-ends.md).
-Amended by [DR-075](075-subagent-model-is-tuning.md), [DR-103](103-independent-ultracode-tuning.md), [DR-105](105-runtime-owned-seed-and-delegation.md).
+Amended by [DR-075](075-subagent-model-is-tuning.md), [DR-103](103-independent-ultracode-tuning.md), [DR-105](105-runtime-owned-seed-and-delegation.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
 The current design uses “player” for both a playbook-local work function and a host agent conversation.
 It gives each playbook a namespaced fallback player, then silently replaces a nested role's configured agent when an ancestor happens to use the same role name.
-That inference makes session sharing depend on spelling, can ignore a child's configured settings, and ends shared continuation when the root engagement finishes.
+That inference makes player sharing depend on spelling and can ignore a child's configured settings.
 
 Durable continuation also freezes the complete launch configuration.
 A user who updates a player from one model to another therefore resumes the old model even when the provider can continue the same conversation under the new model.
@@ -49,18 +49,13 @@ Each manifest shall declare `concurrentRoleSets` derived from its fixed parallel
 Unused top-level players are permitted and do not enter the host roster or readiness gate until a binding references them.
 The launch plan shall retain each referenced player's normalized top-level defaults separately from each role's resolved tuning selections; a role override shall not mutate or replace the shared player's defaults for another role.
 
-### 3. Player continuity belongs to the Captain session
+### 3. Player calls to one conversation are ordered
 
-A concrete player conversation is identified by the logical Captain session id and player id.
-The logical Captain session shall own one continuation ledger keyed by player id, initialized for every referenced player with its fixed adapter, instruction, and permissions and retaining its latest opaque resume token across root completion, nested playbooks, process hand-off, and both front ends.
-Equal player ids intentionally share that sequential conversation; distinct ids never share even when their settings are equal.
-A player id reused under a different adapter is incompatible with its established ledger entry.
-Simultaneous calls resolving to one player shall reject rather than fork or silently serialize one continuation chain.
+Simultaneous calls resolving to one player in its root job ([DR-119](119-player-conversations-belong-to-the-root-call.md)) shall reject rather than fork or silently serialize one continuation chain.
 The resolved player id shall remain transaction-owned from host-call admission through the owning runtime's synchronous validated-result update.
 Only that exact update may atomically publish or clear the token and release the lane.
-A resolved transition that cannot be validated or committed shall quarantine the lane for the logical session rather than unlock an uncertain prior token, while a rejected provider promise with no result shall preserve the prior token and release after it settles.
+A resolved transition that cannot be validated or committed shall quarantine that job's player lane, while a rejected provider promise with no result shall preserve the prior token and release after it settles.
 After a validated resolved call, the ledger shall replace the prior token when the result carries a non-empty token, clear it only when an `ok` result omits one, and preserve it when an `aborted` or `error` result omits one; a rejected call with no result shall likewise preserve the prior token.
-There is no time, turn-count, root-engagement-count, or model-change limit while the durable Captain session and provider continuation remain usable.
 
 The session Captain remains a distinguished top-level agent rather than an entry in `players`.
 Its durable conversation follows the same immutable-adapter and current-tuning rules.
@@ -77,7 +72,7 @@ The stored enabled catalog and structural projection shall remain authoritative 
 The current structural projection restricted to the stored playbook ids, Captain, and players referenced by those stored playbooks shall reproduce their prepared module identities, manifest contracts, effective commands, runtime options, required roles, explicit role-to-player ids, adapters, instructions, and permissions.
 A missing or changed stored member shall reject before agent work, while additional current playbooks and players unreferenced by the stored catalog shall neither invalidate nor enter the reopened session; a new logical session is required to change that topology or provider identity.
 
-The next Captain or player call shall use the current normalized tuning — model, effort, optional fast mode, subagent model, subagent effort, and Ultracode — for its stable id while resuming the stored provider token under the established adapter.
+The next Captain or player call shall use the current normalized tuning — model, effort, optional fast mode, subagent model, subagent effort, and Ultracode — for its stable id and continue any eligible provider conversation under the established adapter.
 Normalization shall represent each model and effort selection explicitly as either one concrete value or `provider-default`, so an explicit provider-default selection clears the configured pin for the call.
 Fast mode shall remain an optional plain boolean: top-level omission selects the provider default, role omission inherits its player's top-level value, and explicit `false` is a retained literal request rather than a provider-default sentinel.
 The host shall pass both complete model and effort selections plus the optional effective fast mode on every call on the selected conversation.
@@ -91,7 +86,7 @@ An uncertain-turn retry shall instead use the exact config and bindings recorded
 
 ### 5. Persistence and transition
 
-The durable shell snapshot shall carry the Captain's fixed agent envelope and the player continuation ledger as common Captain-session state in chat as well as engaged modes, and every live frame shall carry its exact role-to-player binding projection.
+The durable shell snapshot shall carry the Captain's fixed agent envelope in chat and engaged modes, and every live frame shall carry its exact role-to-player binding projection.
 Session records shall distinguish persisted structure and attempted settings from the current tuning applied at an ordinary reopen.
 Linked-runtime traces and corresponding shell telemetry shall retain both the local role id and resolved player id where both are known.
 
@@ -101,14 +96,13 @@ The source change from `Players:` to `Roles:` is mechanical only where no alias 
 Linked artifacts shall declare their local-role metadata through an explicit artifact schema under [DR-022](022-runtime-compatibility-contract.md).
 Every registry shall advertise its artifact schema, including bespoke profiles, and the shared factory and Captain host shall reject artifact schema `1`, declaration-free artifacts, or a registry/factory disagreement because their `player` values may contain linker-time bindings or aliases that cannot be reinterpreted safely as local roles.
 Linked-runtime trace schemas from `3` on carry required local `roleId` and optional resolved `playerId` on player-call boundaries without reinterpreting trace schema `2`'s overloaded player identity.
-Runtime and complete shell snapshot schemas from `3` on carry session player ledgers, local-role token projections, and discriminated Captain-or-role Boss-question ownership, and reject earlier schemas rather than guess former player semantics.
+Runtime and complete shell snapshot schemas from `3` on distinguish player and local-role identity and discriminate Captain-or-role Boss-question ownership, and reject earlier schemas rather than guess former player semantics.
 
 ## Consequences
 
-- Session sharing becomes an explicit configuration choice instead of a role-name side effect.
-- CODE, REVIEW, and DECIDE can share a Coder or Reviewer by naming the same player while applying role-specific invocation settings.
+- CODE, REVIEW, and DECIDE can share a Coder or Reviewer within one root call by naming the same player while applying role-specific invocation settings.
 - A session can move from Opus 4.8 to Opus 5 without losing its Claude conversation, subject to provider support.
-- Top-level players are identity-bearing session lanes rather than the reusable setting profiles rejected by [DR-021](021-inline-agent-settings.md).
+- Top-level players carry the identity used to resolve each role binding.
 - Active workflow state and security-sensitive provider identity remain stable while ordinary tuning can evolve.
 - A reopened session retains its saved catalog; newly enabled playbooks and their additional players become available only in a new logical session.
 - The tmux-play host contract must accept segmented player ids and complete per-call effective settings before this design can be implemented.

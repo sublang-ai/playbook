@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-08-27).
 Amends [DR-034](034-durable-failure-retry-continuity.md).
-Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md).
+Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -47,10 +47,10 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
    A nominated predecessor that disappears or is superseded by another newest valid boundary during authoritative reread likewise declines adoption without retrying or falling through.
    Adoption validates an exact envelope: working directory, root playbook id and its complete catalog-entry structure — registry module identity, manifest command, options, and role set — and the artifact schema of every frame in the generation.
    Deterministic envelope drift declines adoption and starts with an empty map rather than blocking unrelated fresh work.
-   A referenced player's own structural members may differ; such a role resumes with a fresh conversation, while tuning changes exactly as ordinary continuation allows.
+   A referenced player's own structural members may differ, and tuning may change as ordinary continuation allows.
 
-4. **The Captain-session player ledger is the sole conversation authority.**
-   Adoption never restores the retained snapshots' role-token projections: a shared player may have advanced through another playbook after capture, so the adopting runtime binds each role from the current ledger, and a role the ledger cannot supply starts a fresh conversation and re-grounds from the procedure's externalized effects.
+4. **Retained runtime snapshots carry no conversation authority.**
+   Adoption treats retained role-token projections as inert and follows the root job's provider-hint ownership under [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 5. **Adoption starts a new trace lineage.**
    An adopted generation runs under fresh runtime session UUIDs and fresh counters, and the adoption boundary is traced with the source session and generation identity, so no trace begins mid-sequence and causal lineage stays explicit.
@@ -75,6 +75,5 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
 - A root that reaches an unfinished terminal before it has a work-bearing generation still settles and preserves its terminal meaning; the absent retention update leaves any earlier generation untouched.
 - A capability-less descendant can prevent the current stack from becoming a retained generation but does not itself erase an earlier complete generation or block ordinary same-session snapshot continuation; clean completion still clears retention.
 - Runtimes without the adoption capability keep today's behavior; universality is the mechanism and its gating, not a claim about bespoke runtimes.
-- Cross-adapter resumption cannot restore a player's conversation; fidelity rests on externalized effects, per the stated authoring principle.
 - A retained generation can be stale against a world that moved on; the resumed state's own first act observes the world, so staleness surfaces through normal review and failure paths rather than silently.
 - Like uncertain retry, resumption may duplicate external effects attempted in the interrupted span, and the shell's warnings say so; the runtime's at-most-once apply semantics are unchanged.
