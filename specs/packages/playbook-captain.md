@@ -755,7 +755,8 @@ The host shall apply concrete selections literally and resolve a provider-defaul
 For a Claude primary model, this selection omits the model from the host request: the native SDK selects the model.
 On resume, `ANTHROPIC_MODEL` from the process environment or native `settings.env` overrides the session model; without that override the native SDK retains the session selection, including when only the top-level `model` key in Claude Code’s own `settings.json` changes.
 The host shall interpret a present fast-mode boolean, subagent-model string, or subagent-effort string literally and absence as the provider default, and reject an unsupported present boolean or string before provider work ([DR-075](../decisions/075-subagent-model-is-tuning.md), [DR-076](../decisions/076-subagents-delegate-by-default.md)); inability to enforce any selection on the resumed conversation shall reject the call.
-The wrapper shall route a sub-runtime `callPlayer(localRole, …, { resume })` to `context.callPlayer(<effectiveHostPlayerId>, …)` only when `resume` equals the current selection for that frame's job and player, return the host result's `resumeToken`, and preserve ordinary setting/execution failures without retry.
+The wrapper shall reject a sub-runtime `callPlayer(localRole, …, { resume })` before dispatch if `resume` differs from the current selection for that frame's job and bound player.
+For an admitted call, the wrapper shall forward the exact selection to `context.callPlayer(<effectiveHostPlayerId>, …)`, return the host result's `resumeToken` unchanged, and preserve ordinary setting/execution failures without retry.
 The shell shall distinguish ordinary fresh selection from provider-continuity recovery and apply the shared host's reset and fresh-attempt rules [[session-storage-8](session-storage.md#session-storage-8)].
 The shell shall track each delegated-call transaction by root session id and resolved player id, with its exact frame, role, and invocation as owner, and reject a simultaneous second call for that job and player rather than fork or serialize its continuation.
 A token-changing result shall remain logically in flight after the host promise resolves until the owning runtime synchronously validates it and `PlayerSessionStore.update` atomically publishes the exact returned transition ([[playbook-runtime-55](playbook-runtime.md#playbook-runtime-55)], [[playbook-runtime-58](playbook-runtime.md#playbook-runtime-58)]); no other frame, role, or unsourced store call may publish, clear, cancel, or reuse that lane meanwhile.
@@ -1028,10 +1029,7 @@ shell session and shall never be reissued to an engagement.
 The shell shall include root and leaf session ids in its bounded ledger
 and shell FSM telemetry, keep the pinned durable-conversation token
 and recovery-history handle in the ledger under the [[playbook-captain-5](#playbook-captain-5)]
-exclusion rule, pass sub-runtime
-`playbook.trace` telemetry through unchanged, forward every explicit
-player `resume` selection to cligent's `context.callPlayer`, and
-return the authoritative host `resumeToken` unchanged.
+exclusion rule, and pass sub-runtime `playbook.trace` telemetry through unchanged.
 The logical Captain session shall own the roster of every referenced player id with its immutable adapter, instruction, and permissions, while each job shall own one continuation scope keyed by its root session UUID, with at most one current token per explicit player id ([DR-119](../decisions/119-player-conversations-belong-to-the-root-call.md)).
 Every admitted fresh user-level root through `start` or `switch` shall begin with an empty working-player scope, including a fresh start of a playbook with an older retained job.
 The roster and durable Captain conversation shall retain their session ownership [[playbook-captain-31](#playbook-captain-31)].

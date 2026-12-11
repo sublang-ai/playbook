@@ -98,7 +98,8 @@ Runtime-owned continuation survives parked Boss turns and an actor rebuild insid
 ### 4. tmux-play bridge
 
 cligent's Captain contract shall accept an optional `CallPlayerOptions.resume` value and forward it to `Cligent.run`.
-Omission preserves cligent's legacy player-level auto-resume for other Captains; the Playbook Captain path shall always forward the runtime's explicit string or `false` selection.
+Omission preserves cligent's legacy player-level auto-resume for other Captains.
+For every admitted player call, the Playbook Captain shall forward the runtime's explicit string or `false` selection.
 
 The shell shall return the host's `PlayerRunResult.resumeToken` through `PlaybookPorts` without rewriting it.
 It shall never use a nested `AgentEvent.sessionId` for continuation.
