@@ -311,6 +311,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
         ),
       );
       expect(input.command).not.toMatch(/<[A-Za-z_$#][A-Za-z0-9_$#-]*>/);
+      expect(script.getInput({}).command, id).toBe(blockquote);
       // Exactly two guards, zero-exit first, nonzero second; no needsBossReply.
       expect(item?.results).toHaveLength(2);
       expect(Object.entries(input.result)).toEqual(
@@ -352,11 +353,11 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     );
     const command = script.getInput({ ...CONTEXT, ...hostilePins }).command;
     expect(argumentsFromShell(command)).toEqual(hostileArguments);
-    for (const [, field] of argumentsForStep) {
+    for (const [placeholder, field] of argumentsForStep) {
       const missing = script.getInput({ ...CONTEXT, [field]: undefined }).command;
       expect(argumentsFromShell(missing), `without ${field}`).toEqual(
         argumentsForStep.map(([, argument]) =>
-          argument === field ? '' : CONTEXT[argument],
+          argument === field ? `<${placeholder}>` : CONTEXT[argument],
         ),
       );
     }
@@ -431,7 +432,7 @@ describe('PR Source, GEARS, and FSM agreement', () => {
 
   it('pins every authored child outcome to its compiled route', () => {
     for (const clause of [
-      'Only after `code` succeeds shall `pr` publish the fix and wait for the checks again.',
+      'Only a canonical clean `code` success authorizes fix publication at its verified and independently reviewed `finalEvaluatedRevision`, a strict descendant of the current published head.',
       'When `code` returns an authored abort or failure, or a terminal result that does not prove its success, `pr` shall fail relaying that canonical result and shall leave the pull request open.',
       'When the nested `code` call fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.',
     ]) {
@@ -443,6 +444,10 @@ describe('PR Source, GEARS, and FSM agreement', () => {
       [
         'pr-22',
         '`pr` shall publish the fix [[pr-4](#pr-4)] and wait for the checks again [[pr-5](#pr-5)] only after `code` succeeds [[pr-3](#pr-3)] [[pr-39](#pr-39)].',
+      ],
+      [
+        'pr-39',
+        'only where the result has exactly `status: \'complete\'`, `allReviewsPassed: true` and full Git OIDs for `lastCodeCommit` and `finalEvaluatedRevision`',
       ],
       [
         'pr-11',

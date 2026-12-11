@@ -47,6 +47,7 @@ export interface ReviewAfterFixPlayerInput extends PlayerInputBase {
     readonly stateId: 'reviewAfterFix';
     readonly role: 'reviewer';
     readonly sourceItem: 'REVIEW-3';
+    readonly dispositionFindings?: string;
     /** `<latest-commit>`: the receipt-owned latest review-fix commit. */
     readonly latestCommit?: string;
     /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
@@ -56,6 +57,7 @@ export interface ReviewAfterRejectionPlayerInput extends PlayerInputBase {
     readonly stateId: 'reviewAfterRejection';
     readonly role: 'reviewer';
     readonly sourceItem: 'REVIEW-4';
+    readonly dispositionFindings?: string;
     /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
     readonly coderOutput?: string;
 }
@@ -66,11 +68,9 @@ export type NeedsBossReplyOutput = {
 };
 /** Reviewer outcomes (REVIEW-1, REVIEW-3, REVIEW-4). */
 export type ReviewerOutput = {
-    readonly guard: 'hasFindings';
+    readonly guard: 'hasFindings' | 'readyWithFindings' | 'noFindings';
     readonly reviewerOutput: string;
-} | {
-    readonly guard: 'noFindings';
-    /** Effect-owned: the exact revision taken from repository authority. */
+    /** Effect-owned: the HEAD observed by the unchanged receipt. */
     readonly evaluatedRevision: string;
 } | NeedsBossReplyOutput;
 /** Coder outcomes (REVIEW-2). */
@@ -92,33 +92,30 @@ export interface ErrorRecord {
 /** Reviewer rounds REVIEW runs at most: the first and one after each of two Coder dispositions. */
 export declare const MAX_REVIEW_ROUNDS = 3;
 /** Public output interface of the packaged builtin `review`. */
-export type ReviewOutput = {
-    readonly noUnsettledFindings: true;
+export interface ReviewOutput {
+    readonly verdict: 'clean' | 'ready-with-findings' | 'blocked';
     readonly evaluatedRevision: string;
-} | {
-    /** Findings Reviewer raised or kept at the third round stay unsettled. */
-    readonly noUnsettledFindings: false;
     readonly reviewerOutput: string;
-};
+}
 /** The machine reads no input: the caller input arrives on `START_REVIEW`. */
 export type ReviewInput = Readonly<Record<never, never>>;
 export interface ReviewContext {
     /** `<caller-input>`: the caller's intent, review scope, and context. */
     readonly callerInput?: string;
-    /** `<reviewer-output>`: Reviewer's verbatim final text with findings. */
+    /** The current round's completed assessment, when present. */
+    readonly assessment?: ReviewOutput;
+    /** Older checkpoints kept their current or preceding report in this slot. */
     readonly reviewerOutput?: string;
+    /** `<disposition-findings>`: the findings supplied for the accepted disposition. */
+    readonly dispositionFindings?: string;
     /** `<coder-output>`: Coder's verbatim final text of the latest fix round. */
     readonly coderOutput?: string;
     /** `<latest-commit>`: the accepted, receipt-owned latest review-fix commit. */
     readonly latestCommit?: string;
     /** Coder's accepted disposition of the latest findings. */
     readonly coderOutcome?: CoderOutcome;
-    /** Revision evaluated by the clean review round that ended REVIEW. */
-    readonly evaluatedRevision?: string;
     /** The Reviewer round in progress: 1 at the first review, +1 per Coder disposition. */
     readonly round?: number;
-    /** Set when the third round ended with findings still unsettled. */
-    readonly findingsUnsettled?: true;
     readonly lastError?: ErrorRecord;
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
@@ -178,22 +175,16 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
         readonly resumeStateId: ResumableStateId;
     };
 } | {
+    type: "rememberAssessment";
+    params: import("xstate").NonReducibleUnknown;
+} | {
     type: "rememberMalformedBossReply";
     params: import("xstate").NonReducibleUnknown;
 } | {
     type: "startReview";
     params: import("xstate").NonReducibleUnknown;
 } | {
-    type: "rememberFindings";
-    params: import("xstate").NonReducibleUnknown;
-} | {
     type: "rememberCoderDisposition";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberUnsettledFindings";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberEvaluatedRevision";
     params: import("xstate").NonReducibleUnknown;
 }, {
     type: "emptyBossReply";
@@ -202,16 +193,28 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
     type: "acceptHasFindings";
     params: unknown;
 } | {
-    type: "acceptHasFindingsBeforeBound";
+    type: "acceptReady";
     params: unknown;
 } | {
-    type: "validStartReview";
+    type: "acceptHasFindingsBeforeBound";
     params: unknown;
 } | {
     type: "acceptHasFindingsAtBound";
     params: unknown;
 } | {
+    type: "acceptReadyBeforeBound";
+    params: unknown;
+} | {
+    type: "acceptReadyAtBound";
+    params: unknown;
+} | {
     type: "acceptNoFindings";
+    params: unknown;
+} | {
+    type: "validStartReview";
+    params: unknown;
+} | {
+    type: "acceptNeedsBossReply";
     params: unknown;
 } | {
     type: "acceptCommitted";
@@ -219,17 +222,7 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
 } | {
     type: "acceptRejectedAll";
     params: unknown;
-} | {
-    type: "acceptNeedsBossReply";
-    params: unknown;
-}, never, "done" | "failed" | "ready" | "awaitBossReply" | "firstReview" | "fixFindings" | "reviewAfterFix" | "reviewAfterRejection" | "unsettled", string, Readonly<Record<never, never>>, {
-    readonly noUnsettledFindings: true;
-    readonly evaluatedRevision: string;
-} | {
-    /** Findings Reviewer raised or kept at the third round stay unsettled. */
-    readonly noUnsettledFindings: false;
-    readonly reviewerOutput: string;
-}, import("xstate").EventObject, import("xstate").MetaObject, {
+}, never, "done" | "failed" | "ready" | "awaitBossReply" | "passedWithFindings" | "firstReview" | "fixFindings" | "reviewAfterFix" | "reviewAfterRejection" | "unsettled", string, Readonly<Record<never, never>>, ReviewOutput, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "review";
     states: {
         readonly ready: {
@@ -255,6 +248,9 @@ export declare const reviewMachine: import("xstate").StateMachine<ReviewContext,
         };
         readonly done: {
             id: "done";
+        };
+        readonly passedWithFindings: {
+            id: "passedWithFindings";
         };
         readonly unsettled: {
             id: "unsettled";

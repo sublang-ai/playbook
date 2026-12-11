@@ -1,11 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
-
 # review: Review
 
 ## Intent
 
-`review` identifies the caller's committed scope, evaluates it against the intent and has Coder answer findings for at most three rounds. For an implementation from CODE, it checks that passing verification covers the reviewed revision.
+Assess the requested committed scope against the intent, criteria, required checks and intended use supplied in the request.
 
 Roles:
 
@@ -16,255 +15,118 @@ Roles:
 
 ### review-5
 
-When a caller starts `review`, the caller shall supply:
-
-- the original intent;
-- the review scope in the caller's own words;
-- optional relevant context and run results.
+When direct or nested entry receives an ordinary request with a committed HEAD, `review` shall enter `firstReview` with the complete text as `<caller-input>`. Each round shall review the requested committed scope plus all review-fix commits.
 
 ### review-6
 
-When Reviewer affirmatively reports that the requested review is complete and no unsettled findings remain [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)], `review` shall return:
-
-- the exact repository revision at which the review scope was evaluated [[review-11](#review-11)];
-- the fact that no unsettled findings remain within that scope.
+When an accepted Reviewer assessment declares `noFindings`, `review` shall finish at the success terminal `done` with verdict `clean`.
 
 ### review-7
 
-While the current review round is the third [[review-10](#review-10)], when Reviewer raises or keeps any finding [[review-3](#review-3)] [[review-4](#review-4)], `review` shall end with those findings unsettled, asking Coder for no further disposition, and return:
+When the third Reviewer round accepts `readyWithFindings` or `hasFindings`, `review` shall finish at the success terminal `passedWithFindings` with verdict `ready-with-findings` or at the success terminal `unsettled` with verdict `blocked`, respectively. Neither terminal starts another disposition, round or approval wait.
 
-- Reviewer's findings;
-- the fact that unsettled findings remain within that scope.
+### review-11
 
-### review-8
-
-Before evaluating the work, Reviewer shall identify the requested committed scope from Git history [[review-5](#review-5)], asking Boss one question when the scope is unclear and resuming the same round with the answer [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)].
-
-### review-9
-
-`review` shall review in every round the cumulative committed state: the caller's review scope [[review-5](#review-5)] as the baseline, joined by each review-fix commit as it lands [[review-2](#review-2)].
+When `review` completes an assessment, it shall return exactly `{verdict,evaluatedRevision,reviewerOutput}`. The verdict is `clean`, `ready-with-findings` or `blocked`. The evaluated revision is the full lowercase Git OID observed at HEAD by the matching unchanged receipt. The report is the complete nonblank canonical final Reviewer text. No terminal retains an unfinished generation.
 
 ## Internal Behavior
 
 ### review-1
 
-When the caller starts a review with its input [[review-5](#review-5)], Captain shall prompt Reviewer:
+When a caller starts a review [[review-5](#review-5)], Captain shall prompt Reviewer:
 
-> A new review begins for the review scope.
-> Keep to the original intent and follow what it asks.
-> Read the commit messages in scope for context and rationale.
+> Begin the review. Read the commit messages in scope for context and rationale.
 >
-> Understand the full picture and think systematically about the underlying design.
-> Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.
-> Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.
-> For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.
->
-> For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.
-> Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.
-> Report a clean implementation review only when every required check has passing evidence for the evaluated revision.
->
-> Continue to identify issues or improvements, if any, without duplication.
-> Number the findings consistently across rounds.
-> Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.
-> For specs, flag stale, missing, over-specified, or under-specified ones, if any.
-> Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.
->
-> If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.
-> For any rebuttal, accept or challenge it.
-> Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.
->
-> Do not re-run tests or builds whose inputs have not changed since any previous reported run.
-> Do not edit files or commit; report findings only.
->
-> Consult @specs/map.md for context if needed; verify it remains accurate.
-> Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.
+> Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.
+> Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Avoid unnecessary complexity in code and tests. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.
+> Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.
+> Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.
+> For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.
+> Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
 >
 > > Original request: <caller-input>
 
 Results:
-- `hasFindings`: Reviewer identified the requested committed scope and raised one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.
-- `noFindings`: Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.
+- `hasFindings`: Reviewer resolved the scope and reported remaining findings without affirmative evidence that every finding permits the stated use. This includes any blocking finding, missing, failed or stale required check evidence (including a pass on uncommitted inputs), unexplained or disputed findings without resolving evidence, and findings with no stated use. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
+- `readyWithFindings`: Reviewer resolved the scope, accounted for prior findings and affirmed that every remaining finding permits the use stated in the request under its criteria, explaining the action and evidence that would settle each. All required checks have passing evidence at the evaluated revision. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
+- `noFindings`: Reviewer resolved the scope, affirmatively completed the requested assessment and reported no remaining findings. Every prior finding is settled by evidence and every required check has passing evidence at the evaluated revision. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
 
 ### review-2
 
-While the current review round is the first or the second [[review-10](#review-10)], when Reviewer raises or keeps any finding [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)], Captain shall prompt Coder:
+While the round is the first or second, when Reviewer returns either findings outcome [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)], Captain shall prompt Coder:
 
-> For each review item, accept or reject it.
-> Before deciding, understand the full picture and think systematically about the underlying design.
-> Keep to the original intent and follow what it asks.
-> Reject anything that is not essential or is not worth fixing now.
-> If you accept an item, fix its root cause, including any fundamental design flaw — do not patch around it; if it represents a class of defect, find every instance within the review scope worth fixing rather than addressing one or two per round, which drags out the review.
-> If you reject an item, give the reasoning and cite code or test output that supports it.
-> Reuse previously reported passing tests or builds when their definitions and inputs are unchanged.
->
-> Keep the resolved review scope in your disposition. If a fix needs a choice about Boss's existing changes, ask one question naming the affected paths and alternatives before acting on them.
-> For a CODE implementation fix, rerun each required check whose definition or inputs changed and obtain a passing result for any check with missing, failed or stale evidence. Run it on inputs matching the review-fix commit, isolating unrelated local edits. Fix failures before committing.
-> Record the commands or procedures and their results in both the review-fix commit message and your disposition. Identify the earlier passes carried forward on unchanged inputs and retain any original IR reference.
->
-> If you accept any item, make minimal changes and add one new review-fix commit; never rewrite any existing commit.
-> Follow @specs/packages/git.md.
-> Make the commit message explain concisely what changed and why, including relevant verification.
-> Identify every new commit you make.
-> Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose findings it answers.
->
-> If you reject every item, change nothing and make no commit.
-> Report every disposition, all relevant run results, and every rebuttal.
+> Accept or rebut each finding against the request. Fix the root cause of every accepted finding, including other material instances in scope. Give concrete evidence for each rebuttal. Keep the resolved scope and every disposition in your report.
+> Preserve unrelated existing changes. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.
+> Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.
+> For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.
+> If rebutting every finding, leave the repository unchanged and report the supporting evidence.
 >
 > > Original request: <caller-input>
 > > Reviewer findings: <reviewer-output>
 
 Results:
-- `committed`: Coder made one new review-fix commit. For a CODE implementation fix, the commit message and disposition record passing results on the fix inputs for each affected check and identify any earlier passes carried forward and original IR. The outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.
-- `rejectedAll`: Coder rejected every finding, changed nothing, and made no commit; the outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>`.
+- `committed`: Coder disposed of every finding and made one new review-fix commit. The commit and disposition record the passing results for changed or previously unproved required checks on the fix inputs and any applicable request reference. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <receipt-owned commit identity>`.
+- `rejectedAll`: Coder rebutted every finding with evidence, changed nothing and made no commit. Output shall include `coderOutput: <verbatim final text>`.
 
 ### review-3
 
-When Coder makes a new review-fix commit [[review-2](#review-2)], Captain shall prompt Reviewer:
+When Coder commits a review fix [[review-2](#review-2)], Captain shall prompt Reviewer:
 
-> A new review round begins for the review scope in the cumulative committed state, with particular attention to the latest review-fix commit.
-> Keep to the original intent and follow what it asks.
-> Read the latest review-fix commit's message and see Coder's feedback below.
+> Review the cumulative committed scope, paying particular attention to the latest review-fix commit and its message.
 >
-> Understand the full picture and think systematically about the underlying design.
-> Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.
-> Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.
-> For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.
->
-> For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.
-> Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.
-> Report a clean implementation review only when every required check has passing evidence for the evaluated revision.
->
-> Continue to identify issues or improvements, if any, without duplication.
-> Number the findings consistently across rounds.
-> Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.
-> For specs, flag stale, missing, over-specified, or under-specified ones, if any.
-> Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.
->
-> If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.
-> For any rebuttal, accept or challenge it.
-> Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.
->
-> Do not re-run tests or builds whose inputs have not changed since any previous reported run.
-> Do not edit files or commit; report findings only.
->
-> Consult @specs/map.md for context if needed; verify it remains accurate.
-> Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.
+> Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.
+> Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Avoid unnecessary complexity in code and tests. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.
+> Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.
+> Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.
+> For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.
+> Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
 >
 > > Original request: <caller-input>
-> > Latest commit: <latest-commit>
+> > Previous findings: <disposition-findings>
 > > Coder output: <coder-output>
+> > Latest commit: <latest-commit>
 
 Results:
-- `hasFindings`: Reviewer identified the requested committed scope and raised or kept one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.
-- `noFindings`: Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.
+- `hasFindings`: Reviewer resolved the scope and reported remaining findings without affirmative evidence that every finding permits the stated use. This includes any blocking finding, missing, failed or stale required check evidence (including a pass on uncommitted inputs), unexplained or disputed findings without resolving evidence, and findings with no stated use. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
+- `readyWithFindings`: Reviewer resolved the scope, accounted for prior findings and affirmed that every remaining finding permits the use stated in the request under its criteria, explaining the action and evidence that would settle each. All required checks have passing evidence at the evaluated revision. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
+- `noFindings`: Reviewer resolved the scope, affirmatively completed the requested assessment and reported no remaining findings. Every prior finding is settled by evidence and every required check has passing evidence at the evaluated revision. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
 
 ### review-4
 
-When Coder rejects every finding and makes no commit [[review-2](#review-2)], Captain shall prompt Reviewer:
+When Coder rebuts all findings without a commit [[review-2](#review-2)], Captain shall prompt Reviewer:
 
-> No new commit was made because Coder rejected every finding.
-> See Coder's feedback below.
+> Review the same committed scope with Coder's rebuttals in view.
 >
-> Understand the full picture and think systematically about the underlying design.
-> Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.
-> Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.
-> For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.
->
-> For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.
-> Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.
-> Report a clean implementation review only when every required check has passing evidence for the evaluated revision.
->
-> Continue to identify issues or improvements, if any, without duplication.
-> Number the findings consistently across rounds.
-> Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.
-> For specs, flag stale, missing, over-specified, or under-specified ones, if any.
-> Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.
->
-> If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.
-> For any rebuttal, accept or challenge it.
-> Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.
->
-> Do not re-run tests or builds whose inputs have not changed since any previous reported run.
-> Do not edit files or commit; report findings only.
->
-> Consult @specs/map.md for context if needed; verify it remains accurate.
-> Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.
+> Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.
+> Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Avoid unnecessary complexity in code and tests. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.
+> Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.
+> Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.
+> For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.
+> Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.
 >
 > > Original request: <caller-input>
+> > Previous findings: <disposition-findings>
 > > Coder output: <coder-output>
 
 Results:
-- `hasFindings`: Reviewer identified the requested committed scope and raised or kept one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.
-- `noFindings`: Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.
+- `hasFindings`: Reviewer resolved the scope and reported remaining findings without affirmative evidence that every finding permits the stated use. This includes any blocking finding, missing, failed or stale required check evidence (including a pass on uncommitted inputs), unexplained or disputed findings without resolving evidence, and findings with no stated use. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
+- `readyWithFindings`: Reviewer resolved the scope, accounted for prior findings and affirmed that every remaining finding permits the use stated in the request under its criteria, explaining the action and evidence that would settle each. All required checks have passing evidence at the evaluated revision. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
+- `noFindings`: Reviewer resolved the scope, affirmatively completed the requested assessment and reported no remaining findings. Every prior finding is settled by evidence and every required check has passing evidence at the evaluated revision. The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.
 
 ### review-10
 
-`review` shall continue through at most three review rounds: the first review [[review-1](#review-1)] and one further round after each of at most two Coder dispositions [[review-3](#review-3)] [[review-4](#review-4)].
-
-### review-11
-
-`review` shall take the evaluated repository revision from repository authority, not from either player's prose.
+While a review is active, each accepted Coder disposition shall retain the exact `<reviewer-output>` Coder received as `<disposition-findings>` and advance one round. Restarting the first round on Boss interruption resets its count to one and clears previous round data while keeping the request. Redoing a later Reviewer round retains its number and preceding disposition with the findings Coder received. Reentering the Coder step requires findings from the current Reviewer round.
 
 ### review-12
 
-`review` shall use the repository-effect receipt as the authoritative identity of any review-fix commit [[review-2](#review-2)].
+When a governed outcome is proposed in a Reviewer state, the Judge shall select the guard alone. Reconciliation shall supply canonical `reviewerOutput` and receipt-owned `evaluatedRevision` for completed assessments, and the presentation question for `needsBossReply`. Every Reviewer outcome, including a separately governed answer continuation, shall require an unchanged receipt. A question parks at `awaitBossReply` and a matching answer resumes the same state.
 
 ### review-13
 
-`review` shall treat a progress report, status update, or promise of a later result as supporting no review outcome [[review-1](#review-1)] [[review-2](#review-2)] [[review-3](#review-3)] [[review-4](#review-4)].
-
-### review-20
-
-`review` shall let what follows either player's reply depend on no numbering or fixed presentation format of that reply [[review-1](#review-1)] [[review-2](#review-2)] [[review-3](#review-3)] [[review-4](#review-4)]: finding numbers are references within this review only.
-
-### review-14
-
-Reviewer shall read the context information [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)] and follow the corresponding instructions.
-
-### review-21
-
-Where `code` calls `review` for its implementation, `review` shall require passing evidence for every required check on the evaluated revision [[review-6](#review-6)] [[review-11](#review-11)]:
-
-- Reviewer reports missing, failed or stale verification as a finding and carries a pass forward only while the check's definition and repository inputs still match [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)].
-- Coder runs checks affected by a fix against inputs matching the review-fix commit, obtains any missing pass and records commands or procedures, results, unchanged passes and any original IR in that commit and the disposition [[review-2](#review-2)].
+When Coder's disposition is reconciled, `committed` shall take the canonical `coderOutput` and receipt-owned `latestCommit` from a matching one-descendant-commit receipt, and `rejectedAll` shall require unchanged and take canonical `coderOutput`. The `needsBossReply` outcome shall present the question from a deferred operation, parking at `awaitBossReply` and resuming the same state only with a matching answer at its exact checkpoint.
 
 ## Verification
 
 ### review-15
 
-While the first review round needs no clarification, when Reviewer reports that the review is complete with no unsettled findings, a `review` run shall:
-
-- prompt Reviewer once with the caller's input relayed [[review-1](#review-1)] [[review-5](#review-5)] [[review-14](#review-14)] and prompt Coder never, including for a design commit identified by DECIDE;
-- return the evaluated revision taken from repository authority and the fact that no unsettled findings remain [[review-6](#review-6)] [[review-11](#review-11)].
-
-### review-16
-
-While Reviewer has raised a finding and Coder has answered it with one review-fix commit, when Reviewer reports no unsettled findings, a `review` run shall:
-
-- prompt Coder with Reviewer's findings [[review-2](#review-2)];
-- identify the new commit from the repository-effect receipt [[review-12](#review-12)];
-- prompt Reviewer again with that commit and Coder's output, over the cumulative committed state [[review-3](#review-3)] [[review-8](#review-8)] [[review-9](#review-9)];
-- for CODE, confirm the fix refreshed changed checks, preserved valid passes for unchanged inputs, and retained the original IR association [[review-21](#review-21)];
-- return the evaluated repository revision and the fact that no unsettled findings remain [[review-6](#review-6)].
-
-### review-17
-
-While Reviewer has raised a finding, when Coder rejects every finding and makes no commit, a `review` run shall prompt Reviewer again with Coder's output and no latest commit [[review-4](#review-4)].
-
-### review-18
-
-While Reviewer has raised or kept a finding in each of the first two rounds, when Reviewer raises or keeps a finding in the third round, a `review` run shall:
-
-- prompt Reviewer three times and Coder twice [[review-2](#review-2)] [[review-10](#review-10)];
-- end after the third round with the findings unsettled and return Reviewer's findings [[review-7](#review-7)].
-
-### review-19
-
-When a player replies, a `review` run shall treat the reply as follows:
-
-- a reply that is a progress report, a status update, or a promise of a later result supports no review outcome [[review-13](#review-13)];
-- replies that differ only in finding numbering or presentation format lead to the same next step [[review-20](#review-20)].
-
-### review-22
-
-While the requested committed scope is ambiguous [[review-8](#review-8)], when Boss answers Reviewer's question, a `review` run shall resume that same round over the clarified scope before reporting findings or completion [[review-1](#review-1)] [[review-3](#review-3)] [[review-4](#review-4)].
+When a review completes, conformance shall verify the three exact terminal outputs [[review-6](#review-6)] [[review-7](#review-7)] [[review-11](#review-11)], the bound and all before-bound dispositions [[review-2](#review-2)] [[review-10](#review-10)], identical direct and nested requests [[review-5](#review-5)], and receipt ownership through interruption and Boss replies [[review-12](#review-12)] [[review-13](#review-13)].

@@ -257,5 +257,8 @@ it('refuses a target graph without the required typed XState API', () => {
 it.runIf(compiler !== undefined)('keeps optional guidance out of ordinary SLC phase discovery', async () => {
   const { discoverPhaseFiles } = await import(pathToFileURL(join(compiler!, 'dist/pipeline.js')).href);
   const discovered = await discoverPhaseFiles(join(root, 'slc'));
-  expect([...discovered.phaseFiles, discovered.linkFile].map((file: string) => file.split('/').at(-1)).sort()).toEqual(['gears2fsm.md', 'link.md', 'optimize.md', 'text2gears.md']);
+  expect(discovered.phaseFiles.map((file: string) => file.split('/').at(-1)).sort()).toEqual([
+    'gears2fsm.md', 'optimize.md', 'prefix.md', 'text2gears.md',
+  ]);
+  expect(discovered.linkFile).toBe(join(root, 'slc/link.md'));
 });

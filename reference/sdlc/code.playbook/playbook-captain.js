@@ -4278,27 +4278,26 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     };
     let callNestedPlaybook;
     const createPorts = (frame) => ({
-        ...(recordProgress === undefined ? {} : { recordStep: async (recorded, position) => {
+        ...(recordProgress === undefined ? {} : { recordStep: async ({ id, kind, stateId, result, exchange }, position) => {
                 // call-continuation-16: each exchange of a player's call is its own
                 // step, carrying `exchange` through to the journal (recovery-18).
-                const step = recorded;
                 journalledFrames.add(frame);
                 const turn = activeTurn;
-                if (step.kind === 'player' && step.result === undefined) {
-                    turn?.workerStepStarts.set(step.id, new Set(turn.workerCalls.keys()));
-                    if (turn && step.exchange?.allowance === true) {
-                        const { operationId } = step.exchange;
+                if (kind === 'player' && result === undefined) {
+                    turn?.workerStepStarts.set(id, new Set(turn.workerCalls.keys()));
+                    if (turn && exchange?.allowance === true) {
+                        const { operationId } = exchange;
                         turn.spentAllowance.set(operationId, (turn.spentAllowance.get(operationId) ?? 0) + 1);
                     }
                 }
                 let workerEvidence;
-                const guard = payloadRecord(step.result)?.guard;
-                const before = turn?.workerStepStarts.get(step.id);
-                if (step.kind === 'player' && typeof guard === 'string' && before !== undefined && turn) {
+                const guard = payloadRecord(result)?.guard;
+                const before = turn?.workerStepStarts.get(id);
+                if (kind === 'player' && typeof guard === 'string' && before !== undefined && turn) {
                     const candidates = [...turn.workerCalls.entries()].flatMap(([key, call]) => {
-                        if (before.has(key) || call.frame !== frame || call.stateId !== step.stateId)
+                        if (before.has(key) || call.frame !== frame || call.stateId !== stateId)
                             return [];
-                        return currentEffectLedger().boundaries.filter((boundary) => boundary.playbookId === frame.entry.id && boundary.sourceStateId === step.stateId &&
+                        return currentEffectLedger().boundaries.filter((boundary) => boundary.playbookId === frame.entry.id && boundary.sourceStateId === stateId &&
                             boundary.runtimeSessionId === (frame.effectOwnerSessionId ?? frame.sessionId) &&
                             boundary.callId === call.callId && boundary.roleId === call.roleId && boundary.finalText === call.finalText &&
                             !isDeepStrictEqual(boundary, turn.progressBase?.effectLedger.boundaries[boundary.sequence - 1]) &&
@@ -4307,7 +4306,14 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     if (candidates.length === 1)
                         workerEvidence = candidates[0];
                 }
-                await saveProgress(step.result === undefined ? { frame, position } : undefined, { ...step, runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, ...(workerEvidence === undefined ? {} : { workerEvidence }) });
+                await saveProgress(result === undefined ? { frame, position } : undefined, {
+                    id, kind, stateId,
+                    runtimeSessionId: frame.sessionId,
+                    playbookId: frame.entry.id,
+                    ...(result === undefined ? {} : { result }),
+                    ...(exchange === undefined ? {} : { exchange }),
+                    ...(workerEvidence === undefined ? {} : { workerEvidence }),
+                });
             } }),
         // recovery-18: the position a player exchange starts from, saved before
         // its host admits it.
@@ -5340,6 +5346,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 await resumeParent(frame, callResultFor(frame, result), context);
             }
             else {
+                recordTerminalRetention(frame, result);
+                const retention = pendingRetentionUpdates.get(frame.entry.id)?.kind === 'clear' ? 'clear' : 'keep';
                 // CAPTAIN-20: the root is still alive here, so this is the one
                 // authoritative boundary that can retain the Boss-facing meaning its
                 // runtime publishes before disposal removes the frame. Raw output
@@ -5351,8 +5359,6 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 const scriptFact = result.terminal?.kind === 'failure' ? failedScriptStepFact(frame, activeTurn?.lastScriptStep) : undefined;
                 if (scriptFact !== undefined)
                     activeTurn?.settlementFacts.push(scriptFact);
-                recordTerminalRetention(frame, result);
-                const retention = pendingRetentionUpdates.get(frame.entry.id)?.kind === 'clear' ? 'clear' : 'keep';
                 let terminalText;
                 if (activeTurn && frame.entry.id === presentTerminalOutputFor && result.terminal?.kind === 'success') {
                     const output = result.output;

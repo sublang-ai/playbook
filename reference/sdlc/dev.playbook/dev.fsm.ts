@@ -155,6 +155,7 @@ export interface DevContext {
   readonly pullRequestPath?: DevPullRequestPath;
   readonly decideCommit?: string;
   readonly evaluatedRevision?: string;
+  readonly designFindings?: string;
   readonly branch?: string;
   readonly baseRevision?: string;
   readonly issueSummary?: string;
@@ -218,36 +219,44 @@ const PLAN_ANALYSIS_RESULT = {
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
-// DEV-2 through DEV-5 share the accepted planning note.
+// Every child request starts with the accepted planning context.
 const PLANNED_CALL_TEMPLATE = [
   '> Original request: <development-request>',
   '> Prior discussion: <discussion-context>',
   '> Planning result: <planning-result>',
 ] as const;
 
-const IR_REQUIREMENT =
-  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
-const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, IR_REQUIREMENT] as const;
+const DECIDE_CALL_TEMPLATE = [
+  ...PLANNED_CALL_TEMPLATE,
+  '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.',
+] as const;
+
+const DELIVERY_SCOPE = '> Delivery scope: <delivery-scope>';
+const CODE_REQUIREMENTS = [
+  DELIVERY_SCOPE,
+  '> Implementation requirement: Create or continue an IR for this change, even for a single task.',
+  '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.',
+] as const;
+const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, ...CODE_REQUIREMENTS] as const;
 
 // DEV-4.
 const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
   ...PLANNED_CALL_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
-  IR_REQUIREMENT,
+  '> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>',
+  ...CODE_REQUIREMENTS,
 ] as const;
 
 // DEV-6.
 const PULL_REQUEST_CALL_TEMPLATE = [
-  '> Original request: <development-request>',
-  '> Prior discussion: <discussion-context>',
-  '> Planning result: <planning-result>',
+  ...PLANNED_CALL_TEMPLATE,
   '> Issue summary: <issue-summary>',
   '> Branch: <branch>',
   '> Base revision: <base-revision>',
+  DELIVERY_SCOPE,
   '> CODE commit: <last-code-commit>',
   '> CODE review: passed',
-  '> DECIDE review: <design-review>',
   '> Evaluated revision: <final-evaluated-revision>',
 ] as const;
 
@@ -389,7 +398,7 @@ function branchSuccessOf(value: unknown): BranchSuccess | undefined {
     !isRecord(value) ||
     value.status !== 'branched' ||
     !isNonEmptyString(value.branch) ||
-    !isNonEmptyString(value.baseRevision) ||
+    !isRevision(value.baseRevision) ||
     !isNonEmptyString(value.issueSummary)
   ) {
     return undefined;
@@ -401,24 +410,34 @@ function branchSuccessOf(value: unknown): BranchSuccess | undefined {
   };
 }
 
+const GIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+function isRevision(value: unknown): value is string {
+  return typeof value === 'string' && GIT_OID.test(value);
+}
+
+function hasExactFields(record: Record<string, unknown>, ...fields: string[]): boolean {
+  return Object.keys(record).length === fields.length && fields.every((key) => Object.hasOwn(record, key));
+}
+
 interface DecideSuccess {
   readonly decideCommit: string;
   readonly evaluatedRevision: string;
+  readonly designFindings?: string;
 }
 
 function decideSuccessOf(value: unknown): DecideSuccess | undefined {
-  if (
-    !isRecord(value) ||
-    value.noUnsettledFindings !== true ||
-    !isNonEmptyString(value.decideCommit) ||
-    !isNonEmptyString(value.evaluatedRevision)
-  ) {
-    return undefined;
+  if (!isRecord(value)) return undefined;
+  const { decideCommit, evaluatedRevision, ...verdict } = value;
+  if (!isRevision(decideCommit) || !isRevision(evaluatedRevision)) return undefined;
+  if (hasExactFields(verdict, 'status') && verdict.status === 'complete') {
+    return { decideCommit, evaluatedRevision };
   }
-  return {
-    decideCommit: value.decideCommit,
-    evaluatedRevision: value.evaluatedRevision,
-  };
+  if (hasExactFields(verdict, 'status', 'reviewerOutput') &&
+      verdict.status === 'ready-with-findings' && isNonEmptyString(verdict.reviewerOutput)) {
+    return { decideCommit, evaluatedRevision, designFindings: verdict.reviewerOutput };
+  }
+  return undefined;
 }
 
 interface CodeSuccess {
@@ -427,19 +446,16 @@ interface CodeSuccess {
 }
 
 function codeSuccessOf(value: unknown): CodeSuccess | undefined {
+  if (!isRecord(value)) return undefined;
+  const { lastCodeCommit, finalEvaluatedRevision, ...verdict } = value;
   if (
-    !isRecord(value) ||
-    value.status !== 'complete' ||
-    value.allReviewsPassed !== true ||
-    !isNonEmptyString(value.lastCodeCommit) ||
-    !isNonEmptyString(value.finalEvaluatedRevision)
-  ) {
-    return undefined;
-  }
-  return {
-    lastCodeCommit: value.lastCodeCommit,
-    finalEvaluatedRevision: value.finalEvaluatedRevision,
-  };
+    !isRevision(lastCodeCommit) ||
+    !isRevision(finalEvaluatedRevision) ||
+    !hasExactFields(verdict, 'status', 'allReviewsPassed') ||
+    verdict.status !== 'complete' ||
+    verdict.allReviewsPassed !== true
+  ) return undefined;
+  return { lastCodeCommit, finalEvaluatedRevision };
 }
 
 function prSucceeded({ event }: { event: unknown }): boolean {
@@ -631,15 +647,36 @@ function plannedCallValues(
   };
 }
 
-function plannedCallText(context: DevContext): string {
-  return composeRelay(PLANNED_CALL_TEMPLATE, plannedCallValues(context));
+function deliveryScope(context: DevContext): string {
+  const scope = ['The entire authorized change.'];
+  if (context.baseRevision) {
+    scope.push(
+      'For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
+        `including authorized commits already present at branch creation (${context.baseRevision}).`,
+    );
+  }
+  if (context.decideCommit && context.evaluatedRevision) {
+    scope.push(
+      `Include the decision commit ${context.decideCommit} and its review fixes through ${context.evaluatedRevision}.`,
+    );
+  }
+  return scope.join(' ');
+}
+
+function codeCallText(context: DevContext): string {
+  return composeRelay(CODE_CALL_TEMPLATE, {
+    ...plannedCallValues(context),
+    '<delivery-scope>': deliveryScope(context),
+  });
 }
 
 function codeAfterDecideCallText(context: DevContext): string {
   return composeRelay(CODE_AFTER_DECIDE_CALL_TEMPLATE, {
     ...plannedCallValues(context),
+    '<delivery-scope>': deliveryScope(context),
     '<decide-commit>': context.decideCommit,
     '<evaluated-revision>': context.evaluatedRevision,
+    '<design-findings>': context.designFindings ?? '',
   });
 }
 
@@ -649,9 +686,8 @@ function pullRequestCallText(context: DevContext): string {
     '<issue-summary>': context.issueSummary,
     '<branch>': context.branch,
     '<base-revision>': context.baseRevision,
+    '<delivery-scope>': deliveryScope(context),
     '<last-code-commit>': context.lastCodeCommit,
-    '<design-review>': context.decideCommit && context.evaluatedRevision
-      ? `passed for ${context.decideCommit} at ${context.evaluatedRevision}` : '',
     '<final-evaluated-revision>': context.finalEvaluatedRevision,
   });
 }
@@ -770,6 +806,7 @@ const machineSetup = setup({
       planningResult: undefined,
       pullRequestPath: undefined,
       decideCommit: undefined,
+      designFindings: undefined,
       evaluatedRevision: undefined,
       branch: undefined,
       baseRevision: undefined,
@@ -1091,7 +1128,7 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'createBranch',
           sourceItem: 'DEV-5',
           playbookId: 'branch',
-          text: plannedCallText(context),
+          text: composeRelay(PLANNED_CALL_TEMPLATE, plannedCallValues(context)),
         }),
         onDone: [
           {
@@ -1136,7 +1173,7 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'callCode',
           sourceItem: 'DEV-2',
           playbookId: 'code',
-          text: composeRelay(CODE_CALL_TEMPLATE, plannedCallValues(context)),
+          text: codeCallText(context),
         }),
         onDone: [
           {
@@ -1184,7 +1221,7 @@ export const devMachine = machineSetup.createMachine({
           stateId: 'callDecide',
           sourceItem: 'DEV-3',
           playbookId: 'decide',
-          text: plannedCallText(context),
+          text: composeRelay(DECIDE_CALL_TEMPLATE, plannedCallValues(context)),
         }),
         onDone: [
           {

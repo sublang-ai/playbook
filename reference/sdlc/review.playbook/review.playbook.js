@@ -12,9 +12,7 @@ const RESUMABLE_STATE_IDS = new Set([
     "reviewAfterFix",
     "reviewAfterRejection"
 ]);
-const UNFINISHED_FINAL_STATE_IDS = new Set([
-    "unsettled"
-]);
+const UNFINISHED_FINAL_STATE_IDS = new Set([]);
 const VERBATIM_PAYLOAD_FIELDS = new Set([
     "reviewerOutput",
     "coderOutput"
@@ -86,15 +84,15 @@ const runtimeSpec = {
             },
             "fixFindings": {
                 "role": "coder",
-                "label": "Coder accepts or rejects each of Reviewer's findings and commits any accepted fixes."
+                "label": "Coder accepts or rebuts each of Reviewer's findings and commits any accepted fixes."
             },
             "reviewAfterFix": {
                 "role": "reviewer",
-                "label": "Reviewer runs the next review round over the cumulative committed state after a review-fix commit."
+                "label": "Reviewer runs the next review round over the cumulative committed scope after a review-fix commit."
             },
             "reviewAfterRejection": {
                 "role": "reviewer",
-                "label": "Reviewer runs the next review round after Coder rejected every finding without a commit."
+                "label": "Reviewer runs the next review round after Coder rebutted every finding without a commit."
             }
         },
         "outcomeAuthority": {
@@ -102,12 +100,21 @@ const runtimeSpec = {
                 "firstReview": {
                     "hasFindings": {
                         "fields": {
-                            "reviewerOutput": "presentation"
+                            "reviewerOutput": "presentation",
+                            "evaluatedRevision": "effect"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    },
+                    "readyWithFindings": {
+                        "fields": {
+                            "reviewerOutput": "presentation",
+                            "evaluatedRevision": "effect"
                         },
                         "repositoryDisposition": "unchanged"
                     },
                     "noFindings": {
                         "fields": {
+                            "reviewerOutput": "presentation",
                             "evaluatedRevision": "effect"
                         },
                         "repositoryDisposition": "unchanged"
@@ -143,12 +150,21 @@ const runtimeSpec = {
                 "reviewAfterFix": {
                     "hasFindings": {
                         "fields": {
-                            "reviewerOutput": "presentation"
+                            "reviewerOutput": "presentation",
+                            "evaluatedRevision": "effect"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    },
+                    "readyWithFindings": {
+                        "fields": {
+                            "reviewerOutput": "presentation",
+                            "evaluatedRevision": "effect"
                         },
                         "repositoryDisposition": "unchanged"
                     },
                     "noFindings": {
                         "fields": {
+                            "reviewerOutput": "presentation",
                             "evaluatedRevision": "effect"
                         },
                         "repositoryDisposition": "unchanged"
@@ -163,12 +179,21 @@ const runtimeSpec = {
                 "reviewAfterRejection": {
                     "hasFindings": {
                         "fields": {
-                            "reviewerOutput": "presentation"
+                            "reviewerOutput": "presentation",
+                            "evaluatedRevision": "effect"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    },
+                    "readyWithFindings": {
+                        "fields": {
+                            "reviewerOutput": "presentation",
+                            "evaluatedRevision": "effect"
                         },
                         "repositoryDisposition": "unchanged"
                     },
                     "noFindings": {
                         "fields": {
+                            "reviewerOutput": "presentation",
                             "evaluatedRevision": "effect"
                         },
                         "repositoryDisposition": "unchanged"

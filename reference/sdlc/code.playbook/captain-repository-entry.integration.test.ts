@@ -52,11 +52,13 @@ const markers = {
   inspect: 'Inspect the requested material',
   branch: 'Prepare a new branch for this work',
   code: 'First determine whether',
-  task: 'Read the identified IR and implement exactly its next unfinished task',
+  task: 'Implement exactly its next unfinished task',
   diagnosis: 'Diagnose the check wait on the pinned pull request',
-  proposals: 'Propose your design.',
+  proposals: 'Propose a concise design',
   synthesis: 'Synthesize your independent proposal',
-  review: 'A new review begins for the review scope.',
+  review: 'Begin the review.',
+  reviewDisposition: 'Accept or rebut each finding against the request.',
+  reviewAgain: 'Review the same committed scope',
   pr: 'Publish the branch and open its pull request',
 } as const;
 type Step = keyof typeof markers;
@@ -242,6 +244,8 @@ async function repositoryEntryFixture(
       case 'task':
       case 'diagnosis':
       case 'afterPr':
+      case 'reviewDisposition':
+      case 'reviewAgain':
         throw new Error(`Missing fixture response for ${step}`);
       case 'code':
       case 'synthesis': {
@@ -470,6 +474,12 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
           evidence: { phase: 'target', reason: expect.stringMatching(/requires.*commit/i) },
         },
       });
+      if (id === 'review') {
+        expect(turn.saved.snapshot.frames?.at(-1)?.runtime).toMatchObject({
+          state: { stateId: 'failed' },
+          recoveryCheckpoint: { stateId: 'firstReview', call: { exchanges: 0 } },
+        });
+      }
       expect(turn.saved.effectLedger.boundaries).toEqual([]);
       expect(turn.setup).toEqual([]);
       f.expectUnprepared();
@@ -560,6 +570,11 @@ describe('repository entry through both Captain hosts (playbook-cli-113)', () =>
     expect(f.calls.map(({ step }) => step)).toEqual(['proposals', 'proposals', 'synthesis', 'review']);
     expect(turn.saved.effectLedger.boundaries.find(({ sourceStateId }) => sourceStateId === 'synthesizeCommit'))
       .toMatchObject({ baseline: { head: baseline }, physicalReceipt: { commitOid: f.head() } });
+    expect(turn.saved.effectLedger.boundaries.find(({ playbookId }) => playbookId === 'review'))
+      .toMatchObject({ sourceStateId: 'firstReview', baseline: { head: f.head() } });
+    expect(turn.replay.find(({ type, prompt }) =>
+      type === 'player_prompt' && typeof prompt === 'string' && prompt.includes(markers.review)))
+      .toMatchObject({ prompt: expect.stringContaining("Independently assess whether the decision meets the original intent") });
   });
 });
 
@@ -804,7 +819,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   ].join('\n'));
   f.git('add', 'check-status.cjs');
   f.git('commit', '-qm', 'Specify the retry status check');
-  const base = f.head()!;
+  const targetBase = f.head()!;
   const github = setupDeliveryRemote({
     cwd: f.cwd, root: await mkdtemp(join(dirname(f.cwd), 'github-')), env: process.env,
   });
@@ -812,12 +827,25 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
     if (value !== process.env[key]) vi.stubEnv(key, value as string);
   }
 
+  const formatPath = 'delivery-format.md';
+  const formatNote = 'The retry status is reported as uppercase READY.\n';
+  await writeFile(join(f.cwd, formatPath), formatNote);
+  f.git('add', formatPath);
+  f.git('commit', '-qm', 'Document the approved status format');
+  const base = f.head()!;
+  const deliveryScope = 'Delivery scope: The entire authorized change. For this pull request, include the full change ' +
+    'from the merge base with the planned target through the candidate, ' +
+    `including authorized commits already present at branch creation (${base}).`;
+  const deliveryReview = 'Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
+  const repairScope = 'Require clean independent review of the full proposed delivery from the merge base ' +
+    'with the pinned target branch through the final repaired revision.';
+
   const idePath = '.spex/ide.json';
   const ideContents = '{"project":"local fixture"}\n';
   await mkdir(join(f.cwd, '.spex'));
   await writeFile(join(f.cwd, idePath), ideContents);
   const irPath = 'specs/intents/001-retry-status.md';
-  const request = 'Report ready in the retry status file.';
+  const request = `Report ready in the retry status file. Include the already committed ${formatPath} change.`;
   const diagnosis = `The published retry status is lowercase. The ${github.checkName} check requires uppercase READY.`;
   const passing = `IR-001 Verification: ${check} passed (exit 0).`;
   let irCommit = '';
@@ -839,7 +867,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         expect(f.git('remote', 'get-url', '--push', 'origin')).toContain('github.com');
         const destination = JSON.parse(github.runGh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'));
         expect(destination).toEqual({ nameWithOwner: 'acme/widgets', defaultBranchRef: { name: 'main' } });
-        expect(github.remote('rev-parse', 'main')).toBe(base);
+        expect(github.remote('rev-parse', 'main')).toBe(targetBase);
         return {
           text: `Code via pull request. The specified retry status needs no design decision. Deliver to ${github.repository} on main.`,
           outcome: { guard: 'codeViaPullRequest' },
@@ -856,6 +884,8 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
       case 'code':
         if (initial === '') {
           expect(prompt).toContain('Create or continue an IR for this change');
+          expect(prompt).toContain(deliveryScope);
+          expect(prompt).toContain(deliveryReview);
           await mkdir(join(f.cwd, 'specs/intents'), { recursive: true });
           await writeFile(join(f.cwd, irPath), [
             '# IR-001: Retry status', '## Intent', request, '## Tasks',
@@ -866,6 +896,9 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         }
         expect(prompt).toContain(diagnosis);
         expect(prompt).toContain(passing);
+        expect(prompt).toContain(repairScope);
+        expect(prompt).toContain('Preserve the original IR reference and Verification obligations.');
+        expect(prompt).toContain(`Original evaluated revision: ${initial}`);
         expect(prompt).toContain(`Published head: ${initial}`);
         expect(f.head()).toBe(initial);
         expect(github.remote('rev-parse', github.branch)).toBe(initial);
@@ -887,6 +920,11 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
       case 'review': {
         const head = f.head()!;
         expect(prompt).toContain(repaired === '' ? `${irCommit}, ${initial}` : repaired);
+        expect(prompt).toContain(deliveryScope);
+        if (repaired !== '') expect(prompt).toContain(repairScope);
+        expect(f.git('merge-base', targetBase, head)).toBe(targetBase);
+        expect(f.git('rev-list', '--reverse', `${targetBase}..${head}`).split('\n')[0]).toBe(base);
+        expect(f.git('show', `${head}:${formatPath}`)).toBe(formatNote.trimEnd());
         expect(prompt).toContain(passing);
         expect(f.git('show', '-s', '--format=%B', head)).toContain(passing);
         return { text: `Review complete at ${head} with passing IR-001 evidence and no findings.`, outcome: { guard: 'noFindings' } };
@@ -894,6 +932,8 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
       case 'pr': {
         expect(prompt).toContain(`Evaluated revision: ${initial}`);
         expect(prompt).toContain(`Base revision: ${base}`);
+        expect(prompt).toContain(deliveryScope);
+        expect(prompt).toContain('CODE review: passed');
         github.local('push', '--quiet', '-u', 'origin', github.branch);
         expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', 'main',
           '--head', github.branch, '--title', 'Report retry status', '--body', passing)).toBe(github.pullRequestUrl);
@@ -923,7 +963,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   };
 
   const { records, saved } = await f.turn(`/dev ${request}`);
-  expect(f.calls.map(({ step }) => step)).toEqual([
+  expect(f.calls.map(({ step }) => step), JSON.stringify(saved.snapshot.lastError)).toEqual([
     'analyst', 'branch', 'code', 'task', 'review', 'pr', 'diagnosis', 'code', 'review',
   ]);
   expect(f.calls.filter(({ step }) => step === 'review').map(({ head }) => head)).toEqual([initial, repaired]);
@@ -950,9 +990,9 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   expect(observations.filter(({ operation }) => operation === 'merge'))
     .toEqual([expect.objectContaining({ head: repaired, mergeCommit: merged })]);
   expect(observations).toContainEqual({ operation: 'observe-merge', state: 'MERGED', head: repaired, mergeCommit: merged });
-  expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${base} ${repaired}`);
+  expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${targetBase} ${repaired}`);
   expect(github.remote('ls-tree', '-r', '--name-only', merged).split('\n').sort())
-    .toEqual(['check-status.cjs', 'retry-status.txt', irPath].sort());
+    .toEqual(['check-status.cjs', formatPath, 'retry-status.txt', irPath].sort());
   expect(f.git('branch', '--show-current')).toBe('main');
   expect(f.head()).toBe(merged);
   expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe(`?? ${idePath}`);
@@ -987,13 +1027,15 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
       const delivery = await preparePrDeliveryScenario(f, { refuseMerge: scenario === 'caller-open' });
       const { github } = delivery;
       const { saved, records, replay, sessionId } = await f.turn(`/dev ${delivery.request}`);
-      const head = delivery.publishedHead!;
+      const head = delivery.evaluatedHead!;
       const callerStopped = ['caller-stop', 'caller-open', 'unrelayed-stop'].includes(scenario);
       const merged = scenario !== 'open-stop' && scenario !== 'caller-open';
       const relayed = scenario !== 'unrelayed-stop';
       const eligible = merged && relayed;
       const events = github.events();
-      expect(events).toContainEqual(expect.objectContaining({ operation: 'create', head }));
+      expect(events, JSON.stringify({ calls: f.calls, error: saved.snapshot.lastError })).toContainEqual(
+        expect.objectContaining({ operation: 'create', head }),
+      );
       const observedMerge = events.filter(event => event.operation === 'observe-merge' && event.state === 'MERGED');
       if (merged) {
         const mergeCommit = github.remote('rev-parse', github.baseBranch);
@@ -1008,8 +1050,9 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
       expect(saved.snapshot.mode).toBe('engaged.parked');
       expect(saved.snapshot.frames.map(frame => frame.playbookId)).toEqual(callerStopped ? ['dev'] : ['dev', 'pr']);
       expect(saved.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
+      const stoppedScript = merged ? 'updateLocalDefault' : 'waitForChecks';
       const diagnostic = callerStopped ? 'The step offers no outcome for an unresolved policy choice.' :
-        `IR-126 injected invocation failure at ${merged ? 'updateLocalDefault' : 'waitForChecks'}.`;
+        `IR-126 injected invocation failure at ${stoppedScript}.`;
       const cause = callerStopped ? 'no-outcome' : 'runtime-defect';
       expect(saved.snapshot.lastError).toMatchObject({ message: expect.stringContaining(diagnostic), cause: { code: cause } });
 
@@ -1032,7 +1075,10 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
       };
       const stop = saved.snapshot.journal.findLast(entry => entry.kind === 'outcome').payload;
       expect(stop.delivery).toEqual(projection);
-      const lines: string[] = saved.snapshot.journal.findLast(entry => entry.kind === 'reply').payload.split('\n');
+      const journalReply = saved.snapshot.journal.findLast(({ kind }: { kind: string }) => kind === 'reply').payload;
+      const visibleReply = records.filter(record => record.type === 'captain_reply').at(-1)!.text;
+      expect(visibleReply).toBe(journalReply);
+      const lines: string[] = visibleReply.split('\n');
       const summary = [
         ...(relayed ? [`${merged ? 'Delivered' : 'Progress'} /dev: ${prMeaning}` +
           prIds.map(({ name, value }) => ` · ${name}=${value}`).join('')] : []),
@@ -1118,6 +1164,61 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
       }
     }, 90_000,
   );
+
+  it.each(['local', 'pull request'] as const)('withholds CODE delivery proof after a conditional implementation on the %s route', async (route) => {
+    const f = await repositoryEntryFixture('embedded', 'committed', ids);
+    const localDelivery = route === 'local';
+    const delivery = await preparePrDeliveryScenario(f, { conditionalReview: true, localDelivery });
+    const { github, base } = delivery;
+    const remoteEventsBefore = github.events();
+    const { saved, records } = await f.turn(`/dev ${delivery.request}`);
+    const head = delivery.evaluatedHead!;
+    const branch = localDelivery ? github.baseBranch : github.branch;
+
+    expect(f.calls.map(({ step }) => step), JSON.stringify(saved.snapshot.lastError)).toEqual([
+      'analyst', ...(localDelivery ? [] : ['branch']), 'code', 'task',
+      'review', 'reviewDisposition', 'reviewAgain', 'reviewDisposition', 'reviewAgain',
+    ]);
+    expect(delivery.reviewRounds).toBe(3);
+    expect(delivery.reviewDispositions).toBe(2);
+    expect(github.events()).toEqual(remoteEventsBefore);
+    expect(github.remote('rev-parse', github.baseBranch)).toBe(base);
+    expect(f.head()).toBe(head);
+
+    const finalReview = saved.effectLedger.boundaries.filter(boundary =>
+      boundary.playbookId === 'review' && boundary.roleId === 'reviewer').at(-1)!;
+    expect(finalReview).toMatchObject({
+      finalText: delivery.conditionalReport, semanticCandidate: { guard: 'readyWithFindings' },
+      physicalReceipt: { classification: 'unchanged', after: { head } },
+    });
+    const codeOutput = {
+      status: 'ready-with-findings', lastCodeCommit: head, finalEvaluatedRevision: head,
+      reviewerOutput: delivery.conditionalReport,
+    };
+    const terminal = (playbookId: string) => records.findLast(({ topic, payload }) =>
+      topic === 'playbook.trace' && payload.playbookId === playbookId && payload.type === 'boss.input.settled',
+    )?.payload.payload;
+    expect(terminal('code')).toMatchObject({
+      terminal: { stateId: 'passedWithFindings', kind: 'success' }, output: codeOutput,
+    });
+    expect(terminal('dev')).toMatchObject({
+      terminal: { stateId: 'reportedChildFailure', kind: 'failure' },
+      output: { status: 'child-failed', childResult: { playbookId: 'code', status: 'ok', output: codeOutput } },
+    });
+    const stop = saved.snapshot.journal.findLast(entry => entry.kind === 'outcome').payload;
+    expect(stop.delivery).toMatchObject({
+      command: '/dev', complete: false,
+      milestones: localDelivery ? [] : [{
+        key: 'dev/branch', meaning: 'Local branch prepared', complete: false,
+        identifiers: [{ name: 'branch', value: branch }, { name: 'baseRevision', value: base }],
+      }],
+      commits: [delivery.irCommit, head].map(oid => ({ oid, standing: 'made', branch })),
+    });
+    expect(saved.snapshot.mode).toBe('chat');
+    const reply = records.findLast(record => record.type === 'captain_reply')!.text;
+    expect(reply).not.toContain('Reviewed local work');
+    expect(reply).not.toContain(close.label);
+  }, 90_000);
 
   it('settles normally when the merge succeeds and the local update returns nonzero', async () => {
     const f = await repositoryEntryFixture('embedded', 'committed', ids);

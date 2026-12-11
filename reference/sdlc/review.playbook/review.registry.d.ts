@@ -35,7 +35,7 @@ export declare const reviewStateCountLabels: {
     readonly reviewAfterFix: "review round";
     readonly reviewAfterRejection: "rebuttal";
 };
-export declare const reviewCopyPasteGuardNames: readonly ["hasFindings", "committed", "rejectedAll"];
+export declare const reviewCopyPasteGuardNames: readonly ["hasFindings", "readyWithFindings", "committed", "rejectedAll"];
 export declare function reviewSavedCountsLine(counts: {
     interruptions: number;
     copyPastes: number;

@@ -46,6 +46,30 @@
         }
       ]
     },
+    "evaluatedRevision": {
+      "type": "string",
+      "description": "Full lowercase Git OID observed in the final review round’s unchanged repository receipt."
+    },
+    "reviewerOutput": {
+      "type": "string",
+      "description": "Complete nonblank canonical final Reviewer report, preserved verbatim."
+    },
+    "blockedAssessment": {
+      "type": "object",
+      "properties": {
+        "verdict": {
+          "const": "blocked"
+        },
+        "evaluatedRevision": {
+          "$ref": "#/$defs/evaluatedRevision"
+        },
+        "reviewerOutput": {
+          "$ref": "#/$defs/reviewerOutput"
+        }
+      },
+      "required": ["verdict", "evaluatedRevision", "reviewerOutput"],
+      "additionalProperties": false
+    },
     "completedCodeResult": {
       "anyOf": [
         {
@@ -87,36 +111,21 @@
     "review": {
       "callInput": "text",
       "output": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "noUnsettledFindings": {
-                "const": true
-              },
-              "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact receipt-observed repository revision evaluated by the final clean review round; it can include REVIEW-owned fixes after the caller's original commit."
-              }
-            },
-            "required": ["noUnsettledFindings", "evaluatedRevision"],
-            "additionalProperties": false
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "enum": ["clean", "ready-with-findings", "blocked"],
+            "description": "Whether no findings remain, all remaining findings permit the requested use, or a finding blocks it."
           },
-          {
-            "type": "object",
-            "properties": {
-              "noUnsettledFindings": {
-                "const": false
-              },
-              "reviewerOutput": {
-                "type": "string",
-                "description": "Reviewer's final findings, raised or kept at the third round and left unsettled; the failure terminal of a review that reached its round bound."
-              }
-            },
-            "required": ["noUnsettledFindings", "reviewerOutput"],
-            "additionalProperties": false
+          "evaluatedRevision": {
+            "$ref": "#/$defs/evaluatedRevision"
+          },
+          "reviewerOutput": {
+            "$ref": "#/$defs/reviewerOutput"
           }
-        ]
+        },
+        "required": ["verdict", "evaluatedRevision", "reviewerOutput"],
+        "additionalProperties": false
       }
     },
     "decide": {
@@ -126,34 +135,66 @@
           {
             "type": "object",
             "properties": {
+              "status": {
+                "const": "complete"
+              },
               "decideCommit": {
                 "type": "string",
-                "description": "Exact DECIDE-owned commit."
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
               "evaluatedRevision": {
-                "type": "string",
-                "description": "Exact repository revision evaluated by the final passing review."
-              },
-              "noUnsettledFindings": {
-                "const": true
+                "$ref": "#/$defs/evaluatedRevision"
               }
             },
-            "required": [
-              "decideCommit",
-              "evaluatedRevision",
-              "noUnsettledFindings"
-            ],
+            "required": ["status", "decideCommit", "evaluatedRevision"],
             "additionalProperties": false
           },
           {
             "type": "object",
             "properties": {
+              "status": {
+                "const": "ready-with-findings"
+              },
+              "decideCommit": {
+                "type": "string",
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
+              },
+              "evaluatedRevision": {
+                "$ref": "#/$defs/evaluatedRevision"
+              },
+              "reviewerOutput": {
+                "$ref": "#/$defs/reviewerOutput"
+              }
+            },
+            "required": ["status", "decideCommit", "evaluatedRevision", "reviewerOutput"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "review-blocked"
+              },
               "lastDecideCommit": {
                 "type": "string",
-                "description": "Exact last DECIDE-owned commit."
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
-              "noUnsettledFindings": {
-                "const": false
+              "assessment": {
+                "$ref": "#/$defs/blockedAssessment"
+              }
+            },
+            "required": ["status", "lastDecideCommit", "assessment"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "review-failed"
+              },
+              "lastDecideCommit": {
+                "type": "string",
+                "description": "Last commit owned by DECIDE, taken from its phase receipt."
               },
               "reviewStatus": {
                 "enum": ["aborted", "error"]
@@ -162,11 +203,7 @@
                 "$ref": "#/$defs/compactError"
               }
             },
-            "required": [
-              "lastDecideCommit",
-              "noUnsettledFindings",
-              "reviewStatus"
-            ],
+            "required": ["status", "lastDecideCommit", "reviewStatus"],
             "additionalProperties": false
           }
         ]
@@ -184,22 +221,53 @@
               },
               "lastCodeCommit": {
                 "type": "string",
-                "description": "Exact last CODE-owned commit; excludes REVIEW-owned fix commits."
+                "description": "Last commit owned by CODE, taken from its phase receipt."
               },
               "finalEvaluatedRevision": {
-                "type": "string",
-                "description": "Exact repository revision evaluated by the final passing review; it may differ from lastCodeCommit."
+                "$ref": "#/$defs/evaluatedRevision"
               },
               "allReviewsPassed": {
                 "const": true
               }
             },
-            "required": [
-              "status",
-              "lastCodeCommit",
-              "finalEvaluatedRevision",
-              "allReviewsPassed"
-            ],
+            "required": ["status", "lastCodeCommit", "finalEvaluatedRevision", "allReviewsPassed"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "ready-with-findings"
+              },
+              "lastCodeCommit": {
+                "type": "string",
+                "description": "Last commit owned by CODE, taken from its phase receipt."
+              },
+              "finalEvaluatedRevision": {
+                "$ref": "#/$defs/evaluatedRevision"
+              },
+              "reviewerOutput": {
+                "$ref": "#/$defs/reviewerOutput"
+              }
+            },
+            "required": ["status", "lastCodeCommit", "finalEvaluatedRevision", "reviewerOutput"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": "review-blocked"
+              },
+              "lastCodeCommit": {
+                "type": "string",
+                "description": "Last commit owned by CODE, taken from its phase receipt."
+              },
+              "assessment": {
+                "$ref": "#/$defs/blockedAssessment"
+              }
+            },
+            "required": ["status", "lastCodeCommit", "assessment"],
             "additionalProperties": false
           },
           {
@@ -210,7 +278,7 @@
               },
               "lastCodeCommit": {
                 "type": "string",
-                "description": "Exact last CODE-owned commit."
+                "description": "Last commit owned by CODE, taken from its phase receipt."
               },
               "error": {
                 "$ref": "#/$defs/compactError"

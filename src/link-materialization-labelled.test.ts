@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterAll, expect, it } from 'vitest';
 import ts from 'typescript';
 
@@ -19,6 +20,17 @@ for (const name of ['xstate', 'vitest']) symlinkSync(dirname(engineRequire.resol
 writeFileSync(join(root, 'package.json'), '{"type":"module"}');
 writeFileSync(join(root, 'vitest.config.mjs'), 'export default { test: { include: ["*.acceptance.test.ts"] } };\n');
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const execFileAsync = promisify(execFile);
+async function runMaterializedSuites(timeout: number, ...filters: string[]): Promise<string> {
+  // Keep the Vitest worker responsive while the nested suites run.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('VITEST')));
+  const { stdout } = await execFileAsync(process.execPath, [
+    join(packageRoot, 'node_modules/vitest/vitest.mjs'), 'run', ...filters,
+    '--root', root, '--config', join(root, 'vitest.config.mjs'),
+  ], { cwd: root, env, encoding: 'utf8', timeout });
+  return stdout;
+}
 
 // Read only literal metadata from maintained modules. These are local integration
 // fixtures; this extractor is neither shipped nor exposed to compiling agents.
@@ -159,7 +171,7 @@ it('refuses unsupported strategies and metadata without replacing an accepted ta
   expect(checked.stdout).toContain('DoesNotExist');
 });
 
-it('passes maintained CODE/DEV real-Git and nested-boundary suites with only their factory wiring replaced', () => {
+it('passes maintained CODE/DEV real-Git and nested-boundary suites with only their factory wiring replaced', async () => {
   for (const [name, value] of [['code', code], ['dev', dev]] as const) {
     const emitted = value.emit();
     expect(emitted.status, emitted.stderr).toBe(0);
@@ -184,13 +196,11 @@ it('passes maintained CODE/DEV real-Git and nested-boundary suites with only the
       writeFileSync(join(root, `${name}.${suite}.acceptance.test.ts`), text);
     }
   }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('VITEST')));
-  const checked = spawnSync(process.execPath, [join(packageRoot, 'node_modules/vitest/vitest.mjs'), 'run', '--root', root, '--config', join(root, 'vitest.config.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 90_000 });
-  expect(checked.status, checked.stdout + checked.stderr).toBe(0);
+  await runMaterializedSuites(180_000);
   for (const value of [code, dev]) expect(readFileSync(value.fsm, 'utf8')).toBe(value.source);
-}, 100_000);
+}, 190_000);
 
-it('passes the maintained DECIDE parallel-proposal suite with only its factory wiring replaced', () => {
+it('passes the maintained DECIDE parallel-proposal suite with only its factory wiring replaced', async () => {
   const emitted = decide.emit();
   expect(emitted.status, emitted.stderr).toBe(0);
   const generated = readFileSync(decide.output, 'utf8');
@@ -218,10 +228,8 @@ it('passes the maintained DECIDE parallel-proposal suite with only its factory w
   });
   expect(text).toContain(`from ${JSON.stringify(decide.output)}`);
   writeFileSync(join(root, 'decide.playbook.acceptance.test.ts'), text);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('VITEST')));
-  const checked = spawnSync(process.execPath, [join(packageRoot, 'node_modules/vitest/vitest.mjs'), 'run', 'decide.playbook.acceptance.test.ts', '--root', root, '--config', join(root, 'vitest.config.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 90_000 });
-  expect(checked.status, checked.stdout + checked.stderr).toBe(0);
-  const summary = checked.stdout.replace(/\x1b\[[0-9;]*m/g, '');
+  const stdout = await runMaterializedSuites(90_000, 'decide.playbook.acceptance.test.ts');
+  const summary = stdout.replace(/\x1b\[[0-9;]*m/g, '');
   expect(summary).toMatch(/Tests\s+\d+ passed/);
   expect(summary).not.toMatch(/failed|skipped/);
   expect(readFileSync(decide.fsm, 'utf8')).toBe(decide.source);

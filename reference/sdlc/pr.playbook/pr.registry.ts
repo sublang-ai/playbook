@@ -103,7 +103,7 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   id: 'pr',
   command: 'pr',
   intent:
-    'publish the exact reviewed and verified branch head as a pull request, wait for its checks, diagnose failures and repair actionable checks through code, and merge it',
+    'publish a branch head with clean independent review and passing verification for the full proposed delivery, wait for its pull request checks, repair actionable failures through code, and merge it',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
@@ -115,7 +115,7 @@ export const prPlaybookRegistryEntry: PrPlaybookRegistryEntry = {
   summaryPolicy: prSummaryPolicy,
   validateOptions: validatePrOptions,
   createRuntime(options, hostCapabilities) {
-    // The five script states run `gh` and `git` in the repository the host
+    // The script states run `gh` and `git` in the repository the host
     // governs: the linked `cwd` option is composed here from the host's
     // authority working directory (DR-040 §2), never from configuration.
     return createPlaybookRuntime({

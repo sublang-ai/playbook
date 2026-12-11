@@ -41,7 +41,7 @@ export function validateDecideOptions(optionSlice) {
 export const decidePlaybookRegistryEntry = {
     id: 'decide',
     command: 'decide',
-    intent: 'synthesize independent Coder and Reviewer proposals into an approved spec-design commit',
+    intent: 'synthesize independent Coder and Reviewer proposals into one design commit and review it against the topic and any stated use',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',

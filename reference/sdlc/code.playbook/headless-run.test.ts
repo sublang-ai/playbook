@@ -5795,7 +5795,7 @@ class CarriedChangesAdapter implements AgentAdapter {
   }
 }
 
-function approvingReviewEntry() {
+function approvingReviewEntry(repositoryCwd: string) {
   return {
     id: 'review',
     command: 'review',
@@ -5835,14 +5835,16 @@ function approvingReviewEntry() {
           } as PlaybookRuntimeSnapshot;
         },
         async handleBossInput() {
+          const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repositoryCwd });
           turns += 1;
           state = terminalState();
           return {
             outcome: 'terminal' as const,
             state,
             output: {
-              noUnsettledFindings: true,
-              evaluatedRevision: 'review-rev',
+              verdict: 'clean',
+              reviewerOutput: 'All requested checks passed.',
+              evaluatedRevision: stdout.trim(),
             },
           };
         },
@@ -5872,7 +5874,7 @@ describe('pre-existing changes carried by a real commit (DR-062)', () => {
     const codePlaybookRegistryEntry = (
       await import(new URL('./code.registry.js', import.meta.url).href)
     ).default;
-    const reviewEntry = approvingReviewEntry();
+    const reviewEntry = approvingReviewEntry(repositoryCwd);
     const inputs: string[] = [];
 
     const out = await headlessHarness(['run', '/code carry the boss dirt'], {
@@ -6025,7 +6027,7 @@ describe('a parked failure explains itself (DR-063)', () => {
     const codePlaybookRegistryEntry = (
       await import(new URL('./code.registry.js', import.meta.url).href)
     ).default;
-    const reviewEntry = approvingReviewEntry();
+    const reviewEntry = approvingReviewEntry(repositoryCwd);
     const inputs: string[] = [];
 
     const out = await headlessHarness(['run', '/code leave a stray file'], {

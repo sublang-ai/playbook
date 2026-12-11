@@ -141,11 +141,16 @@ export interface PlaybookInput {
 /** A successful call yields the child's own JSON-safe machine output. */
 export type PlaybookOutput = JsonValue | undefined;
 
-/** Public output interface of the packaged builtin `review`. */
-export interface ReviewPassOutput {
-  readonly noUnsettledFindings: true;
+type ReviewVerdict = 'clean' | 'ready-with-findings' | 'blocked';
+
+type ReviewAssessment = {
   readonly evaluatedRevision: string;
-}
+  readonly reviewerOutput: string;
+} & (
+  | { readonly verdict: 'clean' }
+  | { readonly verdict: 'ready-with-findings' }
+  | { readonly verdict: 'blocked' }
+);
 
 export interface CompactError {
   readonly name: string;
@@ -184,6 +189,17 @@ export type CodeOutput =
       readonly allReviewsPassed: true;
     }
   | {
+      readonly status: 'ready-with-findings';
+      readonly lastCodeCommit: string;
+      readonly finalEvaluatedRevision: string;
+      readonly reviewerOutput: string;
+    }
+  | {
+      readonly status: 'review-blocked';
+      readonly lastCodeCommit: string;
+      readonly assessment: Extract<ReviewAssessment, { verdict: 'blocked' }>;
+    }
+  | {
       readonly status: 'review-failed';
       readonly lastCodeCommit: string;
       readonly error: CompactError;
@@ -199,6 +215,7 @@ export interface CodeContext {
   readonly runResults: string;
   /** `<caller-input>`: the caller's coding request and relevant context. */
   readonly callerInput?: string;
+  readonly assessment?: ReviewAssessment;
   /** The accepted `latestCommit` of the latest phase: the last `code`-owned commit. */
   readonly codeCommit?: string;
   /** `<code-commits>`: every phase's accepted commit of this run, oldest first. */
@@ -213,8 +230,6 @@ export interface CodeContext {
   readonly irTask?: string;
   /** The accepted outcome of the latest phase. */
   readonly phaseOutcome?: PhaseOutcome;
-  /** Revision evaluated by the passing review. */
-  readonly evaluatedRevision?: string;
   /** Compact failure CODE reports when review did not pass a phase. */
   readonly reviewError?: CompactError;
   /** Sanitized evidence of the review result that ended CODE. */
@@ -241,34 +256,21 @@ export type CodeEvent =
 // Prompts and result contracts (verbatim from code.gears.md)
 // ---------------------------------------------------------------------------
 
-const FIRST_PHASE_PROMPT = [
-  'First determine whether the request starts a new change intent or continues an existing IR with unfinished work.',
-  'If the request may continue an existing IR but does not identify it unambiguously, ask Boss before changing files.',
-  '',
-  'Treat standalone documentation or status maintenance that does not implement an identified unfinished IR task as a new change intent, even when it refers to an IR with no unfinished task.',
-  'Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision not supplied by the caller.',
-  '',
-  'For a new change intent, assess whether it can be completed well in one commit.',
-  'When the caller requires an IR for this change, as DEV does, create one even for a single task. Without that requirement, implement a one-commit change directly and create an IR for a larger change.',
-  'When creating an IR, add it under @specs/intents, size each task to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.',
-  'For a direct change, update the affected specs and keep @specs/map.md accurate.',
-  'Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.',
-  '',
-  'For an existing IR with unfinished work, read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.',
-  'Do not implement a later task in this phase.',
-  "Mark the IR's progress and deliverables when relevant.",
-  "After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; if so identify the next unfinished task, otherwise state this was the final IR task's Coder work.",
-  'Report pending independent REVIEW, owner acceptance and later delivery/workshop steps separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.',
-  'Report only what the IR and completed work establish, in ordinary prose without a required marker.',
-  'If the IR will be finished after this phase, double-check that all acceptance criteria are met.',
-  '',
-  'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
-  '',
+const IR_TASK_INSTRUCTIONS = [
+  'Read the identified IR when implementing an IR task. Implement exactly its next unfinished task, including corresponding tests or specs, and mark progress and deliverables as applicable.',
+  "After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; name the next task or state that Coder's IR work is complete.",
+  'Report pending review, owner acceptance and later milestones separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.',
+  'Report what the IR and completed work establish in ordinary prose. In the final task, check every acceptance criterion.',
+] as const;
+
+const PHASE_INSTRUCTIONS = [
   'Keep to the original intent and follow what it asks.',
   "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
   '',
-  'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later delivery milestones pending until they occur.',
-  "In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.",
+  "In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.",
+  '',
+  'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later milestones pending until they occur.',
+  'In either phase, also run every required check supplied in the request and retain any supplied IR reference with the verification record. Keep completed IRs closed.',
   'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.',
   'Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.',
   'If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.',
@@ -278,35 +280,36 @@ const FIRST_PHASE_PROMPT = [
   'Make the commit message explain concisely what changed and why, including relevant verification.',
   'Identify every new commit you make.',
   'Credit every AI that contributed to this commit: Coder <coder-llm>.',
+] as const;
+
+const FIRST_PHASE_PROMPT = [
+  'First determine whether the request starts a new change intent or continues an existing IR with unfinished work.',
+  'If the request may continue an existing IR but does not identify it unambiguously, ask Boss before changing files.',
+  '',
+  'Treat standalone documentation or status maintenance that does not implement an identified unfinished IR task as a new change intent, even when it refers to an IR with no unfinished task.',
+  'Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision.',
+  '',
+  'For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.',
+  'When creating an IR, add it under @specs/intents, size each task to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.',
+  'For a direct change, update the affected specs and keep @specs/map.md accurate.',
+  'Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.',
+  '',
+  'Consult @specs/map.md for relevant context and @specs/meta.md for spec requirements, if needed.',
+  '',
+  ...IR_TASK_INSTRUCTIONS,
+  '',
+  ...PHASE_INSTRUCTIONS,
   '',
   '> Original request: <caller-input>',
   '> Run results: <run-results>',
 ].join('\n');
 
 const IR_TASK_PHASE_PROMPT = [
-  'Read the identified IR and implement exactly its next unfinished task, including corresponding tests or specs if any.',
-  'Do not implement a later task in this phase.',
-  "Mark the IR's progress and deliverables when relevant.",
-  "After implementing an IR task, identify it and state whether any IR task still has unfinished Coder work; if so identify the next unfinished task, otherwise state this was the final IR task's Coder work.",
-  'Report pending independent REVIEW, owner acceptance and later delivery/workshop steps separately; they imply an unfinished IR task only when the IR assigns that work to a remaining task.',
-  'Report only what the IR and completed work establish, in ordinary prose without a required marker.',
-  'If the IR will be finished after this phase, double-check that all acceptance criteria are met.',
+  ...IR_TASK_INSTRUCTIONS,
+  '',
   'The earlier phases of this intent await the one REVIEW that follows its final task; do not ask Boss to review or approve them.',
   '',
-  'Keep to the original intent and follow what it asks.',
-  "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.",
-  '',
-  'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions. Leave owner decisions and later delivery milestones pending until they occur.',
-  "In the direct or final phase of a CI repair, also execute the original change's relayed checks and retain its IR reference in the verification record. A completed original IR stays closed. A repair that fits one direct phase needs no repair IR.",
-  'Fix failures before completing implementation. Count a passing run only when the check and its repository inputs match the intended commit. Isolate those inputs if unrelated local changes could affect the result. For checks and builds the phase does not require you to execute again, reuse reported results only while their inputs are unchanged.',
-  'Record each executed command or procedure and its result in both the final implementation commit message and your final output for REVIEW. Identify the IR in the final IR-task commit.',
-  'If a required Boss answer prevents completion of the current phase or IR task, ask that question and return without committing.',
-  'Preserve permitted uncommitted work for the deferred continuation; do not create a partial or blocker-only commit to meet the one-commit requirement.',
-  'After the answer allows completion, make exactly one phase-owned commit.',
-  'When the phase is complete, make its minimal changes and then one new commit, following @specs/packages/git.md; never amend an existing commit.',
-  'Make the commit message explain concisely what changed and why, including relevant verification.',
-  'Identify every new commit you make.',
-  'Credit every AI that contributed to this commit: Coder <coder-llm>.',
+  ...PHASE_INSTRUCTIONS,
   '',
   '> Original request: <caller-input>',
   '> IR number: <ir-number>',
@@ -314,8 +317,13 @@ const IR_TASK_PHASE_PROMPT = [
 ].join('\n');
 
 const REVIEW_INTENT_TEMPLATE = [
+  'Review the full requested scope and all phase commits in the cumulative committed state. Check that the implementation fulfills the original intent, preserves required behavior and interfaces, and meets the stated acceptance and review criteria.',
+  'Trace required checks from the request, IR Verification, commit messages and Coder reports. Keep any supplied original IR reference with that evidence. Count a pass only while the check definition and repository inputs match the evaluated revision. Missing, failed or stale required evidence, including a pass dependent on uncommitted inputs, blocks approval.',
+  'When making a review fix, rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale checks on inputs matching the fix commit. Record the commands or procedures, results and applicable IR reference in the fix commit and disposition.',
+  'Verify any correction at the commit or revisions specified in the request. Assess remaining findings against the intended use if the original request states one.',
+  '',
   '> Original intent: <caller-input>',
-  '> Review scope: every commit of this coding intent, namely <code-commits>, and its resulting repository state.',
+  '> Review scope: all requested work, including <code-commits> and the resulting repository state.',
   '> Coder output: <coder-output>',
   '',
   '> IR number: <ir-number>',
@@ -326,21 +334,21 @@ const NEEDS_BOSS_REPLY_DESCRIPTION =
 
 const FIRST_PHASE_RESULT = {
   directCommit:
-    "Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including the inherited checks and original IR reference when supplied for a CI repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
+    "Coder completed a one-commit change with no requirement to use an IR for this change, including standalone documentation or status maintenance that does not implement an identified unfinished IR task (even when it refers to an IR with no unfinished task). Every required check has a recorded passing result on inputs matching the commit, or Coder explains why none applies. The commit message and report record the commands or procedures and results, including all required checks and any original IR reference supplied in the request. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
   irCommit:
-    "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.",
+    "Coder made one new commit creating an IR with one or more tasks and runnable commands or reproducible procedures in Verification. No task was implemented. The IR records the requested obligations and their task assignments. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, and `irNumber: <created IR identifier as a nonblank string or a nonnegative JSON safe integer>`.",
   moreTasks:
-    "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    "Coder continued an existing IR, implemented exactly its next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
   finalTask:
-    "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
 const IR_TASK_PHASE_RESULT = {
   moreTasks:
-    "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished; Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    "Coder implemented exactly the IR's next unfinished task, made its one new commit, and at least one IR task remains unfinished. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
   finalTask:
-    "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any inherited CI-repair checks. The commit message and report identify the IR, commands or procedures, and results, retaining any original IR reference supplied for a repair. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
+    "Coder continued an existing IR and completed its final unfinished task in one new commit. Every required check has a recorded passing result on inputs matching the commit, covering all tests in Verification and any required checks supplied in the request. The commit message and report identify the IR, commands or procedures, and results, retaining any supplied original IR reference. The commit accounts for every obligation due in this phase with each correction's location or evidence that it already holds. Coder's result reports each disposition. Coder's result affirmatively supports this outcome, and no fixed presentation format of the reply is required. Output shall include `coderOutput: <verbatim final text>`, `latestCommit: <commit identity>`, `irNumber: <continued IR identifier as a nonblank string or a nonnegative JSON safe integer>`, and `irTask: <implemented task name as a nonblank string or task ordinal as a positive JSON safe integer>`.",
   needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 } as const;
 
@@ -349,13 +357,14 @@ const STATE_DESCRIPTIONS = {
   firstPhase:
     'Coder runs the first phase: a direct change, a new IR, or an existing IR\'s next unfinished task.',
   irTaskPhase: "Coder implements the next IR task and verifies the completed implementation before REVIEW.",
-  reviewIntent: 'REVIEW examines every commit of this coding intent.',
+  reviewIntent: 'REVIEW assesses the requested scope and every phase commit.',
   awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
   failed:
     'CODE parked after a control-plane failure and waits for Boss to restart or resume it.',
-  reviewFailed:
-    "CODE stopped because review did not pass the intent's commits and reports the failure with its last code-owned commit.",
-  done: "CODE completed: the intent's review passed with no unsettled findings.",
+  reviewBlocked: 'CODE stopped because the final review found a blocker.',
+  reviewFailed: 'CODE stopped without a valid final review assessment.',
+  done: 'CODE completed with a clean final review.',
+  passedWithFindings: 'CODE completed with remaining findings that permit the stated use.',
 } as const;
 
 type StateKey = keyof typeof STATE_DESCRIPTIONS;
@@ -368,10 +377,9 @@ const RESUME_METADATA = {
   { readonly sourceItem: PendingBossQuestion['sourceItem'] }
 >;
 
-const REVIEW_NOT_PASSED: CompactError = {
-  name: 'ReviewNotPassed',
-  message:
-    'review returned a terminal result that does not establish that the supplied scope was evaluated with no unsettled findings.',
+const INVALID_REVIEW_ASSESSMENT: CompactError = {
+  name: 'MalformedReviewAssessment',
+  message: 'REVIEW returned an invalid assessment.',
 };
 
 // ---------------------------------------------------------------------------
@@ -514,19 +522,20 @@ function errorRecord(value: unknown): ErrorRecord {
 // Nested `review` results
 // ---------------------------------------------------------------------------
 
-/**
- * Source-authored acceptance on `review`'s declared public output: the
- * result returns the exact evaluated repository revision and affirmatively
- * establishes that no unsettled findings remain. The shared bridge correlates
- * the result with the supplied review scope.
- */
-function reviewPassOf(event: unknown): ReviewPassOutput | undefined {
-  const output = doneOutputOf(event);
-  if (!isRecord(output)) return undefined;
-  return output.noUnsettledFindings === true &&
-    isNonEmptyString(output.evaluatedRevision)
-    ? { noUnsettledFindings: true, evaluatedRevision: output.evaluatedRevision }
-    : undefined;
+const GIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+function isReviewAssessment(value: unknown): value is ReviewAssessment {
+  if (!isRecord(value) || Object.keys(value).length !== 3 ||
+      !Object.hasOwn(value, 'verdict') || !Object.hasOwn(value, 'evaluatedRevision') ||
+      !Object.hasOwn(value, 'reviewerOutput')) {
+    return false;
+  }
+  const { verdict, evaluatedRevision, reviewerOutput } = value;
+  return (verdict === 'clean' || verdict === 'ready-with-findings' || verdict === 'blocked') &&
+    typeof evaluatedRevision === 'string' &&
+    (evaluatedRevision.length === 40 || evaluatedRevision.length === 64) &&
+    GIT_OID.test(evaluatedRevision) &&
+    isNonEmptyString(reviewerOutput);
 }
 
 /**
@@ -618,15 +627,31 @@ function composeReviewText(
   return lines.join('\n');
 }
 
+function newCode(callerInput: string, runResults: string): CodeContext {
+  return {
+    callerInput,
+    runResults,
+    codeCommit: undefined,
+    codeCommits: [],
+    codeCommitsText: '',
+    coderOutput: undefined,
+    irNumber: undefined,
+    irTask: undefined,
+    phaseOutcome: undefined,
+    assessment: undefined,
+    reviewError: undefined,
+    reviewEvidence: undefined,
+    lastError: undefined,
+    pendingBossQuestion: undefined,
+    bossReply: undefined,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Guards
 // ---------------------------------------------------------------------------
 
 type EventArgs = { readonly event: unknown };
-type ContextEventArgs = {
-  readonly context: CodeContext;
-  readonly event: unknown;
-};
 type MachineArgs = {
   readonly context: CodeContext;
   readonly event: CodeEvent;
@@ -634,19 +659,17 @@ type MachineArgs = {
 
 const acceptsOutcome =
   (outcome: PhaseOutcome) =>
-  ({ event }: EventArgs): boolean =>
-    playerOutputOf(event)?.guard === outcome;
+  ({ event }: EventArgs): boolean => playerOutputOf(event)?.guard === outcome;
 
 const needsBossReplyWithQuestion = ({ event }: EventArgs): boolean =>
   playerOutputOf(event)?.guard === 'needsBossReply';
 
-// The review state is entered only through an accepting final-phase arm, which
-// records the phase outcome and the run's non-empty code-owned commits.
-const reviewPassed = ({ context, event }: ContextEventArgs): boolean =>
-  (context.phaseOutcome === 'directCommit' ||
-    context.phaseOutcome === 'finalTask') &&
-  isNonEmptyString(context.codeCommit) &&
-  reviewPassOf(event) !== undefined;
+const hasReviewVerdict =
+  (verdict: ReviewVerdict) =>
+  ({ event }: EventArgs): boolean => {
+    const assessment = doneOutputOf(event);
+    return isReviewAssessment(assessment) && assessment.verdict === verdict;
+  };
 
 const authoredReviewFailure = ({ event }: EventArgs): boolean =>
   authoredReviewFailureOf(event) !== undefined;
@@ -784,7 +807,7 @@ const meta = (stateId: StateKey, role?: CodeRole) => ({
 });
 
 const finalMeta = (
-  stateId: 'reviewFailed' | 'done',
+  stateId: 'reviewBlocked' | 'reviewFailed' | 'done' | 'passedWithFindings',
   terminal: 'success' | 'failure',
 ) => ({
   playbook: {
@@ -824,28 +847,12 @@ export const codeMachine = setup({
     ) => undefined,
     startCode: assign(({ context, event }) =>
       event.type === 'START_CODE'
-        ? {
-            callerInput: event.callerInput,
-            runResults: event.runResults ?? context.runResults,
-            codeCommit: undefined,
-            codeCommits: [],
-            codeCommitsText: '',
-            coderOutput: undefined,
-            irNumber: undefined,
-            irTask: undefined,
-            phaseOutcome: undefined,
-            evaluatedRevision: undefined,
-            reviewError: undefined,
-            reviewEvidence: undefined,
-            lastError: undefined,
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-          }
+        ? newCode(event.callerInput, event.runResults ?? context.runResults)
         : {},
     ),
     resetForInterrupt: assign({
       phaseOutcome: undefined,
-      evaluatedRevision: undefined,
+      assessment: undefined,
       reviewError: undefined,
       reviewEvidence: undefined,
       lastError: undefined,
@@ -891,20 +898,18 @@ export const codeMachine = setup({
       pendingBossQuestion: undefined,
       bossReply: undefined,
     }),
-    rememberReviewPass: assign(({ event }) => {
-      const pass = reviewPassOf(event);
-      return pass === undefined
-        ? {}
-        : { evaluatedRevision: pass.evaluatedRevision, lastError: undefined };
+    rememberAssessment: assign(({ event }) => {
+      const assessment = doneOutputOf(event);
+      return isReviewAssessment(assessment) ? { assessment, lastError: undefined } : {};
     }),
-    rememberReviewNotPassed: assign(({ event }) => {
+    rememberInvalidAssessment: assign(({ event }) => {
       const output = doneOutputOf(event);
       const reviewEvidence: CompletedReviewResult = {
         playbookId: REVIEW_PLAYBOOK_ID,
         status: 'ok',
         ...(isJsonValue(output) ? { output } : {}),
       };
-      return { reviewEvidence, reviewError: REVIEW_NOT_PASSED, lastError: undefined };
+      return { reviewEvidence, reviewError: INVALID_REVIEW_ASSESSMENT, lastError: undefined };
     }),
     rememberAuthoredReviewFailure: assign(({ event }) => {
       const failure = authoredReviewFailureOf(event);
@@ -944,7 +949,9 @@ export const codeMachine = setup({
     acceptIrCommit: acceptsOutcome('irCommit'),
     acceptMoreTasks: acceptsOutcome('moreTasks'),
     acceptFinalTask: acceptsOutcome('finalTask'),
-    reviewPassed,
+    reviewPassed: hasReviewVerdict('clean'),
+    reviewReadyWithFindings: hasReviewVerdict('ready-with-findings'),
+    reviewBlocked: hasReviewVerdict('blocked'),
     authoredReviewFailure,
     validStartCode,
     emptyBossReply,
@@ -970,13 +977,26 @@ export const codeMachine = setup({
         error: context.reviewError,
       };
     }
-    if (!isNonEmptyString(context.evaluatedRevision)) {
-      throw new Error('CODE completed without the final evaluated revision');
+    const { assessment, codeCommit: lastCodeCommit } = context;
+    if (assessment === undefined) {
+      throw new Error('CODE completed without a final review assessment');
+    }
+    if (assessment.verdict === 'blocked') {
+      return { status: 'review-blocked', lastCodeCommit, assessment };
+    }
+    const finalEvaluatedRevision = assessment.evaluatedRevision;
+    if (assessment.verdict === 'ready-with-findings') {
+      return {
+        status: 'ready-with-findings',
+        lastCodeCommit,
+        finalEvaluatedRevision,
+        reviewerOutput: assessment.reviewerOutput,
+      };
     }
     return {
       status: 'complete',
-      lastCodeCommit: context.codeCommit,
-      finalEvaluatedRevision: context.evaluatedRevision,
+      lastCodeCommit,
+      finalEvaluatedRevision,
       allReviewsPassed: true,
     };
   },
@@ -1111,9 +1131,19 @@ export const codeMachine = setup({
           {
             guard: 'reviewPassed',
             target: 'done',
-            actions: 'rememberReviewPass',
+            actions: 'rememberAssessment',
           },
-          { target: 'reviewFailed', actions: 'rememberReviewNotPassed' },
+          {
+            guard: 'reviewReadyWithFindings',
+            target: 'passedWithFindings',
+            actions: 'rememberAssessment',
+          },
+          {
+            guard: 'reviewBlocked',
+            target: 'reviewBlocked',
+            actions: 'rememberAssessment',
+          },
+          { target: 'reviewFailed', actions: 'rememberInvalidAssessment' },
         ],
         onError: reviewOnError,
       },
@@ -1152,6 +1182,12 @@ export const codeMachine = setup({
         },
       },
     },
+    reviewBlocked: {
+      id: 'reviewBlocked',
+      type: 'final',
+      description: STATE_DESCRIPTIONS.reviewBlocked,
+      meta: finalMeta('reviewBlocked', 'failure'),
+    },
     reviewFailed: {
       id: 'reviewFailed',
       type: 'final',
@@ -1163,6 +1199,12 @@ export const codeMachine = setup({
       type: 'final',
       description: STATE_DESCRIPTIONS.done,
       meta: finalMeta('done', 'success'),
+    },
+    passedWithFindings: {
+      id: 'passedWithFindings',
+      type: 'final',
+      description: STATE_DESCRIPTIONS.passedWithFindings,
+      meta: finalMeta('passedWithFindings', 'success'),
     },
   },
 });

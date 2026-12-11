@@ -34,6 +34,26 @@ export const fixtureMachine = setup({ actors: { script: fromPromise(async () => 
 });\n`;
 }
 
+function runtimeSourceFixture(done: string): string {
+  const playerInput = {
+    stateId: 'work', sourceItem: 'FIXTURE-2', role: 'coder', prompt: 'Review the work.',
+    result: { done, needsBossReply: 'Output shall include `question: <verbatim question>`.' },
+  };
+  return `import { fromPromise, setup } from 'xstate';
+const meta = (stateId, extra = {}) => ({ playbook: { stateId, description: stateId, ...extra } });
+export const fixtureMachine = setup({ actors: { player: fromPromise(async () => ({})) } }).createMachine({
+  id: 'fixture', initial: 'ready', context: {},
+  states: {
+    ready: { tags: ['playbook.parked'], meta: meta('ready'), on: { BOSS_TASK: 'work' } },
+    work: { tags: ['playbook.busy'], meta: meta('work', { role: 'coder' }), invoke: {
+      src: 'player', input: ${JSON.stringify(playerInput)}, onDone: 'done', onError: 'failed'
+    } },
+    failed: { tags: ['playbook.parked'], meta: meta('failed') },
+    done: { type: 'final', meta: meta('done', { terminal: 'success' }) }
+  }
+});\n`;
+}
+
 // The compiled parallel shape of slc/gears2fsm.md: one root parallel state
 // whose regions each hold a player-invoking working leaf, a Boss-reply wait
 // leaf, and a final leaf, each leaf keyed locally under a stable state id.
@@ -172,11 +192,11 @@ describe('optional link materialization integration', () => {
       import assert from 'node:assert/strict';
       import { execFileSync } from 'node:child_process';
       import { randomUUID } from 'node:crypto';
-      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
       import { createWorktreeHostCapabilities } from '@sublang/playbook/host-capabilities';
+      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
       const git = (...args) => execFileSync('git', args, { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
       git('init', '--quiet');
-      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'add', '.');
+      git('add', '.');
       git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Initial fixture');
       const head = git('rev-parse', 'HEAD');
       const hostCapabilities = await createWorktreeHostCapabilities({ cwd: process.cwd(), playbookId: 'fixture', requiredRoleIds: ['coder'] });
@@ -401,8 +421,8 @@ void missing;
     `);
   });
 
-  it('runs an emitted script-only workflow through the real shared engine', () => {
-    writeFileSync(fsm, fixture(false));
+  it.each([0, 7])('routes an emitted script-only workflow by exit status %i through the real shared engine', (exitStatus) => {
+    writeFileSync(fsm, fixture(false).replace("materialized.txt'", `materialized.txt; exit ${exitStatus}'`));
     const result = emit(descriptor(false));
     expect(result.status, result.stderr).toBe(0);
     execute(`
@@ -410,14 +430,15 @@ void missing;
       import createRuntime, { _internal } from ${JSON.stringify(pathToFileURL(out).href)};
       import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
       const forbid = () => { throw new Error('unexpected host boundary'); };
-      const events = [];
+      const scriptEvents = [];
       const runtime = createRuntime({ configuredOptions: { enabled: true, cwd: ${JSON.stringify(root)} }, hostCapabilities: { authority: {}, repository: {}, effectLedger: { snapshot: emptyPlaybookEffectLedger, writeAhead: forbid } } });
       await runtime.init({ sessionId: 'fixture-session', playbookId: 'fixture', rootSessionId: 'fixture-session', depth: 0,
-        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: () => {}, emitTelemetry: ({ topic }) => events.push(topic) } });
+        ports: { callPlayer: forbid, callCaptain: forbid, callJudge: forbid, callPlaybook: forbid, emitStatus: () => {}, emitTelemetry: ({ topic, payload }) => { if (topic === 'playbook.script') scriptEvents.push(payload); } } });
       const result = await runtime.handleBossInput({ text: 'run script', signal: new AbortController().signal });
-      assert.equal(result.outcome, 'terminal');
-      assert.equal(result.terminal.kind, 'success');
-      assert(events.includes('playbook.script'));
+      assert.equal(result.outcome, ${JSON.stringify(exitStatus === 0 ? 'terminal' : 'failed')});
+      assert.equal(result.state.stateId, ${JSON.stringify(exitStatus === 0 ? 'done' : 'failed')});
+      if (${exitStatus} === 0) assert.equal(result.terminal.kind, 'success');
+      assert.deepEqual(scriptEvents.map(({ exitStatus }) => exitStatus), [${exitStatus}]);
       assert.equal(Object.hasOwn(_internal, 'composePlayerPrompt'), false);
       await runtime.dispose();
     `);
@@ -578,6 +599,59 @@ void missing;
     expect(result.status, result.stderr).toBe(1);
     expect(JSON.parse(result.stderr).status).toBe('error');
     expect(readFileSync(out, 'utf8')).toBe('existing target\n');
+    expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('emits an explicitly declared runtime-owned field', () => {
+    writeFileSync(fsm, runtimeSourceFixture('Review complete. Output shall include `runtimeEvidence`.'));
+    const value = descriptor();
+    const outcomes = value.outcomeAuthority.governedPlayerStates.work;
+    outcomes.done = { fields: { runtimeEvidence: 'runtime' }, repositoryDisposition: 'unchanged' };
+    outcomes.needsBossReply.repositoryDisposition = 'unchanged';
+
+    const result = emit(value);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(out, 'utf8')).toContain('"runtimeEvidence": "runtime"');
+    const observation = execute(`
+      import createRuntime from ${JSON.stringify(pathToFileURL(out).href)};
+      console.log(JSON.stringify(createRuntime.compat));
+    `);
+    expect(JSON.parse(observation)).toEqual({ artifactSchema: 3, runtimeAbi: 1 });
+  });
+
+  it('refuses retired descriptor members before replacing a target', () => {
+    writeFileSync(fsm, runtimeSourceFixture('Review complete. Output shall include `origin: <accepted physical boundary ID>`.'));
+    const value = descriptor();
+    const outcomes = value.outcomeAuthority.governedPlayerStates.work;
+    outcomes.done = { fields: { origin: 'runtime' }, repositoryDisposition: 'unchanged' };
+    outcomes.needsBossReply.repositoryDisposition = 'unchanged';
+    writeFileSync(out, 'existing target\n');
+
+    const nestedEntry = emit({ ...value, nestedEntryEvent: { type: 'FROM_CALL', textField: 'rawText' } });
+    expect(nestedEntry.status, nestedEntry.stderr).toBe(1);
+    expect(JSON.parse(nestedEntry.stderr)).toMatchObject({ status: 'error', message: 'descriptor.nestedEntryEvent is not declared' });
+
+    outcomes.done.runtimeFieldSources = { origin: 'acceptedPhysicalBoundaryId' };
+    const fieldSources = emit(value);
+    expect(fieldSources.status, fieldSources.stderr).toBe(1);
+    expect(JSON.parse(fieldSources.stderr)).toMatchObject({ status: 'error', message: 'outcomeAuthority.work.done.runtimeFieldSources is not declared' });
+    expect(readFileSync(out, 'utf8')).toBe('existing target\n');
+    expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('refuses the retired confirmation CLI modes before replacing a target', () => {
+    const gears = join(root, 'fixture.gears.md');
+    writeFileSync(gears, '# fixture\n');
+    writeFileSync(out, 'existing target\n');
+    for (const args of [
+      ['--fsm', fsm, '--out', out, '--gears', gears],
+      ['--verify-script-confirmations', '--fsm', fsm, '--gears', gears],
+    ]) {
+      const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, input: JSON.stringify(descriptor()), encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({ status: 'error', message: expect.stringContaining('Usage:') });
+      expect(readFileSync(out, 'utf8')).toBe('existing target\n');
+    }
     expect(readdirSync(root).some((name) => name.endsWith('.tmp'))).toBe(false);
   });
 

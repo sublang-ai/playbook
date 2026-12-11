@@ -15,159 +15,77 @@ export const MAX_REVIEW_ROUNDS = 3;
 // ---------------------------------------------------------------------------
 // Prompts and result contracts (verbatim from review.gears.md)
 // ---------------------------------------------------------------------------
+const REVIEW_INSTRUCTIONS = [
+    "Use the request and Git history to establish the committed scope. If ambiguity prevents review, ask Boss one specific question before reporting a result. Resume that round with the answer.",
+    "Evaluate the cumulative scope against the requested intent and criteria. Report material issues affecting correctness, behavior or spec quality, including all material instances of a defect in scope. Avoid unnecessary complexity in code and tests. Flag fundamental design flaws when postponing the fix would cost more. For affected specs, check correctness and coherence, appropriate behavioral scope, minimality, organization, @specs/map.md accuracy and @specs/meta.md conformance.",
+    "Check the required verification against its definitions and repository inputs at the evaluated revision. Carry forward a passing result while both match. Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.",
+    "Identify the resolved scope and use stable references for findings. Account for every previous finding against Coder's disposition. A fix or rebuttal settles a finding only when evidence resolves it.",
+    "For each remaining finding, explain its effect on the stated use and the action and evidence that would settle it. Affirm readiness only if the request's use and criteria permit proceeding with every remaining finding. A finding with no stated use or no evidence supporting deferral blocks readiness. Severity labels, counts and repeated rebuttals supply no evidence.",
+    "Report the completed assessment without editing files or committing. Reuse applicable verification from prior runs.",
+].join('\n');
 const FIRST_REVIEW_PROMPT = [
-    'A new review begins for the review scope.',
-    'Keep to the original intent and follow what it asks.',
-    'Read the commit messages in scope for context and rationale.',
-    '',
-    'Understand the full picture and think systematically about the underlying design.',
-    'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
-    'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
-    "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
-    '',
-    "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
-    "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
-    'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
-    '',
-    'Continue to identify issues or improvements, if any, without duplication.',
-    'Number the findings consistently across rounds.',
-    'Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.',
-    'For specs, flag stale, missing, over-specified, or under-specified ones, if any.',
-    'Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.',
-    '',
-    'If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.',
-    'For any rebuttal, accept or challenge it.',
-    'Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.',
-    '',
-    'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
-    'Do not edit files or commit; report findings only.',
-    '',
-    'Consult @specs/map.md for context if needed; verify it remains accurate.',
-    'Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.',
-    '',
-    '> Original request: <caller-input>',
+    "Begin the review. Read the commit messages in scope for context and rationale.",
+    "",
+    REVIEW_INSTRUCTIONS,
+    "",
+    "> Original request: <caller-input>",
 ].join('\n');
 const FIX_FINDINGS_PROMPT = [
-    'For each review item, accept or reject it.',
-    'Before deciding, understand the full picture and think systematically about the underlying design.',
-    'Keep to the original intent and follow what it asks.',
-    'Reject anything that is not essential or is not worth fixing now.',
-    'If you accept an item, fix its root cause, including any fundamental design flaw — do not patch around it; if it represents a class of defect, find every instance within the review scope worth fixing rather than addressing one or two per round, which drags out the review.',
-    'If you reject an item, give the reasoning and cite code or test output that supports it.',
-    'Reuse previously reported passing tests or builds when their definitions and inputs are unchanged.',
-    '',
-    "Keep the resolved review scope in your disposition. If a fix needs a choice about Boss's existing changes, ask one question naming the affected paths and alternatives before acting on them.",
-    'For a CODE implementation fix, rerun each required check whose definition or inputs changed and obtain a passing result for any check with missing, failed or stale evidence. Run it on inputs matching the review-fix commit, isolating unrelated local edits. Fix failures before committing.',
-    'Record the commands or procedures and their results in both the review-fix commit message and your disposition. Identify the earlier passes carried forward on unchanged inputs and retain any original IR reference.',
-    '',
-    'If you accept any item, make minimal changes and add one new review-fix commit; never rewrite any existing commit.',
-    'Follow @specs/packages/git.md.',
-    'Make the commit message explain concisely what changed and why, including relevant verification.',
-    'Identify every new commit you make.',
-    'Credit every AI that contributed to this commit: Coder <coder-llm> and Reviewer <reviewer-llm>, whose findings it answers.',
-    '',
-    'If you reject every item, change nothing and make no commit.',
-    'Report every disposition, all relevant run results, and every rebuttal.',
-    '',
-    '> Original request: <caller-input>',
-    '> Reviewer findings: <reviewer-output>',
+    "Accept or rebut each finding against the request. Fix the root cause of every accepted finding, including other material instances in scope. Give concrete evidence for each rebuttal. Keep the resolved scope and every disposition in your report.",
+    "Preserve unrelated existing changes. If a fix requires a decision about Boss's changes, ask one question naming the affected paths and alternatives before acting.",
+    "Rerun required checks whose definitions or inputs changed and obtain passing evidence for missing, failed or stale required checks on inputs matching the review-fix commit. Reuse passes whose definitions and inputs still match. Record the procedures and results in the disposition and commit message, with any applicable reference from the request.",
+    "For accepted findings, make one new review-fix commit following @specs/packages/git.md. Explain the changes and verification and credit Coder <coder-llm> and Reviewer <reviewer-llm> as contributors.",
+    "If rebutting every finding, leave the repository unchanged and report the supporting evidence.",
+    "",
+    "> Original request: <caller-input>",
+    "> Reviewer findings: <reviewer-output>",
 ].join('\n');
 const REVIEW_AFTER_FIX_PROMPT = [
-    'A new review round begins for the review scope in the cumulative committed state, with particular attention to the latest review-fix commit.',
-    'Keep to the original intent and follow what it asks.',
-    "Read the latest review-fix commit's message and see Coder's feedback below.",
-    '',
-    'Understand the full picture and think systematically about the underlying design.',
-    'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
-    'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
-    "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
-    '',
-    "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
-    "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
-    'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
-    '',
-    'Continue to identify issues or improvements, if any, without duplication.',
-    'Number the findings consistently across rounds.',
-    'Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.',
-    'For specs, flag stale, missing, over-specified, or under-specified ones, if any.',
-    'Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.',
-    '',
-    'If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.',
-    'For any rebuttal, accept or challenge it.',
-    'Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.',
-    '',
-    'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
-    'Do not edit files or commit; report findings only.',
-    '',
-    'Consult @specs/map.md for context if needed; verify it remains accurate.',
-    'Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.',
-    '',
-    '> Original request: <caller-input>',
-    '> Latest commit: <latest-commit>',
-    '> Coder output: <coder-output>',
+    "Review the cumulative committed scope, paying particular attention to the latest review-fix commit and its message.",
+    "",
+    REVIEW_INSTRUCTIONS,
+    "",
+    "> Original request: <caller-input>",
+    "> Previous findings: <disposition-findings>",
+    "> Coder output: <coder-output>",
+    "> Latest commit: <latest-commit>",
 ].join('\n');
 const REVIEW_AFTER_REJECTION_PROMPT = [
-    'No new commit was made because Coder rejected every finding.',
-    "See Coder's feedback below.",
-    '',
-    'Understand the full picture and think systematically about the underlying design.',
-    'Use Git history and any clarification from Boss to identify the requested commits or committed changes. If the scope is still unclear, ask Boss one question identifying the ambiguity before reporting findings or completion.',
-    'Evaluate the resolved scope in its cumulative committed state, including each review-fix commit. Name the resolved scope when handing findings to Coder.',
-    "For DECIDE's independent design review, evaluate the design commit against its intent and the supplied proposal.",
-    '',
-    "For CODE's implementation review, trace each required check from the original request, the IR's Verification when present, and the implementation and review-fix commit messages and reports. Include checks inherited from a CI repair and retain the original IR reference.",
-    "Carry forward a passing result only when the check's definition and repository inputs match the revision under review. Treat missing, failed or stale required verification as a finding, including a pass that depended on uncommitted content.",
-    'Report a clean implementation review only when every required check has passing evidence for the evaluated revision.',
-    '',
-    'Continue to identify issues or improvements, if any, without duplication.',
-    'Number the findings consistently across rounds.',
-    'Flag only what materially affects correctness, behavior, or spec quality — not style, equally valid alternatives, or theoretical threats.',
-    'For specs, flag stale, missing, over-specified, or under-specified ones, if any.',
-    'Avoid unnecessary complexity in code or tests, but flag any fundamental design flaw when leaving it would cost more in later patches than fixing it now.',
-    '',
-    'If an issue represents a class of defect, find every instance within the review scope worth fixing rather than surfacing one or two per round, which drags out the review.',
-    'For any rebuttal, accept or challenge it.',
-    'Treat a finding rejected twice with reasoning as settled unless it identifies a required CODE check that still lacks a valid pass.',
-    '',
-    'Do not re-run tests or builds whose inputs have not changed since any previous reported run.',
-    'Do not edit files or commit; report findings only.',
-    '',
-    'Consult @specs/map.md for context if needed; verify it remains accurate.',
-    'Consult @specs/meta.md for spec requirements if needed; verify affected specs follow it.',
-    '',
-    '> Original request: <caller-input>',
-    '> Coder output: <coder-output>',
+    "Review the same committed scope with Coder's rebuttals in view.",
+    "",
+    REVIEW_INSTRUCTIONS,
+    "",
+    "> Original request: <caller-input>",
+    "> Previous findings: <disposition-findings>",
+    "> Coder output: <coder-output>",
 ].join('\n');
+const COMPLETED_ASSESSMENT = "The requested assessment must be complete. A progress report, status update or promise of later work supports no review outcome. Finding numbering and presentation format do not determine the verdict. Output shall include `reviewerOutput: <verbatim final text>` and `evaluatedRevision: <matching unchanged receipt’s observed HEAD>`.";
 const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.";
-const FIRST_REVIEW_RESULT = {
-    hasFindings: "Reviewer identified the requested committed scope and raised one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.",
-    noFindings: "Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.",
+const REVIEW_RESULT = {
+    hasFindings: "Reviewer resolved the scope and reported remaining findings without affirmative evidence that every finding permits the stated use. This includes any blocking finding, missing, failed or stale required check evidence (including a pass on uncommitted inputs), unexplained or disputed findings without resolving evidence, and findings with no stated use. " +
+        COMPLETED_ASSESSMENT,
+    readyWithFindings: "Reviewer resolved the scope, accounted for prior findings and affirmed that every remaining finding permits the use stated in the request under its criteria, explaining the action and evidence that would settle each. All required checks have passing evidence at the evaluated revision. " +
+        COMPLETED_ASSESSMENT,
+    noFindings: "Reviewer resolved the scope, affirmatively completed the requested assessment and reported no remaining findings. Every prior finding is settled by evidence and every required check has passing evidence at the evaluated revision. " +
+        COMPLETED_ASSESSMENT,
     needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 };
 const FIX_FINDINGS_RESULT = {
-    committed: "Coder made one new review-fix commit. For a CODE implementation fix, the commit message and disposition record passing results on the fix inputs for each affected check and identify any earlier passes carried forward and original IR. The outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <commit identity>`.",
-    rejectedAll: "Coder rejected every finding, changed nothing, and made no commit; the outcome does not depend on finding numbering or any fixed presentation format of Coder's reply. Output shall include `coderOutput: <verbatim final text>`.",
+    committed: "Coder disposed of every finding and made one new review-fix commit. The commit and disposition record the passing results for changed or previously unproved required checks on the fix inputs and any applicable request reference. Output shall include `coderOutput: <verbatim final text>` and `latestCommit: <receipt-owned commit identity>`.",
+    rejectedAll: "Coder rebutted every finding with evidence, changed nothing and made no commit. Output shall include `coderOutput: <verbatim final text>`.",
     needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
 };
-const LATER_REVIEW_RESULT = {
-    hasFindings: "Reviewer identified the requested committed scope and raised or kept one or more unsettled findings. Missing, failed or stale required verification is a finding in a CODE implementation review. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. Output shall include `reviewerOutput: <verbatim final text>`.",
-    noFindings: "Reviewer identified the requested committed scope and affirmatively reported that its review is complete and no unsettled findings remain. For CODE, every required check has passing evidence on the evaluated revision. In every round, a progress report, status update, or promise of a later result supports no review outcome, and the outcome does not depend on finding numbering or any fixed presentation format of Reviewer's reply. On this outcome the workflow returns the exact repository revision at which the review scope was evaluated, taken from repository authority and not from either player's prose, as evaluatedRevision, and the fact that no unsettled findings remain within that scope, as noUnsettledFindings true. Output shall include `evaluatedRevision: <repository revision>`.",
-    needsBossReply: NEEDS_BOSS_REPLY_DESCRIPTION,
-};
-/** REVIEW-3's authored result contract (identical to REVIEW-4's). */
-const REVIEW_AFTER_FIX_RESULT = LATER_REVIEW_RESULT;
-/** REVIEW-4's authored result contract (identical to REVIEW-3's). */
-const REVIEW_AFTER_REJECTION_RESULT = LATER_REVIEW_RESULT;
 const STATE_DESCRIPTIONS = {
     ready: 'Waiting for a caller to start a review.',
-    firstReview: 'Reviewer identifies the requested committed scope and evaluates it in the first round.',
-    fixFindings: "Coder accepts or rejects each of Reviewer's findings and commits any accepted fixes.",
-    reviewAfterFix: 'Reviewer runs the next review round over the cumulative committed state after a review-fix commit.',
-    reviewAfterRejection: 'Reviewer runs the next review round after Coder rejected every finding without a commit.',
+    passedWithFindings: "Review complete. The reviewed scope is ready for the stated use with the reported findings.",
+    firstReview: "Reviewer identifies the requested committed scope and evaluates it in the first round.",
+    fixFindings: "Coder accepts or rebuts each of Reviewer's findings and commits any accepted fixes.",
+    reviewAfterFix: "Reviewer runs the next review round over the cumulative committed scope after a review-fix commit.",
+    reviewAfterRejection: "Reviewer runs the next review round after Coder rebutted every finding without a commit.",
     awaitBossReply: "Waiting for Boss to answer the acting agent's question.",
     failed: 'REVIEW parked after a failure and waits for Boss to restart or resume it.',
-    done: 'REVIEW completed: the review scope was evaluated at the returned revision and no unsettled findings remain.',
-    unsettled: 'REVIEW stopped after its third round: findings remain unsettled within the review scope, and no further fix round runs.',
+    done: "Review complete. No findings remain at the evaluated revision.",
+    unsettled: "Review complete after three rounds. Remaining findings block readiness at the evaluated revision.",
 };
 const RESUME_METADATA = {
     firstReview: { sourceItem: 'REVIEW-1', role: 'reviewer' },
@@ -180,6 +98,7 @@ const RESUME_METADATA = {
 // ---------------------------------------------------------------------------
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
+const isFullGitOid = (value) => typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 const doneOutputOf = (event) => isRecord(event) ? event.output : undefined;
 const actorErrorOf = (event) => isRecord(event) ? event.error : undefined;
 /** Narrows a player done event to the declared player output contract. */
@@ -189,16 +108,18 @@ function playerOutputOf(event) {
         return undefined;
     switch (output.guard) {
         case 'hasFindings':
-            return isNonEmptyString(output.reviewerOutput)
-                ? { guard: 'hasFindings', reviewerOutput: output.reviewerOutput }
-                : undefined;
+        case 'readyWithFindings':
         case 'noFindings':
-            return isNonEmptyString(output.evaluatedRevision)
-                ? { guard: 'noFindings', evaluatedRevision: output.evaluatedRevision }
+            return isNonEmptyString(output.reviewerOutput) && isFullGitOid(output.evaluatedRevision)
+                ? {
+                    guard: output.guard,
+                    reviewerOutput: output.reviewerOutput,
+                    evaluatedRevision: output.evaluatedRevision,
+                }
                 : undefined;
         case 'committed':
             return isNonEmptyString(output.coderOutput) &&
-                isNonEmptyString(output.latestCommit)
+                isFullGitOid(output.latestCommit)
                 ? {
                     guard: 'committed',
                     coderOutput: output.coderOutput,
@@ -237,12 +158,10 @@ function errorRecord(value) {
 const acceptsOutcome = (outcome) => ({ event }) => playerOutputOf(event)?.guard === outcome;
 /** The round in progress; a context from before the bound counts as the first. */
 const roundOf = (context) => context.round ?? 1;
-// A later round routes findings by its ordinal: Coder answers them before the
-// third round, and the third round's findings stay unsettled.
-const acceptHasFindingsBeforeBound = ({ context, event }) => playerOutputOf(event)?.guard === 'hasFindings' &&
-    roundOf(context) < MAX_REVIEW_ROUNDS;
-const acceptHasFindingsAtBound = ({ context, event }) => playerOutputOf(event)?.guard === 'hasFindings' &&
-    roundOf(context) >= MAX_REVIEW_ROUNDS;
+function findingsAtBound(outcome, atBound) {
+    return ({ context, event }) => playerOutputOf(event)?.guard === outcome &&
+        (roundOf(context) >= MAX_REVIEW_ROUNDS) === atBound;
+}
 // The entry guard validates the text the current event supplies, before the
 // entry action copies it into context.
 const validStartReview = ({ event }) => event.type === 'START_REVIEW' && isNonEmptyString(event.callerInput);
@@ -253,17 +172,36 @@ const repliesToPendingQuestion = ({ context, event }) => event.type === 'BOSS_RE
 const emptyBossReply = (args) => repliesToPendingQuestion(args) &&
     args.event.type === 'BOSS_REPLY' &&
     !isNonEmptyString(args.event.answer);
+function findingsForLaterReviewer(context, stateId) {
+    if (context.dispositionFindings !== undefined)
+        return context.dispositionFindings;
+    // Older parked waits kept their invocation's findings in reviewerOutput.
+    // Use that slot only to continue the same wait with its answer.
+    const matchesDisposition = stateId === 'reviewAfterFix'
+        ? context.coderOutcome === 'committed' && isFullGitOid(context.latestCommit)
+        : context.coderOutcome === 'rejectedAll';
+    if (context.pendingBossQuestion?.resumeStateId === stateId && context.bossReply !== undefined &&
+        matchesDisposition && isNonEmptyString(context.coderOutput)) {
+        return context.reviewerOutput;
+    }
+    return undefined;
+}
 /** Typed context each jumpable working leaf needs to be entered safely. */
 const INTERRUPT_PRECONDITIONS = {
     firstReview: (context) => isNonEmptyString(context.callerInput),
-    fixFindings: (context) => isNonEmptyString(context.callerInput) &&
-        isNonEmptyString(context.reviewerOutput),
+    fixFindings: (context) => roundOf(context) < MAX_REVIEW_ROUNDS &&
+        isNonEmptyString(context.callerInput) &&
+        isNonEmptyString(context.assessment?.reviewerOutput ??
+            (roundOf(context) === 1 && context.coderOutcome === undefined
+                ? context.reviewerOutput : undefined)),
     reviewAfterFix: (context) => isNonEmptyString(context.callerInput) &&
         context.coderOutcome === 'committed' &&
-        isNonEmptyString(context.latestCommit) &&
+        isFullGitOid(context.latestCommit) &&
+        isNonEmptyString(context.dispositionFindings) &&
         isNonEmptyString(context.coderOutput),
     reviewAfterRejection: (context) => isNonEmptyString(context.callerInput) &&
         context.coderOutcome === 'rejectedAll' &&
+        isNonEmptyString(context.dispositionFindings) &&
         isNonEmptyString(context.coderOutput),
 };
 // ---------------------------------------------------------------------------
@@ -302,33 +240,17 @@ const acceptedOutcome = (source, target, outcome) => ({
     type: 'playbook.acceptedOutcome',
     params: { source, target, acceptedOutcome: outcome },
 });
-/** Reviewer found unsettled findings: Coder answers them next (REVIEW-2). */
-const hasFindingsArm = (source, guard = 'acceptHasFindings') => ({
+const VERDICTS = {
+    hasFindings: 'blocked',
+    readyWithFindings: 'ready-with-findings',
+    noFindings: 'clean',
+};
+const reviewerArm = (source, target, outcome, guard) => ({
     guard,
-    target: '#fixFindings',
+    target: `#${target}`,
     actions: [
-        acceptedOutcome(source, 'fixFindings', 'hasFindings'),
-        'rememberFindings',
-        'clearBossReplyContext',
-    ],
-});
-/** Reviewer kept findings at the third round: they stay unsettled (DR-102). */
-const unsettledArm = (source) => ({
-    guard: 'acceptHasFindingsAtBound',
-    target: '#unsettled',
-    actions: [
-        acceptedOutcome(source, 'unsettled', 'hasFindings'),
-        'rememberUnsettledFindings',
-        'clearBossReplyContext',
-    ],
-});
-/** Reviewer affirmed a complete review with no unsettled findings. */
-const noFindingsArm = (source) => ({
-    guard: 'acceptNoFindings',
-    target: '#done',
-    actions: [
-        acceptedOutcome(source, 'done', 'noFindings'),
-        'rememberEvaluatedRevision',
+        acceptedOutcome(source, target, outcome),
+        'rememberAssessment',
         'clearBossReplyContext',
     ],
 });
@@ -360,16 +282,53 @@ const meta = (stateId, role) => ({
         ...(role === undefined ? {} : { role }),
     },
 });
-const finalMeta = (stateId, terminal) => ({
+const finalMeta = (stateId) => ({
     playbook: {
         stateId,
         description: STATE_DESCRIPTIONS[stateId],
-        terminal,
+        terminal: 'success',
     },
 });
 // ---------------------------------------------------------------------------
 // Machine
 // ---------------------------------------------------------------------------
+const clearAssessment = {
+    assessment: undefined,
+    reviewerOutput: undefined,
+    evaluatedRevision: undefined,
+    verdict: undefined,
+};
+function newReview(callerInput) {
+    return {
+        ...clearAssessment,
+        callerInput,
+        round: 1,
+        dispositionFindings: undefined,
+        coderOutput: undefined,
+        latestCommit: undefined,
+        coderOutcome: undefined,
+        lastError: undefined,
+        pendingBossQuestion: undefined,
+        bossReply: undefined,
+    };
+}
+function reviewerTransitions(state) {
+    const findings = state === 'firstReview' ? [
+        reviewerArm(state, 'fixFindings', 'hasFindings', 'acceptHasFindings'),
+        reviewerArm(state, 'fixFindings', 'readyWithFindings', 'acceptReady'),
+    ] : [
+        reviewerArm(state, 'fixFindings', 'hasFindings', 'acceptHasFindingsBeforeBound'),
+        reviewerArm(state, 'unsettled', 'hasFindings', 'acceptHasFindingsAtBound'),
+        reviewerArm(state, 'fixFindings', 'readyWithFindings', 'acceptReadyBeforeBound'),
+        reviewerArm(state, 'passedWithFindings', 'readyWithFindings', 'acceptReadyAtBound'),
+    ];
+    return [
+        ...findings,
+        reviewerArm(state, 'done', 'noFindings', 'acceptNoFindings'),
+        suspendArm(state),
+        malformedPlayerOutputArm,
+    ];
+}
 export const reviewMachine = setup({
     types: {
         context: {},
@@ -384,77 +343,48 @@ export const reviewMachine = setup({
     },
     actions: {
         'playbook.acceptedOutcome': (_args, _params) => undefined,
-        startReview: assign(({ event }) => event.type === 'START_REVIEW'
-            ? {
-                callerInput: event.callerInput,
-                reviewerOutput: undefined,
-                coderOutput: undefined,
-                latestCommit: undefined,
-                coderOutcome: undefined,
-                evaluatedRevision: undefined,
-                round: 1,
-                findingsUnsettled: undefined,
+        startReview: assign(({ event }) => event.type === 'START_REVIEW' ? newReview(event.callerInput) : {}),
+        resetForInterrupt: assign(({ context, event }) => {
+            if (event.type !== 'BOSS_INTERRUPT')
+                return {};
+            if (event.targetId === 'firstReview' && context.callerInput !== undefined) {
+                return newReview(context.callerInput);
+            }
+            return {
+                ...(event.targetId === 'fixFindings' ? {} : clearAssessment),
                 lastError: undefined,
                 pendingBossQuestion: undefined,
                 bossReply: undefined,
-            }
-            : {}),
-        // A jump back to the first review restarts the round count; a jump into a
-        // later round redoes that round and keeps it.
-        resetForInterrupt: assign(({ context, event }) => ({
-            evaluatedRevision: undefined,
-            findingsUnsettled: undefined,
-            round: event.type === 'BOSS_INTERRUPT' && event.targetId === 'firstReview'
-                ? 1
-                : roundOf(context),
-            lastError: undefined,
-            pendingBossQuestion: undefined,
-            bossReply: undefined,
-        })),
-        rememberFindings: assign(({ event }) => {
+            };
+        }),
+        rememberAssessment: assign(({ event }) => {
             const output = playerOutputOf(event);
-            return output?.guard === 'hasFindings'
-                ? { reviewerOutput: output.reviewerOutput, lastError: undefined }
-                : {};
+            if (output?.guard !== 'hasFindings' && output?.guard !== 'readyWithFindings' &&
+                output?.guard !== 'noFindings')
+                return {};
+            return {
+                ...clearAssessment,
+                assessment: {
+                    verdict: VERDICTS[output.guard],
+                    reviewerOutput: output.reviewerOutput,
+                    evaluatedRevision: output.evaluatedRevision,
+                },
+                lastError: undefined,
+            };
         }),
         rememberCoderDisposition: assign(({ context, event }) => {
             const output = playerOutputOf(event);
-            // Each disposition opens the next Reviewer round.
-            const round = roundOf(context) + 1;
-            if (output?.guard === 'committed') {
-                return {
-                    coderOutput: output.coderOutput,
-                    latestCommit: output.latestCommit,
-                    coderOutcome: 'committed',
-                    round,
-                    lastError: undefined,
-                };
-            }
-            if (output?.guard === 'rejectedAll') {
-                return {
-                    coderOutput: output.coderOutput,
-                    coderOutcome: 'rejectedAll',
-                    round,
-                    lastError: undefined,
-                };
-            }
-            return {};
-        }),
-        rememberUnsettledFindings: assign(({ event }) => {
-            const output = playerOutputOf(event);
-            return output?.guard === 'hasFindings'
-                ? {
-                    reviewerOutput: output.reviewerOutput,
-                    findingsUnsettled: true,
-                    lastError: undefined,
-                }
-                : {};
-        }),
-        rememberEvaluatedRevision: assign(({ event }) => {
-            const output = playerOutputOf(event);
-            return output?.guard === 'noFindings'
-                ? { evaluatedRevision: output.evaluatedRevision, lastError: undefined }
-                : {};
+            if (output?.guard !== 'committed' && output?.guard !== 'rejectedAll')
+                return {};
+            return {
+                ...clearAssessment,
+                dispositionFindings: context.assessment?.reviewerOutput ?? context.reviewerOutput,
+                coderOutput: output.coderOutput,
+                latestCommit: output.guard === 'committed' ? output.latestCommit : undefined,
+                coderOutcome: output.guard,
+                round: roundOf(context) + 1,
+                lastError: undefined,
+            };
         }),
         setPendingBossQuestion: assign(({ event }, params) => {
             const output = playerOutputOf(event);
@@ -498,8 +428,11 @@ export const reviewMachine = setup({
     },
     guards: {
         acceptHasFindings: acceptsOutcome('hasFindings'),
-        acceptHasFindingsBeforeBound,
-        acceptHasFindingsAtBound,
+        acceptReady: acceptsOutcome('readyWithFindings'),
+        acceptHasFindingsBeforeBound: findingsAtBound('hasFindings', false),
+        acceptHasFindingsAtBound: findingsAtBound('hasFindings', true),
+        acceptReadyBeforeBound: findingsAtBound('readyWithFindings', false),
+        acceptReadyAtBound: findingsAtBound('readyWithFindings', true),
         acceptNoFindings: acceptsOutcome('noFindings'),
         acceptCommitted: acceptsOutcome('committed'),
         acceptRejectedAll: acceptsOutcome('rejectedAll'),
@@ -512,22 +445,11 @@ export const reviewMachine = setup({
     initial: 'ready',
     context: {},
     output: ({ context }) => {
-        if (context.findingsUnsettled === true) {
-            if (!isNonEmptyString(context.reviewerOutput)) {
-                throw new Error('REVIEW stopped at its bound without the unsettled findings');
-            }
-            return {
-                noUnsettledFindings: false,
-                reviewerOutput: context.reviewerOutput,
-            };
+        const { verdict, evaluatedRevision, reviewerOutput } = context.assessment ?? {};
+        if (verdict === undefined || !isFullGitOid(evaluatedRevision) || !isNonEmptyString(reviewerOutput)) {
+            throw new Error('REVIEW finished without a complete receipt-backed assessment');
         }
-        if (!isNonEmptyString(context.evaluatedRevision)) {
-            throw new Error('REVIEW completed without the evaluated repository revision');
-        }
-        return {
-            noUnsettledFindings: true,
-            evaluatedRevision: context.evaluatedRevision,
-        };
+        return { verdict, evaluatedRevision, reviewerOutput };
     },
     on: {
         BOSS_INTERRUPT: bossInterrupts([
@@ -551,7 +473,7 @@ export const reviewMachine = setup({
             id: 'firstReview',
             tags: 'playbook.busy',
             description: STATE_DESCRIPTIONS.firstReview,
-            meta: meta('firstReview', 'reviewer'),
+            meta: { playbook: { ...meta('firstReview', 'reviewer').playbook, result: REVIEW_RESULT } },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
@@ -559,18 +481,11 @@ export const reviewMachine = setup({
                     role: 'reviewer',
                     sourceItem: 'REVIEW-1',
                     prompt: FIRST_REVIEW_PROMPT,
-                    result: FIRST_REVIEW_RESULT,
-                    ...(context.callerInput !== undefined
-                        ? { callerInput: context.callerInput }
-                        : {}),
+                    result: REVIEW_RESULT,
+                    callerInput: context.callerInput,
                     ...bossReplyFields(context),
                 }),
-                onDone: [
-                    hasFindingsArm('firstReview'),
-                    noFindingsArm('firstReview'),
-                    suspendArm('firstReview'),
-                    malformedPlayerOutputArm,
-                ],
+                onDone: reviewerTransitions('firstReview'),
                 onError: playerOnError,
             },
         },
@@ -587,12 +502,8 @@ export const reviewMachine = setup({
                     sourceItem: 'REVIEW-2',
                     prompt: FIX_FINDINGS_PROMPT,
                     result: FIX_FINDINGS_RESULT,
-                    ...(context.callerInput !== undefined
-                        ? { callerInput: context.callerInput }
-                        : {}),
-                    ...(context.reviewerOutput !== undefined
-                        ? { reviewerOutput: context.reviewerOutput }
-                        : {}),
+                    callerInput: context.callerInput,
+                    reviewerOutput: context.assessment?.reviewerOutput ?? context.reviewerOutput,
                     ...bossReplyFields(context),
                 }),
                 onDone: [
@@ -624,7 +535,7 @@ export const reviewMachine = setup({
             id: 'reviewAfterFix',
             tags: 'playbook.busy',
             description: STATE_DESCRIPTIONS.reviewAfterFix,
-            meta: meta('reviewAfterFix', 'reviewer'),
+            meta: { playbook: { ...meta('reviewAfterFix', 'reviewer').playbook, result: REVIEW_RESULT } },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
@@ -632,10 +543,9 @@ export const reviewMachine = setup({
                     role: 'reviewer',
                     sourceItem: 'REVIEW-3',
                     prompt: REVIEW_AFTER_FIX_PROMPT,
-                    result: REVIEW_AFTER_FIX_RESULT,
-                    ...(context.callerInput !== undefined
-                        ? { callerInput: context.callerInput }
-                        : {}),
+                    result: REVIEW_RESULT,
+                    dispositionFindings: findingsForLaterReviewer(context, 'reviewAfterFix'),
+                    callerInput: context.callerInput,
                     ...(context.latestCommit !== undefined
                         ? { latestCommit: context.latestCommit }
                         : {}),
@@ -644,13 +554,7 @@ export const reviewMachine = setup({
                         : {}),
                     ...bossReplyFields(context),
                 }),
-                onDone: [
-                    hasFindingsArm('reviewAfterFix', 'acceptHasFindingsBeforeBound'),
-                    unsettledArm('reviewAfterFix'),
-                    noFindingsArm('reviewAfterFix'),
-                    suspendArm('reviewAfterFix'),
-                    malformedPlayerOutputArm,
-                ],
+                onDone: reviewerTransitions('reviewAfterFix'),
                 onError: playerOnError,
             },
         },
@@ -658,7 +562,7 @@ export const reviewMachine = setup({
             id: 'reviewAfterRejection',
             tags: 'playbook.busy',
             description: STATE_DESCRIPTIONS.reviewAfterRejection,
-            meta: meta('reviewAfterRejection', 'reviewer'),
+            meta: { playbook: { ...meta('reviewAfterRejection', 'reviewer').playbook, result: REVIEW_RESULT } },
             invoke: {
                 src: 'player',
                 input: ({ context }) => ({
@@ -666,22 +570,15 @@ export const reviewMachine = setup({
                     role: 'reviewer',
                     sourceItem: 'REVIEW-4',
                     prompt: REVIEW_AFTER_REJECTION_PROMPT,
-                    result: REVIEW_AFTER_REJECTION_RESULT,
-                    ...(context.callerInput !== undefined
-                        ? { callerInput: context.callerInput }
-                        : {}),
+                    result: REVIEW_RESULT,
+                    dispositionFindings: findingsForLaterReviewer(context, 'reviewAfterRejection'),
+                    callerInput: context.callerInput,
                     ...(context.coderOutput !== undefined
                         ? { coderOutput: context.coderOutput }
                         : {}),
                     ...bossReplyFields(context),
                 }),
-                onDone: [
-                    hasFindingsArm('reviewAfterRejection', 'acceptHasFindingsBeforeBound'),
-                    unsettledArm('reviewAfterRejection'),
-                    noFindingsArm('reviewAfterRejection'),
-                    suspendArm('reviewAfterRejection'),
-                    malformedPlayerOutputArm,
-                ],
+                onDone: reviewerTransitions('reviewAfterRejection'),
                 onError: playerOnError,
             },
         },
@@ -720,13 +617,19 @@ export const reviewMachine = setup({
             id: 'done',
             type: 'final',
             description: STATE_DESCRIPTIONS.done,
-            meta: finalMeta('done', 'success'),
+            meta: finalMeta('done'),
+        },
+        passedWithFindings: {
+            id: 'passedWithFindings',
+            type: 'final',
+            description: STATE_DESCRIPTIONS.passedWithFindings,
+            meta: finalMeta('passedWithFindings'),
         },
         unsettled: {
             id: 'unsettled',
             type: 'final',
             description: STATE_DESCRIPTIONS.unsettled,
-            meta: finalMeta('unsettled', 'failure'),
+            meta: finalMeta('unsettled'),
         },
     },
 });

@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-08-26); revised (2026-12-10).
 Amends [DR-035](035-truthful-terminal-meaning.md).
 Amended by [DR-040](040-outcome-authority-effect-reconciliation.md).
 
@@ -39,6 +39,6 @@ Considered and rejected: deriving meaning from `PlaybookRunResult.output` — ma
 
 ## Consequences
 
-- A DECIDE root tells the Boss whether it completed with an approved commit or reported REVIEW's failure.
+- A DECIDE root tells Boss the meaning of the particular terminal it reached, including when the design can proceed with findings.
 - Existing external runtimes remain source-compatible because the result member is optional and the shell retains its truthful fallbacks.
 - Every maintained runtime uses the same terminal-result channel without treating unresolved-effect actions as terminal authority.

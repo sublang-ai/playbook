@@ -6112,7 +6112,8 @@ export function createXStatePlaybookRuntime<
       if (outcomes === undefined || candidate.semanticCandidate === undefined) {
         return undefined;
       }
-      let receipt = candidate.physicalReceipt;
+      // A later physical exchange can have a different receipt in force.
+      let receipt = candidate.callReceipt ?? candidate.physicalReceipt;
       let historicalDeferred = false;
       let awaitingLogicalReceipt = false;
       if (candidate.logicalOperationId !== undefined) {

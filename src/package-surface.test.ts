@@ -951,6 +951,9 @@ describe("packed tarball contents (RELEASE-18)", () => {
       ]) {
         expect(packed, `tarball missing ${artifact}`).toContain(artifact);
       }
+      expect(
+        packed.filter((path) => path.startsWith("src/review-handoff.")),
+      ).toEqual([]);
       expect(packed).not.toContain("reference/sdlc/discuss.md");
       expect(
         packed.filter((path) =>
@@ -2384,6 +2387,46 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
     },
   );
 
+  function linkConsumerPackage(scratch: string): void {
+    mkdirSync(join(scratch, "node_modules", "@sublang"), { recursive: true });
+    symlinkSync(
+      repoRoot,
+      join(scratch, "node_modules", "@sublang", "playbook"),
+      "junction",
+    );
+  }
+
+  it(
+    "resolves exactly the recorded runtime exports through the public subpaths",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "playbook-runtime-exports-"));
+      try {
+        linkConsumerPackage(scratch);
+        const expected = {
+          runtime: [...PUBLIC_MODULE_EXPORTS["./runtime"]!].sort(),
+          xstate: [...PUBLIC_MODULE_EXPORTS["./xstate-runtime"]!].sort(),
+        };
+        const fixture = join(scratch, "consumer.mjs");
+        writeFileSync(fixture, `
+import assert from 'node:assert/strict';
+import * as runtime from '@sublang/playbook/runtime';
+import * as xstate from '@sublang/playbook/xstate-runtime';
+
+const expected = ${JSON.stringify(expected)};
+assert.deepEqual(Object.keys(runtime).sort(), expected.runtime);
+assert.deepEqual(Object.keys(xstate).sort(), expected.xstate);
+`);
+        execFileSync(process.execPath, [fixture], {
+          cwd: scratch,
+          stdio: "pipe",
+        });
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
   it(
     "publishes strict session-store and asset declarations through public dependencies",
     () => {
@@ -2777,14 +2820,7 @@ if (snapshot.mode === 'engaged.parked') {
     () => {
       const scratch = mkdtempSync(join(tmpdir(), "playbook-schema-types-"));
       try {
-        mkdirSync(join(scratch, "node_modules", "@sublang"), {
-          recursive: true,
-        });
-        symlinkSync(
-          repoRoot,
-          join(scratch, "node_modules", "@sublang", "playbook"),
-          "junction",
-        );
+        linkConsumerPackage(scratch);
         const fixture = join(scratch, "consumer.ts");
         writeFileSync(
           fixture,
