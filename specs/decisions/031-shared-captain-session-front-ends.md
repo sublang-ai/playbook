@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-08-11).
 Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-015](015-per-run-agent-tuning.md), [DR-024](024-runtime-engine-provisioning.md).
-Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-041](041-working-directory-aware-continuation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-049](049-portable-session-contract.md), [DR-073](073-durable-step-progress.md).
+Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-041](041-working-directory-aware-continuation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-049](049-portable-session-contract.md), [DR-073](073-durable-step-progress.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -43,7 +43,8 @@ Operational status and diagnostics shall use stderr, and JSON mode shall expose 
 
 A fresh launch through either front end shall create one public logical session id; a fresh interactive launch shall expose that id through operational output and atomically persist the initialized settled session in the shared session store ([DR-042](042-shared-session-store-and-replay-stream.md)) with user-only permissions before accepting Boss input.
 Before agent work for every submitted non-empty turn in either front end, the host shall persist an uncertain write-ahead record, which also carries governed-call receipts, deferred-operation checkpoints, and unresolved-abandonment settlement ([DR-040](040-outcome-authority-effect-reconciliation.md)); after the turn settles, including chat and turns after a working playbook completes, it shall atomically persist the complete logical Captain session before presenting the reply.
-The record shall contain the compiled Captain runtime snapshot, durable-conversation state and recovery journal, every engagement frame and runtime snapshot, pending nested-call identities, Captain-session player continuation ledger, counters, structural and attempted execution projections, and absolute working directory.
+The record shall contain the compiled Captain runtime snapshot, durable-conversation recovery state and journal, every engagement frame and runtime snapshot, pending nested-call identities, counters, structural and attempted execution projections, and absolute working directory.
+Provider hints are local to the host under [DR-049](049-portable-session-contract.md), with player ownership defined in [DR-119](119-player-conversations-belong-to-the-root-call.md).
 `playbook run --continue [reply]` shall select the newest resumable session stored for the invoking working directory, falling back explicitly to the globally newest ([DR-041](041-working-directory-aware-continuation.md)), while `--session <id>` shall select one explicitly; either shall read stdin when the reply is absent.
 A per-session exclusive lock shall reject concurrent writers, and a crash after a turn starts but before its replacement snapshot is committed shall leave an explicit uncertain record rather than make the prior boundary silently replayable; reopening it restores the saved step position and reports before Boss chooses further work, never replaying a whole turn ([DR-073](073-durable-step-progress.md)).
 Embedding hosts share this session lifecycle through Playbook's portable session contract ([DR-049](049-portable-session-contract.md)).
@@ -65,8 +66,9 @@ No separate direct-execution command is introduced by this decision.
 
 The shared runtime contract shall carry an optional, paired `exportSnapshot`/`restore` capability, and a runtime shall implement both members or neither.
 `exportSnapshot` shall return a JSON-safe snapshot only at a safe capture point — initialized, not disposing or disposed, no active public boundary, and the root actor quiescent — and `undefined` otherwise.
-The snapshot shall carry its schema version, the playbook id, the XState persisted machine snapshot as an opaque JSON-safe value with raw `Error` values normalized to `{ name, message, stack? }`, the resume tokens, the sequence counters, the current state descriptor, and the pending Boss questions as a host-readable list, so a host shows the Boss what was asked without parsing status lines or telemetry.
-`restore` is an alternative to `init` that binds the same immutable `PlaybookSession` identity, reconstructs the actor and its tokens and counters, emits no `session.started` trace, and continues the session's contiguous trace sequence.
+The snapshot shall carry its schema version, the playbook id, the XState persisted machine snapshot as an opaque JSON-safe value with raw `Error` values normalized to `{ name, message, stack? }`, the local-role token projection, the sequence counters, the current state descriptor, and the pending Boss questions as a host-readable list, so a host shows the Boss what was asked without parsing status lines or telemetry.
+`restore` is an alternative to `init` that binds the same immutable `PlaybookSession` identity, reconstructs the actor and its counters, emits no `session.started` trace, and continues the session's contiguous trace sequence.
+A standalone runtime restores its own tokens, while a hosted runtime takes its continuation from the owning job under [DR-119](119-player-conversations-belong-to-the-root-call.md).
 The host shall recreate the runtime through the same factory with equivalent options and ports, and the runtime shall reject a snapshot whose schema version or playbook id it cannot rehydrate.
 A host shall treat an absent `restore` as a playbook that cannot resume and fail with a diagnostic rather than silently start fresh.
 

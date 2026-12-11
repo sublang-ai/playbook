@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-07-10).
 Amends [DR-005](005-boss-reply-suspension-path.md).
-Amended by [DR-011](011-composable-playbook-execution.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md).
+Amended by [DR-011](011-composable-playbook-execution.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -85,17 +85,15 @@ Resume tokens are opaque credentials for backend conversations; observers that p
 
 The shared contract shall add `PlayerCallOptions { resume: string | false }`, require it on every `PlaybookPorts.callPlayer` call, and add optional `resumeToken` to `PlayerResult`.
 
-Each runtime shall use a bounded continuation store from resolved local player id to the latest non-empty resume token.
-The store is runtime-owned unless a composing host supplies the frame's view of its logical Captain session's continuation ledger ([DR-032](032-explicit-roles-session-players.md)).
-For the first call to a fresh binding, the runtime shall pass `resume: false`; omission is not permitted because a host may otherwise auto-resume an older conversation.
-For a later call, the runtime shall pass the exact stored token.
+Each standalone runtime shall keep a bounded continuation store keyed by resolved player id, or by local role id when it has no bindings.
+A composing host supplies the frame's view of the root job's continuation under [DR-119](119-player-conversations-belong-to-the-root-call.md).
+The runtime shall pass the exact eligible token or `resume: false` when none is available, so the host cannot implicitly resume an older conversation.
 
 After every resolved player call, the runtime shall replace the stored token when the result carries a non-empty `resumeToken`, clear it when an `ok` result omits one, and preserve it when an `aborted` or `error` result omits one, before interpreting the result status ([DR-032](032-explicit-roles-session-players.md)).
 A thrown port call with no result shall leave the prior token unchanged.
-The runtime shall not retry fresh after an invalid resume token.
+Any fresh attempt following a definite rejection of a resume token is governed by the shared host rule in [DR-049](049-portable-session-contract.md).
 
 Runtime-owned continuation survives parked Boss turns and an actor rebuild inside that runtime, and is discarded on runtime disposal.
-Host-owned continuation is the logical Captain session's ledger keyed by explicitly bound player id: it survives child return, root completion, and process hand-off, and is shared only by frames bound to the same player id.
 
 ### 4. tmux-play bridge
 
@@ -120,8 +118,7 @@ Durable sessions and cross-process restoration belong to [DR-031](031-shared-cap
 ## Consequences
 
 - A playbook engagement has one immutable correlation id across Boss turns, runtime telemetry, player calls, and disposal.
-- A new logical Captain session starts every player fresh instead of inheriting tmux-play's prior host-player conversation.
-- Parked and nested mapped engagements resume each resolved player explicitly from the last authoritative adapter token.
+- Explicit resume selection prevents accidental inheritance of a host player's conversation.
 - The public runtime contract and authored linker contract change incompatibly before 1.0.
 - Trace sinks can reconstruct the complete runtime-boundary history without an unbounded conversation ledger in the Captain shell.
 
