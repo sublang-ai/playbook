@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-12-10).
-Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-032](032-explicit-roles-session-players.md), [DR-038](038-universal-run-resumption.md), [DR-049](049-portable-session-contract.md), [DR-111](111-a-session-is-a-manifest-and-a-replay-log.md).
+Amends [DR-005](005-boss-reply-suspension-path.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-032](032-explicit-roles-session-players.md), [DR-038](038-universal-run-resumption.md), [DR-049](049-portable-session-contract.md), [DR-111](111-a-session-is-a-manifest-and-a-replay-log.md).
 
 ## Context
 

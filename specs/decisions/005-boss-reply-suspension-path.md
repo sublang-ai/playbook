@@ -5,8 +5,8 @@
 
 ## Status
 
-Accepted.
-Amended by [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-079](079-topology-selects-question-storage.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md).
+Accepted (2026-05-21).
+Amended by [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-079](079-topology-selects-question-storage.md), [DR-082](082-retain-input-owned-boss-replies.md), [DR-090](090-every-role-hears-the-boss.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -51,7 +51,8 @@ A Boss message that the Captain routes to an open call that asked nothing shall 
 
 The resumed prompt shall always carry the explicit question and answer so behavior remains deterministic across adapters.
 Every later player call of the run, whatever its role, also carries the run's exchanges so far under the same markers ([DR-090](090-every-role-hears-the-boss.md)).
-Where the player result supplied a continuation token, the resumed call may additionally continue that backend conversation under [DR-010](010-playbook-session-tracing-and-resume.md), with the host resolving that continuation from the explicit session player under [DR-032](032-explicit-roles-session-players.md).
+The resumed player call passes the eligible backend token or explicit `false` under [DR-010](010-playbook-session-tracing-and-resume.md).
+For a hosted Boss reply, the role’s explicit binding identifies the player under [DR-032](032-explicit-roles-session-players.md), and the owning root job supplies that player’s latest eligible continuation under [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Consequences
 

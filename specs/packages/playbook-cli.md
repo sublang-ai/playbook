@@ -310,7 +310,7 @@ adapter.
 #### playbook-cli-9
 
 Where `playbook` composes the runtime config, the command shall generate the top-level tmux-play roster as the ordered union of player ids referenced by enabled playbook role bindings, with one host player per exact id and no entry for an unreferenced player.
-Two roles naming the same player id shall use that one host player and continuation lane, while two distinct ids shall remain separate even when their agent blocks are equal.
+Roles naming the same player id shall use that one host player and share its conversation within each root job [[playbook-captain-26](playbook-captain.md#playbook-captain-26)], while distinct ids shall remain separate even when their agent blocks are equal.
 The command shall import each enabled playbook's module to read
 its registry entry manifest
 ([[playbook-captain-5](playbook-captain.md#playbook-captain-5)]) and, before launching
