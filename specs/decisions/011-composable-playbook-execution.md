@@ -5,9 +5,9 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-07-10).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-010](010-playbook-session-tracing-and-resume.md).
-Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md).
+Amended by [DR-029](029-session-scoped-conversational-captain.md), [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
 ## Context
 
@@ -96,7 +96,7 @@ This is an intentional pre-1.0 breaking change.
 The Playbook Captain shell shall treat one Boss-selected engagement and its nested descendants as one active call stack.
 Each frame shall own a distinct runtime instance and immutable playbook-session UUID.
 Only the top frame receives delivered Boss input and owns visible player panes; the session Captain outside the stack receives every turn ([DR-029](029-session-scoped-conversational-captain.md)).
-Each child role shall resolve its explicit role-to-player binding, and the logical Captain session shall own continuation for those players ([DR-032](032-explicit-roles-session-players.md)).
+Each child role shall resolve its explicit role-to-player binding ([DR-032](032-explicit-roles-session-players.md)) within the root job's continuation scope ([DR-119](119-player-conversations-belong-to-the-root-call.md)).
 
 Opening a child shall push a frame whose session records `rootSessionId`, `parentSessionId`, `parentCallId`, and depth.
 Child terminal completion shall pop and dispose that frame, then resume and drive its parent in the same live Captain turn.
@@ -145,7 +145,7 @@ It does not add recursive playbook calls, parallel Boss turns, or concurrent cal
 - DECIDE can overlap independent Coder and Reviewer proposals without race-dependent prompts or premature disclosure.
 - One branch can wait for Boss without discarding a completed sibling result.
 - A playbook can call an enabled child, pause across Boss turns, and continue from the child's output like a function return.
-- Every nested runtime retains an independent runtime session and a causally linked trace, while roles bound to the same player share its continuation within the logical Captain session.
+- Every nested runtime retains an independent runtime session and a causally linked trace.
 - Hosts and linked runtimes must understand structured state descriptors and the new nested-call protocol.
 - Direct child-machine invocation within one XState actor system remains the preferred future architecture when the public runtime factory exposes actor logic; the live stack bridge preserves current dynamic registry and free-text runtime boundaries without deadlocking interactive children.
 
