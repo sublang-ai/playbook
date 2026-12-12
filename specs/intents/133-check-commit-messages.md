@@ -5,8 +5,8 @@
 
 ## Status
 
-Planned on `feat/commit-message-check` against the design in `d9f4091f`, revised at `413780cb`.
-Work stays local for Boss to publish by hand.
+Implemented on `feat/commit-message-check` against the design in `d9f4091f`, revised at `413780cb`.
+Independent REVIEW, Boss acceptance and manual publication remain pending.
 
 ## Intent
 
@@ -15,13 +15,13 @@ Use the same small, portable check before push and in pull-request CI under [DR-
 
 ## Deliverables
 
-- [ ] A standalone Bash and Git checker that reports each offending commit and line [[git-9](../packages/git.md#git-9)].
-- [ ] Enforcement in the existing pre-push check [[release-42](../packages/release.md#release-42)] and required `licensing` job [[release-50](../packages/release.md#release-50)].
-- [ ] Integration coverage of the message rules and commit ranges [[git-10](../packages/git.md#git-10)] and both entry points [[release-51](../packages/release.md#release-51)].
+- [x] A standalone Bash and Git checker that reports each offending commit and line [[git-9](../packages/git.md#git-9)].
+- [x] Enforcement in the existing pre-push check [[release-42](../packages/release.md#release-42)] and required `licensing` job [[release-50](../packages/release.md#release-50)].
+- [x] Integration coverage of the message rules and commit ranges [[git-10](../packages/git.md#git-10)] and both entry points [[release-51](../packages/release.md#release-51)].
 
 ## Tasks
 
-1. [ ] **Implement and verify the check in one commit.** Add `scripts/check-commit-messages.sh`, invoke it from `scripts/prepush.sh` and `.github/workflows/ci.yml`, add `src/commit-message-check.test.ts` and extend `src/merge-gate.test.ts`. Reconcile any necessary spec or map corrections in the same commit.
+1. [x] **Implement and verify the check in one commit.** Add `scripts/check-commit-messages.sh`, invoke it from `scripts/prepush.sh` and `.github/workflows/ci.yml`, add `src/commit-message-check.test.ts` and extend `src/merge-gate.test.ts`. Reconcile any necessary spec or map corrections in the same commit.
 
 ## Verification
 
