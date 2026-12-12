@@ -6161,11 +6161,12 @@ export function createPlaybookCaptainShell(
         );
       }
       const tokens = generation.playerResumeTokens === undefined
-        ? undefined : snapshotRecord(generation.playerResumeTokens, `${generationPath}.playerResumeTokens`);
-      for (const [id, token] of Object.entries(tokens ?? {})) {
-        if (!playerAgents.has(id)) throw new TypeError(`${generationPath} names an unknown player`);
-        snapshotString(token, `${generationPath}.playerResumeTokens.${id}`);
-      }
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(snapshotRecord(generation.playerResumeTokens, `${generationPath}.playerResumeTokens`))
+              .filter(([id]) => playerAgents.has(id))
+              .map(([id, token]) => [id, snapshotString(token, `${generationPath}.playerResumeTokens.${id}`)]),
+          );
       normalized.set(
         rootPlaybookId,
         snapshotJsonValue(

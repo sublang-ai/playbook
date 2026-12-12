@@ -645,7 +645,9 @@ describe.sequential('installed playbook live acceptance', () => {
 
         const envelope = parseHeadlessEnvelope(result.stdout);
         const record = await readDurableSession(scenario, envelope.sessionId);
-        expectSettledSessionBoundary(record, scenario);
+        expectSettledSessionBoundary(record, scenario, [
+          'acceptance.dev.analyst', 'acceptance.dev.coder', 'acceptance.dev.reviewer',
+        ]);
         expectCanonicalEffectSession(record, [
           { playbookId: 'dev', classification: 'unchanged' },
           {
@@ -1467,6 +1469,7 @@ interface DurableSessionRecord {
 }
 
 const sessionHints = new WeakMap<DurableSessionRecord, any>();
+const sessionActingPlayers = new WeakMap<DurableSessionRecord, Set<string>>();
 const sessionPlayerCallCounts = new WeakMap<DurableSessionRecord, number>();
 
 async function readDurableSession(
@@ -1506,6 +1509,9 @@ async function readDurableSession(
     entry.type === 'captain_telemetry' && entry.topic === 'playbook.trace' &&
     entry.payload?.type === 'player.call.started',
   ).length);
+  sessionActingPlayers.set(record, new Set(entries
+    .filter(({ record: entry }) => entry.type === 'player_prompt')
+    .map(({ record: entry }) => entry.playerId)));
   const bundle = await store.exportBundle(sessionId);
   expect(Buffer.from(bundle.manifest)).toEqual(bytes);
   const replay = Buffer.from(bundle.replay);
@@ -1709,7 +1715,7 @@ async function runRoundBoundReview(
   writeFileSync(join(root, 'round-bound-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.info('[acceptance] review at the round bound', JSON.stringify(evidence, null, 2));
 
-  expectSettledSessionBoundary(record, scenario);
+  expectSettledSessionBoundary(record, scenario, ['acceptance.dev.reviewer']);
   expectCanonicalEffectSession(record, [
     { playbookId: 'review', classification: 'unchanged' },
     { playbookId: 'review', classification: 'one-descendant-commit' },
@@ -1796,6 +1802,9 @@ const liveRosterPlayers = {
 function expectSettledSessionBoundary(
   record: DurableSessionRecord,
   scenario: Scenario,
+  expectedActors: readonly (keyof typeof liveRosterPlayers)[] = [
+    'acceptance.dev.coder', 'acceptance.dev.reviewer',
+  ],
 ): void {
   const rosterIds = Object.keys(liveRosterPlayers).sort();
   expect(record.state).toBe('settled');
@@ -1814,6 +1823,10 @@ function expectSettledSessionBoundary(
     expect(entry).toEqual(expect.objectContaining({ adapter }));
     expect(entry).not.toHaveProperty('resumeToken');
   }
+  const actors = sessionActingPlayers.get(record);
+  expect(actors).toBeDefined();
+  // Exact participation also proves every other roster member stayed idle.
+  expect([...actors!].sort()).toEqual([...expectedActors].sort());
   expectCompletedJobCleanup(record);
 }
 

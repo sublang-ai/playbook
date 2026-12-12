@@ -306,9 +306,11 @@ describe('shared portable session lifecycle', () => {
  it('retains unused player hints while retiring a called participant without acknowledgement',async()=>{
   const {store,id,lease,file}=await fixture();let attemptId=randomUUID();
   await lease.beginTurn({input:'first',attemptId,attemptedExecutionProjection:executionProjection()});
-  lease.acknowledgeHint('captain','captain-before');lease.acknowledgeHint('dev.coder','player-unchanged',rootRuntimeId);
+  lease.acknowledgeHint('captain','captain-live');lease.acknowledgeHint('dev.coder','player-unchanged',rootRuntimeId);
   await lease.settle({attemptId,snapshot:engagedSnapshot(1,'player-unchanged'),unresolvedEffects:[]});await lease.release();
-  const next=await store.acquire(id);await next.readHints();await next.clearHint('captain');
+  const next=await store.acquire(id);
+  expect((await next.readHints()).captain).toEqual({kind:'pinned',token:'captain-live'});
+  await next.clearHint('captain');
   attemptId=randomUUID();await next.beginTurn({input:'status',attemptId,attemptedExecutionProjection:executionProjection()});
   await next.settle({attemptId,snapshot:engagedSnapshot(2,'player-unchanged'),unresolvedEffects:[]});await next.release();
   const hints=JSON.parse(await readFile(join(store.sessionsDir,`${id}.hints.json`),'utf8'));

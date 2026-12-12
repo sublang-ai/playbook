@@ -2743,8 +2743,8 @@ function legacyPlayersError(path, configPath) {
   const error = new Error(
     `${path} was removed in the explicit-session-player major release${where}: ` +
       "define stable ids in top-level players and bind them explicitly under " +
-      "playbooks.<id>.roles; automatic migration would choose which prior " +
-      "conversations share a session",
+      "playbooks.<id>.roles; automatic migration would choose which roles " +
+      "share a conversation within a job",
   );
   error.code = "PLAYBOOK_LEGACY_PLAYERS";
   error.legacyPath = path;
