@@ -370,6 +370,9 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     await first.waitFor('complete');
     first.child.disconnect();
     await waitForExit(first.child);
+    const priorHints = await localHints(fixture);
+    expect(Object.values(priorHints.jobs).flatMap((players) => Object.values(players as object)))
+      .toContain('player-token:interactive-resume-source:1');
     await Promise.all(
       [
         fixture.controls.readinessPath,
@@ -455,8 +458,13 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
           (message) =>
             message.type === 'effect' && message.kind === 'player',
         )
-        .map((message) => message.prompt),
-    ).toEqual(['cross-front-player:start fresh']);
+        .map((message) => ({ prompt: message.prompt, resume: message.resume })),
+    ).toEqual([{ prompt: 'cross-front-player:start fresh', resume: undefined }]);
+    const priorPlayer = first.messages.find(
+      (message) => message.type === 'effect' && message.kind === 'player',
+    );
+    expect(priorPlayer).toMatchObject({ prompt: 'cross-front-player:retain it' });
+    expect(priorPlayer.resume).toBeUndefined();
     expect(
       selected.messages
         .filter(

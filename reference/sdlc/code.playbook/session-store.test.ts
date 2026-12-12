@@ -7327,6 +7327,33 @@ describe('an investigation in the progress journal (recovery-18, troubleshooting
 });
 
 describe('checkpoint-bound job hints (DR-119)', () => {
+  it.each([
+    { kind: 'needsSeeding' },
+    { kind: 'pinned', token: 'unacknowledged' },
+    { kind: 'needsCatchUp', resume: 'unacknowledged', afterJournalSeq: 1 },
+  ])('drops an acknowledged Captain token incompatible with $kind settlement', async (conversation) => {
+    const { sessionsDir } = await fixtureDir();
+    const { execution, hints } = await jobHintFixture(sessionsDir);
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const { snapshot } = await hintedLeaseRecord(lease);
+    await lease.beginTurn({ input: 'try again', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.clearHint('captain');
+    lease.acknowledgeHint('captain', 'rejected-reply');
+    snapshot.captain.conversation = conversation;
+    snapshot.sequences.turn = 2;
+    snapshot.sequences.journal = 2;
+    snapshot.journal.push({ seq: 2, turnId: 2, kind: 'boss', payload: 'try again' });
+    await lease.settle({ attemptId: attempt1, snapshot, unresolvedEffects: [] });
+    expect(await lease.readHints()).toEqual({ jobs: hints.jobs });
+    await lease.beginTurn({ input: 'no Captain call', attemptId: attempt2, attemptedExecutionProjection: execution });
+    await lease.settle({ attemptId: attempt2, snapshot, unresolvedEffects: [] });
+    await lease.release();
+    const reopened = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
+    expect(await reopened.readHints()).toEqual({ jobs: hints.jobs });
+    expect((await hintedLeaseRecord(reopened)).snapshot.captain.conversation).toEqual({ kind: 'needsSeeding' });
+    await reopened.release();
+  });
+
   it('keeps failed hint publication unavailable through later captures and reopen', async () => {
     const { sessionsDir } = await fixtureDir();
     const { execution, hintPath } = await jobHintFixture(sessionsDir);

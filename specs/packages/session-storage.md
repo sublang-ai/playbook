@@ -157,7 +157,7 @@ When a provider hint is absent or definitively rejected before execution, the ho
 | Case | Fresh call and reset |
 | --- | --- |
 | No player hint, first exchange of a logical call | Use the full applicable player prompt without a reset, including in a restored job. |
-| No player hint, the same logical call already admitted an exchange | Use the full applicable player prompt and record `missing_hint`, including for the exchange carrying Boss’s answer [[call-continuation-16](call-continuation.md#call-continuation-16)]. |
+| No player hint, the same logical call already admitted an exchange (`continuedCall: true` [[playbook-runtime-34](playbook-runtime.md#playbook-runtime-34)]) | Use the full applicable player prompt and record `missing_hint`, including for the exchange carrying Boss’s answer [[call-continuation-16](call-continuation.md#call-continuation-16)]. |
 | No hint for the durable Captain conversation | Follow its existing journal and seeding rules and record `missing_hint` [[playbook-captain-35](playbook-captain.md#playbook-captain-35)]. |
 | Cligent reports `SESSION_RESUME_REJECTED` before execution [[1]] | Record `rejected_hint` and make exactly one fresh attempt with the full player prompt or the Captain’s recovery journal [[playbook-captain-35](playbook-captain.md#playbook-captain-35)]. |
 

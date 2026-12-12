@@ -2930,8 +2930,8 @@ async function createLease({
         retainedGenerations: rawRetained,
       });
       const settledSnapshot = assertPlaybookCaptainShellSnapshot(projected.snapshot);
-      // A host-only action can advance the journal without calling the
-      // Captain. Keep that watermark only for an already eligible token.
+      // Acknowledgement proves a token exists. Settlement decides whether
+      // the Captain can still use it, needs journal catch-up or must reseed.
       const onPublished = () => {
         const conversation = rawSnapshot.captain.conversation;
         const previous = eligible.captain;
@@ -2939,6 +2939,9 @@ async function createLease({
         if (conversation.kind === 'needsCatchUp' &&
             (conversation.resume === false || conversation.resume === token)) {
           eligible.captain = conversation;
+        } else if (conversation.kind !== 'pinned' ||
+                   previous?.kind !== 'pinned' || conversation.token !== previous.token) {
+          delete eligible.captain;
         }
       };
       const updates = rawUpdates.map((update) => update.kind === 'retain'

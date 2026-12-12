@@ -47,9 +47,9 @@ notifications:
   player_finished: bell
   turn_finished: desktop
 
-# Stable player ids are flat exact strings. Dots are a naming convention, not
-# YAML hierarchy. Naming the same id in several role bindings deliberately
-# shares one provider conversation across those playbooks.
+# Stable player ids are flat exact strings. Dots are a naming convention.
+# Roles bound to the same id share one provider conversation throughout a
+# root job, including nested playbooks. Each new job starts fresh.
 players:
   dev.coder:
     adapter: claude
@@ -65,9 +65,8 @@ players:
     permissions:
       mode: auto
 
-  # DEV's planner stays a distinct player: equal ids deliberately share one
-  # provider conversation, and planning context must not bleed into review
-  # conversations (DR-044).
+  # DEV's planner uses a distinct id so its planning context stays separate
+  # from reviews within the same job (DR-044).
   dev.analyst:
     adapter: claude
     effort: medium

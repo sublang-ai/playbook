@@ -9199,7 +9199,8 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
       'docs',
       async (runtime, runtimeTurn) => {
         if (!runtime.ports) throw new Error('runtime ports missing');
-        await callPlayerAndCommit(runtime, 'coder', 'child work', runtimeTurn.signal, runtime.session!.playerSessions!.select('coder'));
+        await callPlayerAndCommit(runtime, 'author', 'child work', runtimeTurn.signal, runtime.session!.playerSessions!.select('author'));
+        await callPlayerAndCommit(runtime, 'coder', 'independent child work', runtimeTurn.signal, runtime.session!.playerSessions!.select('coder'));
         await callPlayerAndCommit(runtime, 'reviewer', 'child-only participant', runtimeTurn.signal, runtime.session!.playerSessions!.select('reviewer'));
         const start = await runtime.ports.callPlaybook(
           {
@@ -9222,7 +9223,7 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
       undefined,
       async (runtime, input) => {
         order.push('docs resumed');
-        await callPlayerAndCommit(runtime, 'coder', 'child after return', input.signal, runtime.session!.playerSessions!.select('coder'));
+        await callPlayerAndCommit(runtime, 'author', 'child after return', input.signal, runtime.session!.playerSessions!.select('author'));
         expect(input.result).toMatchObject({
           status: 'ok',
           playbookId: 'lint',
@@ -9272,10 +9273,17 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
       },
     );
     code.entry.requiredRoleIds = ['coder'];
+    docs.entry.requiredRoleIds = ['author', 'coder', 'reviewer'];
     const shell = makeShell([code, docs, lint], {
       sessionIds: [ROOT_ID, CHILD_ID, LEAF_ID],
+      rolePlayerIds: {
+        code: { coder: 'code-coder' },
+        docs: { author: 'code-coder', coder: 'docs-coder', reviewer: 'docs-reviewer' },
+        lint: { coder: 'code-coder', reviewer: 'docs-reviewer' },
+      },
       playerAgents: {
         'code-coder': { adapter: 'claude', model: { kind: 'provider-default' }, effort: { kind: 'provider-default' } },
+        'docs-coder': { adapter: 'claude', model: { kind: 'provider-default' }, effort: { kind: 'provider-default' } },
         'docs-reviewer': { adapter: 'claude', model: { kind: 'provider-default' }, effort: { kind: 'provider-default' } },
       },
     });
@@ -9317,15 +9325,16 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
     expect(context.playerCalls.map(({ playerId, options }) => [playerId, options?.resume])).toEqual([
       ['code-coder', false],
       ['code-coder', 'nested-token-1'],
+      ['docs-coder', false],
       ['docs-reviewer', false],
       ['code-coder', 'nested-token-2'],
-      ['docs-reviewer', 'nested-token-3'],
-      ['code-coder', 'nested-token-4'],
-      ['docs-reviewer', 'nested-token-5'],
-      ['code-coder', 'nested-token-6'],
-      ['code-coder', 'nested-token-8'],
+      ['docs-reviewer', 'nested-token-4'],
+      ['code-coder', 'nested-token-5'],
+      ['docs-reviewer', 'nested-token-6'],
+      ['code-coder', 'nested-token-7'],
       ['code-coder', 'nested-token-9'],
-      ['docs-reviewer', 'nested-token-7'],
+      ['code-coder', 'nested-token-10'],
+      ['docs-reviewer', 'nested-token-8'],
     ]);
     expect(code.runtimes[0]?.resumes[0]?.result).toMatchObject({
       status: 'ok',
@@ -10134,6 +10143,28 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         ],
       },
     });
+    const docsUpdate = switched!.retentionUpdates[0]!;
+    if (docsUpdate.kind !== 'retain') throw new Error('expected retained docs');
+    expect(docsUpdate.generation.playerResumeTokens).toEqual({ 'code-coder': 'other-job-token' });
+    expect(switched!.snapshot.playerSessions['code-coder']?.resumeToken).toBe('other-job-token');
+    expect(switched!.snapshot.playerSessions['code-reviewer']?.resumeToken).toBeUndefined();
+    expect(nestedUpdate.generation.playerResumeTokens).toEqual({
+      'code-reviewer': 'code-reviewer-before',
+      ...(tokenChange === 'rotate' ? { 'code-coder': 'rotated-token' } : {}),
+    });
+    const restored = makeShell([code, review, docs], { restoredSession: true });
+    await restored.restore(stubSession(roster).session, JSON.parse(JSON.stringify(switched!.snapshot)));
+    await restored.installRetainedGenerations({ code: nestedUpdate.generation });
+    const continued = stubContext();
+    continued.context.callPlayer = async (playerId, prompt, options) => {
+      continued.playerCalls.push({ playerId, prompt, options });
+      return { status: 'ok', playerId, turnId: 4, finalText: 'continued', resumeToken: 'docs-after-restore' };
+    };
+    await restored.handleBossTurn(turn('/docs continue', 4), continued.context);
+    expect(continued.playerCalls.map(({ playerId, options }) => [playerId, options?.resume])).toEqual([
+      ['code-coder', 'other-job-token'],
+    ]);
+    await restored.dispose?.();
     await shell.dispose?.();
   });
 
@@ -10200,7 +10231,12 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     enableGenerationRetention(code, [], async () => {
       if (!failedAdoption) { failedAdoption = true; throw new Error('adoption failed before commit'); }
     });
-    let shell = makeShell([code, docs], { sessionIds: [ROOT_ID, CHILD_ID] });
+    const adopted = vi.fn();
+    const continuity = { beforeCall: async () => {}, acknowledged: () => {}, reset: async () => {}, adopted };
+    const OTHER_ROOT_ID = '90000000-0000-4000-8000-000000000010';
+    const FAILED_ROOT_ID = '90000000-0000-4000-8000-000000000011';
+    const ADOPTED_ROOT_ID = '90000000-0000-4000-8000-000000000012';
+    let shell = makeShell([code, docs], { sessionIds: [ROOT_ID, CHILD_ID], continuity });
     await shell.init!(stubSession(roster).session);
     const seed = stubContext();
     seed.context.callPlayer = async (playerId) => ({ status: 'ok', playerId, turnId: 1, finalText: 'done', resumeToken: `${playerId}-original` });
@@ -10214,6 +10250,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     expect(parked).toMatchObject({ retentionUpdates: [{ kind: 'retain', generation: { playerResumeTokens: expectedTokens, frames: [{ playbookId: 'code' }] } }] });
     const retained = parked!.retentionUpdates.find((update) => update.kind === 'retain');
     if (retained?.kind !== 'retain') throw new Error('expected the parked generation');
+    expect(retained.generation.playerResumeTokens).toEqual(expectedTokens);
     const reopened = makeShell([code, docs]);
     await reopened.restore(stubSession(roster).session, parked!.snapshot);
     await reopened.installRetainedGenerations({ code: { ...retained.generation, playerResumeTokens: { 'code-coder': 'stale-hint', 'docs-reviewer': 'stale-child-hint' } } });
@@ -10234,23 +10271,47 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     });
     expect(Object.values(shell.exportSnapshot()!.playerSessions).every((player) => player.resumeToken === undefined)).toBe(true);
 
+    const dismissed = shell.exportSnapshot()!;
+    await shell.dispose?.();
+    shell = makeShell([code, docs], {
+      restoredSession: true,
+      sessionIds: [OTHER_ROOT_ID, FAILED_ROOT_ID, ADOPTED_ROOT_ID],
+      continuity,
+    });
+    await shell.restore(stubSession(roster).session, dismissed);
+    const staleGeneration = JSON.parse(JSON.stringify(retained.generation)) as PlaybookCaptainRetainedGeneration;
+    const staleFrame = staleGeneration.frames[0]!;
+    await shell.installRetainedGenerations({ code: {
+      ...staleGeneration,
+      frames: [{ ...staleFrame, runtime: { ...staleFrame.runtime, roleResumeTokens: { coder: 'stale-frame-token' } } }],
+    } });
     const other = stubContext();
     other.context.callPlayer = async (playerId, _prompt, options) => {
-      expect(options?.resume).toBe(false);
+      other.playerCalls.push({ playerId, prompt: _prompt, options });
       return { status: 'ok', playerId, turnId: 3, finalText: 'other job', resumeToken: 'unrelated-token' };
     };
     await shell.handleBossTurn(turn('/docs unrelated work', 3), other.context);
+    expect(other.playerCalls.map(({ playerId, options }) => [playerId, options?.resume])).toEqual([
+      ['docs-reviewer', false],
+    ]);
     for (const turnId of [4, 5]) {
       const resume = stubContext([captainJson({ action: 'resume', playbookId: 'code' })]);
       await shell.handleBossTurn(turn('resume the original work', turnId), resume.context);
       expect(resume.playerCalls).toEqual([]);
-      if (turnId === 4) expect(shell.exportSnapshot()?.mode).toBe('chat');
+      if (turnId === 4) {
+        expect(shell.exportSnapshot()?.mode).toBe('chat');
+        expect(Object.values(shell.exportSnapshot()!.playerSessions).every((player) => player.resumeToken === undefined)).toBe(true);
+        expect(adopted).not.toHaveBeenCalled();
+      }
     }
+    expect(adopted.mock.calls).toEqual([[ROOT_ID, ADOPTED_ROOT_ID]]);
     expect(shell.exportSnapshot()).toMatchObject({ mode: 'engaged.parked', playerSessions: {
       'code-coder': { resumeToken: expectedTokens['code-coder'] },
       'docs-reviewer': { resumeToken: expectedTokens['docs-reviewer'] },
     } });
-    expect(shell.exportSettlement()).toMatchObject({ retentionUpdates: [{ rootPlaybookId: 'code', generation: { playerResumeTokens: expectedTokens } }] });
+    const adoptedGeneration = shell.exportSettlement()!.retentionUpdates[0]!;
+    if (adoptedGeneration.kind !== 'retain') throw new Error('expected adopted generation');
+    expect(adoptedGeneration.generation.playerResumeTokens).toEqual(expectedTokens);
 
     const started = deferred<void>();
     const gate = deferred<PlayerRunResult>();
@@ -10277,10 +10338,14 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     await shell.handleBossTurn(turn('/docs another unrelated job', 8), other.context);
     const afterOther = shell.exportSnapshot()!;
     await shell.dispose?.();
-    shell = makeShell([code, docs], { restoredSession: true, sessionIds: ['90000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000002'] });
+    shell = makeShell([code, docs], { restoredSession: true, sessionIds: ['90000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000002'], continuity });
     await shell.restore(stubSession(roster).session, afterOther);
     await shell.installRetainedGenerations({ code: latest.generation });
     await shell.handleBossTurn(turn('resume after reopening', 9), stubContext([captainJson({ action: 'resume', playbookId: 'code' })]).context);
+    expect(adopted.mock.calls).toEqual([
+      [ROOT_ID, ADOPTED_ROOT_ID],
+      [latest.generation.frames[0]!.rootSessionId, '90000000-0000-4000-8000-000000000001'],
+    ]);
     const resumed = stubContext();
     resumed.context.callPlayer = async (playerId, prompt, options) => {
       resumed.playerCalls.push({ playerId, prompt, options });
@@ -16020,12 +16085,13 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
 
   it('keeps explicit start fresh and refuses resume while a live action is available', async () => {
     const applyInputs: Parameters<NonNullable<PlaybookRuntime['apply']>>[0][] = [];
-    const code = fakeCodeEntry(async (runtime) => {
-      const state = playbookState('liveEditing');
-      runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
-      return { outcome: 'quiescent', state };
+    const code = fakeCodeEntry(async (runtime, input) => {
+      await callPlayerAndCommit(runtime, 'coder', 'fresh work', input.signal, runtime.session!.playerSessions!.select('coder'));
+      const result = terminalResult('unfinishedFresh');
+      runtime.snapshot = runtimeSnapshot('code', result.state, { turn: 1, roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
+      return result;
     });
-    enableGenerationRetention(code);
+    enableGenerationRetention(code, ['unfinishedFresh']);
     const createRuntime = code.entry.createRuntime;
     code.entry.createRuntime = (options, hostCapabilities) => {
       const runtime = createRuntime(options, hostCapabilities) as FakeRuntime;
@@ -16037,6 +16103,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
       });
       runtime.apply = async (input) => {
         applyInputs.push(input);
+        await callPlayerAndCommit(runtime, 'coder', 'resumed work', input.signal, runtime.session!.playerSessions!.select('coder'));
         const state = playbookState('liveEditing');
         runtime.snapshot = runtimeSnapshot('code', state, { turn: 2 });
         return {
@@ -16046,15 +16113,20 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
       };
       return runtime;
     };
-    const shell = makeShell(code, { sessionIds: [TARGET_ROOT_ID] });
-    await shell.init!(stubSession(roster).session);
+    const predecessor = makeShell(code);
+    await predecessor.init!(stubSession(roster).session);
+    const chat = predecessor.exportSnapshot()!;
+    await predecessor.dispose?.();
+    const shell = makeShell(code, { restoredSession: true, sessionIds: [TARGET_ROOT_ID, RETRY_ROOT_ID] });
+    await shell.restore(stubSession(roster).session, {
+      ...chat,
+      issuedSessionIds: [...chat.issuedSessionIds, SOURCE_ROOT_ID],
+    });
     await shell.installRetainedGenerations({
-      code: retainedRootGeneration(
-        'code',
-        SOURCE_ROOT_ID,
-        'retainedEditing',
-        'A prior editing generation is retained.',
-      ),
+      code: {
+        ...retainedRootGeneration('code', SOURCE_ROOT_ID, 'retainedEditing', 'A prior editing generation is retained.'),
+        playerResumeTokens: { 'code-coder': 'original-offer-token', 'non-roster-player': 'private-stray-token' },
+      },
     });
 
     const freshStart = stubContext([
@@ -16066,35 +16138,48 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
       { status: 'ok', turnId: 1, finalText: 'Fresh editing started.' },
     ]);
     await shell.handleBossTurn(turn('start fresh instead'), freshStart.context);
+    expect(freshStart.playerCalls.map(({ options }) => options?.resume)).toEqual([false]);
+    expect(shell.exportSettlement()).toMatchObject({ snapshot: { mode: 'chat' }, retentionUpdates: [] });
     expect(code.runtimes[0]?.adoptCount).toBe(0);
     expect(code.runtimes[0]?.initCount).toBe(0);
     expect(code.runtimes[1]?.initCount).toBe(1);
     expect(code.runtimes[1]?.session?.sessionId).toBe(TARGET_ROOT_ID);
+
+    await shell.handleBossTurn(turn('resume the preserved older work', 2), stubContext([
+      captainJson({ action: 'resume', playbookId: 'code' }),
+    ]).context);
+    expect(code.runtimes[0]?.adoptCount).toBe(1);
+    expect(shell.exportSnapshot()!.playerSessions).not.toHaveProperty('non-roster-player');
+    expect(shell.exportSnapshot()!.playerSessions['code-coder']?.resumeToken).toBe('original-offer-token');
+    const resumedGeneration = shell.exportSettlement()!.retentionUpdates[0]!;
+    if (resumedGeneration.kind !== 'retain') throw new Error('expected resumed generation');
+    expect(resumedGeneration.generation.playerResumeTokens).toEqual({ 'code-coder': 'original-offer-token' });
 
     const rejectedResume = stubContext([
       captainJson({ action: 'resume', playbookId: 'code' }),
       { status: 'ok', turnId: 2, finalText: 'The live work stays active.' },
     ]);
     await shell.handleBossTurn(
-      turn('resume the retained copy', 2),
+      turn('resume the retained copy', 3),
       rejectedResume.context,
     );
     expect(turnSummaryCalls(rejectedResume)[0]?.prompt).toContain(
       'a playbook is already engaged',
     );
-    expect(code.runtimes[0]?.adoptCount).toBe(0);
+    expect(code.runtimes[0]?.adoptCount).toBe(1);
 
     const liveAction = stubContext([
       captainJson({ action: 'runtime', actionId: 'continue-live' }),
       { status: 'ok', turnId: 3, finalText: 'Live editing continued.' },
     ]);
-    await shell.handleBossTurn(turn('continue the live work', 3), liveAction.context);
+    await shell.handleBossTurn(turn('continue the live work', 4), liveAction.context);
     expect(applyInputs).toHaveLength(1);
     expect(applyInputs[0]?.actionId).toBe('continue-live');
-    expect(code.runtimes[0]?.adoptCount).toBe(0);
+    expect(code.runtimes[0]?.adoptCount).toBe(1);
+    expect(liveAction.playerCalls.map(({ options }) => options?.resume)).toEqual(['original-offer-token']);
     expect(shell.exportSnapshot()).toMatchObject({
       mode: 'engaged.parked',
-      frames: [{ playbookId: 'code', sessionId: TARGET_ROOT_ID }],
+      frames: [{ playbookId: 'code', sessionId: RETRY_ROOT_ID }],
     });
     await shell.dispose?.();
   });
@@ -18560,7 +18645,7 @@ describe('portable provider continuity (session-storage-8)', () => {
       events,
       continuity: {
         beforeCall: async (id: string) => { events.push(['before', id]); },
-        acknowledged: (id: string, token: string) => { events.push(['ack', id, token]); },
+        acknowledged: (id: string, token: string, rootSessionId?: string) => { events.push(['ack', id, token, ...(rootSessionId === undefined ? [] : [rootSessionId])]); },
         reset: async (id: string, reason: 'missing_hint' | 'rejected_hint') => {
           events.push(['reset', id, reason]);
         },
@@ -18644,7 +18729,7 @@ describe('portable provider continuity (session-storage-8)', () => {
     await shell.dispose?.();
   });
 
-  it.each(['success', 'ordinary error', 'throw', 'second rejection', 'aborted rejection'])(
+  it.each(['success', 'error with token', 'ordinary error', 'throw', 'second rejection', 'aborted rejection'])(
     'handles player %s within one logical runtime call', async (kind) => {
       const runtimeResults: unknown[] = [];
       const compact = 'Boss reply: choose tier 3.\n\nOriginal request: expose accurate model capabilities.';
@@ -18675,6 +18760,7 @@ describe('portable provider continuity (session-storage-8)', () => {
       context.context.callPlayer = async (playerId, prompt, options) => {
         calls.push({ prompt, options });
         if (kind === 'throw') throw new Error('SESSION_RESUME_REJECTED diagnostic');
+        if (kind === 'error with token') return { status: 'error', playerId, turnId: 1, error: 'provider stopped after checkpoint', resumeToken: 'checkpoint-player' };
         if (kind === 'ordinary error') return { status: 'error', playerId, turnId: 1, error: 'SESSION_RESUME_REJECTED diagnostic' };
         if (kind === 'aborted rejection') context.controller.abort(new Error('cancelled'));
         if (calls.length === 1 || kind === 'second rejection') return { ...rejected, playerId };
@@ -18697,12 +18783,12 @@ describe('portable provider continuity (session-storage-8)', () => {
       expect(participantEvents).toEqual([
         ['before', participantId],
         ...(retry ? [['reset', participantId, 'rejected_hint'], ['before', participantId]] : []),
-        ...(kind === 'success' ? [['ack', participantId, 'new-player']] : []),
+        ...(kind === 'success' || kind === 'error with token' ? [['ack', participantId, kind === 'success' ? 'new-player' : 'checkpoint-player', registry.runtimes[0]!.session!.rootSessionId]] : []),
       ]);
       for (const result of runtimeResults) expect(result).not.toHaveProperty('errorCode');
       if (kind !== 'aborted rejection') {
         expect(registry.runtimes[0]?.session?.playerSessions?.select('coder')).toBe(
-          kind === 'success' ? 'new-player' : kind === 'second rejection' ? false : 'old-player',
+          kind === 'success' ? 'new-player' : kind === 'error with token' ? 'checkpoint-player' : kind === 'second rejection' ? false : 'old-player',
         );
       }
       await shell.dispose?.();

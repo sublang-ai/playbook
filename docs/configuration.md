@@ -572,10 +572,10 @@ playbooks:
 
 The launcher intentionally does **not** perform this migration for you. It
 cannot know whether the two old `coder` blocks were meant to share one
-conversation or remain isolated. Reusing `dev.coder` above chooses sharing;
-using `code.coder` and `review.coder` would choose isolation. A surviving
-per-playbook `players` block therefore rejects before profile migration,
-registry preparation, or agent work.
+conversation within a job or remain isolated. Reusing `dev.coder` above
+chooses sharing within that job. Using `code.coder` and `review.coder`
+would choose isolation. The launcher rejects a surviving per-playbook
+`players` block before profile migration, registry preparation, or agent work.
 
 ## Migrating direct runs from 6.x
 
