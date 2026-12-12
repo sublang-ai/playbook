@@ -2999,7 +2999,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(settled.retainedGenerations).toEqual({});
   });
 
-  it('rekeys a stopped job on adoption and resumes its player after a second reopen', async () => {
+  it('rekeys a stopped job on adoption and resumes its player before and after a second reopen', async () => {
     const cwd = await initHeadlessTestRepository('playbook-host-rekey-');
     const sessionsDir = join(cwd, 'sessions');
     const code = retainedRootEntry([], { inits: 0, restores: 0, adopts: 0 });
@@ -3029,17 +3029,21 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       const target = adopted.snapshot.frames![0]!.rootSessionId;
       expect(target).not.toBe(source);
       expect(await readJobs()).toEqual({ [target]: player });
+
+      // Use the retained hint before reopening can supply the active frame's hint.
+      FakeAdapter.decision = () => ({ action: 'deliver' });
+      await host.handleBossTurn('continue it');
       await host.dispose();
 
       host = await openSessionHost({ ...options, mode: 'continue', sessionId });
-      FakeAdapter.decision = () => ({ action: 'deliver' });
       await host.handleBossTurn('finish it');
       expect(FakeAdapter.calls.filter(({ prompt }) =>
         prompt.startsWith('code-player:') || prompt === 'review-coder',
       )).toEqual([
         { prompt: 'code-player:first job', resume: undefined },
         { prompt: 'review-coder', resume: undefined },
-        { prompt: 'code-player:finish it', resume: player['dev.coder'] },
+        { prompt: 'code-player:continue it', resume: player['dev.coder'] },
+        { prompt: 'code-player:finish it', resume: 'token:code-player:continue it' },
       ]);
     } finally {
       await host.dispose();
