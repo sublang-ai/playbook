@@ -32,6 +32,7 @@ Commits made on GitHub bypass the local pre-push check.
 - Before a push, the developer/agent runs the pre-push check — no conflict marker left in the tree, valid messages on outgoing commits, `spex lint` and the type check — so a push never carries what the first CI minute would refuse.
 - The pre-push check and an existing required CI job use the same standalone check for malformed credits, other trailers and agent session links on every commit the push or pull request adds.
   It requires only Bash and Git so other repositories can reuse it.
+  The check accepts a credited model by its versioned spelling alone, without a model catalog or any claim to verify which model ran.
 - A test a change adds or changes is deterministic by construction: it takes no order from a tool's or a directory's listing but sorts both sides or reads the order its subject promises, bounds no step by wall-clock time but by the event the behavior names, counts no tool's calls exactly but asserts where they went, and scripts a fault to outlast every call that may consume it before the call under test.
 
 ## Consequences
