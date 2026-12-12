@@ -167,34 +167,58 @@ export function contextFromRecovery(record, graphs = [], initialVisible = []) {
   const configuration = record.state === 'uncertain' ? record.uncertain.attemptedExecutionProjection : record.lastAppliedExecutionProjection;
   return validateSessionContext({ type: 'session_context', timestamp: Date.now(), contextVersion: 1, captainId: record.snapshot.captain.sessionId, configuration, graphs: Object.keys(configuration.catalog).map((playbookId) => ({ playbookId, graph: graphs.find((item) => item.playbookId === playbookId)?.graph ?? null })), initialVisible });
 }
+export function jobIds(manifest) {
+  const roots = [manifest.snapshot?.frames?.[0]?.rootSessionId,
+    ...Object.values(manifest.retainedGenerations ?? {}).map((generation) => generation.frames?.[0]?.rootSessionId)];
+  return new Set(roots.filter((id) => typeof id === 'string' && SESSION_ID_PATTERN.test(id)));
+}
 export function validateSessionHints(value, manifestBytes, manifest) {
-  exact(value, ['v', 'sessionId', 'checkpointSha256', 'players'], ['captain']);
-  if (value.v !== 1 || value.sessionId !== manifest.sessionId || value.checkpointSha256 !== sha256(manifestBytes) || !object(value.players)) throw new Error('provider hints do not match the checkpoint');
+  const legacy = value?.v === 1;
+  exact(value, ['v', 'sessionId', 'checkpointSha256', legacy ? 'players' : 'jobs'], ['captain']);
+  if ((!legacy && value.v !== 2) || value.sessionId !== manifest.sessionId || value.checkpointSha256 !== sha256(manifestBytes) || !object(legacy ? value.players : value.jobs)) throw new Error('provider hints do not match the checkpoint');
   const players = new Set(manifest.structuralProjection?.players.map(({ id }) => id) ?? []);
-  for (const [id, token] of Object.entries(value.players)) if (!players.has(id) || !nonempty(token)) throw new Error('invalid player hint');
+  const validToken = (token) => typeof token === 'string' && token.trim().length > 0;
+  const validatePlayers = (selections) => {
+    if (!object(selections)) throw new Error('invalid job hints');
+    for (const [id, token] of Object.entries(selections)) if (!players.has(id) || !validToken(token)) throw new Error('invalid player hint');
+  };
+  if (legacy) validatePlayers(value.players);
+  else {
+    const roots = jobIds(manifest);
+    for (const [rootId, selections] of Object.entries(value.jobs)) {
+      if (!roots.has(rootId)) throw new Error('invalid job hint identity');
+      validatePlayers(selections);
+    }
+  }
   if (value.captain !== undefined) {
     const captain = value.captain;
-    if (captain.kind === 'pinned') { exact(captain, ['kind', 'token']); if (!nonempty(captain.token)) throw new Error('invalid Captain hint'); }
-    else if (captain.kind === 'needsCatchUp') { exact(captain, ['kind', 'resume', 'afterJournalSeq']); if (!(captain.resume === false || nonempty(captain.resume)) || !Number.isSafeInteger(captain.afterJournalSeq) || captain.afterJournalSeq < 0 || captain.afterJournalSeq > manifest.snapshot.sequences.journal) throw new Error('invalid Captain catch-up hint'); }
+    const journal = manifest.snapshot?.sequences?.journal;
+    if (!object(captain) || !Number.isSafeInteger(journal) || journal <= 0) throw new Error('invalid Captain hint');
+    if (captain.kind === 'pinned') { exact(captain, ['kind', 'token']); if (!validToken(captain.token)) throw new Error('invalid Captain hint'); }
+    else if (captain.kind === 'needsCatchUp') { exact(captain, ['kind', 'resume', 'afterJournalSeq']); if (!(captain.resume === false || validToken(captain.resume)) || !Number.isSafeInteger(captain.afterJournalSeq) || captain.afterJournalSeq < 0 || captain.afterJournalSeq >= journal || (captain.resume === false) !== (captain.afterJournalSeq === 0)) throw new Error('invalid Captain catch-up hint'); }
     else throw new Error('invalid Captain conversation hint');
   }
-  return clone(value);
+  return clone({ v: 2, sessionId: value.sessionId, checkpointSha256: value.checkpointSha256, jobs: legacy ? {} : value.jobs, ...(value.captain === undefined ? {} : { captain: value.captain }) });
 }
 export function attachSessionHints(snapshot, hints) {
   const result = clone(snapshot);
+  const players = hints?.jobs?.[result.frames?.[0]?.rootSessionId] ?? {};
   if (hints?.captain) result.captain.conversation = clone(hints.captain);
-  for (const [id, token] of Object.entries(hints?.players ?? {})) if (result.playerSessions[id]) result.playerSessions[id].resumeToken = token;
-  const visit = (node, inheritedBindings = {}) => {
-    if (!object(node)) return;
-    const bindings = node.roleBindings ?? inheritedBindings;
-    if (object(node.roleResumeTokens)) {
-      node.roleResumeTokens = Object.fromEntries(Object.entries(bindings).flatMap(([role, binding]) => {
-        const token = hints?.players?.[typeof binding === 'string' ? binding : binding.playerId];
-        return token === undefined ? [] : [[role, token]];
-      }));
-    }
-    for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach((item) => visit(item, bindings)); else visit(child, bindings);
-  };
-  visit(result);
+  for (const entry of Object.values(result.playerSessions)) delete entry.resumeToken;
+  for (const [id, token] of Object.entries(players)) if (Object.hasOwn(result.playerSessions, id)) result.playerSessions[id].resumeToken = token;
+  for (const frame of result.frames ?? []) {
+    frame.runtime.roleResumeTokens = Object.fromEntries(
+      Object.entries(frame.roleBindings).flatMap(([role, id]) =>
+        Object.hasOwn(players, id) ? [[role, players[id]]] : []),
+    );
+  }
   return result;
+}
+
+export function attachRetainedHints(generations, hints) {
+  return Object.fromEntries(Object.entries(generations).map(([id, generation]) => {
+    const { playerResumeTokens: _private, ...position } = generation;
+    const tokens = hints.jobs[generation.frames[0].rootSessionId];
+    return [id, tokens ? { ...position, playerResumeTokens: clone(tokens) } : position];
+  }));
 }

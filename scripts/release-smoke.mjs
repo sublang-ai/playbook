@@ -220,6 +220,32 @@ function readPackedSessionManifest(prefix, sessionsDir, sessionId) {
   return JSON.parse(result.stdout);
 }
 
+function readPackedHints(sessionsDir, sessionId) {
+  const hints = readJson(join(sessionsDir, `${sessionId}.hints.json`));
+  const keys = ['checkpointSha256', 'jobs', 'sessionId', 'v'];
+  if (Object.hasOwn(hints, 'captain')) keys.push('captain');
+  if (
+    hints.v !== 2 || hints.sessionId !== sessionId ||
+    hints.checkpointSha256 !== createHash('sha256')
+      .update(readFileSync(join(sessionsDir, `${sessionId}.json`))).digest('hex') ||
+    JSON.stringify(Object.keys(hints).sort()) !== JSON.stringify(keys.sort()) ||
+    typeof hints.jobs !== 'object' || hints.jobs === null || Array.isArray(hints.jobs)
+  ) fail('the packed writer did not save exact checkpoint-bound v2 job hints', hints);
+  return hints;
+}
+
+function readPackedPlayerTrace(prefix, sessionsDir, sessionId) {
+  const facade = pathToFileURL(join(installedPackageRoot(prefix), 'reference/sdlc/code.playbook/session-store.js')).href;
+  const source = [
+    `import { createSessionStore } from ${JSON.stringify(facade)};`,
+    `const store = createSessionStore({ sessionsDir: ${JSON.stringify(sessionsDir)} });`,
+    `const history = await store.readHistory(${JSON.stringify(sessionId)});`,
+    "const records = history.entries.map(entry => entry.record);",
+    "process.stdout.write(JSON.stringify({ players: records.filter(record => record.type === 'captain_telemetry' && record.topic === 'playbook.trace' && record.payload?.type === 'player.call.started').map(record => record.payload), resets: records.filter(record => record.type === 'continuity_reset' && record.participantId !== 'captain') }));",
+  ].join('\n');
+  return JSON.parse(run(process.execPath, ['--input-type=module', '--eval', source]).stdout);
+}
+
 function nestedCligentRoot(prefix) {
   return join(installedPackageRoot(prefix), 'node_modules', '@sublang', 'cligent');
 }
@@ -799,6 +825,8 @@ export default {
 // while a third role has an equal-shaped but distinct segmented player.
 function laneArtifactSource() {
   return `// Release smoke fixture: explicit shared and isolated player lanes.
+import { emptyPlaybookEffectLedger } from '@sublang/playbook/xstate-runtime';
+
 export default {
   id: 'lanes',
   command: 'lanes',
@@ -812,11 +840,45 @@ export default {
   },
   createRuntime(_configuredOptions, _hostCapabilities) {
     let session;
+    let turn = 0;
+    let trace = 0;
+    let playerCall = 0;
+    let state = laneState(false);
+    const emit = async (type, payload, callId) => session.ports.emitTelemetry({
+      topic: 'playbook.trace',
+      payload: {
+        schemaVersion: 4,
+        sessionId: session.sessionId,
+        rootSessionId: session.rootSessionId,
+        playbookId: session.playbookId,
+        depth: session.depth,
+        sequence: ++trace,
+        timestamp: Date.now(),
+        type,
+        ...(callId === undefined ? {} : { callId }),
+        payload,
+      },
+    });
+    function laneState(done) {
+      return {
+        value: done ? 'done' : 'ready',
+        activeStateIds: [done ? 'done' : 'ready'],
+        tags: done ? [] : ['playbook.parked'],
+        status: done ? 'done' : 'active',
+        quiescent: true,
+        stateId: done ? 'done' : 'ready',
+      };
+    }
     return {
+      retainedGenerationMetadata: { unfinishedFinalStateIds: [] },
+      describe() {
+        return { state, stateDescription: state.status === 'done' ? 'The lane job finished.' : 'The lane job awaits its second pass.', pendingQuestions: [], actions: [] };
+      },
       async init(next) {
         session = next;
       },
       async handleBossInput({ text, signal }) {
+        ++turn;
         const results = [];
         // Exercise the shared ledger in both directions across the two
         // processes: A runs first -> second; B runs second -> first.
@@ -824,27 +886,48 @@ export default {
           ? ['second', 'first', 'isolated']
           : ['first', 'second', 'isolated'];
         for (const role of roles) {
+          const resume = session.playerSessions.select(role);
+          const callId = \`player-\${++playerCall}\`;
+          const payload = { roleId: role, playerId: session.roleBindings[role].playerId };
+          await emit('player.call.started', { ...payload, resume }, callId);
           const result = await session.ports.callPlayer(
             role,
             \`release-lane:\${role}:\${text}\`,
             signal,
-            { resume: session.playerSessions.select(role) },
+            { resume },
           );
           session.playerSessions.update(role, result.resumeToken);
+          await emit('player.call.finished', { ...payload, status: 'ok' }, callId);
           results.push(result.finalText);
         }
+        state = laneState(text.includes('second pass') || text.includes('fresh job'));
         return {
-          outcome: 'terminal',
-          state: {
-            value: 'done',
-            activeStateIds: ['done'],
-            tags: [],
-            status: 'done',
-            quiescent: true,
-            stateId: 'done',
-          },
+          outcome: state.status === 'done' ? 'terminal' : 'quiescent',
+          state,
           output: { results },
         };
+      },
+      exportSnapshot() {
+        return {
+          schemaVersion: 4,
+          playbookId: session.playbookId,
+          machine: { value: state.value, status: state.status },
+          roleResumeTokens: session.playerSessions.snapshot(),
+          sequences: { trace, turn, playerCall, judgeCall: 0, playbookCall: 0, captainCall: 0 },
+          state,
+          pendingBossQuestions: [],
+          effectLedger: emptyPlaybookEffectLedger(),
+        };
+      },
+      async restore(next, snapshot) {
+        session = next;
+        state = snapshot.state;
+        ({ trace, turn, playerCall } = snapshot.sequences);
+      },
+      async adopt(next, snapshot) {
+        session = next;
+        state = snapshot.state;
+        trace = turn = playerCall = 0;
       },
       async resumePlaybookCall() {
         return {
@@ -1865,7 +1948,7 @@ function stepHermetic(root, state) {
       'release.isolated' ||
     JSON.stringify(firstRecord.retainedGenerations) !== '{}' ||
     firstRecord.snapshot?.captain?.conversation?.kind !== 'needsSeeding' ||
-    readJson(join(sessionsDir, `${firstEnvelope.sessionId}.hints.json`)).captain?.token !== 'release-smoke:closing:first:1'
+    readPackedHints(sessionsDir, firstEnvelope.sessionId).captain?.token !== 'release-smoke:closing:first:1'
   ) {
     fail(
       'the first headless turn did not persist its schema-3 identity boundary',
@@ -1909,7 +1992,7 @@ function stepHermetic(root, state) {
     secondRecord.state !== 'settled' ||
     secondRecord.cwd !== frozenCwd ||
     secondRecord.snapshot?.captain?.conversation?.kind !== 'needsSeeding' ||
-    readJson(join(sessionsDir, `${firstEnvelope.sessionId}.hints.json`)).captain?.token !== 'release-smoke:selection:continued:1'
+    readPackedHints(sessionsDir, firstEnvelope.sessionId).captain?.token !== 'release-smoke:selection:continued:1'
   ) {
     fail(
       'continuation replaced the frozen cwd or lost Captain continuity',
@@ -1933,8 +2016,21 @@ function stepHermetic(root, state) {
     ],
     { cwd: continuationCwd, env: processEnv('lane-a') },
   );
-  expectOneOrderedLifecycle(laneA.stderr, 'lanes');
+  if (!laneA.stderr.includes('◇ /lanes started') || laneA.stderr.includes('◇ /lanes finished')) {
+    fail('the first lane process did not park its active job', tail(laneA.stderr));
+  }
   parseExactHeadlessReply(laneA.stdout, smokeToken, firstEnvelope.sessionId);
+  const parkedLane = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const parkedRoot = parkedLane.snapshot?.frames?.[0]?.sessionId;
+  const parkedHints = readPackedHints(sessionsDir, firstEnvelope.sessionId);
+  if (
+    typeof parkedRoot !== 'string' ||
+    parkedLane.retainedGenerations?.lanes?.frames?.[0]?.sessionId !== parkedRoot ||
+    JSON.stringify(Object.keys(parkedHints.jobs)) !== JSON.stringify([parkedRoot]) ||
+    Object.keys(parkedHints.jobs[parkedRoot] ?? {}).length !== 2 ||
+    parkedHints.jobs[parkedRoot]?.['release.shared'] !== 'release-lane:shared:2' ||
+    parkedHints.jobs[parkedRoot]?.['release.isolated'] !== 'release-lane:isolated:1'
+  ) fail('the parked job did not retain its own shared and isolated hints', { parkedRoot, parkedHints });
 
   const laneB = run(
     process.execPath,
@@ -1950,10 +2046,12 @@ function stepHermetic(root, state) {
     ],
     { cwd: continuationCwd, env: processEnv('lane-b') },
   );
-  expectOneOrderedLifecycle(laneB.stderr, 'lanes');
+  if (laneB.stderr.includes('◇ /lanes started') || !laneB.stderr.includes('◇ /lanes finished')) {
+    fail('the reopened lane process did not finish the same job', tail(laneB.stderr));
+  }
   parseExactHeadlessReply(laneB.stdout, smokeToken, firstEnvelope.sessionId);
   const finalRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
-  const finalHints = readJson(join(sessionsDir, `${firstEnvelope.sessionId}.hints.json`));
+  const finalHints = readPackedHints(sessionsDir, firstEnvelope.sessionId);
   const finalExecution = finalRecord.lastAppliedExecutionProjection;
   const finalPlayers = Object.fromEntries(
     (finalExecution?.players ?? []).map((player) => [player.id, player]),
@@ -1982,8 +2080,7 @@ function stepHermetic(root, state) {
     finalRecord.snapshot?.playerSessions?.['release.shared']?.resumeToken !== undefined ||
     finalRecord.snapshot?.playerSessions?.['release.isolated']?.resumeToken !== undefined ||
     finalRecord.snapshot?.captain?.conversation?.kind !== 'needsSeeding' ||
-    finalHints.players?.['release.shared'] !== 'release-lane:shared:4' ||
-    finalHints.players?.['release.isolated'] !== 'release-lane:isolated:2' ||
+    JSON.stringify(finalHints.jobs) !== '{}' ||
     finalHints.captain?.token !== 'release-smoke:closing:lane-b:4' ||
     finalExecution?.captain?.model?.value !== 'release-smoke-captain-b' ||
     finalExecution?.captain?.effort?.value !== 'max' ||
@@ -2025,6 +2122,26 @@ function stepHermetic(root, state) {
       }),
     );
   }
+
+  const freshLane = run(process.execPath, [
+    driverPath, 'run', '--session', firstEnvelope.sessionId, '--with', retunePath,
+    '--json', '/lanes fresh job',
+  ], { cwd: continuationCwd, env: processEnv('lane-fresh') });
+  expectOneOrderedLifecycle(freshLane.stderr, 'lanes');
+  parseExactHeadlessReply(freshLane.stdout, smokeToken, firstEnvelope.sessionId);
+  const freshRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const freshHints = readPackedHints(sessionsDir, firstEnvelope.sessionId);
+  const { players: trace, resets } = readPackedPlayerTrace(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  if (
+    JSON.stringify(freshRecord.retainedGenerations) !== '{}' ||
+    JSON.stringify(freshHints.jobs) !== '{}' ||
+    freshHints.captain?.token !== 'release-smoke:closing:lane-fresh:4' ||
+    trace.length !== 9 ||
+    trace.slice(0, 6).some((entry) => entry.rootSessionId !== parkedRoot) ||
+    trace.slice(6).some((entry) => entry.rootSessionId !== trace[6].rootSessionId || entry.rootSessionId === parkedRoot) ||
+    trace.filter((entry) => entry.payload.resume === false).length !== 4 ||
+    resets.length !== 0
+  ) fail('the packed trace lost job identity, fresh selections or completed-job cleanup', { trace, freshHints });
 
   const effects = readFileSync(join(repo, '.release-smoke-effects'), 'utf8')
     .trimEnd()
@@ -2138,8 +2255,8 @@ function stepHermetic(root, state) {
   }
 
   const credentials = [
-    finalHints.captain?.token,
-    ...Object.values(finalHints.players ?? {}),
+    freshHints.captain?.token,
+    ...Object.values(parkedHints.jobs[parkedRoot]),
   ].filter((value) => typeof value === 'string' && value.length > 0);
   if (credentials.length < 3) {
     fail(
@@ -2153,11 +2270,11 @@ function stepHermetic(root, state) {
     oldSessionId: recoverEnvelope.sessionId,
     oldSessionPath: recoverPath,
     expectedSummary: Object.freeze({
-      schemaVersion: finalRecord.schemaVersion,
-      sessionId: finalRecord.sessionId,
-      state: finalRecord.state,
-      cwd: finalRecord.cwd,
-      updatedAt: finalRecord.updatedAt,
+      schemaVersion: freshRecord.schemaVersion,
+      sessionId: freshRecord.sessionId,
+      state: freshRecord.state,
+      cwd: freshRecord.cwd,
+      updatedAt: freshRecord.updatedAt,
     }),
     credentials: Object.freeze(credentials),
   });
@@ -2167,9 +2284,10 @@ function stepHermetic(root, state) {
   return [
     'one provisioning line; both engine links resolve into the prefix',
     `stdin produced exact {sessionId,reply} with ${smokeToken}`,
-    `four processes continued Captain session ${firstEnvelope.sessionId}`,
+    `five processes continued Captain session ${firstEnvelope.sessionId}`,
     'schema 3 retained two segmented player identities and frozen structure',
-    'shared roles chained one token; the isolated player kept its own token',
+    'one parked job chained shared roles in both orders; the next job started fresh',
+    'completed jobs cleared their retained generations and v2 job hints',
     'ordinary reopen applied current model, effort, and literal fast mode',
     'omitted fast mode kept the provider default; unsupported booleans ran no external hook',
     'continuation replayed no settled effect and invoked no tmux',
@@ -2770,6 +2888,10 @@ function assertSmokeCalls(calls) {
       'max',
       true,
     ],
+    ['lane-fresh', 'player', 'first', null, 'release-player-b', 'max', false],
+    ['lane-fresh', 'player', 'second', 'release-lane:shared:1', null, null, true],
+    ['lane-fresh', 'player', 'isolated', null, 'release-player-b', 'max', true],
+    ['lane-fresh', 'closing', null, 'release-smoke:closing:lane-b:4', 'release-smoke-captain-b', 'max', true],
   ];
   const actual = calls.map((call) => [
     call.process,

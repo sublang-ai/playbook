@@ -29,6 +29,7 @@ const sessionId = '94000000-0000-4000-8000-000000000001';
 const skippedSessionId = '94000000-0000-4000-8000-000000000002';
 const streamOnlySessionId = '94000000-0000-4000-8000-000000000003';
 const captainRuntimeId = '94000000-0000-4000-8000-000000000004';
+const rootRuntimeId = '94000000-0000-4000-8000-000000000009';
 const foreignSessionId = '94000000-0000-4000-8000-000000000005';
 const malformedLeaseSessionId = '94000000-0000-4000-8000-000000000006';
 const indeterminateSessionId = '94000000-0000-4000-8000-000000000007';
@@ -153,13 +154,18 @@ function credentialSnapshot(execution: ReturnType<typeof executionProjection>) {
         { ...agent, resumeToken: 'player-resume-secret' },
       ]),
     ),
-    issuedSessionIds: [captainRuntimeId],
+    issuedSessionIds: [captainRuntimeId, rootRuntimeId],
+    frames: [{
+      playbookId: 'code', sessionId: rootRuntimeId, rootSessionId: rootRuntimeId,
+      depth: 0, options: {}, roleBindings: { coder: 'dev.coder' },
+      runtime: { ...runtimeSnapshot(), playbookId: 'code', roleResumeTokens: { coder: 'player-resume-secret' } },
+    }],
     sequences: { turn: 1, journal: 1 },
     journal: [{ seq: 1, turnId: 1, kind: 'boss', payload: 'hello' }],
     effectLedger: effectLedger(),
-    lastAction: 'respond',
+    lastAction: 'start',
     lastSettlementStatus: 'ok',
-    mode: 'chat',
+    mode: 'engaged.parked',
   };
 }
 
@@ -197,8 +203,12 @@ async function publishCredentialManifest(sessionsDir: string) {
   const attemptId = '94000000-0000-4000-8000-000000000010';
   await privateLease.beginTurn({input:'hello',attemptId,attemptedExecutionProjection:execution});
   privateLease.acknowledgeHint('captain','captain-resume-secret');
-  privateLease.acknowledgeHint('dev.coder','player-resume-secret');
+  privateLease.acknowledgeHint('dev.coder', 'player-resume-secret', rootRuntimeId);
   await privateLease.settle({attemptId,snapshot:credentialSnapshot(execution),unresolvedEffects:[]});
+  expect(await privateLease.readHints()).toEqual({
+    captain: { kind: 'pinned', token: 'captain-resume-secret' },
+    jobs: { [rootRuntimeId]: { 'dev.coder': 'player-resume-secret' } },
+  });
   await privateLease.release();
   return readFixtureManifest(join(sessionsDir,`${sessionId}.json`));
 

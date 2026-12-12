@@ -2189,6 +2189,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
     expect(stdout.text()).toContain('inherit (its own model)');
     expect(stdout.text()).toContain('fastMode false is a literal disabled request');
     expect(stdout.text()).toContain('distinct ids stay isolated');
+    expect(stdout.text()).toContain('equal ids share one conversation within a root job');
     expect(stdout.text()).toContain('Migration warning:');
     expect(stdout.text()).toContain('playbooks.<id>.players is removed');
     expect(stdout.text()).toContain('not auto-migrated');

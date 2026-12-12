@@ -219,8 +219,13 @@ describe('schema-9 session layout (DR-111)', () => {
   it('deletes the owned representation, hints and assets while preserving another session', async () => {
     const { store, id, lease, sessionsDir } = await fixture();
     await lease.importAsset({ bytes: Buffer.from('asset'), mimeType: 'text/plain' });
-    lease.acknowledgeHint('captain', 'captain-token');
-    await settleTurn(lease, 1);
+    const attemptId = randomUUID();
+    await lease.beginTurn({ input: 'next', attemptId, attemptedExecutionProjection: executionProjection() });
+    const snapshot = shellSnapshot(1);
+    const conversation = { kind: 'pinned', token: 'captain-token' };
+    lease.acknowledgeHint('captain', conversation.token);
+    await lease.settle({ attemptId, snapshot: { ...snapshot, captain: { ...snapshot.captain, conversation } }, unresolvedEffects: [] });
+    expect((await lease.readHints()).captain).toEqual(conversation);
     await lease.release();
     expect((await fs.readdir(sessionsDir)).filter((name) => name.startsWith(id)).sort()).toEqual([`${id}.assets`, `${id}.hints.json`, `${id}.json`, `${id}.replay`].sort());
     const other = randomUUID();

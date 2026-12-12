@@ -481,8 +481,10 @@ describe.sequential('installed playbook live acceptance', () => {
         expect(continuedRecord.snapshot?.playerSessions).toEqual(
           firstRecord.snapshot?.playerSessions,
         );
-        expect(sessionHints.get(continuedRecord)?.players).toEqual(
-          sessionHints.get(firstRecord)?.players,
+        expect(sessionHints.get(firstRecord)?.jobs).toEqual({});
+        expect(sessionHints.get(continuedRecord)?.jobs).toEqual({});
+        expect(sessionPlayerCallCounts.get(continuedRecord)).toBe(
+          sessionPlayerCallCounts.get(firstRecord),
         );
         expect(continuedRecord.effectLedger).toEqual(firstRecord.effectLedger);
         expect([...listTmuxSessions()].sort()).toEqual(sessionsBefore);
@@ -644,9 +646,7 @@ describe.sequential('installed playbook live acceptance', () => {
         const envelope = parseHeadlessEnvelope(result.stdout);
         const record = await readDurableSession(scenario, envelope.sessionId);
         expectSettledSessionBoundary(record, scenario, [
-          'acceptance.dev.analyst',
-          'acceptance.dev.coder',
-          'acceptance.dev.reviewer',
+          'acceptance.dev.analyst', 'acceptance.dev.coder', 'acceptance.dev.reviewer',
         ]);
         expectCanonicalEffectSession(record, [
           { playbookId: 'dev', classification: 'unchanged' },
@@ -855,8 +855,10 @@ describe.sequential('installed playbook live acceptance', () => {
         expect(continuedRecord.snapshot?.playerSessions).toEqual(
           interactiveRecord.snapshot?.playerSessions,
         );
-        expect(sessionHints.get(continuedRecord)?.players).toEqual(
-          sessionHints.get(interactiveRecord)?.players,
+        expect(sessionHints.get(interactiveRecord)?.jobs).toEqual({});
+        expect(sessionHints.get(continuedRecord)?.jobs).toEqual({});
+        expect(sessionPlayerCallCounts.get(continuedRecord)).toBe(
+          sessionPlayerCallCounts.get(interactiveRecord),
         );
         expect(continuedRecord.effectLedger).toEqual(
           interactiveRecord.effectLedger,
@@ -1013,6 +1015,7 @@ describe.sequential('installed playbook live acceptance', () => {
         expectCanonicalEffectSession(firstRecord, [
           { playbookId: 'hermetic', classification: 'unchanged' },
         ]);
+        expectCompletedJobCleanup(firstRecord);
         expectHermeticCompletionReply(envelope.reply);
         expectMarkersExactlyOnceInOrder(first.stderr, [
           '◇ /hermetic started',
@@ -1042,6 +1045,7 @@ describe.sequential('installed playbook live acceptance', () => {
         expectCanonicalEffectSession(secondRecord, [
           { playbookId: 'hermetic', classification: 'unchanged' },
         ]);
+        expectCompletedJobCleanup(secondRecord);
         expectHermeticCompletionReply(secondEnvelope.reply);
         expectMarkersExactlyOnceInOrder(second.stderr, [
           '◇ /hermetic started',
@@ -1145,9 +1149,8 @@ describe.sequential('installed playbook live acceptance', () => {
           );
           expect(record.snapshot?.playerSessions?.[`release.skills.${role}`])
             .toMatchObject({ adapter: role });
-          expect(sessionHints.get(record)?.players?.[`release.skills.${role}`])
-            .toEqual(expect.stringMatching(/\S/));
         }
+        expectCompletedJobCleanup(record);
         expectMarkersExactlyOnceInOrder(result.stderr, [
           '◇ /skills started',
           '◇ /skills finished',
@@ -1460,11 +1463,14 @@ interface DurableSessionRecord {
   snapshot?: any;
   effectLedger?: any;
   unresolvedEffects?: unknown;
+  retainedGenerations?: unknown;
   contextSeq?: number;
   replay?: { seq: number; sha256: string; incomplete: boolean };
 }
 
 const sessionHints = new WeakMap<DurableSessionRecord, any>();
+const sessionActingPlayers = new WeakMap<DurableSessionRecord, Set<string>>();
+const sessionPlayerCallCounts = new WeakMap<DurableSessionRecord, number>();
 
 async function readDurableSession(
   scenario: Scenario,
@@ -1485,13 +1491,27 @@ async function readDurableSession(
   expect(record.schemaVersion).toBe(7);
   const hints = JSON.parse(readFileSync(join(sessionsDir, `${sessionId}.hints.json`), 'utf8'));
   expect(hints).toMatchObject({
-    v: 1, sessionId,
+    v: 2, sessionId,
     checkpointSha256: createHash('sha256').update(bytes).digest('hex'),
   });
+  expect(Object.keys(hints).sort()).toEqual(
+    ['v', 'sessionId', 'checkpointSha256', 'jobs', ...(hints.captain === undefined ? [] : ['captain'])].sort(),
+  );
+  expect(hints.jobs).toBeTypeOf('object');
+  expect(hints.jobs).not.toBeNull();
+  expect(Array.isArray(hints.jobs)).toBe(false);
+  expect(hints.captain?.token).toEqual(expect.stringMatching(/\S/));
   sessionHints.set(record, hints);
   const history = await store.readHistory(sessionId);
   expect(history).toMatchObject({ missing: false, incomplete: false, pendingTail: false });
   const entries: Array<{ seq: number; record: any }> = history.entries;
+  sessionPlayerCallCounts.set(record, entries.filter(({ record: entry }) =>
+    entry.type === 'captain_telemetry' && entry.topic === 'playbook.trace' &&
+    entry.payload?.type === 'player.call.started',
+  ).length);
+  sessionActingPlayers.set(record, new Set(entries
+    .filter(({ record: entry }) => entry.type === 'player_prompt')
+    .map(({ record: entry }) => entry.playerId)));
   const bundle = await store.exportBundle(sessionId);
   expect(Buffer.from(bundle.manifest)).toEqual(bytes);
   const replay = Buffer.from(bundle.replay);
@@ -1542,7 +1562,7 @@ async function readDurableSession(
     })
     .map((entry) => JSON.stringify(entry))
     .join('\n');
-  for (const token of [hints.captain?.token, ...Object.values(hints.players ?? {})]) {
+  for (const token of [hints.captain?.token, ...Object.values(hints.jobs).flatMap((players) => Object.values(players as Record<string, unknown>))]) {
     if (typeof token !== 'string') continue;
     expect(bytes.toString('utf8')).not.toContain(token);
     expect(JSON.stringify(record)).not.toContain(token);
@@ -1771,10 +1791,8 @@ async function runRoundBoundReview(
 }
 
 // Every player `liveConfig` binds to an enabled playbook enters the session
-// roster and ledger; only the players the scenario's workflow actually
-// delegated to hold a local conversation hint. The roster ledger is exact on both
-// sides so a player that a case should never reach — the DEV Analyst in
-// REVIEW, CODE, and DECIDE — is proven idle rather than merely unasserted.
+// roster and structural ledger. Clean completion releases every job's provider
+// hints while the Captain's session-long conversation remains available.
 const liveRosterPlayers = {
   'acceptance.dev.analyst': 'claude',
   'acceptance.dev.coder': 'claude',
@@ -1784,9 +1802,8 @@ const liveRosterPlayers = {
 function expectSettledSessionBoundary(
   record: DurableSessionRecord,
   scenario: Scenario,
-  actedPlayers: readonly (keyof typeof liveRosterPlayers)[] = [
-    'acceptance.dev.coder',
-    'acceptance.dev.reviewer',
+  expectedActors: readonly (keyof typeof liveRosterPlayers)[] = [
+    'acceptance.dev.coder', 'acceptance.dev.reviewer',
   ],
 ): void {
   const rosterIds = Object.keys(liveRosterPlayers).sort();
@@ -1805,13 +1822,19 @@ function expectSettledSessionBoundary(
     const entry = record.snapshot?.playerSessions?.[playerId];
     expect(entry).toEqual(expect.objectContaining({ adapter }));
     expect(entry).not.toHaveProperty('resumeToken');
-    const hints = sessionHints.get(record);
-    if (actedPlayers.includes(playerId as keyof typeof liveRosterPlayers)) {
-      expect(hints?.players?.[playerId]).toEqual(expect.stringMatching(/\S/));
-    } else {
-      expect(hints?.players).not.toHaveProperty(playerId);
-    }
   }
+  const actors = sessionActingPlayers.get(record);
+  expect(actors).toBeDefined();
+  // Exact participation also proves every other roster member stayed idle.
+  expect([...actors!].sort()).toEqual([...expectedActors].sort());
+  expectCompletedJobCleanup(record);
+}
+
+function expectCompletedJobCleanup(record: DurableSessionRecord): void {
+  expect(record.snapshot?.mode).toBe('chat');
+  expect(record.snapshot).not.toHaveProperty('frames');
+  expect(record.retainedGenerations).toEqual({});
+  expect(sessionHints.get(record)?.jobs).toEqual({});
 }
 
 function expectCanonicalEffectSession(

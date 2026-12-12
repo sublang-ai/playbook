@@ -21,9 +21,10 @@ SubLang Playbook addresses both:
 
 Vocabulary: the **Boss** is you; the **Captain** is the coordinating agent you
 talk to; a **role** is a playbook-local job such as `coder`; and a **player** is
-a stable Captain-session agent and provider conversation to which one or more
-roles bind. Roles describe the workflow, while player IDs decide which work
-shares conversation continuity.
+a stable Captain-session agent to which one or more roles bind. Within one
+root playbook job, equal player IDs share a provider conversation across nested
+calls and returns. Each new job starts its players fresh. The Captain keeps one
+conversation across jobs.
 
 Run `playbook` for an interactive tmux UI powered by [cligent](https://github.com/sublang-ai/cligent), or `playbook run` for the same Captain session without tmux in scripts and CI.
 
@@ -37,9 +38,9 @@ The shared starter config selects the Captain's and players' adapter from
 locally visible credentials: Claude first, then Codex, and where both are
 configured only `dev.reviewer` seeds on Codex. If neither is
 configured, it seeds Claude and prints a notice. CODE, REVIEW, DECIDE, BRANCH, and PR bind
-their local roles explicitly to `dev.coder` and `dev.reviewer`, so nested and later
-engagements share a conversation only where their bindings name the same
-player ID; DEV's Analyst binds a distinct `dev.analyst` player and INSPECT's
+their local roles explicitly to `dev.coder` and `dev.reviewer`, so calls within a job
+share a conversation wherever their bindings name the same player ID.
+DEV's Analyst binds a distinct `dev.analyst` player and INSPECT's
 Inspector binds `inspect.inspector`.
 
 ```sh

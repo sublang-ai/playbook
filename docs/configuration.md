@@ -42,7 +42,7 @@ interactive tmux; headless runs ignore them.
 
 A **role** is local to a playbook artifact: CODE's `coder` and REVIEW's `coder`
 have the same semantic name but remain separate declarations. A **player** is
-a stable session-wide provider conversation with an exact ID such as
+a stable configured agent with an exact ID such as
 `dev.coder`. A role uses only the player named by its binding; matching role
 names, nesting, and ancestry never infer a binding.
 
@@ -209,7 +209,7 @@ sends no model to Claude.
 On resume, `ANTHROPIC_MODEL` from the environment or native `settings.env`
 overrides the session model. Changing only the top-level `model` key in Claude Code’s own `settings.json`
 preserves the session selection. A concrete model explicitly switches it.
-Roles sharing a player share that conversation.
+Roles sharing a player within a job share that conversation.
 For `fastMode`, `false` is a literal request to
 disable fast mode; omitting the top-level setting selects the provider default.
 A present fast-mode boolean, subagent model, or subagent effort is accepted
@@ -247,19 +247,23 @@ When a user config omits the child model, Claude requests `inherit`. Codex leave
 
 ## Sharing, isolation, and concurrency
 
-Two bindings that name the same player ID deliberately share one sequential
-provider conversation throughout the logical Captain session — across nested
-calls, returns, and later root engagements. CODE's, REVIEW's, BRANCH's, and
+Two bindings that name the same player ID share one sequential provider
+conversation within a root playbook job, across nested calls and returns.
+Every new root start or switch starts fresh player conversations. The Captain
+keeps its conversation across jobs. CODE's, REVIEW's, BRANCH's, and
 PR's `coder` roles therefore share `dev.coder` in the starter — so on a `/dev`
 pull-request path the Coder that read the issue and named the branch makes the
 commits and then describes them in the pull request — and DECIDE and its
 nested REVIEW share both starter players. DEV's `analyst` instead binds the
 distinct `dev.analyst` player, so planning context does not bleed into the
-shared review conversation. Disposal of one playbook frame does not clear that
-session ledger.
+shared review conversation. Returning from a child preserves its players'
+context for later siblings. The shell supplies this scope through explicit
+bindings, so a playbook's instructions do not depend on who called it.
+Reopening, answering, or retrying the same job keeps its eligible continuations.
+Clean completion or releasing its last live or retained copy clears them.
 
 Two distinct player IDs stay isolated even when their agent blocks are
-byte-for-byte equal. To give standalone REVIEW an independent Coder, define a
+byte-for-byte equal. To give REVIEW a distinct configured Coder, define a
 second top-level player and change only its binding:
 
 ```yaml
@@ -568,10 +572,10 @@ playbooks:
 
 The launcher intentionally does **not** perform this migration for you. It
 cannot know whether the two old `coder` blocks were meant to share one
-conversation or remain isolated. Reusing `dev.coder` above chooses sharing;
-using `code.coder` and `review.coder` would choose isolation. A surviving
-per-playbook `players` block therefore rejects before profile migration,
-registry preparation, or agent work.
+conversation within a job or remain isolated. Reusing `dev.coder` above
+chooses sharing within that job. Using `code.coder` and `review.coder`
+would choose isolation. The launcher rejects a surviving per-playbook
+`players` block before profile migration, registry preparation, or agent work.
 
 ## Migrating direct runs from 6.x
 

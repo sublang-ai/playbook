@@ -13,6 +13,7 @@ import { discardSessionUncertain, openSessionHost } from './session-host.js';
 import { createReplayRecordObserver } from './bin/replay-observer.js';
 import { readFixtureManifest, readFixtureReplay, writeFixtureReplay, removeFixtureReplay, writeFixtureFile as writeFile } from './test-support/session-persistence.js';
 const captainRuntimeId = '80000000-0000-4000-8000-000000000001';
+const rootRuntimeId = '80000000-0000-4000-8000-000000000002';
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path, {recursive:true,force:true}))); });
 async function fixture() {
@@ -171,8 +172,35 @@ function freshBoundary(execution = executionProjection()) {
   };
 }
 
+function engagedSnapshot(turn = 1, token = 'player-live') {
+ const snapshot:any = shellSnapshot(executionProjection(), turn, 'captain-live');
+ snapshot.mode = 'engaged.parked';
+ snapshot.issuedSessionIds.push(rootRuntimeId);
+ snapshot.playerSessions['dev.coder'].resumeToken = token;
+ snapshot.frames = [{playbookId:'code',sessionId:rootRuntimeId,rootSessionId:rootRuntimeId,depth:0,options:{},roleBindings:{coder:'dev.coder'},runtime:{...runtimeSnapshot('code',turn),roleResumeTokens:{coder:token}}}];
+ return snapshot;
+}
+
 
 describe('shared portable session lifecycle', () => {
+ it.each([1,2])('removes v%s private hints and job selections from known observed replay records',async(v)=>{
+  const {store,id,lease,stream}=await fixture();
+  const channel=createReplayRecordObserver({lease});
+  const selections={'dev.coder':`private-job-${v}`};
+  const hints={v,sessionId:id,checkpointSha256:'a'.repeat(64),...(v===1?{players:{'dev.coder':`private-legacy-${v}`}}:{jobs:{[rootRuntimeId]:{'dev.coder':`private-sidecar-${v}`}}}),captain:{kind:'pinned',token:`private-captain-${v}`}};
+  const record={type:'captain_telemetry',timestamp:1,topic:'playbook.trace',payload:{sessionId:rootRuntimeId,rootSessionId:rootRuntimeId,callId:'logical-call',type:'player.call.started',payload:{resume:false,playerId:'dev.coder',roleId:'coder',prompt:'Keep this prompt.',playerResumeTokens:selections,hints}},playerResumeTokens:selections,hints};
+  const providerHints={jobs:{[rootRuntimeId]:selections},captain:hints.captain};
+  await channel.observer.onRecord({...record,providerHints,related:['public',hints]});
+  const prior=await lease.read();
+  await lease.beginTurn({input:'checkpoint',attemptId:randomUUID(),attemptedExecutionProjection:prior!.lastAppliedExecutionProjection});
+  await lease.release();
+  const bytes=await readFixtureReplay(stream,'utf8');
+  expect(bytes).not.toContain('private-');expect(bytes).not.toContain('playerResumeTokens');expect(bytes).not.toContain('checkpointSha256');
+  const observed=(await store.readHistory(id)).entries[1]!.record;
+  expect(observed).toEqual({related:['public'],type:'captain_telemetry',timestamp:1,contextSeq:1,topic:'playbook.trace',payload:{sessionId:rootRuntimeId,rootSessionId:rootRuntimeId,callId:'logical-call',type:'player.call.started',payload:{resume:false,playerId:'dev.coder',roleId:'coder',prompt:'Keep this prompt.'}}});
+  expect(record.hints).toEqual(hints);
+  expect((await store.validate(id)).integrityValid).toBe(true);
+ });
  it.each(['captain_event', 'player_event'])('removes provider identities from %s before replay delivery and checkpointing', async (type) => {
   const {store,id,lease,file,stream}=await fixture();
   const delivered:any[]=[];
@@ -261,25 +289,32 @@ describe('shared portable session lifecycle', () => {
  it('projects tokens out of recovery and consumes exact-checkpoint hints durably',async()=>{
   const {store,id,lease,file}=await fixture();const attemptId=randomUUID();
   await lease.beginTurn({input:'turn',attemptId,attemptedExecutionProjection:executionProjection()});
-  lease.acknowledgeHint('captain','captain-live');lease.acknowledgeHint('dev.coder','player-live');
-  const snapshot:any=shellSnapshot(executionProjection(),1,'captain-live');snapshot.playerSessions['dev.coder'].resumeToken='player-live';
+  lease.acknowledgeHint('captain','captain-live');lease.acknowledgeHint('dev.coder','player-live',rootRuntimeId);
+  const snapshot=engagedSnapshot();
   await lease.settle({attemptId,snapshot,unresolvedEffects:[]});
   const bytes=await readFile(file,'utf8');expect(bytes).not.toContain('captain-live');expect(bytes).not.toContain('player-live');
-  const hints=await lease.consumeHints();expect(hints.captain).toEqual({kind:'pinned',token:'captain-live'});expect(hints.players['dev.coder']).toBe('player-live');
-  expect((await lease.consumeHints()).players).toEqual({});
+  const portable=JSON.stringify(await readFixtureManifest(file));expect(portable).not.toContain('captain-live');expect(portable).not.toContain('player-live');
+  const hints=await lease.readHints();expect(hints.captain).toEqual({kind:'pinned',token:'captain-live'});expect(hints.jobs[rootRuntimeId]['dev.coder']).toBe('player-live');
+  expect(await lease.readHints()).toEqual(hints);
+  await lease.clearHint('dev.coder',rootRuntimeId);
+  expect((await lease.readHints()).jobs[rootRuntimeId]?.['dev.coder']).toBeUndefined();
+  expect((await lease.readHints()).captain).toEqual(hints.captain);
+  await lease.clearHint('captain');
   await lease.release();
   expect((await store.read(id)).snapshot.captain.conversation).toEqual({kind:'needsSeeding'});
  });
  it('retains unused player hints while retiring a called participant without acknowledgement',async()=>{
   const {store,id,lease,file}=await fixture();let attemptId=randomUUID();
   await lease.beginTurn({input:'first',attemptId,attemptedExecutionProjection:executionProjection()});
-  lease.acknowledgeHint('captain','captain-before');lease.acknowledgeHint('dev.coder','player-unchanged');
-  await lease.settle({attemptId,snapshot:shellSnapshot(executionProjection(),1),unresolvedEffects:[]});await lease.release();
-  const next=await store.acquire(id);await next.consumeHints();next.clearHint('captain');
+  lease.acknowledgeHint('captain','captain-live');lease.acknowledgeHint('dev.coder','player-unchanged',rootRuntimeId);
+  await lease.settle({attemptId,snapshot:engagedSnapshot(1,'player-unchanged'),unresolvedEffects:[]});await lease.release();
+  const next=await store.acquire(id);
+  expect((await next.readHints()).captain).toEqual({kind:'pinned',token:'captain-live'});
+  await next.clearHint('captain');
   attemptId=randomUUID();await next.beginTurn({input:'status',attemptId,attemptedExecutionProjection:executionProjection()});
-  await next.settle({attemptId,snapshot:shellSnapshot(executionProjection(),2),unresolvedEffects:[]});await next.release();
+  await next.settle({attemptId,snapshot:engagedSnapshot(2,'player-unchanged'),unresolvedEffects:[]});await next.release();
   const hints=JSON.parse(await readFile(join(store.sessionsDir,`${id}.hints.json`),'utf8'));
-  expect(hints.players).toEqual({'dev.coder':'player-unchanged'});expect(hints).not.toHaveProperty('captain');
+  expect(hints.jobs).toEqual({[rootRuntimeId]:{'dev.coder':'player-unchanged'}});expect(hints).not.toHaveProperty('captain');
   expect(hints.checkpointSha256).toBe(createHash('sha256').update(await readFile(file)).digest('hex'));
   expect(await readFile(file,'utf8')).not.toContain('player-unchanged');
  });
@@ -303,7 +338,7 @@ describe('shared portable session lifecycle', () => {
  it('ignores mismatched hints without damaging portable recovery',async()=>{
   const {store,id,lease}=await fixture();const hintPath=join(store.sessionsDir,`${id}.hints.json`);
   await writeFile(hintPath,JSON.stringify({v:1,sessionId:id,checkpointSha256:'0'.repeat(64),players:{'dev.coder':'stale'}}),{mode:0o600});
-  expect((await lease.consumeHints()).players).toEqual({});expect((await store.validate(id)).resumable).toBe(true);await lease.release();
+  expect((await lease.readHints()).jobs).toEqual({});expect((await store.validate(id)).resumable).toBe(true);await lease.release();
  });
  it('offers module-free discard and retains the settled baseline',async()=>{
   const {store,id,lease}=await fixture();const prior=await lease.read();await lease.beginTurn({input:'interrupted',attemptId:randomUUID(),attemptedExecutionProjection:executionProjection()});await lease.release();

@@ -9971,6 +9971,8 @@ export function createXStatePlaybookRuntime<
               callSignal,
               {
                 resume,
+                ...(resume === false && (deferredContinuation !== undefined || (exchange?.call.started ?? 0) > 1)
+                  ? { continuedCall: true as const } : {}),
                 ...(callPrompt === callFreshPrompt
                   ? {}
                   : { freshPrompt: callFreshPrompt }),

@@ -90,6 +90,10 @@ const calls = [
     'max',
     true,
   ],
+  ['lane-fresh', 'player', 'first', null, 'release-player-b', 'max', false],
+  ['lane-fresh', 'player', 'second', 'release-lane:shared:1', null, null, true],
+  ['lane-fresh', 'player', 'isolated', null, 'release-player-b', 'max', true],
+  ['lane-fresh', 'closing', null, 'release-smoke:closing:lane-b:4', 'release-smoke-captain-b', 'max', true],
 ].map(([process, kind, role, resume, model, effort, fastMode]) => ({
   process,
   kind,
@@ -548,10 +552,10 @@ describe('deterministic packed release lane smoke', () => {
     expect(source).not.toContain('gemini');
   });
 
-  it('pins both shared-role directions, isolated tokens, and current tuning', () => {
+  it('pins both shared-role directions, fresh jobs, isolated tokens, and current tuning', () => {
     expect(() => _testing.assertSmokeCalls(calls)).not.toThrow();
 
-    for (const index of [3, 6, 7, 8]) {
+    for (const index of [3, 6, 7, 8, 10, 11, 12, 13]) {
       const mutated = structuredClone(calls);
       mutated[index]!.resume = 'mutated-token';
       expect(() => _testing.assertSmokeCalls(mutated)).toThrow(

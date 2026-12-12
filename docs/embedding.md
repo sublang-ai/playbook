@@ -87,8 +87,8 @@ const roleBindings = {
   },
 } satisfies Readonly<Record<string, PlaybookRoleBinding>>;
 
-// Supply a frame-local role view over your session-wide player ledger.
-// Equal player IDs must select/update the same token; distinct IDs must not.
+// Supply a frame-local role view over this root job's player ledger.
+// Equal player IDs share a token within this job.
 declare const playerSessions: PlayerSessionStore;
 
 // Construct one host-wide lane and reuse it for every runtime. Passing each
@@ -187,25 +187,32 @@ Every init-to-dispose lifecycle is one playbook session. Schema-4
 sequence across exact Boss input, judge/player calls, FSM transitions, visible
 Captain work, nested playbook calls, status, settlement, and disposal. A
 shell-hosted player boundary keeps both identities: `roleId` says which local
-workflow job made the call, while `playerId` says which stable session
-conversation owned it. A standalone runtime retains the role without
-inventing host player identity.
+workflow role made the call, while `playerId` says which configured player
+owned it. The root UUID identifies its conversation scope. A standalone
+runtime retains the role without inventing host player identity.
 
 Without `PlaybookSession.playerSessions`, a standalone runtime starts each
 local role fresh and privately retains the latest opaque `resumeToken` its
 adapter returned. A composing host instead supplies a frame-local
-`PlayerSessionStore` view over one Captain-session ledger and explicit
+`PlayerSessionStore` view over the root job's ledger and explicit
 `roleBindings`. The store's methods receive local role IDs; the view resolves
 them to the configured stable player IDs. Equal IDs share one token and
-sequential call lane across every frame that names them, while distinct IDs
-remain isolated. Child return, frame disposal, and a later root engagement do
-not clear the session ledger.
+sequential call lane across every frame in that job that names them, while
+distinct IDs remain isolated. Child return preserves the latest acknowledged
+token for later siblings, including players used only by a returned child.
+New roots start with `resume: false`. Answering, retrying, reopening, or
+resuming the same job keeps its scope. The shell supplies the scope through
+the frame store, so Source and instructions stay independent of the caller.
+Captain keeps one session-long conversation across jobs.
 
 Runtime and complete shell snapshots are schema 4. The shared store projects
 provider continuations out of nested snapshots and writes logical schema-7
 manifests inside schema-9 manifest files.
-Local hints may rehydrate the current checkpoint; retained generations never
-restore provider tokens. Convert earlier sessions with `playbook sessions upgrade`
+Checkpoint-bound v2 local hints rehydrate the active job and each retained
+job separately. A live root and its retained copy share one consumable hint.
+Same-session adoption moves eligible hints to the new root UUID. Last release
+clears that job's tokens. Cross-session adoption carries only portable work
+and starts provider conversations fresh. Convert earlier sessions with `playbook sessions upgrade`
 instead of guessing identity or effect evidence. On a compatible
 restore, rebuild `promptIdentity` from the current model selection and
 rebuild live host capabilities under the
@@ -543,6 +550,13 @@ replay segment, referenced blob parts and asset files — relative to `sessionsD
 Each manifest, replay segment and blob part is at most 8 MiB. Total retained disk
 usage and hydrated memory can exceed that limit. Stop all old writers and upgrade
 the CLI and embedded hosts together before creating or converting sessions.
+Before saving v2 job hints, stop and upgrade every CLI,
+Spex SDK, embedded host, and synced device sharing the store. A valid matching
+v1 sidecar restores its Captain hint alone. All unscoped player tokens are
+discarded, including those beside an active job. Missing hints retain saved
+steps, clarifications, and effects. A logical call that already admitted an
+exchange records `missing_hint`, while a new player call starts fresh without
+a reset.
 `playbook sessions upgrade` preserves the original files in `.legacy-sessions/`.
 `delete()` removes the
 bundle under the shared lease, with the manifest last. Management needs no

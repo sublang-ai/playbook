@@ -20,6 +20,7 @@ import { loadLaunchPlan } from './bin/launch-config.js';
 class DecideAdapter {
   readonly agent = 'claude-code';
   static coderCalls: Array<{ prompt: string; options?: AgentOptions }> = [];
+  static onCoderCall?: () => Promise<void>;
   async *run(
     prompt: string,
     options?: AgentOptions,
@@ -54,6 +55,7 @@ class DecideAdapter {
       });
     else if (options?.model === 'reviewer-model') text = 'Reviewer proposal';
     else {
+      await DecideAdapter.onCoderCall?.();
       DecideAdapter.coderCalls.push({ prompt, options });
       text =
         DecideAdapter.coderCalls.length === 1
@@ -78,7 +80,7 @@ class DecideAdapter {
   }
 }
 
-it('reopens DECIDE from the portable store and answers without a provider hint', async () => {
+it.each(['matching', 'missing', 'legacy'])('reopens DECIDE and answers with %s hints', async mode => {
   const root = await mkdtemp(join(tmpdir(), 'decide-portable-reply-'));
   const cwd = join(root, 'repo');
   await mkdir(cwd);
@@ -121,7 +123,22 @@ it('reopens DECIDE from the portable store and answers without a provider hint',
     const operationId = waiting.effectLedger.logicalOperations[0]!.operationId;
     const id = controller.sessionId;
     await controller.dispose();
-    await rm(join(store.sessionsDir, `${id}.hints.json`), { force: true });
+    const path = join(store.sessionsDir, `${id}.hints.json`);
+    const { jobs, ...header } = JSON.parse(await readFile(path, 'utf8'));
+    const rootId = waiting.snapshot.frames![0]!.rootSessionId;
+    expect(header.v).toBe(2);
+    expect(jobs[rootId].coder).toBe('provider-only-token');
+    if (mode === 'missing') await rm(path);
+    if (mode === 'legacy') {
+      await writeFile(path, JSON.stringify({ ...header, v: 1, players: jobs[rootId] }));
+    }
+    if (mode === 'matching') {
+      DecideAdapter.onCoderCall = async () => {
+        // Inspect the published file at provider entry, before returning a token.
+        const sidecar = JSON.parse(await readFile(path, 'utf8'));
+        expect(sidecar.jobs[rootId]).toEqual({ reviewer: 'provider-only-token' });
+      };
+    }
     expect(
       await readFile(join(store.sessionsDir, `${id}.json`), 'utf8'),
     ).not.toContain('provider-only-token');
@@ -144,13 +161,24 @@ it('reopens DECIDE from the portable store and answers without a provider hint',
       pendingQuestion: { question: 'Approve checkpoint 3?' },
     });
     expect(DecideAdapter.coderCalls).toHaveLength(3);
-    expect(DecideAdapter.coderCalls[2]!.options?.resume).toBeUndefined();
-    expect(DecideAdapter.coderCalls[2]!.prompt).toContain(
-      'Choose a durable design.',
+    expect(DecideAdapter.coderCalls[2]!.options?.resume).toBe(
+      mode === 'matching' ? 'provider-only-token' : undefined,
     );
+    if (mode !== 'matching') {
+      expect(DecideAdapter.coderCalls[2]!.prompt).toContain('Choose a durable design.');
+    }
+    const history = await store.readHistory(id);
+    const resets = history.entries
+      .filter(({ record }) => record.type === 'continuity_reset')
+      .map(({ record }) => [record.participantId, record.reason]);
+    expect(resets).toEqual([
+      ...(mode === 'missing' ? [['captain', 'missing_hint']] : []),
+      ...(mode === 'matching' ? [] : [['coder', 'missing_hint']]),
+    ]);
     expect(DecideAdapter.coderCalls[2]!.prompt).toContain('Yes, continue.');
     expect(git('status', '--porcelain')).toBe('');
   } finally {
+    DecideAdapter.onCoderCall = undefined;
     await controller.dispose();
     await rm(root, { recursive: true, force: true });
   }

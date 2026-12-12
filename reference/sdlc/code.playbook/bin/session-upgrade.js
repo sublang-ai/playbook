@@ -214,8 +214,9 @@ async function writePrivateBytes(path, bytes, fs) {
   }
 }
 
-// Rebinds the provider hints of the former root to the new manifest; hints
-// that do not match it are left as they are and start fresh conversations.
+// Rebinds eligible provider hints to the new manifest. The codec normalizes
+// exact v1 hints to v2, preserving only Captain continuity; unscoped player
+// tokens cannot identify a job. Mismatched sidecars remain ineligible.
 async function rebindHints(sessionsDir, sessionId, formerRoot, manifest, nextManifestBytes, fs) {
   const path = join(sessionsDir, `${sessionId}.hints.json`);
   let bytes;

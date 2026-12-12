@@ -17,6 +17,7 @@ import type {
   PlaybookSession,
   PlaybookStepRecord,
   PlaybookTraceEvent,
+  PlayerCallOptions,
 } from './runtime.js';
 
 const metadata = (stateId: string, description: string, role?: string) => ({
@@ -538,7 +539,7 @@ describe('repository entry at a player step', () => {
         const steps: PlaybookStepRecord[] = [];
         const traces: PlaybookTraceEvent[] = [];
         const statuses: Array<{ message: string; data: unknown }> = [];
-        const calls: Array<{ prompt: string; signal: AbortSignal }> = [];
+        const calls: Array<{ prompt: string; signal: AbortSignal; options: PlayerCallOptions }> = [];
         const entries: Array<{ stateId: string; signal: AbortSignal }> = [];
         const admissions: string[] = [];
         let retrying = false;
@@ -613,14 +614,14 @@ describe('repository entry at a player step', () => {
                 throw new Error('Lost acknowledgement of the saved player result.');
               }
             },
-            callPlayer: async (_role, prompt, signal) => {
-              calls.push({ prompt, signal });
+            callPlayer: async (_role, prompt, signal, options) => {
+              calls.push({ prompt, signal, options });
               if (calls.length === 1) {
                 await writeFile(join(cwd, 'file.txt'), 'completed\n');
                 git('add', 'file.txt');
                 git('commit', '-qm', 'first step');
               }
-              return { status: 'ok', finalText: 'Step done.' };
+              return { status: 'ok', finalText: 'Step done.', resumeToken: `worker-token-${calls.length}` };
             },
             callJudge: async () => '{"guard":"done"}',
             callCaptain: async () => { throw Error('unexpected Captain call'); },
@@ -655,6 +656,8 @@ describe('repository entry at a player step', () => {
         expect(git('rev-list', '--count', 'HEAD')).toBe('2');
 
         const snapshot = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
+        expect(calls[0]!.options.resume).toBe(false);
+        expect(snapshot.roleResumeTokens).toEqual({ worker: `worker-token-${expectedStates.length}` });
         const checkpoint = snapshot.recoveryCheckpoint!;
         const originalStepPrompt = 'Second: original task; first-completed';
         expect(checkpoint.prompt).toContain(originalStepPrompt);
@@ -714,7 +717,7 @@ describe('repository entry at a player step', () => {
           expect(base.effectLedger.snapshot().boundaries).toEqual(ledger.boundaries);
         } else {
           expect(entries.map(({ stateId }) => stateId)).toEqual(['first', 'second', 'second']);
-          expect(calls[1]).toEqual({ prompt: checkpoint.prompt, signal: entries[2]!.signal });
+          expect(calls[1]).toEqual({ prompt: checkpoint.prompt, signal: entries[2]!.signal, options: { resume: 'worker-token-1' } });
           const started = steps.find((step) => step.stateId === 'second' && step.result === undefined);
           expect(started?.exchange).toMatchObject({
             operationId: positions.at(-1)!.recoveryCheckpoint!.call!.operationId,

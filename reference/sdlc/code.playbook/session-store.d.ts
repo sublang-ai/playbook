@@ -241,7 +241,7 @@ export interface SessionValidation {
   readonly history: SessionHistory;
 }
 export interface SessionHints {
-  readonly players: Readonly<Record<string, string>>;
+  readonly jobs: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly captain?: { readonly kind: 'pinned'; readonly token: string } | { readonly kind: 'needsCatchUp'; readonly resume: string | false; readonly afterJournalSeq: number };
 }
 export interface SessionFreshBoundary {
@@ -275,9 +275,10 @@ export interface PlaybookSessionLifecycle extends PlaybookSessionLease {
   assertOwner(): Promise<any>;
   assertContinuable(context?: { cwd?: string; executionProjection?: SessionExecutionProjection }): Promise<SessionValidation>;
   recordContext(context: SessionContext): Promise<number>;
-  consumeHints(): Promise<SessionHints>;
-  acknowledgeHint(participantId: string, token: string): void;
-  clearHint(participantId: string): void;
+  readHints(): Promise<SessionHints>;
+  moveHints(sourceRootId: string, targetRootId: string): void;
+  acknowledgeHint(participantId: string, token: string, rootId?: string): void;
+  clearHint(participantId: string, rootId?: string): Promise<void>;
 }
 export interface SharedSessionStore {
   readAsset(sessionId: string, reference: SessionAssetRef | AssetId, options?: { readonly signal?: AssetAbortSignal }): Promise<Uint8Array>;
