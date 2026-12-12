@@ -175,8 +175,7 @@ describe('merge gate (release-44)', () => {
     const badHead = commit(`chore: bad outgoing credit\n\n${badLine}`);
     const bad = run(...args);
     expect(bad.status).toBe(1);
-    expect(bad.stderr).toContain(badHead);
-    expect(bad.stderr).toContain(badLine);
+    expect(bad.stderr.split('\n')).toContain(`${badHead}: ${badLine}`);
     expect(bad.stdout).not.toMatch(/prepush: spex lint|fixture:|prepush: clean/);
   });
 
