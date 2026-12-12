@@ -15,10 +15,60 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const prepush = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  .scripts.prepush;
+const fixtureDirs: string[] = [];
+afterEach(() => {
+  for (const dir of fixtureDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** Keep Git and npm real; only the checks after commit messages are sentinels. */
+const prepushRepo = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'playbook-prepush-'));
+  fixtureDirs.push(dir);
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Prepush Test',
+    GIT_AUTHOR_EMAIL: 'prepush@example.test',
+    GIT_COMMITTER_NAME: 'Prepush Test',
+    GIT_COMMITTER_EMAIL: 'prepush@example.test',
+  };
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' }).trim();
+  const commit = (message: string) => {
+    git('commit', '--allow-empty', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '--initial-branch=work');
+  mkdirSync(join(dir, 'scripts'));
+  for (const script of ['prepush.sh', 'check-commit-messages.sh']) {
+    copyFileSync(join(root, 'scripts', script), join(dir, 'scripts', script));
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { prepush } }));
+  writeFileSync(join(dir, '.gitignore'), 'node_modules/\n');
+  mkdirSync(join(dir, 'node_modules/.bin'), { recursive: true });
+  for (const tool of ['spex', 'tsc']) {
+    writeFileSync(
+      join(dir, 'node_modules/.bin', tool),
+      `#!/bin/sh\nprintf 'fixture: ${tool} %s\\n' "$*"\n`,
+      { mode: 0o755 },
+    );
+  }
+  git('add', '-A');
+  commit('chore: initialize fixture');
+  return {
+    dir, git, commit,
+    run: (...args: string[]) => spawnSync('npm', ['run', 'prepush', '--', ...args], {
+      cwd: dir, env, encoding: 'utf8',
+    }),
+  };
+};
 
 /** The required status checks the operator sets on `main` (release-40). */
 const REQUIRED_CHECKS = [
@@ -87,34 +137,79 @@ describe('merge gate (release-44)', () => {
   });
 
   it('refuses a tree holding a conflict marker before any other check (release-42)', () => {
-    expect(
-      JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts
-        .prepush,
-    ).toBe('bash scripts/prepush.sh');
+    expect(prepush).toBe('bash scripts/prepush.sh');
 
-    const dir = mkdtempSync(join(tmpdir(), 'playbook-prepush-'));
-    try {
-      execFileSync('git', ['init', '-q', dir]);
-      mkdirSync(join(dir, 'scripts'));
-      copyFileSync(
-        join(root, 'scripts/prepush.sh'),
-        join(dir, 'scripts/prepush.sh'),
-      );
-      writeFileSync(
-        join(dir, 'left.ts'),
-        'const a = 1;\n<<<<<<< HEAD\nconst b = 2;\n=======\nconst b = 3;\n>>>>>>> origin/main\n',
-      );
-      execFileSync('git', ['-C', dir, 'add', '-A']);
+    const { dir, git, run } = prepushRepo();
+    writeFileSync(
+      join(dir, 'left.ts'),
+      'const a = 1;\n<<<<<<< HEAD\nconst b = 2;\n=======\nconst b = 3;\n>>>>>>> origin/main\n',
+    );
+    git('add', '-A');
 
-      const run = spawnSync('bash', [join(dir, 'scripts/prepush.sh')], {
-        encoding: 'utf8',
-      });
-      expect(run.status).toBe(1);
-      expect(run.stderr).toMatch(/conflict markers left in the tree/);
-      expect(run.stderr).toMatch(/^left\.ts:2:<<<<<<< HEAD$/m);
-      expect(run.stdout).not.toMatch(/prepush: clean/);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/conflict markers left in the tree/);
+    expect(result.stderr).toMatch(/^left\.ts:2:<<<<<<< HEAD$/m);
+    expect(result.stdout).not.toMatch(/checking commit messages|prepush: spex lint|fixture:|prepush: clean/);
+  });
+
+  it.each([
+    ['existing branch', 'refs/remotes/origin/work', []],
+    ['new branch', 'refs/remotes/origin/main', []],
+    ['explicit base', 'refs/heads/destination', ['refs/heads/destination']],
+  ] as const)('uses the %s and stops bad commits before lint (release-51)', (_label, base, args) => {
+    const { git, commit, run } = prepushRepo();
+    const common = git('rev-parse', 'HEAD');
+    const badLine = 'Co-authored-by: unknown <cligent@sublang.ai>';
+    const badBase = commit(`chore: existing history\n\n${badLine}`);
+    // Any wrong fallback/override includes the bad base commit and fails.
+    git('update-ref', 'refs/remotes/origin/main', common);
+    if (args.length > 0) git('update-ref', 'refs/remotes/origin/work', common);
+    git('update-ref', base, badBase);
+    commit('chore: clean outgoing message');
+
+    const clean = run(...args);
+    expect(clean.status, clean.stderr).toBe(0);
+    expect(clean.stdout).toMatch(/fixture: spex lint[\s\S]*fixture: tsc --noEmit[\s\S]*prepush: clean/);
+
+    const badHead = commit(`chore: bad outgoing credit\n\n${badLine}`);
+    const bad = run(...args);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr.split('\n')).toContain(`${badHead}: ${badLine}`);
+    expect(bad.stdout).not.toMatch(/prepush: spex lint|fixture:|prepush: clean/);
+  });
+
+  it.each([
+    ['default base', 'refs/remotes/origin/main', []],
+    ['explicit base', 'missing-destination', ['missing-destination']],
+  ] as const)('refuses an unavailable %s before lint (release-51)', (_label, base, args) => {
+    const { git, run } = prepushRepo();
+    if (args.length > 0) git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const result = run(...args);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(base);
+    expect(result.stdout).not.toMatch(/prepush: spex lint|fixture:|prepush: clean/);
+  });
+
+  it('checks pull-request event SHAs with full history in the blocking licensing job (release-51)', () => {
+    const job = workflow.jobs.licensing;
+    expect(job['continue-on-error'] ?? false).toBe(false);
+    const checkout = job.steps.find(
+      (step: { uses?: string }) => step.uses?.startsWith('actions/checkout@'),
+    );
+    expect(checkout.with['fetch-depth']).toBe(0);
+    const step = job.steps.find(
+      (step: { run?: string }) => step.run?.includes('scripts/check-commit-messages.sh'),
+    );
+    expect(step.if).toBe("github.event_name == 'pull_request'");
+    expect(step['continue-on-error'] ?? false).toBe(false);
+    expect(step.env).toEqual({
+      BASE_SHA: '${{ github.event.pull_request.base.sha }}',
+      HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
+    });
+    expect(step.run).toBe(
+      'bash scripts/check-commit-messages.sh "$BASE_SHA" "$HEAD_SHA"',
+    );
+    expect(job.steps.indexOf(checkout)).toBeLessThan(job.steps.indexOf(step));
   });
 });

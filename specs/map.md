@@ -107,7 +107,7 @@ meta.md       The spec of specs
 | [DR-092](decisions/092-skills-follow-working-agents.md) | 092-skills-follow-working-agents.md | Shared and per-agent skills, declaring-file path origins, durable execution lists, and skill-free Captain control |
 | [DR-093](decisions/093-captain-control-turns-native-skills-off.md) | 093-captain-control-turns-native-skills-off.md | Decision, Judge and reporting calls request `nativeSkills: false` where Cligent reports the Captain adapter can honor it and omit delegation settings; a Kimi Captain keeps native skills, a documented reduction |
 | [DR-094](decisions/094-bounded-session-persistence.md) | 094-bounded-session-persistence.md | Bounded session persistence: one logical recovery contract over a versioned physical representation, per-file bounds apart from quotas, durable dependency publication, exact replay bytes, explicit conversion and coordinated hosts |
-| [DR-095](decisions/095-merge-on-green.md) | 095-merge-on-green.md | Merge on green: `main` protected with the CI workflow's jobs, the native Windows storage job included, as required checks and auto-merge, one run per pull-request head, base branches kept while targeted, a pre-push check, deterministic tests |
+| [DR-095](decisions/095-merge-on-green.md) | 095-merge-on-green.md | Merge on green with protected `main`, every CI job including native Windows storage required, auto-merge, one run per pull-request head, targeted base branches kept, pre-push and required PR message checks, and deterministic tests |
 | [DR-096](decisions/096-a-second-adapter-reviews.md) | 096-a-second-adapter-reviews.md | A second adapter reviews: with both adapters ready only `dev.reviewer` seeds on Codex; the selection ships as `@sublang/playbook/seed-config` so every host seeds the same agent settings |
 | [DR-097](decisions/097-readiness-reads-each-agents-token-forms.md) | 097-readiness-reads-each-agents-token-forms.md | Readiness reads each agent's token forms: `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` count beside the API keys and sign-in folders, for the seed and the launch gate alike |
 | [DR-098](decisions/098-native-windows-private-storage.md) | 098-native-windows-private-storage.md | Native Windows private storage via fs-safe: complete owner and descriptor facts, protected creation, unchanged portable evidence, a Windows CI job; POSIX unchanged |
@@ -155,7 +155,7 @@ meta.md       The spec of specs
 | [compiler-child-validation.md](packages/compiler-child-validation.md) | Canonical public child-result validation in generated FSMs without runner construction |
 | [compiler-workflow-contracts.md](packages/compiler-workflow-contracts.md) | Packaged builtin output contracts, source-owned caller predicates, and interface drift checks |
 | [fsm-scaffolding.md](packages/fsm-scaffolding.md) | Optional exact GEARS constants and incomplete typed FSM authoring scaffold |
-| [git.md](packages/git.md) | Commit preparation, message format, and AI co-authorship |
+| [git.md](packages/git.md) | Commit preparation, message format, AI co-authorship, permitted trailers, session links and the commit message check |
 | [licensing.md](packages/licensing.md) | SPDX header scope, requirements, and repository checks |
 | [link-experiments.md](packages/link-experiments.md) | Isolated matched Playbook 13.2 compiler-definition experiments and frozen input identity |
 | [link-materialization.md](packages/link-materialization.md) | Optional link materialization, supported labelled/nested CODE profile, compiled parallel shape, strict descriptor, atomic emission, and semantic closure |
@@ -167,4 +167,4 @@ meta.md       The spec of specs
 | [session-persistence.md](packages/session-persistence.md) | Session manifest file, segmented replay log and blob parts, earlier formats unsupported at run time, export and deletion |
 | [session-storage.md](packages/session-storage.md) | Shared session files, recovery, replay context, hints, conversion of earlier formats and deletion |
 | [recovery.md](packages/recovery.md) | Captain preparation and durable interrupted-step recovery |
-| [release.md](packages/release.md) | Versioning, package surfaces, the merge gate into `main`, release workflow, smoke, and live acceptance |
+| [release.md](packages/release.md) | Versioning, package surfaces, the merge gate into `main` including pre-push and required pull-request checks, release workflow, smoke, and live acceptance |
