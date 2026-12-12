@@ -3,7 +3,7 @@
 
 import { writeFileSync, type StatOptions } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { manifestFromRecovery, contextFromRecovery } from './bin/portable-codec.js';
+import { manifestFromRecovery, contextFromRecovery, attachSessionHints, attachRetainedHints } from './bin/portable-codec.js';
 import { readFixtureManifest, decodeFixtureManifest, readFixtureReplay, writeFixtureReplay, writeFixtureFile } from './test-support/session-persistence.js';
 import {
   chmod,
@@ -831,6 +831,41 @@ function retainedSettledRecord({
     effectLedger: ledger,
     retainedGenerations,
   });
+}
+
+// Real published checkpoints with one live/retained root, another retained
+// root, and a configured player whose child has already returned.
+async function jobHintFixture(sessionsDir: string, active = true) {
+  const execution = retentionExecutionProjection();
+  execution.players.push({ ...execution.players[0], id: 'review.only' });
+  execution.catalog.review.roles.coder.playerId = 'review.only';
+  const code: any = retainedCodeGeneration();
+  code.frames = [structuredClone(engagedSnapshot(execution).frames[0])];
+  const review = retainedReviewGeneration();
+  review.frames[0].roleBindings.coder = 'review.only';
+  const chat = shellSnapshot(execution, 1, 'source-captain');
+  const snapshot = active ? {
+    ...chat, mode: 'engaged.parked',
+    issuedSessionIds: [captainRuntimeId, frameRuntimeId],
+    frames: structuredClone(code.frames),
+  } : chat;
+  const record = retainedSettledRecord({ id: sessionId, execution, retainedGenerations: { code, review } });
+  record.snapshot = snapshot;
+  const path = await writeRecordFixture(sessionsDir, record);
+  const jobs = {
+    [frameRuntimeId]: { 'dev.coder': 'code-player-secret', 'review.only': 'returned-child-secret' },
+    [reviewRootRuntimeId]: { 'dev.coder': 'other-job-secret', 'review.only': 'review-player-secret' },
+  };
+  const hintPath = join(sessionsDir, `${sessionId}.hints.json`);
+  const hints = { v: 2, sessionId, checkpointSha256: createHash('sha256').update(await readFile(path)).digest('hex'), jobs, captain: { kind: 'pinned', token: 'source-captain' } };
+  await writeFile(hintPath, `${JSON.stringify(hints)}\n`, { mode: 0o600 });
+  return { execution, record, path, hintPath, hints };
+}
+
+async function hintedLeaseRecord(lease: any) {
+  const record = await lease.read();
+  const hints = await lease.readHints();
+  return { ...record, snapshot: attachSessionHints(record.snapshot, hints), retainedGenerations: attachRetainedHints(record.retainedGenerations, hints) };
 }
 
 function freshAdoptionTargetRecord({
@@ -7288,5 +7323,202 @@ describe('an investigation in the progress journal (recovery-18, troubleshooting
     await lease.release();
     // Another reader sees the same durable journal.
     expect((await fixedStore(sessionsDir, tokenN).read(sessionId)).uncertain.progress.steps).toEqual([diagnosed, failed]);
+  });
+});
+
+describe('checkpoint-bound job hints (DR-119)', () => {
+  it.each([
+    { kind: 'needsSeeding' },
+    { kind: 'pinned', token: 'unacknowledged' },
+    { kind: 'needsCatchUp', resume: 'unacknowledged', afterJournalSeq: 1 },
+  ])('drops an acknowledged Captain token incompatible with $kind settlement', async (conversation) => {
+    const { sessionsDir } = await fixtureDir();
+    const { execution, hints } = await jobHintFixture(sessionsDir);
+    const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
+    const { snapshot } = await hintedLeaseRecord(lease);
+    await lease.beginTurn({ input: 'try again', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.clearHint('captain');
+    lease.acknowledgeHint('captain', 'rejected-reply');
+    snapshot.captain.conversation = conversation;
+    snapshot.sequences.turn = 2;
+    snapshot.sequences.journal = 2;
+    snapshot.journal.push({ seq: 2, turnId: 2, kind: 'boss', payload: 'try again' });
+    await lease.settle({ attemptId: attempt1, snapshot, unresolvedEffects: [] });
+    expect(await lease.readHints()).toEqual({ jobs: hints.jobs });
+    await lease.beginTurn({ input: 'no Captain call', attemptId: attempt2, attemptedExecutionProjection: execution });
+    await lease.settle({ attemptId: attempt2, snapshot, unresolvedEffects: [] });
+    await lease.release();
+    const reopened = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
+    expect(await reopened.readHints()).toEqual({ jobs: hints.jobs });
+    expect((await hintedLeaseRecord(reopened)).snapshot.captain.conversation).toEqual({ kind: 'needsSeeding' });
+    await reopened.release();
+  });
+
+  it('keeps failed hint publication unavailable through later captures and reopen', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const { execution, hintPath } = await jobHintFixture(sessionsDir);
+    let failHints = false;
+    const store = fixedStore(sessionsDir, tokenO, { fsOps: {
+      rename: async (from: string, to: string) => {
+        if (failHints && to === hintPath) throw Object.assign(new Error('hint publication failed'), { code: 'EIO' });
+        await rename(from, to);
+      },
+    } });
+    const lease = await store.acquire(sessionId);
+    const stale = await hintedLeaseRecord(lease);
+    await lease.clearHint('dev.coder', frameRuntimeId);
+    await lease.beginTurn({ input: 'acknowledged result', attemptId: attempt1, attemptedExecutionProjection: execution });
+    lease.acknowledgeHint('dev.coder', 'new-acknowledged-secret', frameRuntimeId);
+    failHints = true;
+    await lease.settle({ attemptId: attempt1, snapshot: stale.snapshot, unresolvedEffects: [] });
+    expect(await lease.readHints()).toEqual({ jobs: {} });
+    failHints = false;
+    await lease.beginTurn({ input: 'capture again', attemptId: attempt2, attemptedExecutionProjection: execution });
+    await lease.settle({ attemptId: attempt2, snapshot: stale.snapshot, unresolvedEffects: [], retentionUpdates: [
+      { kind: 'retain', rootPlaybookId: 'code', generation: stale.retainedGenerations.code },
+    ] });
+    expect(await lease.readHints()).toEqual({ jobs: {} });
+    await lease.release();
+    const reopened = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
+    expect(await reopened.readHints()).toEqual({ jobs: {} });
+    expect((await hintedLeaseRecord(reopened)).snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
+    expect(JSON.stringify(await store.readManifest(sessionId))).not.toMatch(/secret|playerResumeTokens/);
+    await reopened.release();
+  });
+
+  it('isolates jobs, projects the active root only, and consumes a live/retained pair before a crash', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const { hintPath, hints } = await jobHintFixture(sessionsDir);
+    const store = fixedStore(sessionsDir, tokenO);
+    const lease = await store.acquire(sessionId);
+    const before = await readFile(hintPath);
+    expect(await lease.readHints()).toEqual({ jobs: hints.jobs, captain: hints.captain });
+    expect(await lease.readHints()).toEqual({ jobs: hints.jobs, captain: hints.captain });
+    expect(await readFile(hintPath)).toEqual(before);
+    const restored = await hintedLeaseRecord(lease);
+    expect(restored.snapshot.playerSessions['dev.coder'].resumeToken).toBe('code-player-secret');
+    expect(restored.snapshot.playerSessions['review.only'].resumeToken).toBe('returned-child-secret');
+    expect(restored.snapshot.frames[0].runtime.roleResumeTokens).toEqual({ coder: 'code-player-secret' });
+    expect(restored.retainedGenerations.code.playerResumeTokens).toEqual(hints.jobs[frameRuntimeId]);
+    expect(restored.retainedGenerations.review.playerResumeTokens).toEqual(hints.jobs[reviewRootRuntimeId]);
+    expect(restored.retainedGenerations.review.frames[0].runtime.roleResumeTokens).toEqual({});
+
+    await lease.clearHint('dev.coder', frameRuntimeId);
+    const disk = JSON.parse(await readFile(hintPath, 'utf8'));
+    expect(disk.jobs[frameRuntimeId]).toEqual({ 'review.only': 'returned-child-secret' });
+    expect(disk.jobs[reviewRootRuntimeId]).toEqual(hints.jobs[reviewRootRuntimeId]);
+    expect(disk.captain).toEqual(hints.captain);
+    const consumed = await hintedLeaseRecord(lease);
+    expect(consumed.snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
+    expect(consumed.retainedGenerations.code.playerResumeTokens).not.toHaveProperty('dev.coder');
+
+    // No release or further checkpoint runs in the old process after the
+    // provider call starts. A new lease must observe the synchronized removal.
+    const successor = await fixedStore(sessionsDir, tokenN, {
+      pid: 202,
+      probeProcess: async () => { throw Object.assign(new Error('dead'), { code: 'ESRCH' }); },
+    }).acquire(sessionId);
+    expect((await successor.readHints()).jobs[frameRuntimeId]).toEqual({ 'review.only': 'returned-child-secret' });
+    expect((await successor.readHints()).jobs[reviewRootRuntimeId]['dev.coder']).toBe('other-job-secret');
+    await successor.clearHint('captain');
+    expect(JSON.parse(await readFile(hintPath, 'utf8'))).not.toHaveProperty('captain');
+    await successor.release();
+  });
+
+  it('does not resurrect consumed selections from capture, replacement, discard, or adoption', async () => {
+    const { sessionsDir } = await fixtureDir();
+    const { execution, hintPath, hints } = await jobHintFixture(sessionsDir);
+    const store = fixedStore(sessionsDir, tokenO);
+    const lease = await store.acquire(sessionId);
+    const stale = await hintedLeaseRecord(lease);
+    await lease.clearHint('dev.coder', frameRuntimeId);
+    await lease.clearHint('review.only', reviewRootRuntimeId);
+    await lease.beginTurn({ input: 'capture stale in-memory work', attemptId: attempt1, attemptedExecutionProjection: execution });
+    await lease.settle({
+      attemptId: attempt1, snapshot: stale.snapshot, unresolvedEffects: [],
+      retentionUpdates: [{ kind: 'retain', rootPlaybookId: 'code', generation: stale.retainedGenerations.code }],
+    });
+    expect((await lease.readHints()).jobs[frameRuntimeId]).toEqual({ 'review.only': 'returned-child-secret' });
+    expect((await lease.readHints()).jobs[reviewRootRuntimeId]).toEqual({ 'dev.coder': 'other-job-secret' });
+    await lease.beginTurn({ input: 'discard', attemptId: attempt2, attemptedExecutionProjection: execution });
+    await lease.discard({ attemptId: attempt2 });
+    expect((await lease.readHints()).jobs[frameRuntimeId]).not.toHaveProperty('dev.coder');
+
+    // The shell reports a successful same-session adoption before it asks
+    // the lease to move the proven selections to the adopted root UUID.
+    const adoptedRoot = '80000000-0000-4000-8000-000000000005';
+    const adopted: any = structuredClone(stale.retainedGenerations.review);
+    adopted.frames[0].sessionId = adoptedRoot;
+    adopted.frames[0].rootSessionId = adoptedRoot;
+    lease.moveHints(reviewRootRuntimeId, adoptedRoot);
+    const snapshot: any = structuredClone(stale.snapshot);
+    snapshot.issuedSessionIds.push(adoptedRoot);
+    snapshot.frames = adopted.frames;
+    snapshot.playerSessions['dev.coder'].resumeToken = hints.jobs[reviewRootRuntimeId]['dev.coder'];
+    snapshot.playerSessions['review.only'].resumeToken = 'review-player-secret';
+    snapshot.frames[0].runtime.roleResumeTokens = { coder: 'review-player-secret' };
+    await lease.beginTurn({ input: 'adopt review', attemptId: attempt3, attemptedExecutionProjection: execution });
+    await lease.settle({ attemptId: attempt3, snapshot, unresolvedEffects: [], retentionUpdates: [{ kind: 'retain', rootPlaybookId: 'review', generation: adopted }] });
+    const moved = await lease.readHints();
+    expect(moved.jobs).not.toHaveProperty(reviewRootRuntimeId);
+    expect(moved.jobs[adoptedRoot]).toEqual({ 'dev.coder': 'other-job-secret' });
+    expect((await hintedLeaseRecord(lease)).snapshot.playerSessions['review.only']).not.toHaveProperty('resumeToken');
+    expect(await readFile(join(sessionsDir, `${sessionId}.json`), 'utf8')).not.toMatch(/secret|playerResumeTokens|roleResumeTokens.*secret/);
+    expect(JSON.stringify(await store.readManifest(sessionId))).not.toMatch(/secret|playerResumeTokens/);
+    expect(JSON.parse(await readFile(hintPath, 'utf8')).jobs).toEqual(moved.jobs);
+
+    await lease.beginTurn({ input: 'clear review', attemptId: adoptionSessionId(99), attemptedExecutionProjection: execution });
+    await lease.settle({ attemptId: adoptionSessionId(99), snapshot: shellSnapshot(execution, 2), unresolvedEffects: [], retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'review' }] });
+    expect((await lease.readHints()).jobs).toEqual({ [frameRuntimeId]: { 'review.only': 'returned-child-secret' } });
+    await lease.release();
+  });
+
+  it.each(['matching v1', 'matching v1 catch-up', 'wrong checkpoint', 'wrong session', 'unknown job', 'unknown player', 'unknown field', 'blank Captain token', 'empty token'])(
+    'opens token-free work with %s hints without damaging history', async (shape) => {
+      const { sessionsDir } = await fixtureDir();
+      const { hintPath, hints } = await jobHintFixture(sessionsDir);
+      const sidecar: any = structuredClone(hints);
+      const legacy = shape.startsWith('matching v1');
+      if (legacy) {
+        sidecar.v = 1; sidecar.players = { 'dev.coder': 'unscoped-secret' }; delete sidecar.jobs;
+        if (shape === 'matching v1 catch-up') sidecar.captain = { kind: 'needsCatchUp', resume: false, afterJournalSeq: 0 };
+      } else if (shape === 'wrong checkpoint') sidecar.checkpointSha256 = '0'.repeat(64);
+      else if (shape === 'wrong session') sidecar.sessionId = secondSessionId;
+      else if (shape === 'unknown job') sidecar.jobs[secondSessionId] = { 'dev.coder': 'unknown-root-secret' };
+      else if (shape === 'unknown player') sidecar.jobs[frameRuntimeId].unknown = 'unknown-player-secret';
+      else if (shape === 'unknown field') sidecar.players = {};
+      else if (shape === 'blank Captain token') sidecar.captain = { kind: 'pinned', token: ' ' };
+      else sidecar.jobs[frameRuntimeId]['dev.coder'] = '';
+      await writeFile(hintPath, `${JSON.stringify(sidecar)}\n`, { mode: 0o600 });
+      const store = fixedStore(sessionsDir, tokenO);
+      const lease = await store.acquire(sessionId);
+      expect(await lease.readHints()).toEqual({ jobs: {}, ...(legacy ? { captain: sidecar.captain } : {}) });
+      const restored = await hintedLeaseRecord(lease);
+      expect(restored.snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
+      expect(restored.snapshot.frames[0].runtime.roleResumeTokens).toEqual({});
+      expect(restored.retainedGenerations.code.playerResumeTokens ?? {}).toEqual({});
+      expect(restored.snapshot.captain.conversation).toEqual(legacy ? sidecar.captain : { kind: 'needsSeeding' });
+      expect((await store.readHistory(sessionId)).damage).toBeUndefined();
+      expect((await store.validate(sessionId)).resumable).toBe(true);
+      await lease.release();
+    },
+  );
+
+  it.each([true, false])('moves portable generations across sessions and rebinds only hints still owned by the source (live root: %s)', async (active) => {
+    const { sessionsDir } = await fixtureDir();
+    const { execution, hints, hintPath } = await jobHintFixture(sessionsDir, active);
+    const store = sequencedStore(sessionsDir, 51);
+    const lease = await store.acquire(secondSessionId);
+    const fresh = freshAdoptionTargetRecord({ id: secondSessionId, execution });
+    const installed = await lease.initializeSettledWithPredecessor({ cwd: fresh.cwd, structuralProjection: fresh.structuralProjection, executionProjection: execution, snapshot: fresh.snapshot });
+    expect(Object.keys(installed.retainedGenerations)).toEqual(['code', 'review']);
+    expect(await lease.readHints()).toEqual({ jobs: {} });
+    expect(JSON.stringify(installed)).not.toMatch(/secret|source-captain|playerResumeTokens/);
+    await lease.release();
+    const source = await store.acquire(sessionId);
+    expect(await source.readHints()).toEqual({ jobs: active ? { [frameRuntimeId]: hints.jobs[frameRuntimeId] } : {}, captain: hints.captain });
+    expect((await source.read()).retainedGenerations).toEqual({});
+    expect(JSON.parse(await readFile(hintPath, 'utf8')).checkpointSha256).toBe(createHash('sha256').update(await readFile(join(sessionsDir, `${sessionId}.json`))).digest('hex'));
+    await source.release();
   });
 });

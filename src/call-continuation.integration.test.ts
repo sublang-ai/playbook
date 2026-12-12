@@ -532,8 +532,8 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         // The follow-up resumes the player's own session with the role
         // block, the run's Boss exchange, and the follow-up alone.
         const [, first, second] = h.playerCalls;
-        expect(first!.options.resume).toBe('session-1');
-        expect(second!.options.resume).toBe('session-1');
+        expect(first!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
+        expect(second!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
         expect(second!.prompt).toBe(
           [
             ROLE_BLOCK,
@@ -749,7 +749,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           // The retry ran the same call's next exchange on its session.
           expect(h.playerCalls).toHaveLength(players + 1);
           const continued = h.playerCalls.at(-1)!;
-          expect(continued.options.resume).toBe('session-1');
+          expect(continued.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
           expect(continued.prompt.startsWith(`${ROLE_BLOCK}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n`)).toBe(true);
           const next = h.steps
             .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
@@ -1140,8 +1140,8 @@ describe('a player step call continued across exchanges (call-continuation)', ()
 
           // The follow-up runs on the player's own session.
           const [first, second] = h.playerCalls;
-          expect(first!.options.resume).toBe(false);
-          expect(second!.options.resume).toBe('session-1');
+          expect(first!.options).toEqual({ resume: false });
+          expect(second!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
           expect(second!.prompt).toBe(`${ROLE_BLOCK}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${FOLLOW_UP}`);
 
           // The ledger keeps one logical operation from the first exchange's
@@ -1264,7 +1264,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           // Boss's answer is the call's next exchange; the reading after it is
           // followed up on the same session.
           expect(h.playerCalls[1]!.prompt).toContain('Boss ⟶\nRename it.');
-          expect(h.playerCalls[2]!.options.resume).toBe('session-1');
+          expect(h.playerCalls[2]!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
           expect(h.playerCalls[2]!.prompt.endsWith(
             `${CAPTAIN_FOLLOW_UP_MARK}\nCommit the second part and report.`,
           )).toBe(true);
@@ -1352,7 +1352,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const result = await h.turn('change the file');
           expect(result.outcome).toBe('terminal');
           expect(h.playerCalls).toHaveLength(2);
-          expect(h.playerCalls[1]!.options.resume).toBe('session-1');
+          expect(h.playerCalls[1]!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
           expect(h.playerCalls[1]!.prompt).toBe(
             `${ROLE_BLOCK}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${PLAYER_GO_ON_REQUEST}`,
           );
@@ -1674,7 +1674,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           expect(prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
           expect(prompt).not.toContain(PLAYER_GO_ON_REQUEST);
           expect(prompt).not.toContain("This step's call already ran");
-          expect(options.resume).toBe(false);
+          expect(options).toEqual({ resume: false });
           const starts = h.steps
             .filter(({ step }) => step.exchange !== undefined && step.result === undefined)
             .map(({ step }) => step.exchange);
@@ -1772,7 +1772,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           expect(prompt).not.toContain(CAPTAIN_FOLLOW_UP_MARK);
           expect(prompt).not.toContain(PLAYER_GO_ON_REQUEST);
           expect(prompt).not.toContain("This step's call already ran");
-          expect(options.resume).toBe(false);
+          expect(options).toEqual({ resume: false });
           // The retry's boundary takes another call id; none is shared.
           const ledger = h.hostCapabilities.effectLedger.snapshot();
           expect(ledger.boundaries).toHaveLength(2);
@@ -2015,7 +2015,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
               .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
             expect(h.playerCalls).toHaveLength(2);
             const retried = h.playerCalls[1]!;
-            expect(retried.options.resume).toBe('session-1');
+            expect(retried.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
             expect(retried.prompt).toContain('Boss ⟶\nYes, commit it.');
             expect(retried.prompt).toContain(PLAYER_GO_ON_REQUEST);
             // The retry is the call's next exchange under its identity, its
@@ -2089,8 +2089,8 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const result = await h.turn('change the file');
           expect(result.outcome).toBe('terminal');
           const [first, second] = h.playerCalls;
-          expect(first!.options.resume).toBe(false);
-          expect(second!.options.resume).toBe(false);
+          expect(first!.options).toEqual({ resume: false });
+          expect(second!.options).toEqual({ resume: false, continuedCall: true });
           expect(first!.prompt).toContain('> - untracked: notes.txt');
           expect(second!.prompt).toBe(
             [
@@ -2216,7 +2216,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             const continued = h.playerCalls[3]!;
             // The same session, without the step's prompt again, the kept
             // account as the Captain's follow-up.
-            expect(continued.options.resume).toBe('session-1');
+            expect(continued.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
             expect(continued.prompt).not.toContain('Make the commit: change the file');
             expect(continued.prompt.endsWith(`${CAPTAIN_FOLLOW_UP_MARK}\n${SPENT}`)).toBe(true);
             // Boss's selection opens a turn: its exchange spends no allowance.
@@ -2340,7 +2340,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
         expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
         expect((await h.turn('Keep it.')).outcome).toBe('failed');
         expect(h.playerCalls).toHaveLength(2);
-        expect(h.playerCalls[1]!.options.resume).toBe('session-1');
+        expect(h.playerCalls[1]!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
         const [asking, unanswered] = exchangeSteps(h)
           .filter(({ step }) => step.result === undefined)
           .map(({ step }) => step.exchange!);
@@ -2369,7 +2369,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
                 // The call's next exchange, on the player's own session.
                 expect(exchangeSteps(h).filter(({ step }) => step.result === undefined).at(-1)!.step.exchange)
                   .toEqual({ operationId, ordinal: 3, allowance: false });
-                expect(continued.options.resume).toBe('session-1');
+                expect(continued.options).toEqual({ resume: 'session-1' });
                 // As on a new session: the step's composed prompt, the
                 // receipt's account, then the go-on request.
                 expect(continued.prompt).toContain(STEP);
@@ -2400,7 +2400,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             h.classify = () => '{"type":"CONTINUE_CALL"}';
             expect((await h.turn(WORDS)).outcome).toBe('terminal');
             const continued = h.playerCalls[2]!;
-            expect(continued.options.resume).toBe('session-1');
+            expect(continued.options).toEqual({ resume: 'session-1' });
             expect(continued.prompt).toContain(STEP);
             expect(continued.prompt.endsWith(
               [playerReceiptAccount(2, [], false), `Boss ⟶\n${WORDS}`].join('\n\n'),
@@ -2440,7 +2440,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'retry', signal: new AbortController().signal }))
               .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
             const continued = h.playerCalls.at(-1)!;
-            expect(continued.options.resume).toBe('session-1');
+            expect(continued.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
             expect(continued.prompt).toBe(`${ROLE_BLOCK}\n\n${CAPTAIN_FOLLOW_UP_MARK}\n${followUp}`);
           },
         );
@@ -2538,7 +2538,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           });
           expect(await h.runtime.apply!({ actionId: 'retry:START', key: 'legacy', signal: new AbortController().signal }))
             .toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
-          expect(h.playerCalls[3]!.options.resume).toBe('session-1');
+          expect(h.playerCalls[3]!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
           const [closed] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
           expect(closed!.operationId).toBe(operation!.operationId);
           expect(closed!.logicalReceipt).toBeDefined();
@@ -2612,7 +2612,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             // One further exchange of the same call: Boss's, spending nothing.
             expect(h.playerCalls).toHaveLength(4);
             const continued = h.playerCalls[3]!;
-            expect(continued.options.resume).toBe('session-1');
+            expect(continued.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
             expect(continued.prompt).toBe(`${ROLE_BLOCK}\n\nBoss ⟶\n${WORDS}`);
             expect(exchangeStarts(h).at(-1)).toEqual({
               operationId: parked!.operationId,
@@ -2658,7 +2658,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           expect((await h.turn(WORDS)).outcome).toBe('terminal');
           const [first] = h.playerCalls;
           const continued = h.playerCalls[3]!;
-          expect(continued.options.resume).toBe(false);
+          expect(continued.options).toEqual({ resume: false, continuedCall: true });
           expect(continued.prompt).toBe(
             [first!.prompt, playerReceiptAccount(3, [], true), `Boss ⟶\n${WORDS}`].join('\n\n'),
           );
@@ -3295,7 +3295,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             });
             expect(h.playerCalls).toHaveLength(2);
             const continued = h.playerCalls[1]!;
-            expect(continued.options.resume).toBe('session-1');
+            expect(continued.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
             expect(continued.prompt.endsWith(GO_ON)).toBe(true);
             expect(continued.prompt).not.toContain(RESTORED);
             const [first, second] = exchangeStarts(h);
@@ -3399,7 +3399,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
               run: { outcome: 'terminal' },
             });
             expect(h.playerCalls).toHaveLength(2);
-            expect(h.playerCalls[1]!.options.resume).toBe('session-1');
+            expect(h.playerCalls[1]!.options).toEqual({ resume: 'session-1', freshPrompt: expect.any(String) });
             expect(h.playerCalls[1]!.prompt.endsWith(GO_ON)).toBe(true);
             expect(exchangeStarts(h).at(-1)).toEqual({
               operationId: operation!.operationId,
@@ -3831,7 +3831,9 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             await h.turn('Rename it.');
             expect(h.playerCalls).toHaveLength(2);
             const prompt = h.playerCalls[1]!.prompt;
-            expect(h.playerCalls[1]!.options.resume).toBe(session === 'resumed' ? 'session-1' : false);
+            expect(h.playerCalls[1]!.options).toEqual(session === 'resumed'
+              ? { resume: 'session-1', freshPrompt: expect.any(String) }
+              : { resume: false, continuedCall: true });
             const statement = kind === 'moved'
               ? 'The repository is not as this call last observed it; HEAD now names the branch elsewhere. Verify again whatever you rely on.'
               : 'The repository is not as this call last observed it; HEAD now names no branch. Verify again whatever you rely on.';
@@ -4312,7 +4314,7 @@ describe("a preparation's own change (call-continuation-4)", () => {
           // The continuation ran on a new session, told the admitted path
           // as a preparation's, never the call's own edit.
           const continued = h.playerCalls[2]!;
-          expect(continued.options.resume).toBe(false);
+          expect(continued.options).toEqual({ resume: false, continuedCall: true });
           const group = change === 'an untracked file' ? 'untracked' : 'modified';
           expect(continued.prompt).toContain(
             `> Uncommitted changes present before this call, belonging to the Boss or made by a preparation for this call:\n> - ${group}: ${path}\n`,
@@ -4440,7 +4442,7 @@ describe("a preparation's own change (call-continuation-4)", () => {
         await apply(h, 'retry:START', 'retry-keepless');
         expect(h.runtime.describe!().state.stateId).toBe('done');
         const continued = h.playerCalls[2]!;
-        expect(continued.options.resume).toBe(false);
+        expect(continued.options).toEqual({ resume: false, continuedCall: true });
         expect(continued.prompt).toContain(
           '> Uncommitted changes present before this call, belonging to the Boss or made by a preparation for this call:\n> - untracked: boss.txt, prep.txt\n',
         );

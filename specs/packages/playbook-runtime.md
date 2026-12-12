@@ -87,7 +87,9 @@ It shall further export `PlaybookSemanticValueShape`, `PlaybookSemanticValueShap
 `PlaybookPendingBossQuestion` shall carry `questionId`, exact `question`, optional `sourceItem`, and an `asker` discriminated as `{ kind: 'captain' }` or `{ kind: 'role', roleId: string }`; it shall expose no overloaded player field.
 `PlayerResult.status` shall be the union `'ok' | 'aborted' | 'error'`,
 `PlayerResult` shall expose optional `resumeToken`, `PlayerCallOptions`
-shall require `resume: string | false` and permit an optional full-context `freshPrompt: string` for fresh fallback, `CaptainResult.status` shall be the
+shall require `resume: string | false` and permit an optional full-context `freshPrompt: string` for fresh fallback.
+The runtime shall supply `continuedCall: true` exactly when `resume` is `false` and the same logical call has already admitted an exchange [[call-continuation-16](call-continuation.md#call-continuation-16)], so the host records a missing hint [[session-storage-8](session-storage.md#session-storage-8)].
+`CaptainResult.status` shall be the
 same union without a resume token, `CaptainCallOptions` shall require
 `visibility: 'visible' | 'hidden'` and `resume: string | false`, and shall
 expose optional `allowedTools?: readonly string[]` so an explicit empty list
@@ -1618,7 +1620,7 @@ the role-binding, player-call, pending-question, player-session-store, adoption-
 session, trace, run-result, runtime, and runtime-factory contract types,
 unless `PlayerResult`
 exposes optional `resumeToken`, unless `callPlayer` requires explicit
-resume options, unless `CaptainResult.status` admits `ok`, `aborted`, and
+resume options and permits the optional `freshPrompt` and `continuedCall` fields, unless `CaptainResult.status` admits `ok`, `aborted`, and
 `error` without exposing a player resume token, unless `CaptainCallOptions`
 requires visible-or-hidden visibility plus explicit resume selection and
 exposes an optional tool allowlist whose omission is distinct from an explicit
@@ -1660,7 +1662,7 @@ assignable to the shared types and would therefore pass while an artifact still 
 
 #### playbook-runtime-39
 
-
+Across initial dispatch, Retry, follow-up and Boss replies, the integration suite shall verify that the player options include `continuedCall: true` exactly when an earlier exchange of the same call was admitted and the current selection is fresh [[playbook-runtime-34](#playbook-runtime-34)].
 Where the integration suite drives CODE, REVIEW, DECIDE, and a direct-Captain runtime through complete sessions, it shall fail unless every emitted trace event has schema version `4`, session identity is immutable, causality is validated, trace sequences are contiguous and boundary-complete, each `session.started` carries exactly the descriptions its machine's states declare by state id, initialization and disposal faults preserve their first causal error, and every started call has exactly one finish — a started-boundary sink that records and then rejects with a distinct error included: the pair finishes `error` with no host call begun and the public method rejects with the original sink error, while a sink that cancels the turn and rejects with the exact signal reason instead finishes the pair `aborted` with no host call and the turn settles as an abort (verifying [[playbook-runtime-37](#playbook-runtime-37)]).
 When a maintained shared-factory runtime, DECIDE included, reaches a final state, the integration suite shall fail unless its terminal result carries that state's exact authored description and never a state-id or output-derived fallback (verifying [[playbook-runtime-41](#playbook-runtime-41)]).
 The suite shall fail unless every shell-hosted player-call pair retains both its semantic `roleId` and resolved `playerId`, while a standalone call retains its role without inventing a host player id, and unless the pairs of one call's exchanges carry one `call` and those of another call another, each exchange's pair, those of steps that run together included, carrying as `boundary` the identifier of its own boundary on the effect ledger; restoring under compatible changed model tuning shall also make the next composed prompt use the current `promptIdentity` rather than a value persisted in machine context (verifying [[playbook-runtime-15](#playbook-runtime-15)] and [[playbook-runtime-37](#playbook-runtime-37)]).

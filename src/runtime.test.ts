@@ -235,6 +235,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
       'resumeToken?:string',
     );
     expect(interfaceProperties(runtimeDts, 'PlayerCallOptions')).toEqual([
+      'continuedCall?:true',
       'freshPrompt?:string',
       'resume:string|false',
     ]);

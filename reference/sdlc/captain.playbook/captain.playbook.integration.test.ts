@@ -4641,9 +4641,9 @@ describe('CAPTAIN-38 validated actions and command table', () => {
       'player-token-1',
       false,
       'player-token-2',
-      'player-token-4',
+      false,
       'player-token-5',
-      'player-token-3',
+      false,
       'player-token-6',
     ]);
     expect(harness.visiblePlayerSets).toContainEqual([
@@ -9909,15 +9909,19 @@ describe('IR-126 Captain delivery stop reports', () => {
       expect(archived.rootPlaybookId).toBe(archive.entry.id);
       const callPlayer = harness.context.callPlayer;
       const whileDriving = vi.fn();
-      const player = vi.spyOn(harness.context, 'callPlayer').mockImplementation((...args) => {
+      const playerSelections: Array<{ prompt: string; resume: string | false; returnedToken: string }> = [];
+      const capturePlayer = (...args: Parameters<typeof callPlayer>) => {
         if (args[1].includes('Check the follow-up condition.')) {
           whileDriving(harness.shell.describeShellActions!());
           expect(() => harness.shell.submitShellAction!(closeAction.id)).toThrow(/during a Boss turn/);
         }
-        return callPlayer(...args);
-      });
+        const returnedToken = `delivered-player-${playerSelections.length + 1}`;
+        playerSelections.push({ prompt: args[1], resume: args[2]!.resume, returnedToken });
+        return callPlayer(...args).then((result) => ({ ...result, resumeToken: returnedToken }));
+      };
+      const firstPlayer = vi.spyOn(harness.context, 'callPlayer').mockImplementation(capturePlayer);
       await harness.turn('/shipment verify revision', 2);
-      player.mockRestore();
+      firstPlayer.mockRestore();
       expect(whileDriving.mock.calls).toEqual([[[]]]);
 
       const before = harness.shell.exportSettlement()!;
@@ -10012,7 +10016,17 @@ describe('IR-126 Captain delivery stop reports', () => {
       const offers = harness.decisionPrompts().at(-1)!.split('\nRetained resumptions:\n')[1]?.split('\n\n')[0];
       expect(offers).toBe(`- archived-root (/archive): ${archived.generation.rootStateDescription}`);
 
+      const freshPlayer = vi.spyOn(harness.context, 'callPlayer').mockImplementation(capturePlayer);
+      const beforeFreshStart = playerSelections.length;
       await harness.turn('/shipment verify a new revision', 5);
+      expect(beforeFreshStart).toBe(3);
+      expect(playerSelections[2]!.resume).toBe(playerSelections[1]!.returnedToken);
+      expect(playerSelections.slice(beforeFreshStart).map(({ resume }) => resume)).toEqual([
+        false,
+        playerSelections[beforeFreshStart]!.returnedToken,
+        playerSelections[beforeFreshStart + 1]!.returnedToken,
+      ]);
+      freshPlayer.mockRestore();
       expect(root.runtimes).toHaveLength(2);
       expect(root.runtimes[1]).not.toBe(root.runtimes[0]);
       const replacement = harness.shell.exportSnapshot()!.frames![0]!;

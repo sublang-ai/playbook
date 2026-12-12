@@ -229,8 +229,9 @@ export interface PlaybookCaptainDeps {
    */
   readRunRecord?: (options?: { afterSeq?: number }) => Promise<RunRecordRead>;
   continuity?: {
-    beforeCall(participantId: string): Promise<void>;
-    acknowledged(participantId: string, token: string): void;
+    beforeCall(participantId: string, rootSessionId?: string): Promise<void>;
+    acknowledged(participantId: string, token: string, rootSessionId?: string): void;
+    adopted?(sourceRootId: string, targetRootId: string): void;
     reset(participantId: string, reason: 'missing_hint' | 'rejected_hint'): Promise<void>;
   };
   loadModule?: (specifier: string) => Promise<unknown>;
@@ -429,6 +430,8 @@ export type PlaybookCaptainShellSnapshot =
   DeepReadonly<PlaybookCaptainShellSnapshotValue>;
 
 export interface PlaybookCaptainRetainedGeneration {
+  /** Private to this Captain session, never part of portable recovery. */
+  readonly playerResumeTokens?: Readonly<Record<string, string>>;
   /** Repository-effect checkpoint reflected by the retained machine state. */
   readonly effectLedger: DeepReadonly<PlaybookEffectLedger>;
   readonly frames: readonly PlaybookCaptainFrameSnapshot[];
@@ -632,7 +635,6 @@ type PlayerTransaction =
     })
   | (PlayerTransactionOwner & {
       readonly phase: 'awaitingCommit';
-      readonly status: PlayerResult['status'];
       readonly expectedToken: string | undefined;
     })
   | (PlayerTransactionOwner & {
@@ -4139,6 +4141,9 @@ export function assertPlaybookCaptainShellSnapshot(
     );
   }
   if (mode === 'chat') {
+    if (Object.values(playerSessions).some(entry => entry.resumeToken !== undefined)) {
+      throw new TypeError('Captain chat snapshot cannot contain working-player tokens');
+    }
     return snapshotJsonValue(
       { ...common, mode },
       'Captain shell snapshot',
@@ -5360,8 +5365,19 @@ export function createPlaybookCaptainShell(
   let captainAgent: SessionAgent | undefined;
   let captainAdapter: string | undefined;
   let playerAgents = new Map<string, SessionAgent>();
-  const playerLedger = new Map<string, PlayerLedgerEntry>();
-  const playerTransactions = new Map<string, PlayerTransaction>();
+  // Live frames and a retained generation of the same root share one authority.
+  const jobs = new Map<string, {
+    tokens: Map<string, string>;
+    transactions: Map<string, PlayerTransaction>;
+  }>();
+  const openJob = (rootId: string, tokens: Readonly<Record<string, string>> = {}) => {
+    jobs.set(rootId, { tokens: new Map(Object.entries(tokens)), transactions: new Map() });
+  };
+  const jobFor = (frame: EngagementFrame) => {
+    const job = jobs.get(frame.rootSessionId);
+    if (!job) throw new Error('player continuation belongs to a released job');
+    return job;
+  };
   let entries: readonly PlaybookCaptainRegistryEntry[] = [];
   let byCommand = new Map<string, PlaybookCaptainRegistryEntry>();
   let byId = new Map<string, PlaybookCaptainRegistryEntry>();
@@ -5850,6 +5866,7 @@ export function createPlaybookCaptainShell(
         [
           'effectLedger',
           'frames',
+          'playerResumeTokens',
           'retainedEffectReconciliation',
           'rootStateDescription',
         ],
@@ -6143,12 +6160,20 @@ export function createPlaybookCaptainShell(
           `${generationPath} retained-effect source marker is inconsistent`,
         );
       }
+      const tokens = generation.playerResumeTokens === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(snapshotRecord(generation.playerResumeTokens, `${generationPath}.playerResumeTokens`))
+              .filter(([id]) => playerAgents.has(id))
+              .map(([id, token]) => [id, snapshotString(token, `${generationPath}.playerResumeTokens.${id}`)]),
+          );
       normalized.set(
         rootPlaybookId,
         snapshotJsonValue(
           {
             effectLedger: generationEffectLedger,
             frames: normalizedFrames,
+            ...(tokens === undefined ? {} : { playerResumeTokens: tokens }),
             ...(sourceGenerationId === undefined
               ? {}
               : {
@@ -6236,10 +6261,10 @@ export function createPlaybookCaptainShell(
       ineligibleRetainedGenerations.delete(update.rootPlaybookId);
       return;
     }
-    const prior = retainedGenerations.get(update.rootPlaybookId);
-    if (isDeepStrictEqual(prior, update.generation)) return;
+    const { playerResumeTokens: _private, ...position } = update.generation;
+    if (isDeepStrictEqual(retainedGenerations.get(update.rootPlaybookId), position)) return;
     retireRetainedOffer(update.rootPlaybookId);
-    retainedGenerations.set(update.rootPlaybookId, update.generation);
+    retainedGenerations.set(update.rootPlaybookId, position);
     ineligibleRetainedGenerations.delete(update.rootPlaybookId);
   };
 
@@ -6867,16 +6892,14 @@ export function createPlaybookCaptainShell(
       const scope = frame.playerCallScope;
       signal.throwIfAborted();
       const binding = bindingFor(frame, roleId);
-      const ledger = playerLedger.get(binding.playerId);
-      if (!ledger) {
-        throw new Error(
-          `${frameLabel(frame)} resolved absent session player ${JSON.stringify(binding.playerId)}`,
-        );
+      const { tokens, transactions: playerTransactions } = jobFor(frame);
+      if (playerAgents.get(binding.playerId)?.adapter !== binding.agent.adapter) {
+        throw new Error(`${frameLabel(frame)} resolved a different session player adapter`);
       }
       if (options.freshPrompt !== undefined && typeof options.freshPrompt !== 'string') {
         throw new TypeError('player freshPrompt must be a string');
       }
-      const expectedResume = ledger.resumeToken ?? false;
+      const expectedResume = tokens.get(binding.playerId) ?? false;
       if (options.resume !== expectedResume) {
         throw new Error(
           `${frameLabel(frame)} player continuation changed before dispatch`,
@@ -6888,7 +6911,6 @@ export function createPlaybookCaptainShell(
         );
       }
       const settings = callSettings(binding.agent, binding);
-      const attachments = await attachmentPaths(frame.attachments, signal);
       const calling: PlayerTransaction = {
         phase: 'calling',
         frame,
@@ -6906,11 +6928,12 @@ export function createPlaybookCaptainShell(
         runtimeSessionId: frame.sessionId, playbookId: frame.entry.id,
       };
       try {
+        const attachments = await attachmentPaths(frame.attachments, signal);
         if (untracked) await saveProgress({ frame }, untracked);
         let rawResult: unknown;
         try {
           const call = async (resume: string | false): Promise<unknown> => {
-            await continuity?.beforeCall(binding.playerId);
+            await continuity?.beforeCall(binding.playerId, frame.rootSessionId);
             signal.throwIfAborted();
             const raw = await trackHostCall(
               frame,
@@ -6921,7 +6944,7 @@ export function createPlaybookCaptainShell(
             hostResolved = true;
             return raw;
           };
-          if (options.resume === false) {
+          if (options.resume === false && options.continuedCall) {
             await continuity?.reset(binding.playerId, 'missing_hint');
           }
           rawResult = await call(options.resume);
@@ -6935,7 +6958,7 @@ export function createPlaybookCaptainShell(
               signal.throwIfAborted();
               throw new Error(`${frameLabel(frame)} player rejection arrived after its runtime operation ended`);
             }
-            delete ledger.resumeToken;
+            tokens.delete(binding.playerId);
             await continuity?.reset(binding.playerId, 'rejected_hint');
             hostResolved = false;
             rawResult = await call(false);
@@ -7002,7 +7025,6 @@ export function createPlaybookCaptainShell(
             turnId: admittedTurn.id,
             signal,
             scope,
-            status: result.status,
             expectedToken: result.resumeToken,
           });
         } else {
@@ -7172,7 +7194,7 @@ export function createPlaybookCaptainShell(
 
   const allocateSessionId = (): string => {
     const sessionId = generatedSessionId();
-    if (issuedSessionIds.has(sessionId)) {
+    if (issuedSessionIds.has(sessionId) || jobs.has(sessionId)) {
       throw new Error(`playbook session id collision: ${sessionId}`);
     }
     issuedSessionIds.add(sessionId);
@@ -7194,7 +7216,7 @@ export function createPlaybookCaptainShell(
         rejectedSourceIds.add(candidate);
         continue;
       }
-      if (issuedSessionIds.has(candidate) || candidates.includes(candidate)) {
+      if (issuedSessionIds.has(candidate) || jobs.has(candidate) || candidates.includes(candidate)) {
         throw new Error(`playbook session id collision: ${candidate}`);
       }
       candidates.push(candidate);
@@ -7231,6 +7253,7 @@ export function createPlaybookCaptainShell(
     const sessionId = allocateSessionId();
     const playerBindings = makePlayerBindings(enablement);
     const runtime = createRuntimeForEnablement(enablement);
+    if (!parent) openJob(sessionId);
     // A nested child inherits only its parent's selection, never the turn's
     // unselected references; only a root reads the turn's selection.
     const inherited = parent ? parent.frame.attachments : (activeTurn?.selectedAttachments ?? activeTurn?.attachments);
@@ -7277,16 +7300,11 @@ export function createPlaybookCaptainShell(
   const playerSessionStore = (frame: EngagementFrame): PlayerSessionStore => ({
     select(playerId) {
       const binding = bindingFor(frame, playerId);
-      return playerLedger.get(binding.playerId)?.resumeToken ?? false;
+      return jobFor(frame).tokens.get(binding.playerId) ?? false;
     },
     update(playerId, resumeToken) {
       const binding = bindingFor(frame, playerId);
-      const ledger = playerLedger.get(binding.playerId);
-      if (!ledger) {
-        throw new Error(
-          `${frameLabel(frame)} resolved absent session player ${JSON.stringify(binding.playerId)}`,
-        );
-      }
+      const { tokens, transactions: playerTransactions } = jobFor(frame);
       const pending = playerTransactions.get(binding.playerId);
       if (
         pending?.phase !== 'awaitingCommit' ||
@@ -7314,10 +7332,10 @@ export function createPlaybookCaptainShell(
         );
       }
       try {
-        if (resumeToken === undefined) delete ledger.resumeToken;
-        else ledger.resumeToken = resumeToken;
-        if (pending.status === 'ok' && resumeToken !== undefined) {
-          continuity?.acknowledged(binding.playerId, resumeToken);
+        if (resumeToken === undefined) tokens.delete(binding.playerId);
+        else {
+          tokens.set(binding.playerId, resumeToken);
+          continuity?.acknowledged(binding.playerId, resumeToken, frame.rootSessionId);
         }
       } finally {
         playerTransactions.delete(binding.playerId);
@@ -7326,7 +7344,7 @@ export function createPlaybookCaptainShell(
     snapshot() {
       const tokens: Record<string, string> = {};
       for (const [playerId, binding] of frame.playerBindings) {
-        const token = playerLedger.get(binding.playerId)?.resumeToken;
+        const token = jobFor(frame).tokens.get(binding.playerId);
         if (token !== undefined) tokens[playerId] = token;
       }
       return tokens;
@@ -7355,14 +7373,9 @@ export function createPlaybookCaptainShell(
         if (!byPlayer.has(binding.playerId)) byPlayer.set(binding.playerId, undefined);
       }
       for (const [playerId, token] of byPlayer) {
-        const ledger = playerLedger.get(playerId);
-        if (!ledger) {
-          throw new Error(
-            `${frameLabel(frame)} restored absent session player ${JSON.stringify(playerId)}`,
-          );
-        }
-        if (token === undefined) delete ledger.resumeToken;
-        else ledger.resumeToken = token;
+        const job = jobFor(frame);
+        if (token === undefined) job.tokens.delete(playerId);
+        else job.tokens.set(playerId, token);
       }
     },
   });
@@ -7373,6 +7386,7 @@ export function createPlaybookCaptainShell(
   ): Error | undefined => {
     if (frame.playerCallScope === scope) frame.playerCallScope = undefined;
     const missing: string[] = [];
+    const { transactions: playerTransactions } = jobFor(frame);
     for (const [playerId, transaction] of playerTransactions) {
       if (transaction.frame !== frame || transaction.scope !== scope) continue;
       if (transaction.phase === 'calling') {
@@ -9503,7 +9517,7 @@ export function createPlaybookCaptainShell(
       | undefined;
     let failure: unknown;
     try {
-      if (resume === false) await continuity?.reset('captain', 'missing_hint');
+      if (resume === false && conversation.kind !== 'unopened') await continuity?.reset('captain', 'missing_hint');
       result = await rawDurableCall(
         context,
         compose(
@@ -10155,6 +10169,9 @@ export function createPlaybookCaptainShell(
       });
     }
 
+    const sourceRootId = generation.frames[0]!.rootSessionId;
+    const sourceJob = jobs.get(sourceRootId)!;
+    openJob(targetRootSessionId, Object.fromEntries(sourceJob.tokens));
     retainedGenerationOffers.delete(rootPlaybookId);
     let installed = false;
     try {
@@ -10229,6 +10246,8 @@ export function createPlaybookCaptainShell(
           [warning],
         );
       }
+      continuity?.adopted?.(sourceRootId, targetRootSessionId);
+      jobs.delete(sourceRootId);
       return [
         generation.rootStateDescription === undefined
           ? `Resumed /${enablementById.get(rootPlaybookId)!.command} from its retained state; no published root-state description was retained.`
@@ -10236,6 +10255,7 @@ export function createPlaybookCaptainShell(
         warning,
       ];
     } catch (error) {
+      jobs.delete(targetRootSessionId);
       if (installed) {
         frames.splice(0);
         pendingChildParents.clear();
@@ -12125,26 +12145,14 @@ export function createPlaybookCaptainShell(
     ports: captainPorts(),
   });
 
-  const playerLedgerRecord = (): Readonly<
-    Record<string, PlayerLedgerSnapshotEntry>
-  > =>
-    Object.fromEntries(
-      [...playerLedger].map(([playerId, entry]) => [
-        playerId,
-        {
-          adapter: entry.adapter,
-          ...(entry.instruction === undefined
-            ? {}
-            : { instruction: entry.instruction }),
-          ...(entry.permissions === undefined
-            ? {}
-            : { permissions: entry.permissions }),
-          ...(entry.resumeToken === undefined
-            ? {}
-            : { resumeToken: entry.resumeToken }),
-        },
-      ]),
-    );
+  const playerLedgerRecord = (): Readonly<Record<string, PlayerLedgerSnapshotEntry>> => {
+    const root = rootFrame();
+    const tokens = root && jobFor(root).tokens;
+    return Object.fromEntries([...playerAgents].map(([id, agent]) => {
+      const resumeToken = tokens?.get(id);
+      return [id, { ...fixedAgent(agent), ...(resumeToken === undefined ? {} : { resumeToken }) }];
+    }));
+  };
 
   const assertSnapshotMatchesEnablements = (
     snapshot: PlaybookCaptainShellSnapshot,
@@ -12264,7 +12272,7 @@ export function createPlaybookCaptainShell(
       runFailureFacts !== undefined ||
       servingCall !== undefined ||
       decisionCall !== undefined ||
-      playerTransactions.size !== 0 ||
+      [...jobs.values()].some(job => job.transactions.size !== 0) ||
       captainQueue.pending !== 0 ||
       captainQueue.size !== 0 ||
       (mode !== 'chat' && mode !== 'engaged.parked')
@@ -12670,6 +12678,17 @@ export function createPlaybookCaptainShell(
     return [...updates.values()];
   };
 
+  const releaseUnusedJobs = (updates: readonly PlaybookCaptainRetentionUpdate[]) => {
+    const retained = new Map(retainedGenerations);
+    for (const update of updates) {
+      if (update.kind === 'retain') retained.set(update.rootPlaybookId, update.generation);
+      else retained.delete(update.rootPlaybookId);
+    }
+    const live = rootFrame()?.rootSessionId;
+    const keep = new Set([...retained.values()].map(generation => generation.frames[0]!.rootSessionId));
+    for (const id of jobs.keys()) if (id !== live && !keep.has(id)) jobs.delete(id);
+  };
+
   const captureRetentionUpdates = (snapshot: PlaybookCaptainShellSnapshot): readonly PlaybookCaptainRetentionUpdate[] => {
     if (closeSettlement && closeSettlement !== 'disposing') return [closeSettlement];
     const updates = new Map(decidedRetentionUpdates().map((update) => [update.rootPlaybookId, update]));
@@ -12701,7 +12720,18 @@ export function createPlaybookCaptainShell(
         }
       }
     }
-    return [...updates.values()].sort((left, right) => left.rootPlaybookId.localeCompare(right.rootPlaybookId));
+    // A turn-start machine position can outlive a token rotation or clear.
+    // Publish only the latest selections, including those of returned children.
+    return [...updates.values()]
+      .sort((left, right) => left.rootPlaybookId.localeCompare(right.rootPlaybookId))
+      .map(update => {
+        if (update.kind === 'clear') return update;
+        const generation = update.generation;
+        const tokens = jobs.get(generation.frames[0]!.rootSessionId)?.tokens;
+        return tokens?.size
+          ? { ...update, generation: { ...generation, playerResumeTokens: Object.fromEntries(tokens) } }
+          : update;
+      });
   };
 
   const exportSettlement = (): PlaybookCaptainSettlement | undefined => {
@@ -12734,6 +12764,7 @@ export function createPlaybookCaptainShell(
     let updates: readonly PlaybookCaptainRetentionUpdate[];
     try { updates = captureRetentionUpdates(snapshot); } catch { return undefined; }
     for (const update of updates) applyRetentionUpdateToCatalog(update);
+    releaseUnusedJobs([]);
     return snapshotJsonValue(
       {
         snapshot,
@@ -12827,8 +12858,7 @@ export function createPlaybookCaptainShell(
     captainAgent = undefined;
     captainAdapter = undefined;
     playerAgents = new Map();
-    playerLedger.clear();
-    playerTransactions.clear();
+    jobs.clear();
     retainedGenerations.clear();
     ineligibleRetainedGenerations.clear();
     retainedGenerationRootClears.clear();
@@ -12895,19 +12925,11 @@ export function createPlaybookCaptainShell(
       enablementById = built.enablementById;
       hostCapabilitiesById = builtHostCapabilities;
       currentEffectLedger = readEffectLedger;
-      for (const [playerId, saved] of Object.entries(snapshot.playerSessions)) {
-        playerLedger.set(playerId, {
-          adapter: saved.adapter,
-          ...(saved.instruction === undefined
-            ? {}
-            : { instruction: saved.instruction }),
-          ...(saved.permissions === undefined
-            ? {}
-            : { permissions: livePermissions(saved.permissions) }),
-          ...(saved.resumeToken === undefined
-            ? {}
-            : { resumeToken: saved.resumeToken }),
-        });
+      if (snapshot.mode === 'engaged.parked') {
+        openJob(snapshot.frames[0]!.rootSessionId, Object.fromEntries(
+          Object.entries(snapshot.playerSessions).flatMap(([id, entry]) =>
+            entry.resumeToken === undefined ? [] : [[id, entry.resumeToken]]),
+        ));
       }
 
       captainRuntime = createCaptainRuntime({
@@ -12980,7 +13002,7 @@ export function createPlaybookCaptainShell(
           !isDeepStrictEqual(playerLedgerRecord(), snapshot.playerSessions)
         ) {
           throw new Error(
-            'restored Captain-session player continuation changed during restore',
+            'active job player continuation changed during restore',
           );
         }
       }
@@ -13069,7 +13091,11 @@ export function createPlaybookCaptainShell(
       ineligibleRetainedGenerations.clear();
       retainedGenerationRootClears.clear();
       for (const [rootPlaybookId, generation] of normalized) {
-        retainedGenerations.set(rootPlaybookId, generation);
+        const { playerResumeTokens, ...position } = generation;
+        const id = position.frames[0]!.rootSessionId;
+        // A transferred generation has no provider history in this session.
+        if (!jobs.has(id)) openJob(id, restoredShell && issuedSessionIds.has(id) ? playerResumeTokens : undefined);
+        retainedGenerations.set(rootPlaybookId, position);
       }
       await prepareRetainedGenerationOffers();
       retainedGenerationsInstalled = true;
@@ -13082,6 +13108,7 @@ export function createPlaybookCaptainShell(
       );
       retainedGenerationOffers.clear();
       retainedGenerations.clear();
+      releaseUnusedJobs([]);
       ineligibleRetainedGenerations.clear();
       retainedGenerationRootClears.clear();
       try {
@@ -13135,9 +13162,6 @@ export function createPlaybookCaptainShell(
         captainAgent = built.captainAgent;
         captainAdapter = captainAgent.adapter;
         playerAgents = built.playerAgents;
-        for (const [playerId, agent] of playerAgents) {
-          playerLedger.set(playerId, fixedAgent(agent));
-        }
         await setMode('chat', 'init');
         // CAPTAIN-16: the session Captain exists from `init`, outside the
         // engagement stack, with its own playbook session id.
@@ -13414,15 +13438,17 @@ export function createPlaybookCaptainShell(
           // No call can still use these lanes. An unaccepted cancelled reply
           // cannot safely advance its provider conversation; forget that
           // local hint so the parked runtime can continue with a fresh call.
-          for (const [playerId, transaction] of playerTransactions) {
-            if (transaction.phase === 'quarantined' && transaction.turnId === activeTurn?.id && transaction.signal.aborted) {
-              const ledger = playerLedger.get(playerId);
-              if (ledger) delete ledger.resumeToken;
-              playerTransactions.delete(playerId);
+          for (const job of jobs.values()) {
+            for (const [id, transaction] of job.transactions) {
+              if (transaction.phase === 'quarantined' && transaction.turnId === activeTurn?.id && transaction.signal.aborted) {
+                job.tokens.delete(id);
+                job.transactions.delete(id);
+              }
             }
           }
         }
         await saveStoppedProgress();
+        releaseUnusedJobs(decidedRetentionUpdates());
         activeTurn = undefined;
         if (activeTurnHostCalls === turnHostCalls) {
           activeTurnHostCalls = undefined;
@@ -13498,9 +13524,7 @@ export function createPlaybookCaptainShell(
       }
     }
     pendingHostSelection = undefined;
-    // Quarantine is session-wide by design. Only terminal teardown may drop
-    // its ownership after every frame host call and the Captain are drained.
-    playerTransactions.clear();
+    jobs.clear();
     hostCapabilitiesById = new Map();
     pendingHostCapabilities = undefined;
     currentEffectLedger = () => emptyPlaybookEffectLedger();

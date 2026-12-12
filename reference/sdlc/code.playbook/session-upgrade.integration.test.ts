@@ -91,9 +91,11 @@ describe('session conversion (DR-111)', () => {
     // Assets stay in place; provider hints follow the new manifest.
     expect(await fs.readdir(join(sessionsDir, `${ids.settled8}.assets`))).toHaveLength(2);
     const hints = JSON.parse(await fs.readFile(join(sessionsDir, `${ids.settled8}.hints.json`), 'utf8'));
-    expect(hints).toEqual({ ...hintsBefore, checkpointSha256: digest(await fs.readFile(join(sessionsDir, `${ids.settled8}.json`))) });
+    expect(hints).toEqual({ v: 2, sessionId: ids.settled8, jobs: {}, captain: hintsBefore.captain, checkpointSha256: digest(await fs.readFile(join(sessionsDir, `${ids.settled8}.json`))) });
     const lease = await store.acquire(ids.settled8);
-    expect(await lease.consumeHints()).toMatchObject({ players: { 'dev.coder': 'player-token-2' }, captain: { kind: 'pinned', token: 'captain-token-2' } });
+    expect(await lease.readHints()).toEqual({ jobs: {}, captain: { kind: 'pinned', token: 'captain-token-2' } });
+    expect((await lease.read()).snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
+    await lease.clearHint('captain');
     // The fixtures were recorded with POSIX working directories, which are
     // not native on Windows, so there only that reason may remain.
     if (process.platform === 'win32') await expect(lease.assertContinuable()).rejects.toThrow(/^recorded working directory is not native; checkpoint relocation is unsupported$/);

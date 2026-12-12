@@ -38,6 +38,7 @@ import type {
   PlaybookState,
 } from '../../../src/runtime.js';
 import { emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
+import { loadLaunchPlan, openSessionHost } from './session-host.js';
 
 const { runPlaybookCli, runPlaybookCliEntry } = await import(
   new URL('./bin/playbook.js', import.meta.url).href
@@ -431,17 +432,21 @@ function retainedRootEntry(
     createRuntime(): PlaybookRuntime {
       let state = activeState();
       let turnCount = 0;
+      let session: PlaybookSession;
       return {
         retainedGenerationMetadata: { unfinishedFinalStateIds: [] },
-        async init() {
+        async init(next) {
+          session = next;
           lifecycle.inits += 1;
         },
-        async restore(_session, snapshot) {
+        async restore(next, snapshot) {
+          session = next;
           lifecycle.restores += 1;
           state = snapshot.state;
           turnCount = snapshot.sequences.turn;
         },
-        async adopt(_session, snapshot) {
+        async adopt(next, snapshot) {
+          session = next;
           lifecycle.adopts += 1;
           state = snapshot.state;
           turnCount = snapshot.sequences.turn;
@@ -451,7 +456,7 @@ function retainedRootEntry(
             schemaVersion: 4,
             playbookId: 'code',
             machine: { value: state.value, status: state.status },
-            roleResumeTokens: {},
+            roleResumeTokens: session.playerSessions!.snapshot(),
             sequences: {
               trace: 0,
               turn: turnCount,
@@ -465,8 +470,13 @@ function retainedRootEntry(
             effectLedger: emptyPlaybookEffectLedger(),
           } as PlaybookRuntimeSnapshot;
         },
-        async handleBossInput({ text }) {
+        async handleBossInput({ text, signal }) {
           turnCount += 1;
+          const players = session.playerSessions!;
+          const result = await session.ports.callPlayer('coder', `code-player:${text}`, signal, {
+            resume: players.select('coder'),
+          });
+          players.update('coder', result.resumeToken);
           events.push(`code:park:${text}`);
           state = activeState('editing');
           return { outcome: 'quiescent', state };
@@ -1791,6 +1801,7 @@ playbooks:
     expect(stdout.text()).toContain('Stable agents live under top-level players');
     expect(stdout.text()).toContain('playbooks.<id>.roles');
     expect(stdout.text()).toContain('Equal player ids share one');
+    expect(stdout.text()).toContain('within a root job, including nested playbooks');
     expect(stdout.text()).toContain('distinct ids remain isolated');
     expect(stdout.text()).toContain('playbooks.<id>.players is rejected');
     expect(stdout.text()).toContain('not auto-migrated');
@@ -2986,6 +2997,57 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(settled.snapshot.mode).toBe('chat');
     expect(settled.effectLedger).toEqual(emptyPlaybookEffectLedger());
     expect(settled.retainedGenerations).toEqual({});
+  });
+
+  it('rekeys a stopped job on adoption and resumes its player before and after a second reopen', async () => {
+    const cwd = await initHeadlessTestRepository('playbook-host-rekey-');
+    const sessionsDir = join(cwd, 'sessions');
+    const code = retainedRootEntry([], { inits: 0, restores: 0, adopts: 0 });
+    const { review } = nestedEntries([]);
+    const loadModule = async (specifier: string) => ({
+      default: specifier === 'mod://code' ? code : review,
+    });
+    const plan = await loadLaunchPlan({ userConfigPath: await writeConfig(sharedConfig()), loadModule });
+    const options = { cwd, sessionsDir, plan, loadModule, adapterImports };
+    let host = await openSessionHost({ ...options, mode: 'new' });
+    const sessionId = host.sessionId;
+    const readJobs = async () =>
+      JSON.parse(await readFile(join(sessionsDir, `${sessionId}.hints.json`), 'utf8')).jobs;
+    try {
+      const parked = await host.handleBossTurn('/code first job');
+      const source = parked.snapshot.frames![0]!.rootSessionId;
+      FakeAdapter.decision = () => ({ action: 'dismiss' });
+      await host.handleBossTurn('stop for now');
+      await host.handleBossTurn('/review another job');
+      const player = { 'dev.coder': 'token:code-player:first job' };
+      expect(await readJobs()).toEqual({ [source]: player });
+      await host.dispose();
+
+      host = await openSessionHost({ ...options, mode: 'continue', sessionId });
+      FakeAdapter.decision = () => ({ action: 'resume', playbookId: 'code' });
+      const adopted = await host.handleBossTurn('resume the first job');
+      const target = adopted.snapshot.frames![0]!.rootSessionId;
+      expect(target).not.toBe(source);
+      expect(await readJobs()).toEqual({ [target]: player });
+
+      // Use the retained hint before reopening can supply the active frame's hint.
+      FakeAdapter.decision = () => ({ action: 'deliver' });
+      await host.handleBossTurn('continue it');
+      await host.dispose();
+
+      host = await openSessionHost({ ...options, mode: 'continue', sessionId });
+      await host.handleBossTurn('finish it');
+      expect(FakeAdapter.calls.filter(({ prompt }) =>
+        prompt.startsWith('code-player:') || prompt === 'review-coder',
+      )).toEqual([
+        { prompt: 'code-player:first job', resume: undefined },
+        { prompt: 'review-coder', resume: undefined },
+        { prompt: 'code-player:continue it', resume: player['dev.coder'] },
+        { prompt: 'code-player:finish it', resume: 'token:code-player:continue it' },
+      ]);
+    } finally {
+      await host.dispose();
+    }
   });
 
   it('lets explicit start beat an offer before bare --continue adopts it (PBCLI-56)', async () => {
@@ -5699,6 +5761,33 @@ describe('configured engine provisioning parity (PBCLI-38/48)', () => {
 
 
 describe('portable CLI provider hints', () => {
+  it('reseeds from the journal after rejecting the Captain reply and its re-ask', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'playbook-cli-reseed-'));
+    tempDirs.push(root);
+    const sessionsDir = join(root, 'sessions');
+    const id = '95000000-0000-4000-8000-000000000012';
+    FakeAdapter.decision = () => ({ action: 'respond', text: 'Still deciding: {"guard":"ok"}' });
+    const initial = await headlessHarness(['run', 'remember the rejected turn'], {
+      sessionsDir, createLogicalSessionId: () => id, createCaptainRuntime: undefined,
+    });
+    expect(initial.result.code, initial.stderr).toBe(0);
+    expect(FakeAdapter.calls).toHaveLength(2);
+    expect(FakeAdapter.calls[1].prompt).toContain('Reply rejected');
+    expect(FakeAdapter.calls[1].resume).toBe(`token:${FakeAdapter.calls[0].prompt}`);
+    expect(JSON.parse(await readFile(join(sessionsDir, `${id}.hints.json`), 'utf8'))).not.toHaveProperty('captain');
+    FakeAdapter.decision = undefined;
+    const continued = await headlessHarness(['run', '--session', id, 'continue safely'], {
+      sessionsDir, userConfigPath: initial.configPath, createCaptainRuntime: undefined,
+    });
+    expect(continued.result.code, continued.stderr).toBe(0);
+    expect(FakeAdapter.calls).toHaveLength(3);
+    expect(FakeAdapter.calls[2].resume).toBeUndefined();
+    expect(FakeAdapter.calls[2].prompt).toContain('remember the rejected turn');
+    const resets = (await readReplayEntries(sessionsDir, id))
+      .filter(({ record }: any) => record.type === 'continuity_reset');
+    expect(resets).toMatchObject([{ record: { participantId: 'captain', reason: 'missing_hint' } }]);
+  });
+
   it.each(['missing', 'rejected', 'ambiguous'] as const)(
     'continues a saved Captain with a %s local hint safely', async (mode) => {
       const root = await mkdtemp(join(tmpdir(), 'playbook-cli-hints-'));

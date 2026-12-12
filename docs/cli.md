@@ -115,9 +115,13 @@ untouched
 
 Local role names do not imply continuity: each frame
 uses the exact stable player IDs configured under its `roles` map. Equal IDs
-share one pane and provider conversation across nested and later root
-engagements; distinct IDs remain isolated even when their agent settings are
-identical. When a player surfaces a
+share one pane and, within a root playbook job, one provider conversation
+across nested calls and returns. A fresh root start or switch starts every
+player fresh while Captain keeps its session-long conversation. Reopening,
+answering, and retrying the same job retain its eligible conversations.
+Distinct IDs remain isolated even when their agent settings are identical.
+The shell supplies this scope without exposing the caller to a playbook.
+When a player surfaces a
 clarifying question, the playbook pauses and Captain explains the complete question briefly.
 Answer or ask for clarification through Captain; reading a player pane is unnecessary.
 A request to explain preserves the pending question, while an answer or explicit player follow-up reaches the waiting player
@@ -358,8 +362,20 @@ local roles.
 The hydrated manifest remains logical schema 7 and contains token-free recovery.
 Replay carries immutable configuration and graph records, so history does not
 require installed modules. Provider continuation hints live separately in
-`<session-id>.hints.json` and stay local. A hint is consumed before use and
-accepted only for the exact checkpoint that created it.
+`<session-id>.hints.json` and stay local. Its v2 `jobs` map holds separate
+player tokens for each live or retained root UUID, alongside the optional
+session-long Captain hint. A hint is consumed before use and accepted only for
+its own job, player, session, and exact checkpoint. Completing a job releases
+its hints. Adopting a retained job into another Captain session starts its
+provider conversations fresh from the saved work.
+
+Before an upgraded writer saves job-scoped hints, stop every older writer and
+upgrade the CLI, Spex, embedded hosts, and synced devices sharing the store
+together. A matching v1 sidecar preserves only its Captain hint. Unscoped
+legacy player tokens are discarded even for an active job. The saved step,
+clarifications, and effect evidence remain available. A new call without a
+hint starts fresh normally. An already admitted call or durable Captain
+conversation records a continuity reset when its hint is missing.
 
 The file bound does not cap total disk usage or in-memory session size.
 At settlement the writer removes blob parts that the manifest and replay no

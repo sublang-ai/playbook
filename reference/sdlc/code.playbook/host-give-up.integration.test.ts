@@ -191,7 +191,7 @@ function withFixture(prefix: string, run: (dir: string) => Promise<void>) {
   };
 }
 
-async function openParkedSession(dir: string, unresolved = false) {
+async function openParkedSession(dir: string, unresolved = false, retained = false) {
   ScriptedAdapter.playerScript = ['error'];
   ScriptedAdapter.playerCalls = 0;
   ScriptedAdapter.decisionCalls = 0;
@@ -210,11 +210,13 @@ async function openParkedSession(dir: string, unresolved = false) {
       '  code:',
       '    from: mod://code',
       '    roles: { coder: dev.coder }',
+      ...(retained ? ['  other:', '    from: mod://other', '    roles: { coder: dev.coder }'] : []),
       '',
     ].join('\n'),
     'utf8',
   );
   const loadModule = async (specifier: string) => {
+    if (specifier === 'mod://other') return { default: { ...codePlaybookRegistryEntry, id: 'other', command: 'other' } };
     if (specifier === 'mod://code') {
       return { default: codePlaybookRegistryEntry };
     }
@@ -367,9 +369,45 @@ describe('host-selected give-up over a real session host', () => {
         // The run is gone and is not offered back.
         expect(stopped.snapshot.frames ?? []).toHaveLength(0);
         expect(stopped.retainedGenerations?.code).toBeUndefined();
+        const conversation = controller.shell.exportSnapshot()!.captain.conversation;
+        expect(conversation).toMatchObject({ kind: 'needsCatchUp', resume: 'token:1' });
+        expect(await controller.lease.readHints()).toEqual({ jobs: {}, captain: conversation });
       } finally {
         await controller.dispose();
       }
+    }),
+    60_000,
+  );
+
+  it(
+    'releases an acknowledged player scope while retaining another job using that player',
+    withFixture('playbook-host-giveup-scopes-', async (dir) => {
+      const { controller } = await openParkedSession(dir, false, true);
+      try {
+        ScriptedAdapter.playerScript = ['ok', 'ok'];
+        const other = await controller.handleBossTurn('/other Keep this separate job.');
+        const otherRoot = other.snapshot.frames[0].rootSessionId;
+        const parked = await controller.handleBossTurn('/code rename the widget module');
+        const activeRoot = parked.snapshot.frames[0].rootSessionId;
+        expect(parked.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+        expect(parked.retainedGenerations.code).toBeDefined();
+        expect(parked.retainedGenerations.other).toBeDefined();
+        expect((await controller.lease.readHints()).jobs).toEqual({
+          [otherRoot]: { 'dev.coder': 'token:1' },
+          [activeRoot]: { 'dev.coder': 'token:2' },
+        });
+        ScriptedAdapter.refuseCaptain = true;
+        const callsBefore = [ScriptedAdapter.playerCalls, ScriptedAdapter.decisionCalls, ScriptedAdapter.closingCalls];
+        const stopped = await controller.submitShellAction('give-up');
+        expect(stopped.snapshot.mode).toBe('chat');
+        expect(stopped.retainedGenerations.code).toBeUndefined();
+        expect(stopped.retainedGenerations.other).toBeDefined();
+        expect([ScriptedAdapter.playerCalls, ScriptedAdapter.decisionCalls, ScriptedAdapter.closingCalls]).toEqual(callsBefore);
+        const conversation = controller.shell.exportSnapshot()!.captain.conversation;
+        expect(conversation).toMatchObject({ kind: 'needsCatchUp', resume: 'token:2' });
+        expect(await controller.lease.readHints()).toEqual({ jobs: { [otherRoot]: { 'dev.coder': 'token:1' } }, captain: conversation });
+        expect((await controller.read()).retainedGenerations.other).toBeDefined();
+      } finally { await controller.dispose(); }
     }),
     60_000,
   );

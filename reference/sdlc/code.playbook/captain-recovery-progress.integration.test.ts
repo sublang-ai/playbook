@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QUESTION, questionRegistry } from '../../../acceptance-fixtures/captain-question-flow.js';
-import { createEvent } from '@sublang/cligent';
+import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { assign, createMachine } from 'xstate';
 import { describe, expect, it } from 'vitest';
 import {
@@ -23,13 +23,14 @@ import { openSessionHost } from './session-host.js';
 import { executionConfigFromPlan, restoreInterruptedProgress } from './bin/run.js';
 import { _internal } from './playbook-captain.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
+import { projectRecovery } from './bin/portable-codec.js';
 
 const meta = (stateId: string) => ({
   playbook: { stateId, description: stateId },
 });
 const PR_OPENED = 'PR opening reported and accepted';
 const PR_URL = 'https://example.invalid/project/pull/27';
-function entry(id: string, commit: boolean, child = false, counts = false, keepsError = false, delivery?: 'relay' | 'call' | 'pr') {
+function entry(id: string, commit: boolean, child = false, counts = false, keepsError = false, delivery?: 'relay' | 'call' | 'pr', prelude = false) {
   const workTarget = child ? 'child' : delivery === 'pr' ? 'opened' : 'done';
   const factory = createXStatePlaybookRuntime(
     createMachine(
@@ -42,11 +43,23 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
             tags: ['playbook.parked'],
             on: {
               START: {
-                target: 'work',
+                target: prelude ? 'prime' : 'work',
                 actions: assign({ task: ({ event }) => event.text }),
               },
             },
           },
+          ...(prelude ? {
+            prime: {
+              meta: { playbook: { ...meta('prime').playbook, role: 'worker' } },
+              tags: ['playbook.busy'],
+              invoke: {
+                src: 'player',
+                input: { stateId: 'prime', sourceItem: 'FLOW-0', role: 'worker', prompt: 'Acknowledge the task before starting work.', result: { done: 'Task acknowledged.' } },
+                onDone: 'primed', onError: 'failed',
+              },
+            },
+            primed: { meta: meta('primed'), tags: ['playbook.parked'], on: { START: 'work' } },
+          } : {}),
           work: {
             meta: {
               playbook: {
@@ -207,6 +220,7 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
         }),
       } : {}),
       roleStates: {
+        ...(prelude ? { prime: { role: 'worker', label: 'prime' } } : {}),
         work: { role: 'worker', label: 'Do the work' },
         ...(delivery === 'pr' ? { checkMerge: { role: 'worker', label: meta('checkMerge').playbook.description } } : {}),
         ...(counts
@@ -215,6 +229,7 @@ function entry(id: string, commit: boolean, child = false, counts = false, keeps
       },
       outcomeAuthority: {
         governedPlayerStates: {
+          ...(prelude ? { prime: { done: { fields: {}, repositoryDisposition: 'unchanged' as const } } } : {}),
           work: {
             done: {
               fields: delivery === 'pr' ? { url: 'semantic' } : {},
@@ -294,6 +309,11 @@ it.each([
       refusePoint = false,
       vanish = false;
     let interrupted = false;
+    let otherActive = false;
+    let otherContinuing = false;
+    let lateTokenEmitted = false;
+    let otherRoot: string | undefined;
+    const playerResumes: Array<string | undefined> = [];
     const players: string[] = [];
     const closings: string[] = [];
     const questionChecks: string[] = [];
@@ -304,7 +324,7 @@ it.each([
     const committed = ['adjudication', 'adjudication-discard', 'adjudication-follow-up', 'adopted-assessment'].includes(kind);
     class Adapter {
       readonly agent = 'claude-code';
-      async *run(prompt: string) {
+      async *run(prompt: string, options?: AgentOptions) {
         let result = '{"guard":"done"}';
         // troubleshooting-14: a preparation's prompt quotes the run's record,
         // other calls' words included, so it is told apart by its start.
@@ -324,7 +344,7 @@ it.each([
           result = ['auto-child', 'start-prepares-question'].includes(kind) ? '{"instructionIndex":0}' : '{"instructionIndex":null}';
         } else if (prompt.includes('Classify the following Boss message')) {
           // PBRT-2: past a call parked open, Boss's text is a fresh directive.
-          result = prompt.includes('\nCall parked open: ')
+          result = otherContinuing || prompt.includes('\nCall parked open: ')
             ? '{"type":"START"}'
             : '{"type":"BOSS_REPLY","questionId":"choice"}';
         } else if (
@@ -335,6 +355,8 @@ it.each([
               ? { action: 'deliver' }
               : prompt.includes('[Boss message]\nStop flow')
                 ? { action: 'dismiss' }
+                : prompt.includes('[Boss message]\nResume other')
+                  ? { action: 'resume', playbookId: 'other' }
                 : prompt.includes('[Boss message]\nResume flow')
                   ? { action: 'resume', playbookId: 'flow' }
                   : { action: 'recover' },
@@ -343,6 +365,7 @@ it.each([
           closings.push(prompt);
           result = 'Work has stopped at the next step.';
         } else if (prompt.includes('This is hidden control work.')) {
+          if (otherActive) result = JSON.stringify({ guard: 'done' });
           if (['answer-failure', 'auto-child', 'child-later-cancel', 'child-only-counts', 'start-prepares-question'].includes(kind) && prompt.includes('needsBossReply') && (leafCalls === 1 || kind === 'child-only-counts')) result = JSON.stringify({ guard: 'needsBossReply' });
           if (committed && !judgeFailed) {
             judgeFailed = true;
@@ -352,9 +375,12 @@ it.each([
           // DR-090 §3, call-continuation-18: the player's body follows its role line and the instruction line.
           const body = prompt.replace(/^Role: [^\n]*\n[^\n]*\n\n/, '');
           players.push(body);
+          playerResumes.push(options?.resume);
           // call-continuation-3, recovery-12: a restored step continues its
           // call with the restoration statement, not the step's prompt again.
-          if (body.startsWith('flow work:') || body.startsWith('Captain ⟶\nThe repository was returned to the state this call last left it in;')) {
+          if (otherActive) {
+            result = QUESTION;
+          } else if (body.startsWith('flow work:') || body.startsWith('Captain ⟶\nThe repository was returned to the state this call last left it in;')) {
             if (committed) {
               await writeFile(join(dir, 'commit.txt'), 'work');
               git('add', 'commit.txt');
@@ -372,13 +398,20 @@ it.each([
           } else if (['answer-failure', 'auto-child', 'child-later-cancel', 'child-only-counts', 'start-prepares-question'].includes(kind)) {
             leafCalls++;
             if (kind === 'answer-failure' && leafCalls === 2) throw new Error('answer accepted, then failed');
-            if (kind === 'child-later-cancel' && leafCalls === 2) { controller!.host.abortActiveTurn('cancel later child turn'); throw new Error('cancel later child'); }
+            if (kind === 'child-later-cancel' && leafCalls === 2) {
+              controller!.host.abortActiveTurn('cancel later child turn');
+              // A provider may still finish after cancellation. Its late token
+              // belongs to the cancelled job and must never replace another's.
+              lateTokenEmitted = true;
+              yield createEvent('done', this.agent, { status: 'success', result: 'Late child result.', resumeToken: 'late-cancelled-token', usage: { toolUses: 0 }, durationMs: 1 }, 'late-child');
+              return;
+            }
           } else if (kind === 'child-cancel' && !interrupted) {
             interrupted = true;
             controller!.host.abortActiveTurn('cancel active child');
             throw new Error('child cancelled');
           } else if (failLeaf) throw new Error('downstream interruption');
-          result = ['answer-failure', 'auto-child', 'child-later-cancel', 'child-only-counts', 'start-prepares-question'].includes(kind) && (leafCalls === 1 || kind === 'child-only-counts') ? QUESTION : 'Work complete.';
+          if (!otherActive) result = ['answer-failure', 'auto-child', 'child-later-cancel', 'child-only-counts', 'start-prepares-question'].includes(kind) && (leafCalls === 1 || kind === 'child-only-counts') ? QUESTION : 'Work complete.';
         }
         yield createEvent(
           'done',
@@ -386,7 +419,7 @@ it.each([
           {
             status: 'success',
             result,
-            resumeToken: 'fixture-token',
+            resumeToken: otherActive ? 'other-token' : 'fixture-token',
             usage: { toolUses: 0 },
             durationMs: 1,
           },
@@ -403,7 +436,7 @@ it.each([
       const configPath = join(dir, 'config.yaml');
       await writeFile(
         configPath,
-        'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\n  child.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n  leaf: { from: "mod://leaf", roles: { worker: child.worker } }\n',
+        'captain: { adapter: claude, model: fixture-model }\nplayers:\n  root.worker: { adapter: claude, model: fixture-model }\n  child.worker: { adapter: claude, model: fixture-model }\nplaybooks:\n  flow: { from: "mod://flow", roles: { worker: root.worker } }\n  leaf: { from: "mod://leaf", roles: { worker: child.worker } }\n' + (kind === 'child-later-cancel' ? '  other: { from: "mod://other", roles: { worker: child.worker } }\n' : ''),
       );
       await writeFile(join(dir, '.gitignore'), 'sessions/\n');
       git('add', 'config.yaml', '.gitignore');
@@ -411,7 +444,9 @@ it.each([
       const flow = entry('flow', committed, true, ['counts', 'auto-child', 'child-only-counts'].includes(kind)),
         leaf = ['answer-failure', 'auto-child', 'child-later-cancel', 'child-only-counts', 'start-prepares-question'].includes(kind) ? { ...questionRegistry, id: 'leaf', command: 'leaf', summaryPolicy: { stateCountLabels: { consult: 'child step' }, copyPasteGuardNames: [], savedCountsLine: () => 'Leaf saved counts' } } : entry('leaf', false);
       const loadModule = async (id: string) => ({
-        default: id.endsWith('leaf')
+        default: id.endsWith('other')
+          ? entry('other', false, false, false, false, undefined, true)
+          : id.endsWith('leaf')
           ? leaf
           : {
               ...flow,
@@ -525,6 +560,13 @@ it.each([
         },
       };
       controller = await openSessionHost({ ...options, mode: 'new' });
+      if (kind === 'child-later-cancel') {
+        otherActive = true;
+        const other = await controller.handleBossTurn('/other Retain this separate job.');
+        otherRoot = other.snapshot.frames[0].rootSessionId;
+        expect((await controller.lease.readHints()).jobs[otherRoot]).toEqual({ 'child.worker': 'other-token' });
+        otherActive = false;
+      }
       const first = await controller.handleBossTurn(
         '/flow original flow request',
       );
@@ -635,13 +677,31 @@ it.each([
           expect(closings.at(-1)).toContain('Leaf saved counts');
           expect(closings.at(-1)).not.toContain('flow saved');
         } else {
+          const activeRoot = parked.snapshot.frames[0].rootSessionId;
+          expect((await controller.lease.readHints()).jobs).toMatchObject({
+            [otherRoot!]: { 'child.worker': 'other-token' },
+            [activeRoot]: { 'root.worker': 'fixture-token', 'child.worker': 'fixture-token' },
+          });
           await expect(controller.recover('Answer the child.')).rejects.toThrow();
           const stopped = await controller.read();
           expect(stopped.state).toBe('settled');
           expect(stopped.snapshot.frames.map((f: any) => f.playbookId)).toEqual(['flow', 'leaf']);
           expect(controller.shell.exportSnapshot().playerSessions['child.worker'].resumeToken).toBeUndefined();
+          expect((await controller.lease.readHints()).jobs).toEqual({
+            [otherRoot!]: { 'child.worker': 'other-token' },
+            [activeRoot]: { 'root.worker': 'fixture-token' },
+          });
+          expect(lateTokenEmitted).toBe(true);
+          expect(stopped.retainedGenerations.other).toBeDefined();
           expect((await controller.recover('Continue child.')).snapshot.mode).toBe('chat');
+          expect(playerResumes.at(-1)).toBeUndefined();
+          expect((await controller.lease.readHints()).jobs).toEqual({ [otherRoot!]: { 'child.worker': 'other-token' } });
           expect(players.filter((prompt) => prompt.startsWith('flow work:'))).toHaveLength(2);
+          const adoptedOther = await controller.handleBossTurn('Resume other');
+          expect(adoptedOther.snapshot.frames[0].playbookId).toBe('other');
+          otherContinuing = true;
+          expect((await controller.handleBossTurn('/other Continue the task.')).snapshot.mode).toBe('chat');
+          expect(playerResumes.at(-1)).toBe('other-token');
         }
         return;
       }
@@ -967,7 +1027,7 @@ describe('delivery after losing a recoverable position (recovery-27, recovery-32
 // `followUp`, and journals each exchange.
 describe('a stopped player call continued by recovery', () => {
   const FOLLOW_UP = 'The missing tool is installed now; run the step and report its result.';
-  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'lost-start' | 'kept-changed' | 'prerequisite' | 'aborted';
+  type Kind = 'follow-up' | 'blocked-follow-up' | 'spent' | 'empty' | 'none-can-fit' | 'lost-exchange' | 'lost-start' | 'fresh-restored' | 'zero-entry' | 'kept-changed' | 'prerequisite' | 'aborted';
   // troubleshooting-21: a fact only the run's record holds — the player's
   // own words — and the preparation's follow-up that quotes it.
   const MISSING = 'the zlint-4.2.1 binary is missing from PATH';
@@ -977,6 +1037,7 @@ describe('a stopped player call continued by recovery', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     const order: string[] = [];
     const players: string[] = [];
+    const playerResumes: Array<string | undefined> = [];
     const preparations: string[] = [];
     const closings: string[] = [];
     const applies: any[] = [];
@@ -991,7 +1052,7 @@ describe('a stopped player call continued by recovery', () => {
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
-      async *run(prompt: string) {
+      async *run(prompt: string, options?: AgentOptions) {
         let result: string;
         if (prompt.includes('Check whether existing instructions already answer')) {
           order.push('question-check');
@@ -1012,6 +1073,8 @@ describe('a stopped player call continued by recovery', () => {
           order.push('closing');
           closings.push(prompt);
           result = 'The work has stopped.';
+        } else if (prompt.includes('Classify the following Boss message')) {
+          result = '{"type":"START"}';
         } else if (prompt.includes('This is hidden control work.')) {
           order.push('judge');
           judges += 1;
@@ -1029,6 +1092,7 @@ describe('a stopped player call continued by recovery', () => {
         } else {
           order.push('player');
           players.push(prompt);
+          playerResumes.push(options?.resume);
           if (players.length === 1 && (kind === 'follow-up' || kind === 'blocked-follow-up')) {
             throw new Error('missing local prerequisite');
           }
@@ -1041,7 +1105,7 @@ describe('a stopped player call continued by recovery', () => {
             // The fact stands in the first exchange alone: the saved result
             // the preparation is also given is the latest reply.
             ? [`Starting the step: I found that ${MISSING}.`, 'I cannot go on without that prerequisite.', 'Still checking.'][players.length - 1] ?? 'Still checking.'
-            : kind === 'follow-up' || kind === 'lost-start' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
+            : kind === 'follow-up' || kind === 'lost-start' || kind === 'fresh-restored' || kind === 'zero-entry' ? 'Work complete.' : kind === 'empty' ? '' : 'Still working on it.';
         }
         // The provider reports the first exchange interrupted while Boss's
         // own signal stands: the runtime's cause is `aborted`.
@@ -1062,10 +1126,11 @@ describe('a stopped player call continued by recovery', () => {
     await writeFile(join(dir, '.gitignore'), 'sessions/\n');
     git('add', 'config.yaml', '.gitignore');
     git('commit', '-qm', 'config');
-    const flow = entry('flow', kind === 'kept-changed', false, false, true);
+    const flow = entry('flow', kind === 'kept-changed', false, false, true, undefined, kind === 'lost-start' || kind === 'zero-entry');
     const loadModule = async () => ({
       default: {
         ...flow,
+        ...(kind === 'zero-entry' ? { repositoryEntry: { work: 'existing-work' as const } } : {}),
         createRuntime: (...args: Parameters<typeof flow.createRuntime>) => {
           const runtime = flow.createRuntime(...args);
           return {
@@ -1091,7 +1156,7 @@ describe('a stopped player call continued by recovery', () => {
           ...lease,
           async recordProgress(change: any) {
             if (crashed) throw new Error('process lost');
-            if (kind === 'lost-start' && change.step?.kind === 'player' && !lost) {
+            if ((kind === 'lost-start' || kind === 'fresh-restored') && change.step?.kind === 'player' && change.step.stateId === 'work' && !lost) {
               // recovery-18: the process is lost after the host's ledger took
               // the exchange's boundary and before the exchange's start record.
               crashed = true;
@@ -1111,7 +1176,7 @@ describe('a stopped player call continued by recovery', () => {
           },
           // A lost process writes nothing more, its ledger included.
           async writeEffectLedger(authority: any, commands: any) {
-            if (crashed && kind === 'lost-start') throw new Error('process lost');
+            if (crashed && (kind === 'lost-start' || kind === 'fresh-restored')) throw new Error('process lost');
             return lease.writeEffectLedger(authority, commands);
           },
           async settle(point: any) {
@@ -1128,7 +1193,7 @@ describe('a stopped player call continued by recovery', () => {
     };
     controller = await openSessionHost({ ...options, mode: 'new' });
     return {
-      dir, order, players, preparations, closings, applies, steps, writes, options, git,
+      dir, order, players, playerResumes, preparations, closings, applies, steps, writes, options, store, git,
       decide(next: string) { decision = next; },
       get controller() { return controller!; },
       set controller(next) { controller = next; },
@@ -1251,15 +1316,23 @@ describe('a stopped player call continued by recovery', () => {
       expect(exchangeSteps(h.steps).slice(3).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
         .toEqual([[4, false], [5, true], [6, true]]);
 
-      // A host's selection likewise opens a turn and its allowance, and its
-      // stop with the allowance spent prepares nothing either.
+      // Reopening the same session preserves this already-started call's
+      // latest acknowledged provider hint before the host selects Retry.
       h.order.length = 0;
+      expect(h.playerResumes).toEqual([undefined, ...Array(5).fill('fixture-token')]);
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.controller = await openSessionHost({ ...h.options, mode: 'resume', sessionId: id });
+      expect(h.order).toEqual([]);
+      // A host's selection opens a turn and its allowance; its stop with
+      // the allowance spent prepares nothing either.
       const retried = await h.controller.submitRuntimeAction(retry.id);
       expect(retried.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
       expect(h.order).toEqual(['apply:selected', 'player', 'judge', 'player', 'judge', 'player', 'judge', 'closing']);
       expect(h.applies.slice(1)).toEqual([{ actionId: retry.id, disposition: 'failed' }]);
       expect(h.preparations).toHaveLength(1);
       expect(h.players).toHaveLength(9);
+      expect(h.playerResumes.slice(6)).toEqual(Array(3).fill('fixture-token'));
       // The continued call keeps its identity and its places.
       expect(exchangeSteps(h.steps).slice(6).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
         .toEqual([[7, false], [8, true], [9, true]]);
@@ -1372,12 +1445,49 @@ describe('a stopped player call continued by recovery', () => {
     }, 60_000);
   }
 
-  it('restores the step whose first exchange the process lost after its boundary was written and before its start record, and Boss continues it (call-continuation-16; recovery-18, -27)', async () => {
-    const h = await scenario('lost-start');
+  it.each([false, true])('retries a new call before its first exchange with its earlier same-player token (reopened: %s)', async (reopened) => {
+    const h = await scenario('zero-entry');
     try {
-      await expect(h.controller.handleBossTurn('/flow original flow request')).rejects.toThrow();
+      const primed = await h.controller.handleBossTurn('/flow original flow request');
+      const root = primed.snapshot.frames[0].rootSessionId;
+      expect((await h.controller.lease.readHints()).jobs[root]).toEqual({ 'root.worker': 'fixture-token' });
+      await rename(join(h.dir, '.git'), join(h.dir, '.git-held'));
+      const stopped = await h.controller.handleBossTurn('/flow Continue the task.');
+      expect(stopped.snapshot.frames[0].runtime.recoveryCheckpoint.call.exchanges).toBe(0);
+      expect(h.players).toHaveLength(1);
+      expect((await h.controller.lease.readHints()).jobs[root]).toEqual({ 'root.worker': 'fixture-token' });
+      await rename(join(h.dir, '.git-held'), join(h.dir, '.git'));
+      if (reopened) {
+        const sessionId = h.controller.sessionId;
+        await h.controller.dispose();
+        h.controller = await openSessionHost({ ...h.options, mode: 'continue', sessionId });
+      }
+      const actions = h.controller.listRuntimeActions();
+      expect(actions).toHaveLength(1);
+      expect(actions[0].id).toMatch(/^retry:/);
+      const done = await h.controller.submitRuntimeAction(actions[0].id);
+      expect(done.snapshot.mode).toBe('chat');
+      expect(h.playerResumes).toEqual([undefined, 'fixture-token']);
+      expect(h.players[1]).toContain('flow work: original flow request');
+      expect(h.players[1]).not.toContain("This step's call already ran");
+      const history = await h.store.readHistory(h.controller.sessionId);
+      expect(history.entries.filter(({ record }: any) => record.type === 'continuity_reset' && record.participantId === 'root.worker')).toEqual([]);
+    } finally { await h.dispose(); }
+  }, 30_000);
+
+  it.each(['lost-start', 'fresh-restored'] as const)('%s restores the step whose first exchange the process lost after its boundary was written and before its start record, and Boss continues it (call-continuation-16; recovery-18, -27)', async (kind) => {
+    const h = await scenario(kind);
+    try {
+      const earlier = kind === 'lost-start' ? 1 : 0;
+      if (earlier) {
+        const primed = await h.controller.handleBossTurn('/flow original flow request');
+        expect(primed.snapshot.frames[0].runtime.state.stateId).toBe('primed');
+        expect((await h.controller.lease.readHints()).jobs[primed.snapshot.frames[0].rootSessionId]).toEqual({ 'root.worker': 'fixture-token' });
+        h.writes.length = 0;
+      }
+      await expect(h.controller.handleBossTurn(earlier ? '/flow Continue the task.' : '/flow original flow request')).rejects.toThrow();
       // The exchange never started: its player was not called.
-      expect(h.players).toHaveLength(0);
+      expect(h.players).toHaveLength(earlier);
       const saved = await h.controller.read();
       expect(saved.state).toBe('uncertain');
       const progress = saved.uncertain.progress;
@@ -1385,7 +1495,9 @@ describe('a stopped player call continued by recovery', () => {
       // write is the attempt's only progress write.
       expect(progress.steps).toEqual([]);
       expect(progress.positionStepId).toBeNull();
-      expect(h.writes).toEqual([{ snapshot: progress.snapshot }]);
+      expect(h.writes.map((change) => ({
+        ...change, snapshot: projectRecovery({ ...saved, snapshot: change.snapshot }).snapshot,
+      }))).toEqual([{ snapshot: progress.snapshot }]);
       expect(progress.snapshot.mode).toBe('engaged.parked');
       expect(progress.snapshot.frames.map((frame: any) => frame.playbookId)).toEqual(['flow']);
       const checkpoint = progress.snapshot.frames[0].runtime.recoveryCheckpoint;
@@ -1393,12 +1505,12 @@ describe('a stopped player call continued by recovery', () => {
       // The exchange is not counted: its player is called only after its start record.
       expect(checkpoint.call).toEqual({ operationId: expect.any(String), exchanges: 0 });
       // The host's ledger took the exchange's boundary after the position.
-      expect(progress.snapshot.effectLedger.boundaries).toEqual([]);
-      expect(saved.effectLedger.boundaries).toHaveLength(1);
-      expect(saved.effectLedger.boundaries[0]).toMatchObject({ playbookId: 'flow', sourceStateId: 'work' });
+      expect(progress.snapshot.effectLedger.boundaries).toHaveLength(earlier);
+      expect(saved.effectLedger.boundaries).toHaveLength(earlier + 1);
+      expect(saved.effectLedger.boundaries[earlier]).toMatchObject({ playbookId: 'flow', sourceStateId: 'work' });
       // Started and never completed: the lost process wrote nothing after it.
-      expect(saved.effectLedger.boundaries[0].after).toBeUndefined();
-      expect(saved.effectLedger.boundaries[0].check).toBeUndefined();
+      expect(saved.effectLedger.boundaries[earlier].after).toBeUndefined();
+      expect(saved.effectLedger.boundaries[earlier].check).toBeUndefined();
       const id = h.controller.sessionId;
       await h.controller.dispose();
       h.revive();
@@ -1410,7 +1522,7 @@ describe('a stopped player call continued by recovery', () => {
       expect(restored.snapshot.mode).toBe('engaged.parked');
       expect(restored.snapshot.frames.map((frame: any) => frame.playbookId)).toEqual(['flow']);
       expect(h.order.filter((call) => call !== 'closing')).toEqual([]);
-      expect(h.players).toHaveLength(0);
+      expect(h.players).toHaveLength(earlier);
       const report = JSON.stringify(restored.snapshot.journal);
       expect(report).not.toContain('The exact stopping point was not saved');
       expect(report).toContain('Its saved position is restored');
@@ -1422,20 +1534,23 @@ describe('a stopped player call continued by recovery', () => {
       // Boss continues the run: the step's player is called and the run ends.
       const done = await h.controller.recover('Continue the work.');
       expect(done.snapshot.mode).toBe('chat');
-      expect(h.players).toHaveLength(1);
-      expect(h.players[0]).toContain('flow work: original flow request');
+      expect(h.players).toHaveLength(earlier + 1);
+      expect(h.players[earlier]).toContain('flow work: original flow request');
       // Entered afresh: the lost exchange never reached the player, so the
       // preparation is offered no follow-up of a stopped call and the retry
       // continues none.
       expect(h.preparations.at(-1)).not.toContain('The continuation is the next exchange of the stopped player call');
       expect(h.applies).toEqual([{ actionId: 'retry:START', disposition: 'executed' }]);
-      expect(h.players[0]).not.toContain("This step's call already ran");
+      expect(h.players[earlier]).not.toContain("This step's call already ran");
+      expect(h.playerResumes).toEqual(earlier ? [undefined, 'fixture-token'] : [undefined]);
+      const history = await h.store.readHistory(id);
+      expect(history.entries.filter(({ record }: any) => record.type === 'continuity_reset' && record.participantId === 'root.worker')).toEqual([]);
       // call-continuation-16: the id the lost exchange's boundary took was
       // counted on the saved position, so the retry's boundary takes another;
       // no two boundaries share a call id.
       const ledger = (await h.controller.read()).effectLedger;
       const callIds = ledger.boundaries.map((boundary: any) => boundary.callId);
-      expect(callIds).toEqual(['player-1', 'player-2']);
+      expect(callIds).toEqual(earlier ? ['player-1', 'player-2', 'player-3'] : ['player-1', 'player-2']);
       expect(new Set(callIds).size).toBe(callIds.length);
     } finally { await h.dispose(); }
   }, 30_000);
@@ -1591,6 +1706,7 @@ describe('the answer to a deferred question lost with the process', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     const order: string[] = [];
     const players: string[] = [];
+    const playerResumes: Array<string | undefined> = [];
     const preparations: string[] = [];
     // Every progress write that landed while the loss is armed, in order.
     const writes: any[] = [];
@@ -1604,7 +1720,7 @@ describe('the answer to a deferred question lost with the process', () => {
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
-      async *run(prompt: string) {
+      async *run(prompt: string, options?: AgentOptions) {
         let result: string;
         if (prompt.includes('Check whether existing instructions already answer')) {
           order.push('question-check');
@@ -1628,6 +1744,7 @@ describe('the answer to a deferred question lost with the process', () => {
         } else {
           order.push('player');
           players.push(prompt);
+          playerResumes.push(options?.resume);
           if (players.length === 1) {
             // The player changes the repository and asks Boss.
             await writeFile(join(dir, 'draft.txt'), 'draft\n');
@@ -1703,7 +1820,7 @@ describe('the answer to a deferred question lost with the process', () => {
     };
     controller = await openSessionHost({ ...options, mode: 'new' });
     return {
-      dir, order, players, preparations, writes, options, git,
+      dir, order, players, playerResumes, preparations, writes, options, git,
       arm() { armed = true; },
       decide(next: string) { decision = next; },
       check(next: string) { check = next; },
@@ -1873,12 +1990,13 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
       expect(restored.snapshot.pendingBossQuestions.map(({ question }: any) => question)).toEqual([ASKED]);
       expect(h.controller.listRuntimeActions()).toEqual([]);
-      // Boss answers again: the same call's next exchange carries the
-      // question and his answer, and the run ends.
+      // The lost turn never called the player. Its unconsumed conversation
+      // already has the question, so only Boss's answer accompanies the task.
       const done = await h.controller.handleBossTurn(ANSWER);
       expect(done.snapshot.mode).toBe('chat');
       expect(h.players).toHaveLength(2);
-      expect(h.players[1]).toContain(`? ⟶\n${ASKED}`);
+      expect(h.playerResumes).toEqual([undefined, 'fixture-token']);
+      expect(h.players[1]).not.toContain(ASKED);
       expect(h.players[1]).toContain(`Boss ⟶\n${ANSWER}`);
       const callIds = done.effectLedger.boundaries.map(({ callId }: any) => callId);
       expect(callIds).toEqual(['player-1', 'player-2']);
