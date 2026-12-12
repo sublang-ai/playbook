@@ -63,7 +63,7 @@ afterEach(async () => {
 });
 
 describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
-  it('reopens an interactive-fresh session headlessly with current tuning and prior player continuity', async () => {
+  it('reopens an interactive-fresh session headlessly with current tuning and fresh players for the next job', async () => {
     const fixture = await crossFrontFixture(sessionIds[0]);
     const first = await startManagedChild(fixture, {
       mode: 'fresh',
@@ -105,7 +105,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     const visible = await first.waitFor('reply-visible');
     expect(visible.durableState).toBe('settled');
     expect(visible.durableSnapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
-    expect(await localHints(fixture)).toMatchObject({ players: { 'dev.coder': 'player-token:interactive-a:1' } });
+    expect(await localHints(fixture)).toMatchObject({ v: 2, jobs: {}, captain: { kind: 'pinned', token: 'captain-token:interactive-a:1' } });
     const interactiveCaptainSessionId =
       visible.durableSnapshot.captain.sessionId;
 
@@ -140,7 +140,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     expect(FixtureAdapter.effects.find((item) => item.kind === 'player'))
       .toMatchObject({
         durableState: 'uncertain',
-        resume: 'player-token:interactive-a:1',
+        resume: undefined,
         model: 'player-model-b',
         effort: 'max',
         subagentModel: 'player-subagents-b',
@@ -165,7 +165,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     );
     expect(settled.snapshot.sequences.turn).toBe(2);
     expect(settled.snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
-    expect(await localHints(fixture)).toMatchObject({ players: { 'dev.coder': 'player-token:headless-b:1' } });
+    expect(await localHints(fixture)).toMatchObject({ v: 2, jobs: {}, captain: { kind: 'pinned', token: 'captain-token:headless-b:1' } });
   }, CROSS_FRONT_TEST_TIMEOUT_MS);
 
   it('reopens a headless-fresh session interactively, fences its reply, and holds ownership until child shutdown', async () => {
@@ -193,7 +193,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     expect(headless.sessionId).toBe(fixture.sessionId);
     const headlessRecord = await fixture.store.read(fixture.sessionId);
     expect(headlessRecord.snapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
-    expect(await localHints(fixture)).toMatchObject({ players: { 'dev.coder': 'player-token:headless-a:1' } });
+    expect(await localHints(fixture)).toMatchObject({ v: 2, jobs: {}, captain: { kind: 'pinned', token: 'captain-token:headless-a:1' } });
     const headlessCaptainSessionId = headlessRecord.snapshot.captain.sessionId;
 
     const selected = await startManagedChild(fixture, {
@@ -240,12 +240,12 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     );
     expect(effect).toMatchObject({
       durableState: 'uncertain',
-      resume: 'player-token:headless-a:1',
       model: 'player-model-b',
       effort: 'max',
       subagentModel: 'player-subagents-b',
       subagentEffort: 'medium',
     });
+    expect(effect).not.toHaveProperty('resume');
     const captainEffect = await selected.waitFor(
       'effect',
       (message) => message.kind === 'captain',
@@ -260,7 +260,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
     const visible = await selected.waitFor('reply-visible');
     expect(visible.durableState).toBe('settled');
     expect(visible.durableSnapshot.playerSessions['dev.coder']).not.toHaveProperty('resumeToken');
-    expect(await localHints(fixture)).toMatchObject({ players: { 'dev.coder': 'player-token:interactive-b:1' } });
+    expect(await localHints(fixture)).toMatchObject({ v: 2, jobs: {}, captain: { kind: 'pinned', token: 'captain-token:interactive-b:1' } });
     await expect(fixture.store.acquire(fixture.sessionId)).rejects.toThrow(
       /lease is active/,
     );

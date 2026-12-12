@@ -5,7 +5,8 @@
 
 ## Status
 
-Planned on `feat/player-conversations-per-root-call` for Boss to publish by hand.
+Implemented on `feat/player-conversations-per-root-call`.
+Independent REVIEW, Boss acceptance and manual publication are pending.
 
 ## Intent
 
@@ -13,13 +14,13 @@ Implement [DR-119](../decisions/119-player-conversations-belong-to-the-root-call
 
 ## Deliverables
 
-- [ ] One conversation per bound player and root UUID across live and retained work, with one Captain conversation across jobs.
-- [ ] Checkpoint-bound v2 job hints, token-free portable state and coordinated upgrade instructions.
-- [ ] Integration coverage for every spec item changed by the decision.
+- [x] One conversation per bound player and root UUID across live and retained work, with one Captain conversation across jobs.
+- [x] Checkpoint-bound v2 job hints, token-free portable state and coordinated upgrade instructions.
+- [x] Integration coverage for every spec item changed by the decision.
 
 ## Tasks
 
-1. [ ] **Change conversation ownership end to end in one commit.** Use the root UUID and explicit player binding throughout the shell, frame stores, recovery and persistence. Remove obsolete session-wide player bookkeeping. Update integration tests, packed and live fixtures, shipping outputs and affected documentation together. Reconcile any necessary spec or map corrections in this commit.
+1. [x] **Change conversation ownership end to end in one commit.** Use the root UUID and explicit player binding throughout the shell, frame stores, recovery and persistence. Remove obsolete session-wide player bookkeeping. Update integration tests, packed and live fixtures, shipping outputs and affected documentation together. Reconcile any necessary spec or map corrections in this commit.
 
 ## Verification
 

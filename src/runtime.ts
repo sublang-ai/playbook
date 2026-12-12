@@ -32,10 +32,12 @@ export interface PlayerCallOptions {
   resume: string | false;
   /** Complete task and clarification context if the host must start fresh. */
   freshPrompt?: string;
+  /** This fresh selection recovers a logical call with a prior exchange. */
+  continuedCall?: true;
 }
 
 // DR-032: a composing host may supply one frame-local role view of the
-// Captain session's player continuation. The runtime selects through this store
+// root call's player continuation. The runtime selects through this store
 // before tracing/calling and updates it from the validated result. Hosts that
 // omit it retain the runtime's private per-session store.
 export interface PlayerSessionStore {

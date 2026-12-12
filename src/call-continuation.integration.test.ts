@@ -2089,8 +2089,8 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const result = await h.turn('change the file');
           expect(result.outcome).toBe('terminal');
           const [first, second] = h.playerCalls;
-          expect(first!.options.resume).toBe(false);
-          expect(second!.options.resume).toBe(false);
+          expect(first!.options).toEqual({ resume: false });
+          expect(second!.options).toEqual({ resume: false, continuedCall: true });
           expect(first!.prompt).toContain('> - untracked: notes.txt');
           expect(second!.prompt).toBe(
             [

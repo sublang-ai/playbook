@@ -6695,6 +6695,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         callSignal.throwIfAborted();
                         rawResult = await requireHostPorts().callPlayer(roleId, callPrompt, callSignal, {
                             resume,
+                            ...(resume === false && (deferredContinuation !== undefined || (exchange?.call.started ?? 0) > 1)
+                                ? { continuedCall: true } : {}),
                             ...(callPrompt === callFreshPrompt
                                 ? {}
                                 : { freshPrompt: callFreshPrompt }),

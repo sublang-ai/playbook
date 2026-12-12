@@ -105,8 +105,9 @@ export interface PlaybookCaptainDeps {
         afterSeq?: number;
     }) => Promise<RunRecordRead>;
     continuity?: {
-        beforeCall(participantId: string): Promise<void>;
-        acknowledged(participantId: string, token: string): void;
+        beforeCall(participantId: string, rootSessionId?: string): Promise<void>;
+        acknowledged(participantId: string, token: string, rootSessionId?: string): void;
+        adopted?(sourceRootId: string, targetRootId: string): void;
         reset(participantId: string, reason: 'missing_hint' | 'rejected_hint'): Promise<void>;
     };
     loadModule?: (specifier: string) => Promise<unknown>;
@@ -271,6 +272,8 @@ type PlaybookCaptainShellSnapshotValue = PlaybookCaptainShellSnapshotFields & ({
 });
 export type PlaybookCaptainShellSnapshot = DeepReadonly<PlaybookCaptainShellSnapshotValue>;
 export interface PlaybookCaptainRetainedGeneration {
+    /** Private to this Captain session, never part of portable recovery. */
+    readonly playerResumeTokens?: Readonly<Record<string, string>>;
     /** Repository-effect checkpoint reflected by the retained machine state. */
     readonly effectLedger: DeepReadonly<PlaybookEffectLedger>;
     readonly frames: readonly PlaybookCaptainFrameSnapshot[];

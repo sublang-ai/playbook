@@ -781,6 +781,8 @@ interface PlaybookPorts {
 interface PlayerCallOptions {
   resume: string | false;
   freshPrompt?: string;
+  /** This fresh selection recovers a logical call with a prior exchange. */
+  continuedCall?: true;
 }
 
 interface CaptainCallOptions {
@@ -995,7 +997,7 @@ interface PlaybookTraceEvent {
 }
 ```
 
-A composing host may supply `playerSessions` as a frame-local view of player continuation owned by the logical Captain session.
+A composing host may supply `playerSessions` as a frame-local view of player continuation owned by the root call, shared through explicit player bindings across its nested frames.
 The runtime shall select through that view before allocating or tracing a player call and shall update or clear it from a validated player result before emitting the matching finish trace.
 Snapshot export and restore shall use the same view, failed restore shall leave its prior contents unchanged, and child disposal shall not clear host-owned continuation.
 A host that omits the view retains the runtime's private per-session continuation behavior.
@@ -1202,6 +1204,7 @@ A run begins at a deterministic entry or an event declared on the initial parked
 The runtime chooses the compact prompt only after selecting a conversation token and carries the complete prompt as optional `PlayerCallOptions.freshPrompt`.
 A host starting fresh after a definite pre-execution token rejection uses `freshPrompt`, when supplied, instead of the compact prompt.
 Without that option, the given prompt remains complete.
+When a fresh selection continues a logical call that has already admitted an exchange, the runtime sets `PlayerCallOptions.continuedCall` to `true` so the host can record the missing hint.
 Traces and host observations record the respective prompts actually sent.
 Old composers may ignore the optional argument and retain their full prompt.
 

@@ -87,7 +87,9 @@ It shall further export `PlaybookSemanticValueShape`, `PlaybookSemanticValueShap
 `PlaybookPendingBossQuestion` shall carry `questionId`, exact `question`, optional `sourceItem`, and an `asker` discriminated as `{ kind: 'captain' }` or `{ kind: 'role', roleId: string }`; it shall expose no overloaded player field.
 `PlayerResult.status` shall be the union `'ok' | 'aborted' | 'error'`,
 `PlayerResult` shall expose optional `resumeToken`, `PlayerCallOptions`
-shall require `resume: string | false` and permit an optional full-context `freshPrompt: string` for fresh fallback, `CaptainResult.status` shall be the
+shall require `resume: string | false` and permit an optional full-context `freshPrompt: string` for fresh fallback.
+The runtime shall supply `continuedCall: true` only for a fresh selection after an earlier exchange of the same logical call, so the host records a missing hint [[session-storage-8](session-storage.md#session-storage-8)].
+`CaptainResult.status` shall be the
 same union without a resume token, `CaptainCallOptions` shall require
 `visibility: 'visible' | 'hidden'` and `resume: string | false`, and shall
 expose optional `allowedTools?: readonly string[]` so an explicit empty list
@@ -1618,7 +1620,7 @@ the role-binding, player-call, pending-question, player-session-store, adoption-
 session, trace, run-result, runtime, and runtime-factory contract types,
 unless `PlayerResult`
 exposes optional `resumeToken`, unless `callPlayer` requires explicit
-resume options, unless `CaptainResult.status` admits `ok`, `aborted`, and
+resume options and permits the optional `freshPrompt` and `continuedCall` fields, unless `CaptainResult.status` admits `ok`, `aborted`, and
 `error` without exposing a player resume token, unless `CaptainCallOptions`
 requires visible-or-hidden visibility plus explicit resume selection and
 exposes an optional tool allowlist whose omission is distinct from an explicit

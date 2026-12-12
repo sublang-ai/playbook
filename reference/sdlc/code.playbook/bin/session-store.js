@@ -11,7 +11,7 @@ import { createAssetStore, parseAssetUri, validateAssetRef, validateAssetRefs } 
 import {
   SESSION_MANIFEST_VERSION, EMPTY_REPLAY_SHA256, sha256,
   validateSessionManifest, recoveryFromManifest, manifestFromRecovery,
-  contextFromRecovery, validateSessionContext, validateSessionHints,
+  contextFromRecovery, validateSessionContext, validateSessionHints, jobIds,
   projectRecovery, isRecordedAbsolutePath,
 } from './portable-codec.js';
 import { constants } from 'node:fs';
@@ -678,7 +678,7 @@ export function createCaptainSessionStore(options = {}) {
     catch (cause) { if (cause?.code === 'ENOENT') throw new CaptainSessionNotFoundError(sessionId, recordPathFor(sessionId)); throw cause; }
     const { value, log } = await decodeStoredRoot(bytes, sessionId);
     if (value.sessionId !== sessionId) throw new Error('session manifest identity does not match its filename');
-    return { manifest: value.schemaVersion === 7 ? validateSessionManifest(value) : value, log };
+    return { manifest: value.schemaVersion === 7 ? validateSessionManifest(value) : value, log, bytes };
   };
   const readManifest = async (sessionId) => (await readStoredManifest(sessionId)).manifest;
   const prepare = async () => {
@@ -994,7 +994,7 @@ export function createCaptainSessionStore(options = {}) {
         onPublished?.();
       }
       await syncDirectory(sessionsDir, fs);
-      writer.published(record, { log: checkpointed.log, parts: prepared.parts });
+      await writer.published(record, { log: checkpointed.log, parts: prepared.parts, bytes: encoded });
       return record;
     } catch (cause) {
       try {
@@ -1384,7 +1384,6 @@ export function createCaptainSessionStore(options = {}) {
         sessionsDir,
         files: filesFor(sessionId),
         readStoredManifest,
-        decodeStoredRoot,
         replayFs: fs,
         readReplayStream: (options) => readStream(sessionId, options),
         readRecord,
@@ -1823,6 +1822,13 @@ function canonicalReplayJson(value) {
   return JSON.stringify(value);
 }
 
+function isPrivateHints(value, key) {
+  if (!value || typeof value !== 'object') return false;
+  return (Object.hasOwn(value, 'jobs') || Object.hasOwn(value, 'players')) &&
+    ((Object.hasOwn(value, 'checkpointSha256') && Object.hasOwn(value, 'sessionId')) ||
+      key === 'hints' || key === 'sessionHints' || key === 'providerHints');
+}
+
 function sanitizeReplayValue(value, path, ancestors, scope = 'record') {
   if (
     value === null ||
@@ -1873,6 +1879,7 @@ function sanitizeReplayValue(value, path, ancestors, scope = 'record') {
       ) {
         throw new TypeError(`${path} must not be a sparse JSON array`);
       }
+      if (scope !== 'content' && isPrivateHints(descriptor.value)) continue;
       copy.push(
         sanitizeReplayValue(
           descriptor.value,
@@ -1923,7 +1930,7 @@ function sanitizeReplayValue(value, path, ancestors, scope = 'record') {
   const copy = {};
   for (const key of keys) {
     if (typeof key !== 'string') continue;
-    if (key === 'resumeToken') continue;
+    if (key === 'resumeToken' || key === 'playerResumeTokens') continue;
     if (provider && (['sessionid', 'nativesessionid', 'threadid', 'conversationid'].includes(key.replaceAll('_', '').toLowerCase()) || (scope === 'identity' && key === 'id'))) continue;
     const descriptor = descriptors[key];
     if (
@@ -1936,6 +1943,7 @@ function sanitizeReplayValue(value, path, ancestors, scope = 'record') {
       );
     }
     if (key === 'resume' && typeof descriptor.value === 'string') continue;
+    if (scope !== 'content' && isPrivateHints(descriptor.value, key)) continue;
     if (descriptor.value === undefined) continue;
     Object.defineProperty(copy, key, {
       value: sanitizeReplayValue(
@@ -1962,7 +1970,6 @@ async function createLease({
   sessionsDir,
   files,
   readStoredManifest,
-  decodeStoredRoot,
   replayFs,
   readReplayStream,
   readRecord,
@@ -2023,10 +2030,18 @@ async function createLease({
   // its spilled values use.
   let previousLog;
   let publishedParts = [];
-  let acknowledgedHints = { players: {} };
+  const hintsPath = join(sessionsDir, `${sessionId}.hints.json`);
+  let manifestBytes;
+  let persisted = { jobs: {} };
   try {
     const stored = await readStoredManifest(sessionId);
     previousManifest = stored.manifest; previousLog = stored.log; contextSeq = previousManifest.contextSeq;
+    manifestBytes = stored.bytes;
+    try {
+      const value = JSON.parse(await readPrivateRegularFile(hintsPath, 0o600, replayFs, 'hints'));
+      const { jobs, captain } = validateSessionHints(value, manifestBytes, previousManifest);
+      persisted = { jobs, ...(captain && { captain }) };
+    } catch { /* Portable recovery is independent of provider hints. */ }
   } catch (cause) {
     // A fresh lease can start without a manifest. An unreadable existing
     // manifest cannot establish which bytes the writer may repair.
@@ -2103,44 +2118,73 @@ async function createLease({
     if (log === undefined) throw new Error('session checkpoint has no bound replay log prefix');
     return { manifest, log };
   };
-  portableWriters.set(sessionId, { checkpoint, sync: replayWriter.checkpoint, published: (manifest, physical) => {
-    previousManifest = manifest; previousLog = physical.log; publishedParts = physical.parts;
-  } });
-
-  const hintsPath = join(sessionsDir, `${sessionId}.hints.json`);
-  const readHints = async () => {
-    try {
-      const bytes = await readPrivateRegularFile(join(sessionsDir, `${sessionId}.json`), 0o600, replayFs, 'record');
-      const manifest = validateSessionManifest((await decodeStoredRoot(bytes, sessionId)).value);
-      const hints = JSON.parse(await readPrivateRegularFile(hintsPath, 0o600, replayFs, 'hints'));
-      return validateSessionHints(hints, bytes, manifest);
-    } catch { return { players: {} }; }
-  };
+  // A snapshot is never proof of a provider acknowledgement. Keep new
+  // results private until settlement, carrying only unused hints through
+  // intermediate writes (including discard and predecessor transfer).
+  let eligible = structuredClone(persisted);
   const writeHints = async (hints) => {
-    const bytes = await readPrivateRegularFile(join(sessionsDir, `${sessionId}.json`), 0o600, replayFs, 'record');
-    const manifest = validateSessionManifest((await decodeStoredRoot(bytes, sessionId)).value);
-    const value = { v: 1, sessionId, checkpointSha256: sha256(bytes), players: hints.players, ...(hints.captain ? { captain: hints.captain } : {}) };
-    validateSessionHints(value, bytes, manifest);
+    const value = { v: 2, sessionId, checkpointSha256: sha256(manifestBytes), ...hints };
+    validateSessionHints(value, manifestBytes, previousManifest);
     await writePrivateJson(hintsPath, value, replayFs);
+    persisted = hints;
   };
-  const consumeHints = () => runExclusive(async () => {
+  portableWriters.set(sessionId, { checkpoint, sync: replayWriter.checkpoint, published: async (manifest, physical) => {
+    previousManifest = manifest; previousLog = physical.log; publishedParts = physical.parts;
+    manifestBytes = physical.bytes;
+    const settled = manifest.state === 'settled';
+    const hints = structuredClone(settled ? eligible : persisted);
+    const roots = jobIds(manifest);
+    for (const id of Object.keys(hints.jobs)) if (!roots.has(id)) delete hints.jobs[id];
+    if (settled) eligible = structuredClone(hints);
+    if (!hints.captain && !Object.keys(hints.jobs).length &&
+        !persisted.captain && !Object.keys(persisted.jobs).length &&
+        (!settled || !manifest.snapshot.sequences.journal)) return;
+    try { await writeHints(hints); }
+    catch {
+      // The previous sidecar no longer matches. Never promote a failed
+      // publication from a later copy of the same checkpoint.
+      persisted = { jobs: {} };
+      eligible = { jobs: {} };
+    }
+  } });
+  const readHints = () => runExclusive(async () => {
     await assertOwnerUnchecked();
-    const hints = await readHints();
-    await writeHints({ players: {} });
-    // Unused conversations cannot advance. Retain that proof until the
-    // participant's before-call hook clears it; crashes still lose the hints.
-    acknowledgedHints = structuredClone(hints);
-    return hints;
+    return structuredClone(persisted);
   });
-  const acknowledgeHint = (participantId, token) => {
-    if (typeof token !== 'string' || token.length === 0) return;
-    if (participantId === 'captain') acknowledgedHints.captain = { kind: 'pinned', token };
-    else acknowledgedHints.players[participantId] = token;
+  const acknowledgeHint = (participantId, token, rootId) => {
+    if (typeof token !== 'string' || !token.length) return;
+    if (participantId === 'captain') eligible.captain = { kind: 'pinned', token };
+    else {
+      assertUuid(rootId, 'player hint root');
+      (eligible.jobs[rootId] ??= {})[participantId] = token;
+    }
   };
-  const clearHint = (participantId) => {
-    if (participantId === 'captain') delete acknowledgedHints.captain;
-    else delete acknowledgedHints.players[participantId];
+  const moveHints = (source, target) => {
+    assertUuid(target, 'adopted player hint root');
+    if (eligible.jobs[source]) {
+      eligible.jobs[target] = eligible.jobs[source];
+      delete eligible.jobs[source];
+    }
   };
+  const clearHint = (participantId, rootId) => runExclusive(async () => {
+    await assertOwnerUnchecked();
+    const remove = (hints) => {
+      if (participantId === 'captain') {
+        if (!hints.captain) return false;
+        delete hints.captain;
+      } else {
+        assertUuid(rootId, 'player hint root');
+        const players = hints.jobs[rootId];
+        if (!players || !Object.hasOwn(players, participantId)) return false;
+        delete players[participantId];
+        if (!Object.keys(players).length) delete hints.jobs[rootId];
+      }
+      return true;
+    };
+    remove(eligible);
+    const next = structuredClone(persisted);
+    if (remove(next)) await writeHints(next);
+  });
   const assertContinuable = async (context = {}) => {
     const result = await validateSession(sessionId, context);
     if (!result.resumable) throw new Error(result.reasons.join('; '));
@@ -2154,7 +2198,6 @@ async function createLease({
 
   const finishSettlement = async (record) => {
     await replayWriter.checkpoint();
-    try { await writeHints(acknowledgedHints); } catch { /* Hints are optional; missing hints start fresh. */ }
     // DR-111: only the lease holder, at settlement, removes blob parts that
     // neither the published manifest nor the log references.
     try { await replayWriter.removeUnreferencedBlobs(publishedParts); }
@@ -2887,6 +2930,17 @@ async function createLease({
         retainedGenerations: rawRetained,
       });
       const settledSnapshot = assertPlaybookCaptainShellSnapshot(projected.snapshot);
+      // A host-only action can advance the journal without calling the
+      // Captain. Keep that watermark only for an already eligible token.
+      const onPublished = () => {
+        const conversation = rawSnapshot.captain.conversation;
+        const previous = eligible.captain;
+        const token = previous?.kind === 'pinned' ? previous.token : previous?.resume;
+        if (conversation.kind === 'needsCatchUp' &&
+            (conversation.resume === false || conversation.resume === token)) {
+          eligible.captain = conversation;
+        }
+      };
       const updates = rawUpdates.map((update) => update.kind === 'retain'
         ? { ...update, generation: projected.retainedGenerations[update.rootPlaybookId] }
         : update);
@@ -2959,7 +3013,7 @@ async function createLease({
         });
         await assertOwnerUnchecked();
         await replayWriter.seal();
-        await writeRecord(record, { noReplace: false });
+        await writeRecord(record, { noReplace: false, onPublished });
         await assertOwnerUnchecked();
         return finishSettlement(record);
       }
@@ -3019,7 +3073,7 @@ async function createLease({
       await assertOwnerUnchecked();
       // DR-111: turn settlement seals the open replay segment.
       await replayWriter.seal();
-      await writeRecord(record, { noReplace: false });
+      await writeRecord(record, { noReplace: false, onPublished });
       await assertOwnerUnchecked();
       return finishSettlement(record);
     });
@@ -3228,7 +3282,8 @@ async function createLease({
     openAsset: (reference, options) => assetStore.openAsset(reference, options),
     describeAsset: (assetId) => assetStore.describeAsset(assetId),
     recordContext,
-    consumeHints,
+    readHints,
+    moveHints,
     acknowledgeHint,
     clearHint,
     assertContinuable,
@@ -5688,9 +5743,17 @@ function validateRetainedGenerations(
     exactOptionalKeys(
       generation,
       ['effectLedger', 'frames'],
-      ['retainedEffectReconciliation', 'rootStateDescription'],
+      ['retainedEffectReconciliation', 'rootStateDescription', 'playerResumeTokens'],
       path,
     );
+    if (generation.playerResumeTokens !== undefined) {
+      const tokens = requireRecord(generation.playerResumeTokens, `${path}.playerResumeTokens`);
+      for (const [id, token] of Object.entries(tokens)) {
+        if (!structural.players.some(player => player.id === id) || typeof token !== 'string' || !token.length) {
+          throw new Error(`${path} contains an invalid player hint`);
+        }
+      }
+    }
     const generationLedger = assertPlaybookEffectLedger(
       generation.effectLedger,
       `${path}.effectLedger`,

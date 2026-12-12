@@ -5933,6 +5933,10 @@ describe('createPlaybookCaptainShell CODE port wrapping (CAPTAIN-10/15)', () => 
       }
       expect(store.select('coder')).toBe(false);
       store.update('coder', result.resumeToken);
+      for (const resume of [false, 'stale-token'] as const) {
+        await expect(runtime.ports!.callPlayer('coder', 'mismatched selection', runtimeTurn.signal, { resume }))
+          .rejects.toThrow(/resume|selection|continuation/i);
+      }
       try {
         store.update('coder', result.resumeToken);
       } catch (error) {
@@ -6052,11 +6056,12 @@ describe('createPlaybookCaptainShell CODE port wrapping (CAPTAIN-10/15)', () => 
         turnCount += 1;
         const store = runtime.session!.playerSessions!;
         if (turnCount > 1) {
-          await runtime.ports!.callPlayer(
+          await callPlayerAndCommit(
+            runtime,
             'coder',
             'must stay quarantined',
             runtimeTurn.signal,
-            { resume: store.select('coder') },
+            store.select('coder'),
           );
           return quiescentResult();
         }
@@ -6087,11 +6092,17 @@ describe('createPlaybookCaptainShell CODE port wrapping (CAPTAIN-10/15)', () => 
         // `uncommitted` deliberately returns without the required update.
         return quiescentResult();
       });
-      const shell = makeShell(registry);
+      const replacementRegistry = fakePlaybookEntry('docs', 'docs');
+      replacementRegistry.entry.createRuntime = registry.entry.createRuntime;
+      const shell = makeShell([registry, replacementRegistry]);
       const context = stubContext();
       let hostCalls = 0;
-      context.context.callPlayer = async (playerId) => {
+      context.context.callPlayer = async (playerId, _prompt, options) => {
         hostCalls += 1;
+        if (hostCalls > 1) {
+          expect(options?.resume).toBe(false);
+          return { status: 'ok', playerId, turnId: 2, finalText: 'fresh work', resumeToken: 'new-job-token' };
+        }
         hostStarted.resolve(undefined);
         if (failure === 'late') return hostGate.promise;
         if (failure === 'malformed') {
@@ -6174,6 +6185,13 @@ describe('createPlaybookCaptainShell CODE port wrapping (CAPTAIN-10/15)', () => 
         .catch(() => undefined);
       expect(hostCalls).toBe(1);
       expect(accessorReads).toBe(0);
+      const replacement = stubContext([captainJson({ action: 'switch', playbookId: 'docs', input: 'fresh work' })]);
+      replacement.context.callPlayer = context.context.callPlayer;
+      await shell.handleBossTurn(turn('switch to fresh work', 3), replacement.context);
+      expect(hostCalls).toBe(2);
+      expect(registry.runtimes[1]?.session?.playerSessions?.select('coder')).toBe('new-job-token');
+      expect(() => registry.runtimes[0]?.session?.playerSessions?.update('coder', 'uncertain-token')).toThrow();
+      expect(registry.runtimes[1]?.session?.playerSessions?.select('coder')).toBe('new-job-token');
       await shell.dispose?.();
     },
   );
@@ -7983,8 +8001,10 @@ describe('createPlaybookCaptainShell session bridge (CAPTAIN-26/27)', () => {
     ).toBe(true);
   });
 
-  it('retains the session player ledger through replacement roots in a real tmux-play host', async () => {
+  it('starts direct, routed and switched jobs fresh while retaining one Captain chain in a real tmux-play host', async () => {
     const adapterResumes: Array<string | undefined> = [];
+    const captainResumes: Array<string | undefined> = [];
+    const reset = vi.fn(async () => {});
     let adapterRun = 0;
 
     class PlayerAdapter implements AgentAdapter {
@@ -8019,8 +8039,9 @@ describe('createPlaybookCaptainShell session bridge (CAPTAIN-26/27)', () => {
     class UnusedCaptainAdapter implements AgentAdapter {
       readonly agent = 'claude-code';
 
-      async *run(prompt: string): AsyncGenerator<AgentEvent, void, void> {
+      async *run(prompt: string, options?: AgentOptions): AsyncGenerator<AgentEvent, void, void> {
         captainRun += 1;
+        captainResumes.push(options?.resume);
         yield createEvent(
           'done',
           this.agent,
@@ -8031,7 +8052,9 @@ describe('createPlaybookCaptainShell session bridge (CAPTAIN-26/27)', () => {
             // decision call answers with control JSON, a prose call with
             // captain speech.
             result: isDecisionPrompt(prompt)
-              ? JSON.stringify({ action: 'deliver' })
+              ? JSON.stringify(prompt.includes('switch fresh')
+                ? { action: 'switch', playbookId: 'docs', input: 'switched job' }
+                : { action: 'start', playbookId: 'code', input: 'routed job' })
               : 'The round is under way.',
             resumeToken: `captain-token-${captainRun}`,
             usage: { toolUses: 0 },
@@ -8092,8 +8115,13 @@ describe('createPlaybookCaptainShell session bridge (CAPTAIN-26/27)', () => {
     );
     registry.entry.requiredRoleIds = ['coder'];
     delete registry.entry.summaryPolicy;
-    const shell = makeShell(registry, {
-      sessionIds: [FIRST_ID, SECOND_ID],
+    const replacementRegistry = fakePlaybookEntry('docs', 'docs');
+    replacementRegistry.entry.requiredRoleIds = ['coder'];
+    replacementRegistry.entry.createRuntime = registry.entry.createRuntime;
+    delete replacementRegistry.entry.summaryPolicy;
+    const shell = makeShell([registry, replacementRegistry], {
+      sessionIds: [FIRST_ID, SECOND_ID, '10000000-0000-4000-8000-000000000003'],
+      continuity: { beforeCall: async () => {}, acknowledged: () => {}, reset },
       roleTunings: {
         code: {
           coder: {
@@ -8167,22 +8195,35 @@ describe('createPlaybookCaptainShell session bridge (CAPTAIN-26/27)', () => {
     await host.runBossTurn('seed old host context');
     await host.runBossTurn('/code first');
     await host.runBossTurn('/code second');
-    await host.runBossTurn('/code third');
+    await host.runBossTurn('route a new job');
+    await host.runBossTurn('switch fresh');
+    await host.runBossTurn('/docs finish switched job');
     await host.dispose();
 
+    expect(registry.runtimes.map((runtime) => runtime.inputs.map(({ text }) => text))).toEqual([
+      ['first', 'second'], ['routed job'], ['switched job', 'finish switched job'],
+    ]);
     expect(adapterResumes).toEqual([
       undefined,
       undefined,
       'token-2',
-      'token-3',
+      undefined,
+      undefined,
+      'token-5',
     ]);
+    expect(captainResumes).toEqual([
+      undefined,
+      ...Array.from({ length: captainResumes.length - 1 }, (_, i) => `captain-token-${i + 1}`),
+    ]);
+    expect(reset).not.toHaveBeenCalled();
     expect(
       registry.runtimes.map((runtime) => runtime.session?.sessionId),
-    ).toEqual([FIRST_ID, SECOND_ID]);
+    ).toEqual([FIRST_ID, SECOND_ID, '10000000-0000-4000-8000-000000000003']);
     // CAPTAIN-16: engagements dispose leaf to root, the session Captain last.
     expect(disposedSessionIds).toEqual([
       FIRST_ID,
       SECOND_ID,
+      '10000000-0000-4000-8000-000000000003',
       SESSION_CAPTAIN_ID,
     ]);
   });
@@ -9125,6 +9166,7 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
       async (runtime, runtimeTurn) => {
         codeRuntime = runtime;
         if (!runtime.ports) throw new Error('runtime ports missing');
+        await callPlayerAndCommit(runtime, 'coder', 'root work', runtimeTurn.signal, runtime.session!.playerSessions!.select('coder'));
         const start = await runtime.ports.callPlaybook(
           {
             callId: 'code:docs:1',
@@ -9144,8 +9186,11 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
         order.push('code disposed');
       },
       undefined,
-      async () => {
+      async (runtime, input) => {
         order.push('code resumed');
+        await callPlayerAndCommit(runtime, 'coder', 'root after return', input.signal, runtime.session!.playerSessions!.select('coder'));
+        const sibling = await runtime.ports!.callPlaybook({ callId: 'code:lint:sibling', playbookId: 'lint', text: 'later sibling' }, input.signal);
+        expect(sibling.state).toBe('settled');
         return quiescentResult('ready');
       },
     );
@@ -9154,6 +9199,8 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
       'docs',
       async (runtime, runtimeTurn) => {
         if (!runtime.ports) throw new Error('runtime ports missing');
+        await callPlayerAndCommit(runtime, 'coder', 'child work', runtimeTurn.signal, runtime.session!.playerSessions!.select('coder'));
+        await callPlayerAndCommit(runtime, 'reviewer', 'child-only participant', runtimeTurn.signal, runtime.session!.playerSessions!.select('reviewer'));
         const start = await runtime.ports.callPlaybook(
           {
             callId: 'docs:lint:1',
@@ -9173,8 +9220,9 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
         order.push('docs disposed');
       },
       undefined,
-      async (_runtime, input) => {
+      async (runtime, input) => {
         order.push('docs resumed');
+        await callPlayerAndCommit(runtime, 'coder', 'child after return', input.signal, runtime.session!.playerSessions!.select('coder'));
         expect(input.result).toMatchObject({
           status: 'ok',
           playbookId: 'lint',
@@ -9190,6 +9238,9 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
         if (!runtime.ports || !codeRuntime?.ports) {
           throw new Error('runtime ports missing');
         }
+        await callPlayerAndCommit(runtime, 'coder', runtimeTurn.text, runtimeTurn.signal, runtime.session!.playerSessions!.select('coder'));
+        await callPlayerAndCommit(runtime, 'reviewer', runtimeTurn.text, runtimeTurn.signal, runtime.session!.playerSessions!.select('reviewer'));
+        if (runtimeTurn.text === 'later sibling') return terminalResult('done', { clean: true });
         await expect(
           runtime.ports.callPlaybook(
             {
@@ -9220,11 +9271,20 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
         order.push('lint disposed');
       },
     );
+    code.entry.requiredRoleIds = ['coder'];
     const shell = makeShell([code, docs, lint], {
       sessionIds: [ROOT_ID, CHILD_ID, LEAF_ID],
+      playerAgents: {
+        'code-coder': { adapter: 'claude', model: { kind: 'provider-default' }, effort: { kind: 'provider-default' } },
+        'docs-reviewer': { adapter: 'claude', model: { kind: 'provider-default' }, effort: { kind: 'provider-default' } },
+      },
     });
     const session = stubSession();
     const context = stubContext([captainJson({ decision: 'deliver' })]);
+    context.context.callPlayer = async (playerId, prompt, options) => {
+      context.playerCalls.push({ playerId, prompt, options });
+      return { status: 'ok', playerId, turnId: 1, finalText: 'done', resumeToken: `nested-token-${context.playerCalls.length}` };
+    };
 
     await shell.init!(session.session);
     await shell.handleBossTurn(turn('/code nested chain'), context.context);
@@ -9252,6 +9312,20 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
       'docs resumed',
       'docs disposed',
       'code resumed',
+      'lint disposed',
+    ]);
+    expect(context.playerCalls.map(({ playerId, options }) => [playerId, options?.resume])).toEqual([
+      ['code-coder', false],
+      ['code-coder', 'nested-token-1'],
+      ['docs-reviewer', false],
+      ['code-coder', 'nested-token-2'],
+      ['docs-reviewer', 'nested-token-3'],
+      ['code-coder', 'nested-token-4'],
+      ['docs-reviewer', 'nested-token-5'],
+      ['code-coder', 'nested-token-6'],
+      ['code-coder', 'nested-token-8'],
+      ['code-coder', 'nested-token-9'],
+      ['docs-reviewer', 'nested-token-7'],
     ]);
     expect(code.runtimes[0]?.resumes[0]?.result).toMatchObject({
       status: 'ok',
@@ -9906,7 +9980,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     await shell.dispose?.();
   });
 
-  it('preserves complete retention around a capability-less child', async () => {
+  it.each(['rotate', 'clear', 'invalidate'] as const)('preserves complete turn-start retention with a %s token around a capability-less child', async (tokenChange) => {
     const callId = 'code:review:capability-gap';
     const docsId = '30000000-0000-4000-8000-000000000004';
     let codeTurns = 0;
@@ -9914,10 +9988,14 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       async (runtime, runtimeTurn) => {
         codeTurns += 1;
         if (codeTurns === 1) {
+          for (const role of ['coder', 'reviewer']) {
+            await callPlayerAndCommit(runtime, role, `seed ${role}`, runtimeTurn.signal, runtime.session!.playerSessions!.select(role));
+          }
           const state = playbookState('editing');
-          runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
+          runtime.snapshot = runtimeSnapshot('code', state, { turn: 1, roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
           return { outcome: 'quiescent', state };
         }
+        await callPlayerAndCommit(runtime, 'coder', tokenChange, runtimeTurn.signal, runtime.session!.playerSessions!.select('coder'));
         const start = await runtime.ports!.callPlaybook(
           { callId, playbookId: 'review', text: 'review this' },
           runtimeTurn.signal,
@@ -9936,6 +10014,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         };
         runtime.snapshot = runtimeSnapshot('code', result.state, {
           turn: 2,
+          roleResumeTokens: runtime.session!.playerSessions!.snapshot(),
           suspendedCall: {
             callId,
             stateId: 'waitingForChild',
@@ -9958,20 +10037,21 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       'review',
       async (runtime) => {
         const result = quiescentResult('reviewing');
-        runtime.snapshot = runtimeSnapshot('review', result.state, { turn: 1 });
+        runtime.snapshot = runtimeSnapshot('review', result.state, { turn: 1, roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
         return result;
       },
       undefined,
       async (runtime) => {
-        runtime.snapshot = runtimeSnapshot('review', playbookState('ready'));
+        runtime.snapshot = runtimeSnapshot('review', playbookState('ready'), { roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
       },
     );
     const docs = fakePlaybookEntry(
       'docs',
       'docs',
-      async (runtime) => {
+      async (runtime, input) => {
+        await callPlayerAndCommit(runtime, 'coder', 'other job', input.signal, runtime.session!.playerSessions!.select('coder'));
         const result = quiescentResult('drafting');
-        runtime.snapshot = runtimeSnapshot('docs', result.state, { turn: 1 });
+        runtime.snapshot = runtimeSnapshot('docs', result.state, { turn: 1, roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
         return result;
       },
       undefined,
@@ -9984,12 +10064,18 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       sessionIds: [ROOT_ID, CHILD_ID, docsId],
     });
     await shell.init!(stubSession(roster).session);
+    const playerContext = () => {
+      const context = stubContext();
+      context.context.callPlayer = async (playerId, prompt, options) => {
+        if (prompt === 'invalidate') return { status: 'error', playerId, turnId: 2, error: 'provider lost the conversation', ...(options?.resume === false ? {} : { errorCode: 'SESSION_RESUME_REJECTED' as const }) };
+        return { status: 'ok', playerId, turnId: 1, finalText: 'done', ...(prompt === 'clear' ? {} : { resumeToken: prompt === 'rotate' ? 'rotated-token' : prompt === 'other job' ? 'other-job-token' : `${playerId}-before` }) };
+      };
+      return context.context;
+    };
 
     await shell.handleBossTurn(
       turn('/code start'),
-      stubContext([
-        { status: 'ok', turnId: 1, finalText: 'Editing is parked.' },
-      ]).context,
+      playerContext(),
     );
     const prior = shell.exportSettlement();
     expect(prior).toMatchObject({
@@ -10006,9 +10092,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
 
     await shell.handleBossTurn(
       turn('/code call review', 2),
-      stubContext([
-        { status: 'ok', turnId: 2, finalText: 'Review is parked.' },
-      ]).context,
+      playerContext(),
     );
     const nested = shell.exportSettlement();
     expect(nested).toMatchObject({
@@ -10017,13 +10101,18 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         frames: [{ playbookId: 'code' }, { playbookId: 'review' }],
       },
     });
-    expect(nested?.retentionUpdates).toEqual(prior?.retentionUpdates);
+    const priorUpdate = prior!.retentionUpdates[0]!;
+    const nestedUpdate = nested!.retentionUpdates[0]!;
+    if (priorUpdate.kind !== 'retain' || nestedUpdate.kind !== 'retain') throw new Error('expected retained generations');
+    expect(nestedUpdate.generation.frames).toEqual(priorUpdate.generation.frames);
+    expect(nestedUpdate.generation.playerResumeTokens).toEqual({
+      'code-reviewer': 'code-reviewer-before',
+      ...(tokenChange === 'rotate' ? { 'code-coder': 'rotated-token' } : {}),
+    });
 
     await shell.handleBossTurn(
       turn('/docs replace it', 3),
-      stubContext([
-        { status: 'ok', turnId: 3, finalText: 'Docs is parked.' },
-      ]).context,
+      playerContext(),
     );
     const switched = shell.exportSettlement();
     expect(switched).toMatchObject({
@@ -10037,6 +10126,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       kind: 'retain',
       rootPlaybookId: 'docs',
       generation: {
+        playerResumeTokens: { 'code-coder': 'other-job-token' },
         frames: [
           {
             runtime: { state: { stateId: 'drafting' } },
@@ -10080,11 +10170,19 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     await shell.dispose?.();
   });
 
-  it('preserves the exact parked generation when the root is dismissed', async () => {
+  it('preserves a returned child-only player through dismissal, other work, reopening and failed then successful same-session adoption', async () => {
     const code = fakeCodeEntry(
-      async (runtime) => {
+      async (runtime, input) => {
+        if (input.text === 'finish') {
+          const result = terminalResult();
+          runtime.snapshot = runtimeSnapshot('code', result.state, { turn: 2, roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
+          return result;
+        }
+        await callPlayerAndCommit(runtime, 'coder', 'root work', input.signal, runtime.session!.playerSessions!.select('coder'));
+        const child = await runtime.ports!.callPlaybook({ callId: 'returned-child', playbookId: 'docs', text: 'child work' }, input.signal);
+        expect(child.state).toBe('settled');
         const state = playbookState('editing');
-        runtime.snapshot = runtimeSnapshot('code', state, { turn: 1 });
+        runtime.snapshot = runtimeSnapshot('code', state, { turn: 1, roleResumeTokens: runtime.session!.playerSessions!.snapshot() });
         return { outcome: 'quiescent', state };
       },
       undefined,
@@ -10092,16 +10190,36 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         runtime.snapshot = runtimeSnapshot('code', playbookState('ready'));
       },
     );
-    enableGenerationRetention(code);
-    const shell = makeShell(code, { sessionIds: [ROOT_ID] });
+    code.entry.requiredRoleIds = ['coder'];
+    const docs = fakePlaybookEntry('docs', 'docs', async (runtime, input) => {
+      await callPlayerAndCommit(runtime, 'reviewer', input.text, input.signal, runtime.session!.playerSessions!.select('reviewer'));
+      return terminalResult();
+    });
+    docs.entry.requiredRoleIds = ['reviewer'];
+    let failedAdoption = false;
+    enableGenerationRetention(code, [], async () => {
+      if (!failedAdoption) { failedAdoption = true; throw new Error('adoption failed before commit'); }
+    });
+    let shell = makeShell([code, docs], { sessionIds: [ROOT_ID, CHILD_ID] });
     await shell.init!(stubSession(roster).session);
+    const seed = stubContext();
+    seed.context.callPlayer = async (playerId) => ({ status: 'ok', playerId, turnId: 1, finalText: 'done', resumeToken: `${playerId}-original` });
     await shell.handleBossTurn(
       turn('/code start'),
-      stubContext([
-        { status: 'ok', turnId: 1, finalText: 'Editing is parked.' },
-      ]).context,
+      seed.context,
     );
     const parked = shell.exportSettlement();
+    const sourceStore = code.runtimes[0]!.session!.playerSessions!;
+    const expectedTokens = { 'code-coder': 'code-coder-original', 'docs-reviewer': 'docs-reviewer-original' };
+    expect(parked).toMatchObject({ retentionUpdates: [{ kind: 'retain', generation: { playerResumeTokens: expectedTokens, frames: [{ playbookId: 'code' }] } }] });
+    const retained = parked!.retentionUpdates.find((update) => update.kind === 'retain');
+    if (retained?.kind !== 'retain') throw new Error('expected the parked generation');
+    const reopened = makeShell([code, docs]);
+    await reopened.restore(stubSession(roster).session, parked!.snapshot);
+    await reopened.installRetainedGenerations({ code: { ...retained.generation, playerResumeTokens: { 'code-coder': 'stale-hint', 'docs-reviewer': 'stale-child-hint' } } });
+    expect(reopened.exportSnapshot()).toEqual(parked!.snapshot);
+    expect(reopened.exportSnapshot()!.playerSessions['docs-reviewer']?.resumeToken).toBe('docs-reviewer-original');
+    await reopened.dispose?.();
     await shell.handleBossTurn(
       turn('stop this work', 2),
       stubContext([
@@ -10114,6 +10232,66 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       snapshot: { mode: 'chat' },
       retentionUpdates: parked?.retentionUpdates,
     });
+    expect(Object.values(shell.exportSnapshot()!.playerSessions).every((player) => player.resumeToken === undefined)).toBe(true);
+
+    const other = stubContext();
+    other.context.callPlayer = async (playerId, _prompt, options) => {
+      expect(options?.resume).toBe(false);
+      return { status: 'ok', playerId, turnId: 3, finalText: 'other job', resumeToken: 'unrelated-token' };
+    };
+    await shell.handleBossTurn(turn('/docs unrelated work', 3), other.context);
+    for (const turnId of [4, 5]) {
+      const resume = stubContext([captainJson({ action: 'resume', playbookId: 'code' })]);
+      await shell.handleBossTurn(turn('resume the original work', turnId), resume.context);
+      expect(resume.playerCalls).toEqual([]);
+      if (turnId === 4) expect(shell.exportSnapshot()?.mode).toBe('chat');
+    }
+    expect(shell.exportSnapshot()).toMatchObject({ mode: 'engaged.parked', playerSessions: {
+      'code-coder': { resumeToken: expectedTokens['code-coder'] },
+      'docs-reviewer': { resumeToken: expectedTokens['docs-reviewer'] },
+    } });
+    expect(shell.exportSettlement()).toMatchObject({ retentionUpdates: [{ rootPlaybookId: 'code', generation: { playerResumeTokens: expectedTokens } }] });
+
+    const started = deferred<void>();
+    const gate = deferred<PlayerRunResult>();
+    const continuation = stubContext();
+    continuation.context.callPlayer = async (playerId, prompt, options) => {
+      continuation.playerCalls.push({ playerId, prompt, options });
+      if (playerId === 'code-coder') { started.resolve(undefined); return gate.promise; }
+      return { status: 'ok', playerId, turnId: 6, finalText: 'done', resumeToken: 'reviewer-latest' };
+    };
+    const running = shell.handleBossTurn(turn('/code continue original', 6), continuation.context);
+    await started.promise;
+    // The source view cannot publish into or cancel the rebound job's active lane.
+    expect(() => sourceStore.update('coder', 'stale-source-token')).toThrow();
+    expect(() => sourceStore.select('coder')).toThrow();
+    expect(code.runtimes.at(-1)!.session!.playerSessions!.select('coder')).toBe(expectedTokens['code-coder']);
+    gate.resolve({ status: 'ok', playerId: 'code-coder', turnId: 6, finalText: 'done', resumeToken: 'coder-latest' });
+    await running;
+    expect(continuation.playerCalls.map(({ options }) => options?.resume)).toEqual(Object.values(expectedTokens));
+    const latest = shell.exportSettlement()!.retentionUpdates.find((update) => update.kind === 'retain');
+    if (latest?.kind !== 'retain') throw new Error('expected the continued generation');
+    expect(latest.generation.playerResumeTokens).toEqual({ 'code-coder': 'coder-latest', 'docs-reviewer': 'reviewer-latest' });
+
+    await shell.handleBossTurn(turn('stop again', 7), stubContext([captainJson({ action: 'dismiss' })]).context);
+    await shell.handleBossTurn(turn('/docs another unrelated job', 8), other.context);
+    const afterOther = shell.exportSnapshot()!;
+    await shell.dispose?.();
+    shell = makeShell([code, docs], { restoredSession: true, sessionIds: ['90000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000002'] });
+    await shell.restore(stubSession(roster).session, afterOther);
+    await shell.installRetainedGenerations({ code: latest.generation });
+    await shell.handleBossTurn(turn('resume after reopening', 9), stubContext([captainJson({ action: 'resume', playbookId: 'code' })]).context);
+    const resumed = stubContext();
+    resumed.context.callPlayer = async (playerId, prompt, options) => {
+      resumed.playerCalls.push({ playerId, prompt, options });
+      return { status: 'ok', playerId, turnId: 10, finalText: 'done', resumeToken: `${playerId}-after-reopen` };
+    };
+    await shell.handleBossTurn(turn('/code continue after reopening', 10), resumed.context);
+    expect(resumed.playerCalls.map(({ options }) => options?.resume)).toEqual(['coder-latest', 'reviewer-latest']);
+    expect(code.runtimes.at(-1)!.session!.rootSessionId).not.toBe(latest.generation.frames[0]!.rootSessionId);
+    await shell.handleBossTurn(turn('/code finish', 11), stubContext().context);
+    expect(shell.exportSettlement()).toMatchObject({ snapshot: { mode: 'chat' }, retentionUpdates: [{ kind: 'clear', rootPlaybookId: 'code' }] });
+    expect(Object.values(shell.exportSnapshot()!.playerSessions).every((player) => player.resumeToken === undefined)).toBe(true);
     await shell.dispose?.();
   });
 
@@ -10520,7 +10698,7 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         const snapshot = await snapshotWithOutcomes(...priorStop, closeBoss, ...records);
         if (snapshot.mode !== 'engaged.parked') throw new Error('Expected the engaged fixture');
         const { frames: _frames, ...chat } = snapshot;
-        return { ...chat, mode: 'chat', lastAction: 'runtime', lastSettlementStatus: 'ok' };
+        return { ...chat, playerSessions: Object.fromEntries(Object.entries(chat.playerSessions).map(([id, { resumeToken: _token, ...agent }]) => [id, agent])), mode: 'chat', lastAction: 'runtime', lastSettlementStatus: 'ok' };
       }
 
       it('restores the exact ending and the prior diagnostic as frozen history', async () => {
@@ -10530,6 +10708,10 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
         const input = JSON.parse(JSON.stringify(snapshot));
         const replay = assertPlaybookCaptainShellSnapshot(input);
         expect(replay).toEqual(snapshot);
+        expect(() => assertPlaybookCaptainShellSnapshot({ ...snapshot, playerSessions: {
+          ...snapshot.playerSessions,
+          'code-coder': { ...snapshot.playerSessions['code-coder'], resumeToken: 'stale-job-token' },
+        } })).toThrow(/chat snapshot cannot contain working-player tokens/);
         const recorded = replay.journal.at(-2)!.payload as { ending: typeof ending };
         expect(recorded.ending).not.toBe(input.journal.at(-2).payload.ending);
         expect(Object.isFrozen(recorded.ending)).toBe(true);
@@ -14911,7 +15093,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     await shell.dispose?.();
   });
 
-  it('defers offers on an active restored shell and adopts a root from the current ledger', async () => {
+  it('defers offers on an active restored shell and adopts another job without its tokens', async () => {
     const activeDocsId = '70000000-0000-4000-8000-000000000001';
     const code = fakeCodeEntry();
     const docs = fakePlaybookEntry(
@@ -15009,9 +15191,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
       rootSessionId: TARGET_ROOT_ID,
       depth: 0,
     });
-    expect(code.runtimes[0]?.snapshot?.roleResumeTokens).toEqual({
-      coder: 'current-ledger-token',
-    });
+    expect(code.runtimes[0]?.snapshot?.roleResumeTokens).toEqual({});
     expect(resumed.replies[0]).toContain('may duplicate external effects');
     await target.dispose?.();
     await source.dispose?.();
@@ -15354,10 +15534,18 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     expect(code.runtimes[1]?.disposeCount).toBe(1);
   });
 
-  it('adopts a nested generation under fresh identities and the current player ledger', async () => {
+  it('adopts a nested generation from another Captain session under fresh identities and conversations', async () => {
     const adoptionOrder: string[] = [];
-    const code = fakeCodeEntry();
-    const review = fakePlaybookEntry('review', 'review');
+    const fullPrompt = 'Complete the next step using the original retained work and the returned review.';
+    const reset = vi.fn(async () => {});
+    const code = fakeCodeEntry(undefined, undefined, undefined, async (runtime, input) => {
+      const store = runtime.session!.playerSessions!;
+      const result = await runtime.ports!.callPlayer('coder', 'compact next step', input.signal, { resume: store.select('coder'), freshPrompt: fullPrompt });
+      store.update('coder', result.resumeToken);
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1, roleResumeTokens: store.snapshot() });
+      return quiescentResult();
+    });
+    const review = fakePlaybookEntry('review', 'review', async () => terminalResult());
     enableGenerationRetention(code, [], async () => {
       adoptionOrder.push('code');
     });
@@ -15374,6 +15562,7 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     );
     const shell = makeShell([code, review], {
       sessionIds: [SOURCE_ROOT_ID, TARGET_ROOT_ID, TARGET_CHILD_ID],
+      continuity: { beforeCall: async () => {}, acknowledged: () => {}, reset },
       hostCapabilities: {
         code: codeCapabilities,
         review: reviewCapabilities,
@@ -15381,7 +15570,9 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
     });
     const host = stubSession(roster);
     await shell.init!(host.session);
-    const installedGeneration = retainedNestedGeneration();
+    const installedGeneration = { ...retainedNestedGeneration(), playerResumeTokens: {
+      'code-coder': 'foreign-job-coder-token', 'code-reviewer': 'foreign-job-reviewer-token',
+    } };
     await shell.installRetainedGenerations({ code: installedGeneration });
     (
       installedGeneration.frames[0]!.runtime.state as { stateId?: string }
@@ -15515,6 +15706,14 @@ describe('Playbook Captain retained resumption (CAPTAIN-46/47/48)', () => {
         },
       ],
     });
+    const next = stubContext();
+    next.context.callPlayer = async (playerId, prompt, options) => {
+      next.playerCalls.push({ playerId, prompt, options });
+      return { status: 'ok', playerId, turnId: 2, finalText: 'next step done', resumeToken: 'new-captain-job-token' };
+    };
+    await shell.handleBossTurn(turn('/review finish retained review', 2), next.context);
+    expect(next.playerCalls).toMatchObject([{ playerId: 'code-coder', prompt: fullPrompt, options: { resume: false } }]);
+    expect(reset).not.toHaveBeenCalled();
     await shell.dispose?.();
   });
 
