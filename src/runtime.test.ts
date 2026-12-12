@@ -321,6 +321,7 @@ describe('@sublang/playbook/runtime contract module (PBRT-34/35)', () => {
     expect(interfaceProperties(runtimeDts, 'PlaybookRoleBinding')).toEqual([
       'playerId:string',
       'promptIdentity:string',
+      "promptModelScope?:'fresh'|'none'",
     ]);
     expect(interfaceProperties(runtimeDts, 'PlaybookRoleBinding')).toEqual(
       interfaceProperties(linkSpec, 'PlaybookRoleBinding'),

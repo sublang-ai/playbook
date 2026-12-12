@@ -2738,10 +2738,42 @@ function controlNativeSkills(adapter) {
         ? { nativeSkills: false }
         : {};
 }
-function promptIdentity(binding) {
-    return binding.model.kind === 'value'
-        ? binding.model.value
-        : binding.agent.adapter;
+// DR-090 §3: discover only for default selections, once per adapter in
+// this frame. The catalog describes the run's cwd, unlike the seed models.
+async function promptBindings(frame, discover, signal) {
+    const catalogs = new Map();
+    async function bind(role, { playerId, model, agent: { adapter } }) {
+        if (model.kind === 'value' && model.value !== 'default') {
+            return { playerId, promptIdentity: model.value };
+        }
+        const roleOnly = { playerId, promptIdentity: role, promptModelScope: 'none' };
+        if (!discover)
+            return roleOnly;
+        let discovery = catalogs.get(adapter);
+        if (!discovery) {
+            discovery = Promise.resolve().then(() => discover(adapter, signal));
+            catalogs.set(adapter, discovery);
+        }
+        const catalog = await discovery.catch(() => undefined);
+        if (catalog?.status !== 'available')
+            return roleOnly;
+        // A literal alias is passed through to the SDK. An omitted model
+        // instead follows the user's effective configuration, even off-list.
+        const alias = model.kind === 'value'
+            ? catalog.models.find(row => row.id === 'default')
+            : undefined;
+        const selected = catalog.defaultModel;
+        const name = alias
+            ? alias.resolvedModel
+            : catalog.models.find(row => row.id === selected)?.resolvedModel ?? selected;
+        if (!name?.trim() || name === 'default')
+            return roleOnly;
+        // Native Claude can retain the session selection on resume (DR-105).
+        return adapter === 'claude' && model.kind === 'provider-default'
+            ? { playerId, promptIdentity: name, promptModelScope: 'fresh' }
+            : { playerId, promptIdentity: name };
+    }
+    return Object.fromEntries(await Promise.all([...frame.playerBindings].map(async ([role, binding]) => [role, await bind(role, binding)])));
 }
 function rejectConfiguredHostCapabilities(value, path) {
     if (value !== null &&
@@ -3127,6 +3159,7 @@ export const projectUnresolvedEffects = (ledger, references) => {
 };
 export function createPlaybookCaptainShell(options, deps = {}) {
     const loadModule = deps.loadModule ?? ((specifier) => import(specifier));
+    const discoverModels = deps.discoverModels;
     const createSessionId = deps.createSessionId ?? randomUUID;
     const createCaptainRuntime = deps.createCaptainRuntime ?? createDefaultCaptainRuntime;
     const unresolvedEffectSettlement = deps.unresolvedEffectSettlement;
@@ -4845,7 +4878,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             throw cleanupError;
         return outcome.value;
     };
-    const frameSession = (frame) => ({
+    const frameSession = async (frame) => ({
         sessionId: frame.sessionId,
         playbookId: frame.entry.id,
         rootSessionId: frame.rootSessionId,
@@ -4856,18 +4889,12 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             }
             : {}),
         depth: frame.depth,
-        roleBindings: Object.fromEntries([...frame.playerBindings].map(([roleId, binding]) => [
-            roleId,
-            {
-                playerId: binding.playerId,
-                promptIdentity: promptIdentity(binding),
-            },
-        ])),
+        roleBindings: await promptBindings(frame, discoverModels, activeContext?.signal ?? requireSession().signal),
         playerSessions: playerSessionStore(frame),
         ports: createPorts(frame),
     });
     const initFrame = async (frame) => {
-        await frame.runtime.init(frameSession(frame));
+        await frame.runtime.init(await frameSession(frame));
     };
     const clearLeafLedger = () => {
         pendingBossQuestions = undefined;
@@ -7156,7 +7183,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             for (const [index, frame] of adoptedFrames.entries()) {
                 const sourceFrame = generation.frames[index];
                 const targetChild = adoptedFrames[index + 1];
-                await runEffect(() => frame.runtime.adopt(frameSession(frame), sourceFrame.runtime, {
+                await runEffect(async () => frame.runtime.adopt(await frameSession(frame), sourceFrame.runtime, {
                     sourceSessionId: sourceFrame.sessionId,
                     sourceGenerationId: generation.frames[0].rootSessionId,
                     // troubleshooting-2: the source's trace sequence at capture.
@@ -9586,7 +9613,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 for (const [index, frame] of frames.entries()) {
                     restoringPlayerSessionFrame = frame;
                     try {
-                        await frame.runtime.restore(frameSession(frame), snapshot.frames[index].runtime);
+                        await frame.runtime.restore(await frameSession(frame), snapshot.frames[index].runtime);
                     }
                     finally {
                         restoringPlayerSessionFrame = undefined;
