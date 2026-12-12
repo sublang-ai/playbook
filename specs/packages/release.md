@@ -123,7 +123,17 @@ When a push reaches a pull request's branch, the CI workflow shall cancel the ru
 
 #### release-42
 
-When the developer/agent is about to push, they shall run `npm run prepush`, which refuses a tree holding a conflict marker and then runs `spex lint` and the type check, pushing only once it passes ([DR-095](../decisions/095-merge-on-green.md)).
+Before pushing, the developer or agent shall run `npm run prepush` and push only once it passes ([DR-095](../decisions/095-merge-on-green.md)).
+The pre-push check shall stop at the first failure in this order:
+
+1. Refuse conflict markers in the tree, naming each affected file.
+2. Check outgoing commit messages [[git-9](git.md#git-9)] from `origin/<current-branch>` to `HEAD`, using `origin/main` for a new branch. For another destination, `npm run prepush -- <base>` overrides the base. An unavailable base fails the check.
+3. Run `spex lint`.
+4. Run the type check.
+
+#### release-50
+
+When CI runs for a pull request, the required `licensing` job [[release-40](#release-40)] shall fetch full history and fail if the commit message check [[git-9](git.md#git-9)] fails for the pull-request event's base and head SHAs ([DR-095](../decisions/095-merge-on-green.md)).
 
 #### release-43
 
@@ -635,6 +645,13 @@ The test suite shall fail unless the effective `pnpm test` lifecycle, in `pretes
 #### release-44
 
 When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the required-check list it holds is exactly the check names of the jobs the workflow runs for a pull request [[release-40](#release-40)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
+
+#### release-51
+
+When the merge-gate audit checks commit message enforcement, it shall assert both paths:
+
+- In a temporary Git repository, `npm run prepush` refuses a bad outgoing commit before lint, ignores violations confined to the base for existing branches, new branches and explicit bases, and refuses an unavailable base [[release-42](#release-42)].
+- The CI workflow gives `licensing` full history and a blocking step on every pull request that checks the event's base and head SHAs [[release-50](#release-50)].
 
 #### release-45
 
