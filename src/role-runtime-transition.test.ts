@@ -4116,6 +4116,36 @@ describe('DR-032 shared role runtime transition', () => {
     await restored.dispose();
   });
 
+  it.each([
+    { promptIdentity: 'default' },
+    { promptIdentity: 'claude-opus-5-5', promptModelScope: 'fresh' },
+  ] as const)(
+    'keeps a fresh-only model off resumed calls for %j',
+    async identity => {
+      const calls: { prompt: string; resume: string | false; freshPrompt?: string }[] = [];
+      const ports = recordingPorts(async (_role, prompt, _signal, options) => {
+        calls.push({ prompt, ...options });
+        return { status: 'ok', resumeToken: 'thread-1', finalText: 'done' };
+      });
+      const runtime = createXStatePlaybookRuntime(repeatMachine, repeatSpec({
+        composePlayerPrompt: (input, identity) => `Coder ${identity(input.role)}`,
+      }))({ configuredOptions: {}, hostCapabilities: emptyLedgerHostCapabilities() });
+      await runtime.init(session(ports, {
+        roleBindings: { coder: { playerId: 'dev.coder', ...identity } },
+      }));
+      await runtime.handleBossInput(bossTurn('start'));
+      await runtime.handleBossInput(bossTurn('continue'));
+      const roleOnly = `Role: coder\n${PLAYER_FINISH_INSTRUCTION}\n\nCoder (role only)`;
+      const fresh = identity.promptIdentity === 'default'
+        ? roleOnly
+        : `Role: coder · Model: claude-opus-5-5\n${PLAYER_FINISH_INSTRUCTION}\n\nCoder claude-opus-5-5`;
+      expect(calls[0]).toMatchObject({ resume: false, prompt: fresh });
+      expect(calls[1]).toMatchObject({ resume: 'thread-1', prompt: roleOnly });
+      expect(calls[1]?.freshPrompt ?? calls[1]?.prompt).toBe(fresh);
+      await runtime.dispose();
+    },
+  );
+
   it('validates exact bindings and limits prompt lookup to declared roles', async () => {
     const port = vi.fn(async () => ({
       status: 'ok' as const,

@@ -93,7 +93,7 @@ same union without a resume token, `CaptainCallOptions` shall require
 expose optional `allowedTools?: readonly string[]` so an explicit empty list
 requests tool isolation while omission preserves the host Captain's configured
 tools. `PlaybookRuntime.init` shall
-accept a `PlaybookSession` whose optional `roleBindings` maps each local role to exact `playerId` and `promptIdentity` strings and whose optional `playerSessions` implements the exact synchronous store contract in [[playbook-runtime-58](#playbook-runtime-58)], and `PlaybookPorts` shall require
+accept a `PlaybookSession` whose optional `roleBindings` maps each local role to `playerId` and `promptIdentity` strings with optional `promptModelScope` [[playbook-runtime-15](#playbook-runtime-15)] and whose optional `playerSessions` implements the exact synchronous store contract in [[playbook-runtime-58](#playbook-runtime-58)], and `PlaybookPorts` shall require
 the members `callPlayer`,
 `callCaptain`, `callJudge`, `callPlaybook`, `emitStatus`, and
 `emitTelemetry`.
@@ -280,7 +280,7 @@ Nongoverned Boss-question paths shall retain their existing continuation behavio
 
 When `init({ sessionId, playbookId, rootSessionId, parentSessionId,
 parentCallId, depth, roleBindings, playerSessions, ports })` is called with valid identity fields, the
-runtime shall bind that identity and detached optional binding metadata immutably for its lifetime, validate an exact local-role key set with nonempty player and prompt identities when supplied, construct the FSM actor from options that contain no host identity, and start it,
+runtime shall bind that identity and detached optional binding metadata immutably for its lifetime, validate an exact local-role key set with nonempty player ids and nonempty model names where supplied, construct the FSM actor from options that contain no host identity, and start it,
 leaving the FSM in its idle
 state. When `dispose()` is called, the runtime shall stop the
 actor, abort a pending nested call, and drain any pending port
@@ -341,7 +341,7 @@ While a run has heard a Boss reply, when composing a player call, the runtime sh
 
 #### playbook-runtime-105
 
-When composing a player call, the runtime shall make the prompt's first block `Role: <roleId> · Model: <promptIdentity>`, naming the call's local role id and the current prompt identity of its host binding [[playbook-runtime-15](#playbook-runtime-15)], or `Role: <roleId>` alone when the session supplies no role bindings ([DR-090](../decisions/090-every-role-hears-the-boss.md) §3), followed in that block only by the instruction of [[call-continuation-18](call-continuation.md#call-continuation-18)].
+When composing a player call, the runtime shall open with `Role: <roleId>`, appending ` · Model: <model>` only for a model known for that call [[playbook-runtime-15](#playbook-runtime-15)] ([DR-090](../decisions/090-every-role-hears-the-boss.md) §3), followed in that block only by the instruction of [[call-continuation-18](call-continuation.md#call-continuation-18)].
 
 #### playbook-runtime-9
 
@@ -631,7 +631,14 @@ The runtime shall read the bytes of a `playbook.script` event's `output` [[playb
 
 Where the shell constructs CODE, REVIEW, or DECIDE, the initialized runtime shall receive each local role's resolved player id and prompt identity only through the host-supplied `PlaybookSession.roleBindings` of [[playbook-captain-10](playbook-captain.md#playbook-captain-10)]; the runtime and registry shall neither derive nor override those host identities and shall not copy model or player identity into runtime options, machine input, or persisted FSM context.
 Prompt composition shall read the current role binding at invocation time, so restoring an opaque machine snapshot under compatible changed model tuning cannot retain the earlier model identity in a player prompt.
-For a factory-backed artifact, `composePlayerPrompt` shall receive only an invocation-scoped `promptIdentity(roleId)` lookup as its second argument; that lookup shall resolve the current detached binding, fall back to the canonical local role id when bindings are absent, reject undeclared roles, expose no player id or binding map, and remain absent from runtime options, machine input, FSM context, and snapshots.
+The runtime shall treat `promptIdentity` as a model name unless restricted by the binding's transient `promptModelScope`, never accepting a setting such as `default` as a model:
+
+- `fresh` makes the name usable only for that role's fresh prompt, including a fresh fallback.
+- `none` means the identity is the local role id and supplies no model.
+
+For a factory-backed artifact, `composePlayerPrompt` shall receive only an invocation-scoped `promptIdentity(roleId)` lookup as its second argument.
+The lookup shall give the same model as the role line, `(role only)` for a bound role without a known model, or the canonical local role id without bindings.
+It shall reject undeclared roles, expose no player id or binding map, and remain absent from runtime options, machine input, FSM context, and snapshots.
 Each registry shall publish only the summary labels and handoff guards its current FSM owns, with CODE excluding REVIEW's child rounds, REVIEW labeling its review and rebuttal rounds, and DECIDE labeling its independent-proposal round.
 
 #### playbook-runtime-16
@@ -1662,7 +1669,11 @@ Host results shall fail unless they are validated, detached, and frozen before a
 
 #### playbook-runtime-60
 
-When the integration suite initializes a runtime with valid and malformed `PlaybookSession.roleBindings`, it shall fail unless the valid exact local-role map is detached for the runtime lifetime; empty identities, missing or extra local roles, and later caller mutation reject or cannot alter targeting; the invocation-scoped prompt-identity lookup returns the detached current identity or standalone role fallback, rejects undeclared roles, and exposes no player id or binding map; and the FSM options, input, context, and snapshot contain no host player id or prompt identity (verifying [[playbook-runtime-6](#playbook-runtime-6)] and [[playbook-runtime-15](#playbook-runtime-15)]).
+When the integration suite initializes a runtime with valid and malformed `PlaybookSession.roleBindings`, it shall verify that:
+
+- the runtime detaches the exact local-role map, rejects blank names and missing or extra roles, and ignores subsequent caller mutation [[playbook-runtime-6](#playbook-runtime-6)];
+- the role line and lookup omit a literal `default` and give a fresh-only name on a fresh call and fresh fallback but omit it on resume [[playbook-runtime-15](#playbook-runtime-15)] [[playbook-runtime-105](#playbook-runtime-105)];
+- the invocation-scoped lookup returns the current model or role fallback, rejects undeclared roles and exposes no player id or binding map, and FSM options, input, context and snapshots contain no host player id or prompt identity [[playbook-runtime-15](#playbook-runtime-15)].
 
 #### playbook-runtime-56
 
@@ -1672,7 +1683,7 @@ Where the integration suite initializes a runtime with a fake `PlayerSessionStor
 
 When the runtime integration suite drives a shared-factory run whose first role asks the Boss twice before a second role is called, it shall fail unless:
 
-- every player prompt opens with `Role: <roleId> · Model: <promptIdentity>` under bindings and `Role: <roleId>` without them (verifying [[playbook-runtime-105](#playbook-runtime-105)]);
+- every player prompt opens with `Role: <roleId>` and adds ` · Model: <model>` only for a known model (verifying [[playbook-runtime-105](#playbook-runtime-105)]);
 - the resumed asking role reads its marked question and the marked verbatim reply, with no English framing sentence, and its second continuation carries the first exchange before its own (verifying [[playbook-runtime-92](#playbook-runtime-92)] and [[playbook-runtime-104](#playbook-runtime-104)]);
 - the second role, whose Source retains nothing, reads both exchanges in order before its body (verifying [[playbook-runtime-104](#playbook-runtime-104)]);
 - a snapshot exported while parked carries `bossExchanges`, a restored run's next call reads them, a snapshot without the member restores none, a malformed list rejects, and a new entry event starts a run whose call reads none (verifying [[playbook-runtime-104](#playbook-runtime-104)] and [[playbook-runtime-45](#playbook-runtime-45)]).

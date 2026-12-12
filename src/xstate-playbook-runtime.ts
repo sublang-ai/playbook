@@ -6714,43 +6714,48 @@ export function createXStatePlaybookRuntime<
       return session?.roleBindings?.[roleId]?.playerId;
     }
 
-    function promptIdentity(roleId: string): string {
-      if (!declaredRoleIds.includes(roleId)) {
-        throw new TypeError(
-          `${label} prompt identity lookup rejected undeclared role ${roleId}`,
-        );
-      }
-      return session?.roleBindings?.[roleId]?.promptIdentity ?? roleId;
+    // DR-090 §3: the role line and Source's identity placeholders must
+    // agree. A host may know the model for a fresh call only.
+    function promptModel(roleId: string, fresh: boolean): string | undefined {
+      const binding = session?.roleBindings?.[roleId];
+      if (!binding || binding.promptModelScope === 'none' ||
+          (binding.promptModelScope === 'fresh' && !fresh)) return undefined;
+      const model = binding.promptIdentity;
+      return /^(default|provider-default|false|unknown)$/i.test(model.trim()) ? undefined : model;
     }
 
-    // DR-090 §3: the first block names the role and, where the host bound
-    // it, the model the call runs on as configured, so a player can name
-    // both where its project asks (a commit trailer, say).
-    function playerIdentityBlock(roleId: string): string {
-      const binding = session?.roleBindings?.[roleId];
-      const roleLine = binding === undefined
+    function playerIdentityBlock(roleId: string, model?: string): string {
+      const roleLine = model === undefined
         ? `Role: ${roleId}`
-        : `Role: ${roleId} · Model: ${binding.promptIdentity}`;
+        : `Role: ${roleId} · Model: ${model}`;
       // call-continuation-18: the instruction to finish, wait, and verify
       // follows the role line on a line of its own.
       return `${roleLine}\n${PLAYER_FINISH_INSTRUCTION}`;
     }
 
+    // call-continuation-2: any notice goes directly before Boss's answer.
     function composeBoundPlayerPrompt(
       input: PlaybookPlayerInput,
-      resuming = false,
-      // call-continuation-2: placed directly before Boss's answer.
+      mode: 'fresh' | 'resumed' | 'replay' = 'fresh',
       notice?: string,
     ): string {
       const roleId = requireRoleId(input);
+      const model = promptModel(roleId, mode === 'fresh');
+      const resuming = mode === 'resumed';
       let active = true;
-      const lookup: XStatePromptIdentity = (roleId) => {
+      const lookup: XStatePromptIdentity = (role) => {
         if (!active) {
           throw new Error(
             `${label} prompt identity lookup is no longer active`,
           );
         }
-        return promptIdentity(roleId);
+        if (!declaredRoleIds.includes(role)) {
+          throw new TypeError(
+            `${label} prompt identity lookup rejected undeclared role ${role}`,
+          );
+        }
+        if (!session?.roleBindings) return role;
+        return (role === roleId ? model : promptModel(role, false)) ?? '(role only)';
       };
       let body: string;
       try {
@@ -6762,7 +6767,7 @@ export function createXStatePlaybookRuntime<
       // before the body whatever the role, and the asking role's marked
       // continuation carries the exchange it asked.
       return [
-        playerIdentityBlock(roleId),
+        playerIdentityBlock(roleId, model),
         ...bossExchangeBlocks(bossExchanges, input),
         ...markedContinuationBlocks(input, resuming, notice),
         body,
@@ -9850,7 +9855,7 @@ export function createXStatePlaybookRuntime<
         // follow-up of an exchange, as its own block.
         const resumedPrompt = (notice?: string): string =>
           [
-            playerIdentityBlock(roleId),
+            playerIdentityBlock(roleId, promptModel(roleId, false)),
             ...bossExchangeBlocks(bossExchanges, {}),
             ...(notice === undefined ? [] : [notice]),
             followUpBlock!,
@@ -9858,7 +9863,7 @@ export function createXStatePlaybookRuntime<
         const prompt = selectedResume === false
           ? freshPrompt
           : followUpBlock === undefined
-            ? composeBoundPlayerPrompt(input, true)
+            ? composeBoundPlayerPrompt(input, 'resumed')
             : resumedPrompt();
         const callId =
           deferredContinuation?.effectBoundary.callId ??
@@ -9913,33 +9918,33 @@ export function createXStatePlaybookRuntime<
             preExistingBlock === undefined
               ? text
               : `${text}\n\n${preExistingBlock}`;
-          const callFreshPrompt =
+          const fullPrompt = (step: string) =>
             followUpBlock === undefined
-              ? withPreExisting(
-                  notice === undefined
-                    ? freshPrompt
-                    : composeBoundPlayerPrompt(input, false, notice),
-                )
+              ? withPreExisting(step)
               : [
-                  withPreExisting(freshPrompt),
+                  withPreExisting(step),
                   ...(receiptAccount === undefined ? [] : [receiptAccount]),
                   ...(notice === undefined ? [] : [notice]),
                   followUpBlock,
                 ].join('\n\n');
+          const stepNotice = followUpBlock === undefined ? notice : undefined;
+          const callFreshPrompt = fullPrompt(stepNotice === undefined
+            ? freshPrompt
+            : composeBoundPlayerPrompt(input, 'fresh', stepNotice));
           // call-continuation-10: after an exchange that returned no reply the
-          // step's prompt is given again, even on the player's own session.
-          const callPrompt =
-            resume === false || exchange?.replyLost === true
-              ? callFreshPrompt
-              : followUpBlock === undefined
-                ? withPreExisting(
-                    notice === undefined
-                      ? prompt
-                      : composeBoundPlayerPrompt(input, true, notice),
-                  )
-                : notice === undefined
-                  ? prompt
-                  : resumedPrompt(notice);
+          // full step is given again, but the session is still a resume.
+          let callPrompt = callFreshPrompt;
+          if (resume !== false) {
+            if (exchange?.replyLost === true) {
+              callPrompt = fullPrompt(composeBoundPlayerPrompt(input, 'replay', stepNotice));
+            } else if (followUpBlock === undefined) {
+              callPrompt = withPreExisting(
+                notice === undefined ? prompt : composeBoundPlayerPrompt(input, 'resumed', notice),
+              );
+            } else {
+              callPrompt = notice === undefined ? prompt : resumedPrompt(notice);
+            }
+          }
           // playbook-runtime-104: the exchange joins the run's Boss
           // exchanges once its message is composed, before the player starts.
           recordBossWords();
