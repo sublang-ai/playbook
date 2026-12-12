@@ -28,7 +28,7 @@ import type {
   RepositoryEntryOptions,
 } from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
-import type { Effort, PermissionPolicy } from '@sublang/cligent';
+import type { Effort, ModelDiscovery, PermissionPolicy } from '@sublang/cligent';
 import type {
   JsonValue,
   NormalizedError,
@@ -46,6 +46,7 @@ import type {
   PlaybookFailureCode,
   PlaybookFailureEvidence,
   PlaybookPorts,
+  PlaybookRoleBinding,
   PlaybookRunResult,
   PlaybookRuntime,
   PlaybookRuntimeSnapshot,
@@ -213,6 +214,8 @@ export interface InterruptedReport {
 }
 
 export interface PlaybookCaptainDeps {
+  /** The host's adapter catalog in the same working directory as its players. */
+  discoverModels?: (adapter: string, signal: AbortSignal) => Promise<ModelDiscovery>;
   presentTerminalOutputFor?: string;
   onTurnAttachments?: (references: readonly SessionAssetRef[]) => void;
   beginPreparationMedia?: (runtimeSessionId: string) => () => void;
@@ -4671,10 +4674,50 @@ function controlNativeSkills(adapter: string): { nativeSkills?: false } {
     : {};
 }
 
-function promptIdentity(binding: EffectivePlayerBinding): string {
-  return binding.model.kind === 'value'
-    ? binding.model.value
-    : binding.agent.adapter;
+// DR-090 §3: discover only for default selections, once per adapter in
+// this frame. The catalog describes the run's cwd, unlike the seed models.
+async function promptBindings(
+  frame: EngagementFrame,
+  discover: PlaybookCaptainDeps['discoverModels'],
+  signal: AbortSignal,
+): Promise<Record<string, PlaybookRoleBinding>> {
+  const catalogs = new Map<string, Promise<ModelDiscovery>>();
+  async function bind(
+    role: string,
+    { playerId, model, agent: { adapter } }: EffectivePlayerBinding,
+  ): Promise<PlaybookRoleBinding> {
+    if (model.kind === 'value' && model.value !== 'default') {
+      return { playerId, promptIdentity: model.value };
+    }
+    const roleOnly = { playerId, promptIdentity: role, promptModelScope: 'none' } as const;
+    if (!discover) return roleOnly;
+    let discovery = catalogs.get(adapter);
+    if (!discovery) {
+      discovery = Promise.resolve().then(() => discover(adapter, signal));
+      catalogs.set(adapter, discovery);
+    }
+    const catalog = await discovery.catch(() => undefined);
+    if (catalog?.status !== 'available') return roleOnly;
+
+    // A literal alias is passed through to the SDK. An omitted model
+    // instead follows the user's effective configuration, even off-list.
+    const alias = model.kind === 'value'
+      ? catalog.models.find(row => row.id === 'default')
+      : undefined;
+    const selected = catalog.defaultModel;
+    const name = alias
+      ? alias.resolvedModel
+      : catalog.models.find(row => row.id === selected)?.resolvedModel ?? selected;
+    if (!name?.trim() || name === 'default') return roleOnly;
+    // Native Claude can retain the session selection on resume (DR-105).
+    return adapter === 'claude' && model.kind === 'provider-default'
+      ? { playerId, promptIdentity: name, promptModelScope: 'fresh' }
+      : { playerId, promptIdentity: name };
+  }
+  return Object.fromEntries(await Promise.all(
+    [...frame.playerBindings].map(async ([role, binding]) =>
+      [role, await bind(role, binding)] as const),
+  ));
 }
 
 function rejectConfiguredHostCapabilities(value: JsonValue | undefined, path: string): void {
@@ -5267,6 +5310,7 @@ export function createPlaybookCaptainShell(
 ): PlaybookCaptainShell {
   const loadModule =
     deps.loadModule ?? ((specifier: string) => import(specifier));
+  const discoverModels = deps.discoverModels;
   const createSessionId = deps.createSessionId ?? randomUUID;
   const createCaptainRuntime: NonNullable<
     PlaybookCaptainDeps['createCaptainRuntime']
@@ -7402,7 +7446,7 @@ export function createPlaybookCaptainShell(
     return outcome.value;
   };
 
-  const frameSession = (frame: EngagementFrame) => ({
+  const frameSession = async (frame: EngagementFrame) => ({
       sessionId: frame.sessionId,
       playbookId: frame.entry.id,
       rootSessionId: frame.rootSessionId,
@@ -7413,21 +7457,17 @@ export function createPlaybookCaptainShell(
           }
         : {}),
       depth: frame.depth,
-      roleBindings: Object.fromEntries(
-        [...frame.playerBindings].map(([roleId, binding]) => [
-          roleId,
-          {
-            playerId: binding.playerId,
-            promptIdentity: promptIdentity(binding),
-          },
-        ]),
+      roleBindings: await promptBindings(
+        frame,
+        discoverModels,
+        activeContext?.signal ?? requireSession().signal,
       ),
       playerSessions: playerSessionStore(frame),
       ports: createPorts(frame),
     });
 
   const initFrame = async (frame: EngagementFrame): Promise<void> => {
-    await frame.runtime.init(frameSession(frame));
+    await frame.runtime.init(await frameSession(frame));
   };
 
   const clearLeafLedger = (): void => {
@@ -10121,9 +10161,10 @@ export function createPlaybookCaptainShell(
       for (const [index, frame] of adoptedFrames.entries()) {
         const sourceFrame = generation.frames[index]!;
         const targetChild = adoptedFrames[index + 1];
+        const targetSession = await frameSession(frame);
         await runEffect(() =>
           frame.runtime.adopt!(
-            frameSession(frame),
+            targetSession,
             sourceFrame.runtime,
             {
               sourceSessionId: sourceFrame.sessionId,
@@ -12909,7 +12950,7 @@ export function createPlaybookCaptainShell(
           restoringPlayerSessionFrame = frame;
           try {
             await frame.runtime.restore!(
-              frameSession(frame),
+              await frameSession(frame),
               snapshot.frames[index]!.runtime,
             );
           } finally {

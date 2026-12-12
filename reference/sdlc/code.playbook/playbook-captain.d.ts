@@ -2,7 +2,7 @@ import { type Captain, type CaptainSession, type TuningSelection } from '@sublan
 import { type RepositoryEntryMap } from './registry-repository-entry.js';
 import type { RepositoryCapability } from './host-capabilities.js';
 export { isUltracodeSupported } from './ultracode.js';
-import type { Effort, PermissionPolicy } from '@sublang/cligent';
+import type { Effort, ModelDiscovery, PermissionPolicy } from '@sublang/cligent';
 import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookDeliveryRecord, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
 import { type CaptainControllerPort } from '../captain.playbook/captain.playbook.js';
 import type { PlaybookSummaryPolicy } from './code.registry.js';
@@ -88,6 +88,8 @@ export interface InterruptedReport {
     unresolvedEffects?: readonly PlaybookCaptainUnresolvedEffect[];
 }
 export interface PlaybookCaptainDeps {
+    /** The host's adapter catalog in the same working directory as its players. */
+    discoverModels?: (adapter: string, signal: AbortSignal) => Promise<ModelDiscovery>;
     presentTerminalOutputFor?: string;
     onTurnAttachments?: (references: readonly SessionAssetRef[]) => void;
     beginPreparationMedia?: (runtimeSessionId: string) => () => void;

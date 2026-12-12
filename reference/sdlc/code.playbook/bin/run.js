@@ -18,6 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   assertFastModeSupported,
   assertSubagentModelSupported,
+  discoverAgentModels,
 } from "@sublang/cligent";
 import { ultracodeForCall } from "../ultracode.js";
 import { parseRegisteredCommand } from "../registered-command.js";
@@ -1235,6 +1236,7 @@ export async function createCaptainSessionHost({
     else await publication.observe(record);
   } }];
   const shell = createPlaybookCaptainShell(captainOptionsFromConfig(config), {
+    discoverModels: (adapter, signal) => discoverAgentModels(adapter, { cwd, signal }),
     presentTerminalOutputFor: config.scopedWorkflowId,
     onTurnAttachments: (references) => { presentationAttachments = references; },
     beginPreparationMedia: (runtimeSessionId) => mediaProjector.beginPreparation(runtimeSessionId),

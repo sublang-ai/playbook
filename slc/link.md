@@ -249,6 +249,7 @@ interface PlaybookSession {
 interface PlaybookRoleBinding {
   readonly playerId: string;
   readonly promptIdentity: string;
+  readonly promptModelScope?: 'fresh' | 'none';
 }
 
 interface PlaybookPendingBossQuestion {
@@ -743,7 +744,11 @@ A source-appropriate optional seed may remain, and genuine required bootstrap ca
 
 Concrete player binding and prompt identity are host policy and shall not enter `PlaybookRuntimeOptions`, machine input, or the emitted artifact.
 For a shell-hosted runtime, `PlaybookSession.roleBindings` shall carry exactly the runtime's local roles, map each to its resolved player id and current prompt identity, and be the sole source for call targeting, player-facing prompt identity, concurrency keys, and trace player ids.
-The host shall derive `promptIdentity` from the current effective model when present and the established adapter otherwise; a standalone runtime may omit the map and retain only its local role identity.
+The host shall supply a nonblank `promptIdentity` string with the current model name, restricting it with `promptModelScope: 'fresh'` when known only on fresh calls.
+When the model is unknown, the host shall supply the local role id with `promptModelScope: 'none'`.
+A standalone runtime may omit the map and retain only its local role identity.
+For `default`, a reset (`false`), or no effective pin, the host shall use Cligent's model catalog for the player's adapter and working directory, resolving its selected alias to the reported model; a fresh default shall not establish a retained Claude session's model.
+A setting, adapter, or placeholder shall not count as a known model, and prompt identity shall not change call settings or session continuity.
 
 ## PlaybookPorts contract
 
@@ -1161,9 +1166,10 @@ The runtime shall compose the actual player prompt from the state's
 `PlayerInput`.
 The shared-factory `composePlayerPrompt` seam shall receive an
 invocation-scoped `promptIdentity(roleId)` lookup as its second argument.
-The lookup shall return the current detached session binding's prompt identity,
+The lookup shall return the same known model as the role line, `(role only)` for a bound role without a known model,
 or the canonical local role id when bindings are absent, and shall reject an
 undeclared role.
+The runtime shall use a fresh-only model only for that role's fresh prompt, including a fresh fallback, and shall never treat `default` as a model.
 It shall expose neither the resolved player id nor the binding map, and the
 runtime shall not place the lookup or any value read through it in options,
 machine input, FSM context, or a persisted snapshot.
@@ -1187,7 +1193,7 @@ These framework blocks never enter `invoke.input.prompt` or persisted FSM contex
 The shared runtime hands a composer the call's input without `pendingBossQuestion` and `bossReply` and builds the continuation itself, so a player of any language reads it as structure (DR-090).
 Before the composer's result it places, in order:
 
-- `Role: <roleId> · Model: <promptIdentity>`, naming the call's local role and its current binding's prompt identity, or `Role: <roleId>` alone without bindings;
+- `Role: <roleId>`, appending ` · Model: <model>` only when the model is known for that call, including a fresh-only model only for a fresh call or fallback;
 - once the run has heard a Boss reply, the run's Boss exchanges so far, each a `? ⟶` line and the verbatim question, then a `Boss ⟶` line and the verbatim reply, an exchange for Boss's words routed to a call that asked nothing reading as its reply block alone, whatever the role and whether or not the Source retains them, leaving out the one exchange the call's own continuation carries;
 - for a call after a Boss reply, the marked verbatim question, only for a fresh conversation, and the marked verbatim reply.
 
