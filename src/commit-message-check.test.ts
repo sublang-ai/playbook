@@ -73,10 +73,7 @@ function expectViolations(
   const diagnostics = run.stderr.split('\n');
   for (const [hash, lines] of Object.entries(violations)) {
     for (const line of lines) {
-      expect(
-        diagnostics.some((diagnostic) => diagnostic.includes(hash) && diagnostic.includes(line)),
-        `missing diagnostic for ${hash}: ${line}`,
-      ).toBe(true);
+      expect(diagnostics).toContain(`${hash}: ${line}`);
     }
   }
 }
