@@ -4641,9 +4641,9 @@ describe('CAPTAIN-38 validated actions and command table', () => {
       'player-token-1',
       false,
       'player-token-2',
-      'player-token-4',
+      false,
       'player-token-5',
-      'player-token-3',
+      false,
       'player-token-6',
     ]);
     expect(harness.visiblePlayerSets).toContainEqual([

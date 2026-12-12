@@ -6,7 +6,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QUESTION, questionRegistry } from '../../../acceptance-fixtures/captain-question-flow.js';
-import { createEvent } from '@sublang/cligent';
+import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { assign, createMachine } from 'xstate';
 import { describe, expect, it } from 'vitest';
 import {
@@ -977,6 +977,7 @@ describe('a stopped player call continued by recovery', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     const order: string[] = [];
     const players: string[] = [];
+    const playerResumes: Array<string | undefined> = [];
     const preparations: string[] = [];
     const closings: string[] = [];
     const applies: any[] = [];
@@ -991,7 +992,7 @@ describe('a stopped player call continued by recovery', () => {
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
-      async *run(prompt: string) {
+      async *run(prompt: string, options?: AgentOptions) {
         let result: string;
         if (prompt.includes('Check whether existing instructions already answer')) {
           order.push('question-check');
@@ -1029,6 +1030,7 @@ describe('a stopped player call continued by recovery', () => {
         } else {
           order.push('player');
           players.push(prompt);
+          playerResumes.push(options?.resume);
           if (players.length === 1 && (kind === 'follow-up' || kind === 'blocked-follow-up')) {
             throw new Error('missing local prerequisite');
           }
@@ -1128,7 +1130,7 @@ describe('a stopped player call continued by recovery', () => {
     };
     controller = await openSessionHost({ ...options, mode: 'new' });
     return {
-      dir, order, players, preparations, closings, applies, steps, writes, options, git,
+      dir, order, players, playerResumes, preparations, closings, applies, steps, writes, options, git,
       decide(next: string) { decision = next; },
       get controller() { return controller!; },
       set controller(next) { controller = next; },
@@ -1251,15 +1253,23 @@ describe('a stopped player call continued by recovery', () => {
       expect(exchangeSteps(h.steps).slice(3).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
         .toEqual([[4, false], [5, true], [6, true]]);
 
-      // A host's selection likewise opens a turn and its allowance, and its
-      // stop with the allowance spent prepares nothing either.
+      // Reopening the same session preserves this already-started call's
+      // latest acknowledged provider hint before the host selects Retry.
       h.order.length = 0;
+      expect(h.playerResumes).toEqual([undefined, ...Array(5).fill('fixture-token')]);
+      const id = h.controller.sessionId;
+      await h.controller.dispose();
+      h.controller = await openSessionHost({ ...h.options, mode: 'resume', sessionId: id });
+      expect(h.order).toEqual([]);
+      // A host's selection opens a turn and its allowance; its stop with
+      // the allowance spent prepares nothing either.
       const retried = await h.controller.submitRuntimeAction(retry.id);
       expect(retried.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
       expect(h.order).toEqual(['apply:selected', 'player', 'judge', 'player', 'judge', 'player', 'judge', 'closing']);
       expect(h.applies.slice(1)).toEqual([{ actionId: retry.id, disposition: 'failed' }]);
       expect(h.preparations).toHaveLength(1);
       expect(h.players).toHaveLength(9);
+      expect(h.playerResumes.slice(6)).toEqual(Array(3).fill('fixture-token'));
       // The continued call keeps its identity and its places.
       expect(exchangeSteps(h.steps).slice(6).map(({ exchange }) => [exchange.ordinal, exchange.allowance]))
         .toEqual([[7, false], [8, true], [9, true]]);
@@ -1591,6 +1601,7 @@ describe('the answer to a deferred question lost with the process', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
     const order: string[] = [];
     const players: string[] = [];
+    const playerResumes: Array<string | undefined> = [];
     const preparations: string[] = [];
     // Every progress write that landed while the loss is armed, in order.
     const writes: any[] = [];
@@ -1604,7 +1615,7 @@ describe('the answer to a deferred question lost with the process', () => {
     let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
     class Adapter {
       readonly agent = 'claude-code';
-      async *run(prompt: string) {
+      async *run(prompt: string, options?: AgentOptions) {
         let result: string;
         if (prompt.includes('Check whether existing instructions already answer')) {
           order.push('question-check');
@@ -1628,6 +1639,7 @@ describe('the answer to a deferred question lost with the process', () => {
         } else {
           order.push('player');
           players.push(prompt);
+          playerResumes.push(options?.resume);
           if (players.length === 1) {
             // The player changes the repository and asks Boss.
             await writeFile(join(dir, 'draft.txt'), 'draft\n');
@@ -1703,7 +1715,7 @@ describe('the answer to a deferred question lost with the process', () => {
     };
     controller = await openSessionHost({ ...options, mode: 'new' });
     return {
-      dir, order, players, preparations, writes, options, git,
+      dir, order, players, playerResumes, preparations, writes, options, git,
       arm() { armed = true; },
       decide(next: string) { decision = next; },
       check(next: string) { check = next; },
@@ -1873,12 +1885,13 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
       expect(restored.snapshot.pendingBossQuestions.map(({ question }: any) => question)).toEqual([ASKED]);
       expect(h.controller.listRuntimeActions()).toEqual([]);
-      // Boss answers again: the same call's next exchange carries the
-      // question and his answer, and the run ends.
+      // The lost turn never called the player. Its unconsumed conversation
+      // already has the question, so only Boss's answer accompanies the task.
       const done = await h.controller.handleBossTurn(ANSWER);
       expect(done.snapshot.mode).toBe('chat');
       expect(h.players).toHaveLength(2);
-      expect(h.players[1]).toContain(`? ⟶\n${ASKED}`);
+      expect(h.playerResumes).toEqual([undefined, 'fixture-token']);
+      expect(h.players[1]).not.toContain(ASKED);
       expect(h.players[1]).toContain(`Boss ⟶\n${ANSWER}`);
       const callIds = done.effectLedger.boundaries.map(({ callId }: any) => callId);
       expect(callIds).toEqual(['player-1', 'player-2']);

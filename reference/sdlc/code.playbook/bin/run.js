@@ -11,7 +11,7 @@ import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
 import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
 import { createSessionMediaProjector } from "./session-media.js";
-import { attachSessionHints, validateSessionContext } from "./portable-codec.js";
+import { attachRetainedHints, attachSessionHints, validateSessionContext } from "./portable-codec.js";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -1212,8 +1212,8 @@ export async function createCaptainSessionHost({
     }
     sourceSnapshot = recovered.snapshot;
   }
-  if (sourceSnapshot !== undefined && !interrupted && typeof sessionLease.consumeHints === "function") {
-    sourceSnapshot = attachSessionHints(sourceSnapshot, await sessionLease.consumeHints());
+  if (sourceSnapshot !== undefined && typeof sessionLease.readHints === "function") {
+    sourceSnapshot = attachSessionHints(sourceSnapshot, await sessionLease.readHints());
   }
   let presentationAttachments = [];
   const mediaProjector = createSessionMediaProjector({ lease: sessionLease, onEvidence: (asset, origin) => shell.recordMediaEvidence(asset, origin.runtimeSessionId) });
@@ -1252,8 +1252,12 @@ export async function createCaptainSessionHost({
       readRunRecord: (options) => sessionLease.readStream(options),
     } : {}),
     continuity: {
-      async beforeCall(participantId) { sessionLease.clearHint?.(participantId); await sessionLease.assertOwner(); },
-      acknowledged(participantId, token) { sessionLease.acknowledgeHint?.(participantId, token); },
+      async beforeCall(participantId, rootId) {
+        if (sessionLease.clearHint) await sessionLease.clearHint(participantId, rootId);
+        else await sessionLease.assertOwner();
+      },
+      acknowledged(participantId, token, rootId) { sessionLease.acknowledgeHint?.(participantId, token, rootId); },
+      adopted(source, target) { sessionLease.moveHints?.(source, target); },
       async reset(participantId, reason) { await sessionLease.append({ type: "continuity_reset", timestamp: Date.now(), participantId, reason }); },
     },
     unresolvedEffectSettlement: {
@@ -1499,6 +1503,8 @@ export async function installRetainedGenerationsForLaunch({
     });
     authoritative = record.retainedGenerations ?? {};
     reported = record.snapshot.reportedEvidence;
+  } else if (lease.readHints) {
+    authoritative = attachRetainedHints(authoritative, await lease.readHints());
   }
   await reconcileRepositoryEffects?.();
   if (freshBoundary !== undefined) {

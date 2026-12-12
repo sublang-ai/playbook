@@ -489,7 +489,7 @@ it('keeps only the earlier failed run in idle investigation reach after delivere
     });
     controls.loseReplay = true;
     // Reopen without a provider hint so the decision receives its history from the journal.
-    controller.lease.clearHint('captain');
+    await controller.lease.clearHint('captain');
     const previousCalls = prompts.length;
     const delivered = await controller.submitShellAction(closeId);
     expect(endings(delivered)).toEqual([ending]);

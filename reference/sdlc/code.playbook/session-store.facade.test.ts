@@ -150,7 +150,7 @@ function credentialSnapshot(execution: ReturnType<typeof executionProjection>) {
     playerSessions: Object.fromEntries(
       structural.players.map(({ id, ...agent }: any) => [
         id,
-        { ...agent, resumeToken: 'player-resume-secret' },
+        agent,
       ]),
     ),
     issuedSessionIds: [captainRuntimeId],
@@ -197,7 +197,6 @@ async function publishCredentialManifest(sessionsDir: string) {
   const attemptId = '94000000-0000-4000-8000-000000000010';
   await privateLease.beginTurn({input:'hello',attemptId,attemptedExecutionProjection:execution});
   privateLease.acknowledgeHint('captain','captain-resume-secret');
-  privateLease.acknowledgeHint('dev.coder','player-resume-secret');
   await privateLease.settle({attemptId,snapshot:credentialSnapshot(execution),unresolvedEffects:[]});
   await privateLease.release();
   return readFixtureManifest(join(sessionsDir,`${sessionId}.json`));

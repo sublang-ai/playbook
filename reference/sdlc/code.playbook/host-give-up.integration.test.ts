@@ -367,6 +367,9 @@ describe('host-selected give-up over a real session host', () => {
         // The run is gone and is not offered back.
         expect(stopped.snapshot.frames ?? []).toHaveLength(0);
         expect(stopped.retainedGenerations?.code).toBeUndefined();
+        const conversation = controller.shell.exportSnapshot()!.captain.conversation;
+        expect(conversation).toMatchObject({ kind: 'needsCatchUp', resume: 'token:1' });
+        expect(await controller.lease.readHints()).toEqual({ jobs: {}, captain: conversation });
       } finally {
         await controller.dispose();
       }

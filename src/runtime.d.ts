@@ -20,6 +20,8 @@ export interface PlayerCallOptions {
     resume: string | false;
     /** Complete task and clarification context if the host must start fresh. */
     freshPrompt?: string;
+    /** This fresh selection recovers a logical call with a prior exchange. */
+    continuedCall?: true;
 }
 export interface PlayerSessionStore {
     select(roleId: string): string | false;
