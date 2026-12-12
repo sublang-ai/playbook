@@ -1891,6 +1891,7 @@ and passed-through `playbook.trace` shall carry the active id as both
 session and root-session id with depth zero.
 The shell bridge shall forward `resume: false` and exact root-scope tokens to the bound host player, reject stale or foreign selections before dispatch, and preserve the host's returned `resumeToken` [[playbook-captain-10](#playbook-captain-10)].
 With a real linked player and controlled catalog responses, the suite shall verify the explicit name, the resolved `default` alias, the effective default for reset and omitted models, and role-only prompts on missing evidence, with unchanged settings and continuation [[playbook-captain-10](#playbook-captain-10)].
+For an unpinned Claude player, the suite shall verify that a known default appears on the fresh call and only the role appears on resume [[playbook-captain-10](#playbook-captain-10)].
 A real tmux-play integration shall verify that direct and routed starts and the fresh target of a switch each begin at `resume: false` even with a reused player id [[playbook-captain-26](#playbook-captain-26)].
 The suite shall verify that these starts emit no continuity reset [[playbook-captain-10](#playbook-captain-10)] and preserve the fixed roster and Captain conversation [[playbook-captain-26](#playbook-captain-26)].
 The suite shall fail unless same-job delivery, an answer to a pending question, and retry keep the owning job's latest safe token, including a retry whose first exchange never started [[playbook-captain-26](#playbook-captain-26)].

@@ -7183,7 +7183,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             for (const [index, frame] of adoptedFrames.entries()) {
                 const sourceFrame = generation.frames[index];
                 const targetChild = adoptedFrames[index + 1];
-                await runEffect(async () => frame.runtime.adopt(await frameSession(frame), sourceFrame.runtime, {
+                const targetSession = await frameSession(frame);
+                await runEffect(() => frame.runtime.adopt(targetSession, sourceFrame.runtime, {
                     sourceSessionId: sourceFrame.sessionId,
                     sourceGenerationId: generation.frames[0].rootSessionId,
                     // troubleshooting-2: the source's trace sequence at capture.

@@ -10161,9 +10161,10 @@ export function createPlaybookCaptainShell(
       for (const [index, frame] of adoptedFrames.entries()) {
         const sourceFrame = generation.frames[index]!;
         const targetChild = adoptedFrames[index + 1];
-        await runEffect(async () =>
+        const targetSession = await frameSession(frame);
+        await runEffect(() =>
           frame.runtime.adopt!(
-            await frameSession(frame),
+            targetSession,
             sourceFrame.runtime,
             {
               sourceSessionId: sourceFrame.sessionId,
