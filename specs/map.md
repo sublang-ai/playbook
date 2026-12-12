@@ -155,7 +155,7 @@ meta.md       The spec of specs
 | [compiler-child-validation.md](packages/compiler-child-validation.md) | Canonical public child-result validation in generated FSMs without runner construction |
 | [compiler-workflow-contracts.md](packages/compiler-workflow-contracts.md) | Packaged builtin output contracts, source-owned caller predicates, and interface drift checks |
 | [fsm-scaffolding.md](packages/fsm-scaffolding.md) | Optional exact GEARS constants and incomplete typed FSM authoring scaffold |
-| [git.md](packages/git.md) | Commit preparation, message format, AI co-authorship, and pre-push and required PR message checks |
+| [git.md](packages/git.md) | Commit preparation, message format, AI co-authorship, permitted trailers, session links and the commit message check |
 | [licensing.md](packages/licensing.md) | SPDX header scope, requirements, and repository checks |
 | [link-experiments.md](packages/link-experiments.md) | Isolated matched Playbook 13.2 compiler-definition experiments and frozen input identity |
 | [link-materialization.md](packages/link-materialization.md) | Optional link materialization, supported labelled/nested CODE profile, compiled parallel shape, strict descriptor, atomic emission, and semantic closure |
@@ -167,4 +167,4 @@ meta.md       The spec of specs
 | [session-persistence.md](packages/session-persistence.md) | Session manifest file, segmented replay log and blob parts, earlier formats unsupported at run time, export and deletion |
 | [session-storage.md](packages/session-storage.md) | Shared session files, recovery, replay context, hints, conversion of earlier formats and deletion |
 | [recovery.md](packages/recovery.md) | Captain preparation and durable interrupted-step recovery |
-| [release.md](packages/release.md) | Versioning, package surfaces, the merge gate into `main`, release workflow, smoke, and live acceptance |
+| [release.md](packages/release.md) | Versioning, package surfaces, the merge gate into `main` including pre-push and required pull-request checks, release workflow, smoke, and live acceptance |

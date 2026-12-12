@@ -47,10 +47,11 @@ A commit message shall contain no trailers other than single-line co-author cred
 ### git-8
 
 A commit message shall contain no link to an agent session anywhere in the subject, body or trailers.
-The check shall recognize the following links case-insensitively, including links embedded in prose:
+The check shall flag only these URL forms, matched case-insensitively even in prose, with a nonempty path segment immediately after the listed prefix:
 
-- HTTP(S) links under `/code/`, `/chat/` or `/share/` on `claude.ai`, or under `/codex/`, `/c/` or `/share/` on `chatgpt.com` or `chat.openai.com`, including subdomains.
-- Links on any host with an identifier after `/session/` or `/sessions/` or in a `session`, `session_id` or `sessionId` query parameter, and `codex://threads/<id>` links.
+- HTTP(S) on `claude.ai` or its subdomains with path prefix `/code/`, `/chat/` or `/share/`.
+- HTTP(S) on `chatgpt.com`, `chat.openai.com` or their subdomains with path prefix `/codex/`, `/c/` or `/share/`.
+- `codex://threads/`.
 
 ### git-9
 
@@ -82,6 +83,7 @@ When the integration test runs the check over commits in a temporary Git reposit
 - Messages with no credits or with multiple lawful credits, including `gpt-6.3-astra`, `Claude Fable 5.2`, `Claude-Opus-4.8[1m]` and a role alone, pass [[git-4](#git-4)].
 - Each listed setting, alias or placeholder, `opus[1m]`, a wrong role or address and malformed credits even outside the trailer block fail [[git-4](#git-4)].
 - Prose containing colons and a GitHub merge whose title begins with `feat:` pass, while `Signed-off-by`, `Claude-Session` and an extra trailer on a merge fail even with a different configured trailer separator [[git-7](#git-7)].
-- Each recognized session link form fails, covering subjects, prose, trailers and merge titles, while ordinary links pass [[git-8](#git-8)].
+- Each recognized session link form fails, covering subjects, prose, trailers and merge titles [[git-8](#git-8)].
+- Ordinary links pass, including bare route prefixes, repository links containing `/session/` or `/sessions/` and documentation links with a `session`, `session_id` or `sessionId` query parameter [[git-8](#git-8)].
 - A range with two bad commits, one reachable only through a second parent, reports every offending hash and line on standard error and exits 1 [[git-9](#git-9)].
 - Clean and empty ranges exit 0 even with violations in the base history, while missing revisions and shallow history produce diagnostics and exit 2 [[git-9](#git-9)].
