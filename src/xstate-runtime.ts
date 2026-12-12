@@ -39,6 +39,7 @@ import type {
   PlaybookRepositoryObservation,
   PlaybookRepositoryDisposition,
   PlaybookRepositoryReceipt,
+  PlaybookRoleBinding,
   PlaybookRuntimeSnapshot,
   PlaybookSession,
   PlaybookState,
@@ -463,31 +464,26 @@ function capturedRoleBindings(
   if (!isRecord(captured)) {
     throw new TypeError('playbook session roleBindings must be an object');
   }
-  const bindings: Record<
-    string,
-    { readonly playerId: string; readonly promptIdentity: string }
-  > = {};
+  const bindings: Record<string, PlaybookRoleBinding> = {};
   for (const [roleId, value] of Object.entries(captured)) {
     requireNonEmptyString(roleId, 'playbook session roleBindings role id');
+    const path = `playbook session roleBindings.${roleId}`;
     if (!isRecord(value)) {
-      throw new TypeError(
-        `playbook session roleBindings.${roleId} must be an object`,
-      );
+      throw new TypeError(`${path} must be an object`);
     }
-    rejectUnknownKeys(
-      value,
-      ['playerId', 'promptIdentity'],
-      `playbook session roleBindings.${roleId}`,
-    );
+    rejectUnknownKeys(value, ['playerId', 'promptIdentity', 'promptModelScope'], path);
+    const promptIdentity = requireNonEmptyString(value.promptIdentity, `${path}.promptIdentity`);
+    const scope = value.promptModelScope;
+    if (scope !== undefined && scope !== 'fresh' && scope !== 'none') {
+      throw new TypeError(`${path}.promptModelScope must be fresh or none`);
+    }
+    if (scope === 'none' && promptIdentity !== roleId) {
+      throw new TypeError(`${path}.promptIdentity must be the local role without a model`);
+    }
     defineEnumerableDataProperty(bindings, roleId, Object.freeze({
-      playerId: requireNonEmptyString(
-        value.playerId,
-        `playbook session roleBindings.${roleId}.playerId`,
-      ),
-      promptIdentity: requireNonEmptyString(
-        value.promptIdentity,
-        `playbook session roleBindings.${roleId}.promptIdentity`,
-      ),
+      playerId: requireNonEmptyString(value.playerId, `${path}.playerId`),
+      promptIdentity,
+      ...(scope === undefined ? {} : { promptModelScope: scope }),
     }));
   }
   return Object.freeze(bindings);

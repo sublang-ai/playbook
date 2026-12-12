@@ -30,6 +30,8 @@ export interface PlayerSessionStore {
 export interface PlaybookRoleBinding {
     readonly playerId: string;
     readonly promptIdentity: string;
+    /** Absent for a known model. With 'none', promptIdentity is the role id. */
+    readonly promptModelScope?: 'fresh' | 'none';
 }
 export interface CaptainCallOptions {
     visibility: 'visible' | 'hidden';

@@ -72,9 +72,10 @@ declare const playerAdapter: {
 };
 
 // Roles are local workflow identities. Players are stable provider
-// conversations owned by the logical Captain session. `promptIdentity` is
-// the current model name, or the player's adapter when provider-default is
-// selected; rebuild it from current compatible tuning on restore.
+// conversations within a root job. Rebuild promptIdentity from the current
+// model selection on restore. Use promptModelScope: 'fresh' for a model
+// known only for fresh calls, or the role id with promptModelScope: 'none'
+// when no model is known.
 const roleBindings = {
   coder: {
     playerId: 'team.coder',
@@ -206,14 +207,21 @@ manifests inside schema-9 manifest files.
 Local hints may rehydrate the current checkpoint; retained generations never
 restore provider tokens. Convert earlier sessions with `playbook sessions upgrade`
 instead of guessing identity or effect evidence. On a compatible
-restore, rebuild
-`promptIdentity` from the current model selection (or adapter for an explicit
-provider-default selection) and rebuild live host capabilities under the
+restore, rebuild `promptIdentity` from the current model selection and
+rebuild live host capabilities under the
 current lease, so neither invocation identity nor repository authority comes
 from stale machine state. Trace data, tokens, repository projections, and
 capability functions never enter Boss-visible status text or configured
 options. Because trace observers do receive opaque resume tokens, persisted
 traces should be protected as sensitive data.
+
+For default selections the shared host passes the shell a `discoverModels`
+callback backed by Cligent's `discoverAgentModels` in the session working
+directory. A literal `default` row names its model through `resolvedModel`.
+An unpinned call uses the catalog's `defaultModel`, resolving its row when
+available. An unpinned Claude resume can retain a different model, so a
+fresh default cannot identify it. Without a known model the prompt names
+only the role. These facts never change the selection sent to the adapter.
 
 A script step leaves its record on `playbook.script` telemetry, emitted once
 the command exits, at a zero or nonzero status alike:

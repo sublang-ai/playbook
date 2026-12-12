@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-10-12).
+Accepted (2026-10-12), revised (2026-12-11).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-063](063-failures-explain-themselves.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md).
 Amended by [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
@@ -46,11 +46,16 @@ Considered and declined:
 2. **Markers, not sentences.**
    A line `? ⟶` precedes each question and a line `Boss ⟶` each reply, in the exchange block and the continuation blocks alike, with no other framing words.
    A Chinese or an English player reads them as structure, not as a foreign instruction.
-3. **The prompt names the role and the model.**
-   Every player prompt's first block reads `Role: <role> · Model: <model>`: the local role the machine names and the model the host's binding configures, its prompt identity.
+3. **The prompt names the role and, when known, the running model.**
+   Every player prompt opens with `Role: <role>` for the machine's local role, followed by ` · Model: <model>` only when the model is known before the call.
+   Keep an explicit model name.
+   For `default`, a reset (`false`) or no effective pin, use Cligent's model catalog for the player's adapter and working directory, resolving the selected alias to its reported model.
+   The defaults for seeding a configuration do not establish a call's model, and the call's own initialization report comes too late for its prompt.
+   A fresh default cannot establish a retained Claude session's model ([DR-105](105-runtime-owned-seed-and-delegation.md)).
+   Without a known model, including without bindings, give the role alone and credit the contributor by role alone where Git attribution is required.
+   A setting, adapter or placeholder never counts as a model.
+   These names affect only prompt composition, leaving call settings and session continuity unchanged.
    The same block then tells the player to finish the step and report its result in this reply, and to wait for and verify any work it starts ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
-   A runtime without bindings names the role alone.
-   A commit trailer the project's Git spec asks for can then name both.
 4. **A reply names each commit and its branch.**
    - The repository observation records the branch HEAD names, absent for a detached HEAD or a directory that is not a repository yet; no receipt reads it, and the repository check of a call that keeps a baseline requires HEAD to still name it, a call that keeps none being told the branch where it differs ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
    - A step's commit statements name that branch: DR-088 §3's statements, a failed turn's included ([DR-089](089-judge-replies-take-the-machines-shapes.md) §3).

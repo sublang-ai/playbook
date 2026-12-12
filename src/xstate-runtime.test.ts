@@ -10,6 +10,7 @@ import type {
   PlaybookCallResult,
   PlaybookCallStart,
   PlaybookPendingCall,
+  PlaybookRoleBinding,
   PlaybookRuntimeSnapshot,
   PlaybookStateValue,
   PlaybookSuspendedCall,
@@ -3061,6 +3062,16 @@ describe('DR-032 schema-4 runtime boundaries', () => {
     });
     expect(Object.isFrozen(captured.roleBindings)).toBe(true);
     expect(Object.isFrozen(captured.roleBindings?.coder)).toBe(true);
+
+    const captureScope = (promptModelScope: unknown, promptIdentity = 'model') =>
+      snapshotPlaybookSession({
+        ...captured,
+        roleBindings: { coder: { ...binding, promptIdentity, promptModelScope } as PlaybookRoleBinding },
+      }).roleBindings?.coder.promptModelScope;
+    expect(captureScope('fresh')).toBe('fresh');
+    expect(captureScope('none', 'coder')).toBe('none');
+    expect(() => captureScope('none')).toThrow('must be the local role');
+    expect(() => captureScope('other')).toThrow('promptModelScope');
 
     expect(() =>
       snapshotPlaybookSession({

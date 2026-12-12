@@ -777,7 +777,14 @@ in [[playbook-captain-29](#playbook-captain-29)], and pass sub-runtime
 Hidden sub-runtime judge calls shall stay fresh and isolated and
 shall never resume or replace the pinned durable-conversation token
 ([[playbook-captain-31](#playbook-captain-31)]).
-The shell shall derive each local role's current prompt identity from that binding's concrete model value or, for a provider-default selection, from the established player's adapter, and shall initialize the created runtime with `PlaybookSession.roleBindings` carrying exactly that prompt identity and the resolved player id, so compiled prompts and traces distinguish semantic role from conversation owner without persisting host identity in FSM options or context ([[playbook-runtime-15](playbook-runtime.md#playbook-runtime-15)]).
+The shell shall supply each resolved player id and prompt identity through `PlaybookSession.roleBindings` [[playbook-runtime-15](playbook-runtime.md#playbook-runtime-15)] without changing call settings or session identity ([DR-090](../decisions/090-every-role-hears-the-boss.md) §3).
+For each binding the shell shall take the explicit model name or, for a default selection, consult the adapter catalog supplied by the host, which the shared session host shall obtain from Cligent in the session working directory:
+
+- For a literal `default` with its own catalog row, use only that row's `resolvedModel`. The unconfigured selection can differ.
+- For `default` without its own row, an unpinned player or a `false` role override, use the effective `defaultModel`, taking its row's `resolvedModel` when available.
+- An unpinned Claude selection applies to a fresh call only, since a resume can retain the session's model.
+- Where the host supplies no catalog, discovery fails or no name can be resolved, supply no model. Never substitute a setting, adapter or seed.
+
 When hidden `context.callCaptain` returns a non-`ok` status or an
 `ok` status without `finalText`, the wrapper shall throw for that
 sub-runtime `callJudge`; otherwise it shall return `finalText`.
@@ -1883,6 +1890,7 @@ The root runtime init argument, bounded ledger, shell FSM telemetry,
 and passed-through `playbook.trace` shall carry the active id as both
 session and root-session id with depth zero.
 The shell bridge shall forward `resume: false` and exact root-scope tokens to the bound host player, reject stale or foreign selections before dispatch, and preserve the host's returned `resumeToken` [[playbook-captain-10](#playbook-captain-10)].
+With a real linked player and controlled catalog responses, the suite shall verify the explicit name, the resolved `default` alias, the effective default for reset and omitted models, and role-only prompts on missing evidence, with unchanged settings and continuation [[playbook-captain-10](#playbook-captain-10)].
 A real tmux-play integration shall verify that direct and routed starts and the fresh target of a switch each begin at `resume: false` even with a reused player id [[playbook-captain-26](#playbook-captain-26)].
 The suite shall verify that these starts emit no continuity reset [[playbook-captain-10](#playbook-captain-10)] and preserve the fixed roster and Captain conversation [[playbook-captain-26](#playbook-captain-26)].
 The suite shall fail unless same-job delivery, an answer to a pending question, and retry keep the owning job's latest safe token, including a retry whose first exchange never started [[playbook-captain-26](#playbook-captain-26)].
