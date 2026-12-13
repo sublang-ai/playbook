@@ -13,10 +13,10 @@ Amended by [DR-108](108-compiled-gears-is-a-spec-package.md).
 Every acting prompt a compiled playbook sends is one string composed from the item's authored instructions and the runtime values relayed into it as quoted lines.
 The maintained sources put the relayed values first — the caller's request, then the instruction that acts on it — because that is how a person writes a delegation, and [DR-029 in slc](https://github.com/sublang-ai/slc/blob/main/specs/decisions/029-source-fidelity-gate.md) [[1]] and [[playbook-1](../packages/playbook.md#playbook-1)] rightly forbid `text2gears` from regrouping authored fragments.
 
-LLM providers cache prompts by prefix: OpenAI, Anthropic, and Google each serve the longest already-seen prefix and process the rest afresh, and each documents the same rule — static instructions first, variable content last [[2]], [[3]], [[4]].
+OpenAI and Anthropic document the same guidance for prefix caching, placing static instructions first and variable content last [[2]], [[3]].
 A prompt that opens with this run's request shares no prefix with the previous run's prompt for the same item, so the shared instructions — often the larger part — are processed on every fresh call.
 
-slc's pass architecture ([slc DR-013](https://github.com/sublang-ai/slc/blob/main/specs/decisions/013-normalize-and-pass-phases.md) [[5]]) already places format-preserving, Playbook-owned definitions between `text2gears` and `gears2fsm`, after the Source-fidelity gate has accepted the raw GEARS; `optimize.md` ([DR-016](016-script-actors-and-optimize-pass.md)) is the first such pass.
+slc's pass architecture ([slc DR-013](https://github.com/sublang-ai/slc/blob/main/specs/decisions/013-normalize-and-pass-phases.md) [[4]]) already places format-preserving, Playbook-owned definitions between `text2gears` and `gears2fsm`, after the Source-fidelity gate has accepted the raw GEARS; `optimize.md` ([DR-016](016-script-actors-and-optimize-pass.md)) is the first such pass.
 A second pass is the natural home for the reorder: the compiled artifact shows the prompt a player actually receives, `gears2fsm` and the emitted suites already hold the FSM to the canonical GEARS, and the runtime composer needs no change.
 
 ## Decision
@@ -59,5 +59,4 @@ A second pass is the natural home for the reorder: the compiled artifact shows t
 [1]: https://github.com/sublang-ai/slc/blob/main/specs/decisions/029-source-fidelity-gate.md "slc DR-029 — Source-fidelity gate"
 [2]: https://developers.openai.com/api/docs/guides/prompt-caching "OpenAI — Prompt caching"
 [3]: https://platform.claude.com/docs/en/docs/build-with-claude/prompt-caching "Anthropic — Prompt caching"
-[4]: https://ai.google.dev/gemini-api/docs/caching "Google — Gemini context caching"
-[5]: https://github.com/sublang-ai/slc/blob/main/specs/decisions/013-normalize-and-pass-phases.md "slc DR-013 — Generic input normalization and optimization pass phases"
+[4]: https://github.com/sublang-ai/slc/blob/main/specs/decisions/013-normalize-and-pass-phases.md "slc DR-013 — Generic input normalization and optimization pass phases"

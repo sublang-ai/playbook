@@ -148,10 +148,13 @@ When a change adds or changes a test, that test shall be deterministic by constr
 
 #### release-12
 
-The published `@sublang/playbook` package shall declare Cligent as an ordinary runtime dependency whose minimum admitted release ordinarily supplies both Claude Agent SDK and Codex SDK, so installing Playbook alone acquires both through the adapter owner ([DR-110](../decisions/110-managed-artifact-environments.md)).
-The package shall declare neither SDK in its ordinary, optional or peer runtime dependencies, retain both as development conformance targets, and keep runtime versions, native executable resolution, compatibility floors and repairs owned by Cligent.
-The documented global and ephemeral commands shall require only `npm install -g @sublang/playbook` or `npx -y @sublang/playbook` for SDK delivery, distinguishing installation from authentication and host support; SLC shall not become a Playbook runtime dependency.
-The existing pre-Agent readiness checks shall still reject damaged, missing, incompatible or unsupported runtime installations [[playbook-cli-40](playbook-cli.md#playbook-cli-40)] rather than assuming SDK presence proves provider access.
+The published `@sublang/playbook` package shall declare `@sublang/cligent`, `@anthropic-ai/claude-agent-sdk` and `@openai/codex-sdk` as ordinary dependencies, with both SDKs at `*` and in no other dependency class ([DR-120](../decisions/120-playbook-installs-the-agent-sdks.md)).
+The repository lockfile shall pin both SDKs for development and CI.
+Installing Playbook alone globally, in a nested consumer or through npm exec shall supply both SDKs where the running Cligent can load them and locate their native executables on supported hosts, independently of SDKs in other installation roots.
+The documented `npm install -g @sublang/playbook` and `npx -y @sublang/playbook` commands shall require no separate SDK installation for Claude or Codex.
+Provider credentials and host compatibility remain separate prerequisites.
+Playbook shall leave OpenCode's SDK and managed-mode CLI to the user.
+Playbook shall keep SLC out of its runtime dependencies and report runtime failures before agent work [[playbook-cli-40](playbook-cli.md#playbook-cli-40)].
 
 #### release-14
 
@@ -167,7 +170,8 @@ available in `@sublang/cligent` 0.13.0, and shall admit the explicit
 [[playbook-captain-16](playbook-captain.md#playbook-captain-16)], and the isolated
 `CallCaptainOptions.resume` and `CallCaptainOptions.allowedTools`
 surface required by [[playbook-captain-31](playbook-captain.md#playbook-captain-31)].
-The declared range's floor shall be at least `@sublang/cligent` 0.39.0, expose callable `defaultAgentModels` and adapter-scoped `isUltracodeSupported` exports and carry optional boolean `ultracode` in complete call settings, and every admitted version shall serve the models seeded on that version under [[playbook-cli-11](playbook-cli.md#playbook-cli-11)] ([DR-105](../decisions/105-runtime-owned-seed-and-delegation.md)) ([DR-074](../decisions/074-seeds-name-the-latest-models.md)) and carry readonly native attachments in public player and Captain call options plus complete call settings with readonly skill locators, an optional boolean `nativeSkills` ([DR-093](../decisions/093-captain-control-turns-native-skills-off.md)), browser capability, immutable MCP server configurations, and `subagentModel` ([DR-075](../decisions/075-subagent-model-is-tuning.md)) with its `inherit` literal and `subagentEffort` ([DR-076](../decisions/076-subagents-delegate-by-default.md)), and shall preserve `[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*` player ids while player and Captain call options carry atomic complete per-call model, effort, optional fast mode, instruction, and permissions with explicit concrete-value versus provider-default model and effort tuning ([[playbook-cli-4](playbook-cli.md#playbook-cli-4)], [[playbook-captain-10](playbook-captain.md#playbook-captain-10)], [[playbook-captain-31](playbook-captain.md#playbook-captain-31)]).
+The declared floor shall be at least `@sublang/cligent` 0.41.0 and expose the public `getAgentRuntimeReadiness` probe, with one verdict per required runtime, installation-specific `repair.guidance` and a diagnostic on refusal [[playbook-cli-39](playbook-cli.md#playbook-cli-39)].
+That floor shall expose callable `defaultAgentModels` and adapter-scoped `isUltracodeSupported` exports and carry optional boolean `ultracode` in complete call settings, and every admitted version shall serve the models seeded on that version under [[playbook-cli-11](playbook-cli.md#playbook-cli-11)] ([DR-105](../decisions/105-runtime-owned-seed-and-delegation.md)) ([DR-074](../decisions/074-seeds-name-the-latest-models.md)) and carry readonly native attachments in public player and Captain call options plus complete call settings with readonly skill locators, an optional boolean `nativeSkills` ([DR-093](../decisions/093-captain-control-turns-native-skills-off.md)), browser capability, immutable MCP server configurations, and `subagentModel` ([DR-075](../decisions/075-subagent-model-is-tuning.md)) with its `inherit` literal and `subagentEffort` ([DR-076](../decisions/076-subagents-delegate-by-default.md)), and shall preserve `[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*` player ids while player and Captain call options carry atomic complete per-call model, effort, optional fast mode, instruction, and permissions with explicit concrete-value versus provider-default model and effort tuning ([[playbook-cli-4](playbook-cli.md#playbook-cli-4)], [[playbook-captain-10](playbook-captain.md#playbook-captain-10)], [[playbook-captain-31](playbook-captain.md#playbook-captain-31)]).
 That floor shall expose the optional runtime `approvalHandler`, exact native request and actor/turn/invocation envelope, and cancellable asynchronous one-time allow/deny handler used by the live host facade [[session-storage-23](session-storage.md#session-storage-23)].
 That floor shall explicitly decline unsupported native OpenCode questions proven to belong to the current invocation, releasing its native answer wait without answering or rejecting foreign or unproven requests ([DR-078](../decisions/078-live-tool-approval-forwarding.md)).
 That floor shall expose cligent's public adapter-scoped fast-mode capability and assertion as a callable runtime export rather than require a Playbook-owned support table, accept literal `true` and `false` only for supported adapters, and reject either present boolean for an unsupported adapter before provider work.
@@ -346,8 +350,8 @@ step below holds of the packed candidate:
 
 1. **Pack.** `npm pack` produces the tarball `npm publish` would upload
    ([[release-7](#release-7)]).
-2. **Complete global shape.** Installing the tarball alone into a throwaway npm prefix supplies both included SDKs through the installed Cligent tree, with readiness and SDK-owned executable identity checked from that tree on supported hosts [[release-12](#release-12)], [[release-13](#release-13)].
-3. **Nested and exec shapes.** A nested-strategy consumer and an ephemeral invocation naming only the candidate likewise resolve both SDKs through their own installed Cligent; unrelated sibling SDKs cannot substitute, and damaged-install controls produce the real pre-Agent repair diagnostic [[release-13](#release-13)].
+2. **Complete global shape.** Installing the tarball alone into a throwaway npm prefix supplies both SDKs. The running Cligent's probes confirm readiness and SDK-owned executable identity on supported hosts [[release-12](#release-12)].
+3. **Nested and exec shapes.** A nested-strategy consumer and an ephemeral npm exec invocation naming only the candidate also load both SDKs from Playbook's install. In each shape, sibling SDKs cannot substitute and a damaged installation produces Cligent's actual diagnostic before agent work [[release-12](#release-12)].
 4. **Installed CLI.** The installed `playbook` executable prints its top-level and `run` usage, resolved config path, continuation and uncertain-recovery grammar, and for `--list` names the `code`, `review`, `decide`, `dev`, `branch`, `pr`, and `inspect` entries of a config enabling the bundled registries ([[release-20](#release-20)]).
 5. **Hermetic shared-Captain and job-continuity run.** A bare fixture repository with no `package.json`, lockfile, or `node_modules` at any level shall hold one configured thin registry importing `xstate` and `@sublang/playbook/xstate-runtime` whose work is a [DR-016](../decisions/016-script-actors-and-optimize-pass.md) script actor and one explicit-role registry whose two sequential roles share one segmented player id while a third role binds an equal-configured distinct segmented id ([[playbook-captain-26](playbook-captain.md#playbook-captain-26)], [[playbook-cli-4](playbook-cli.md#playbook-cli-4)]).
    Neither engine import shall resolve from the fixture before launch.
@@ -524,11 +528,11 @@ When a same-repository branch candidate is published for pre-merge delivery acce
 
 Where the publishable tarball is available, when package smoke installs it alone into an isolated global prefix, a nested-strategy consumer and an ephemeral npm exec tree, the suite shall verify the complete production install contract [[release-12](#release-12)]:
 
-- Claude and Codex SDKs are present and loadable from the actual installed Cligent dependency tree, without a separately installed SDK, checkout, development tree or unrelated global root;
-- Cligent's own native lookup and readiness verdict agree with the installed SDK-owned executable identity on each tested supported native host;
-- an unrelated or incompatible SDK in a sibling root cannot shadow Cligent's selected dependency;
-- removal or damage of an included SDK in a fault fixture fails before an Agent call with a remedy targeting the tree the adapter actually uses, while missing authentication remains separately reported;
-- the remaining optional-adapter installation contracts remain unchanged, and no installed Playbook dependency introduces SLC.
+- The running Cligent loads the Claude and Codex SDKs supplied by Playbook, without a checkout, development tree or separately installed SDK.
+- Its readiness probes admit both runtimes, including usable versions above the tested targets, and its native lookup agrees with each SDK's selected executable on supported hosts.
+- An incompatible SDK in a sibling root cannot shadow the selected SDK.
+- Removing or damaging either SDK blocks launch before an agent call and reports the running Cligent's diagnostic and guidance for that installation, with any missing credentials reported separately.
+- OpenCode remains user-supplied and Playbook installs no SLC.
 
 #### release-19
 
@@ -545,6 +549,7 @@ pre-close `Captain.prepareDispose()` lifecycle and
 `CaptainContext.callPlayer`, plus `CallCaptainOptions.resume` and
 `CallCaptainOptions.allowedTools` accepted by
 `CaptainContext.callCaptain`, readonly attachments on both call-option types, atomic `AgentCallSettings` with optional readonly string-array `skills`, optional boolean `nativeSkills`, optional boolean `browser`, immutable stdio/HTTP `mcpServers`, and optional boolean `fastMode`, optional string `subagentModel`, and optional effort `subagentEffort`, explicit `TuningSelection`, the public `assertFastModeSupported` and `assertSubagentModelSupported` capability assertions, the public `getNativeSkillSupport` lookup, and the public typed settings-rejection error and predicate required by [[release-14](#release-14)].
+The suite shall also verify that the installed Cligent root exports callable `getAgentRuntimeReadiness` with per-runtime verdicts carrying repair guidance [[release-14](#release-14)].
 
 The committed lockfile is never exempt, whatever the working copy
 holds. Both sides of every comparison below shall be this package's own
@@ -622,7 +627,7 @@ are stated here rather than left to the install.
 
 #### release-27
 
-When the packed manifest and production dependency closure are inspected, the suite shall verify that Playbook contains no duplicate SDK runtime ranges, its admitted Cligent floor supplies both included SDKs, both remain development conformance targets, and installing Playbook alone supplies the documented runtime closure without adding SLC [[release-12](#release-12)].
+When the suite inspects the packed manifest, committed lockfile and production dependency closure, it shall verify the direct Cligent dependency, both SDKs declared only in `dependencies` at `*` with concrete locked versions, and both SDKs installed by Playbook alone without SLC [[release-12](#release-12)].
 
 #### release-23
 
@@ -746,7 +751,7 @@ execution contracts in [[release-12](#release-12)] and [[release-24](#release-24
 It shall fail — preserving the temporary root and naming the failing step —
 unless all of the following hold:
 
-- the global, nested and ephemeral install shapes supply both included SDKs through Cligent, while sibling-root and damaged-install controls retain the ownership and pre-Agent readiness contract [[release-12](#release-12)];
+- in global, nested and ephemeral installations, Cligent admits the SDKs supplied by Playbook independently of sibling roots, and damaged installations fail before agent work with Cligent's guidance [[release-12](#release-12)] [[release-28](#release-28)].
 - the installed executable answers top-level and `run` help with the fresh, continuation, and uncertain-recovery grammar, and `--list` names the CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT registries;
 - the hermetic fixture resolves neither engine import before launch, and a subprocess driver using the packed launcher's injected deterministic adapter drives its configured slash command through the compiled Captain with no tmux;
 - the first process provisions the fixture exactly once into the isolated prefix and returns only `{sessionId, reply}` after durable hand-off, and a second process continues the same id from stdin with the stored Captain continuation and frozen working directory without replay or provisioning (verifying [[release-28](#release-28)]);

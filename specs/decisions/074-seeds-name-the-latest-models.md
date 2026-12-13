@@ -35,7 +35,7 @@ Cligent 0.28.0 raises its Claude floor to the first runtime release serving `cla
 
 ## Consequences
 
-- A fresh install seeds the latest models its credentials select, on a runtime the declared Cligent range guarantees can serve them.
+- A fresh install seeds the latest models its credentials select. The declared Cligent range supplies the compatibility floors used to check the installed runtimes at launch.
 - Existing configs are untouched: seeding writes only an absent file, and every seeded value stays tunable in place ([[playbook-cli-6](../packages/playbook-cli.md#playbook-cli-6)]).
 - Installs whose agent runtimes predate the seeded models lose support; they meet the launch gate's named repair instead of a failed first call.
 - Adopting each newer model is a maintenance change to the examples, the gates, and the Cligent floor together, made once a Cligent release serves it.

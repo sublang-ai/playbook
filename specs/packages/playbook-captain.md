@@ -837,8 +837,8 @@ When the shell builds a call's complete settings, it shall decide their `nativeS
 
 | Call | Session Captain adapter's support | `nativeSkills` |
 | --- | --- | --- |
-| Tool-free Captain call under [[playbook-captain-78](#playbook-captain-78)] | `disableSupported: true` — `claude`, `codex`, `gemini`, and `opencode` | `false`, so the runtime's own skill discovery is off for that call as far as its adapter's levers reach |
-| Tool-free Captain call under [[playbook-captain-78](#playbook-captain-78)] | `disableSupported: false` — `kimi` — or no support published | omitted, so the Captain keeps its runtime's own skill discovery, a documented reduction rather than an equivalence |
+| Tool-free Captain call under [[playbook-captain-78](#playbook-captain-78)] | `disableSupported: true` — `claude`, `codex` and `opencode` | `false`, so the runtime's own skill discovery is off for that call as far as its adapter's levers reach |
+| Tool-free Captain call under [[playbook-captain-78](#playbook-captain-78)] | `disableSupported: false` or no support published | omitted, so the Captain keeps its runtime's own skill discovery, a documented reduction in isolation |
 | Forwarded sub-runtime Captain call that omits `allowedTools` or names tools | any | omitted, so it keeps the Captain's configured skills and native discovery |
 | Working-player or bounded Captain recovery-preparation call | any | omitted, so the working actor keeps its runtime's own skills |
 
@@ -1960,7 +1960,7 @@ durable session-Captain call and hidden adjudication call while still
 resuming the pinned durable conversation on session-Captain calls,
 requesting fresh isolation on judge calls, and using the
 hidden-control envelope, and unless a shell built
-with an enforcing or unrecognized adapter requests `allowedTools: []` on those same calls, and unless every such call and a forwarded empty-allowlist sub-runtime Captain call carry `nativeSkills: false` under a Captain adapter whose published support sets `disableSupported` and no `nativeSkills` under `kimi` or an unrecognized adapter (verifying [[playbook-captain-31](#playbook-captain-31)], [[playbook-captain-88](#playbook-captain-88)]).
+with an enforcing or unrecognized adapter requests `allowedTools: []` on those same calls, and unless every such call and a forwarded empty-allowlist sub-runtime Captain call carry `nativeSkills: false` under a Captain adapter whose published support sets `disableSupported` and no `nativeSkills` where support sets `disableSupported: false` or is unavailable (verifying [[playbook-captain-31](#playbook-captain-31)], [[playbook-captain-88](#playbook-captain-88)]).
 
 #### playbook-captain-36
 
@@ -2437,7 +2437,7 @@ When host integration drives inspection, nested work, interruption and a rejecte
 
 #### playbook-captain-89
 
-When integration tests drive durable sessions and Captain recovery preparation through the shared host under each supported session Captain adapter, the suite shall fail unless every decision, Judge, and reporting call reaches the adapter with `nativeSkills: false` under the `claude`, `codex`, `gemini`, and `opencode` Captains and with no `nativeSkills` option under the `kimi` Captain, while every working-player and bounded recovery-preparation call reaches it with none (verifying [[playbook-captain-88](#playbook-captain-88)]).
+When integration tests drive durable sessions and Captain recovery preparation through the shared host under each supported session Captain adapter, the suite shall fail unless every decision, Judge, and reporting call reaches the adapter with `nativeSkills: false` for `claude`, `codex` and `opencode` Captains, while every working-player and bounded recovery-preparation call reaches it with none (verifying [[playbook-captain-88](#playbook-captain-88)]).
 
 #### playbook-captain-91
 
@@ -2445,4 +2445,4 @@ When integration tests resume Captain and player calls with independent Ultracod
 
 #### playbook-captain-92
 
-When the integration suite loads the public Captain module and its declarations, the suite shall verify that the export agrees with Cligent for Claude, its alias, Codex, Gemini, Kimi, and OpenCode and its declaration is callable as an adapter-scoped boolean capability [[playbook-captain-90](#playbook-captain-90)].
+When the integration suite loads the public Captain module and its declarations, the suite shall verify that the export agrees with Cligent for Claude, its alias, Codex, and OpenCode and its declaration is callable as an adapter-scoped boolean capability [[playbook-captain-90](#playbook-captain-90)].
