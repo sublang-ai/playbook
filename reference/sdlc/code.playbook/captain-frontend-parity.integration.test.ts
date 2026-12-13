@@ -85,7 +85,7 @@ it.each(['SDK', 'CLI', 'legacy'] as const)('continues a Captain conversation sta
         const result = await runPlaybookCli({
           argv: ['run', ...(sessionId ? ['--session', sessionId] : []), ...(json ? ['--json'] : []), input],
           cwd, userConfigPath: configPath, sessionStore: store, loadModule, adapterImports,
-          env: { ANTHROPIC_API_KEY: 'fixture-only' }, probeAdapterSdk: async () => true,
+          env: { ANTHROPIC_API_KEY: 'fixture-only' }, getAgentRuntimeReadiness: async () => [],
           stdout: { write(text: string) { stdout += text; return true; } },
           stderr: { write(text: string) { stderr += text; return true; } },
         });

@@ -742,7 +742,7 @@ function controlReplyJson(reply) {
     }
 }
 // DR-013 A1: adapters with no provider-enforced tool-restriction surface.
-// Cligent's Codex, Kimi, and OpenCode adapters reject any `allowedTools`
+// Cligent's Codex and OpenCode adapters reject any `allowedTools`
 // value — including the empty list that expresses tool-free — because their
 // supported provider surfaces cannot enforce one, so requesting it fails
 // every control call before the model is reached. Omitting the option is the
@@ -752,8 +752,6 @@ function controlReplyJson(reply) {
 const CAPTAIN_TOOL_ISOLATION_BY_ADAPTER = {
     claude: 'provider-enforced',
     codex: 'prompt-only',
-    gemini: 'provider-enforced',
-    kimi: 'prompt-only',
     opencode: 'prompt-only',
 };
 function requiresPromptOnlyToolIsolation(captainAdapter) {
@@ -772,27 +770,15 @@ function controlCallToolOptions(captainAdapter) {
     return { allowedTools: [] };
 }
 // troubleshooting-8: the read-only tools of each adapter that enforces a tool
-// list, by the names its runtime gives them. Gemini's content search is
-// listed under both names its releases have given it; a name a release does
-// not know admits nothing.
+// list, by the names its runtime gives them.
 const INVESTIGATION_READ_TOOLS = {
     claude: ['Read', 'Glob', 'Grep'],
-    gemini: [
-        'read_file',
-        'read_many_files',
-        'list_directory',
-        'glob',
-        'grep_search',
-        'search_file_content',
-    ],
 };
 // troubleshooting-8: the adapters whose permission mapping accepts a policy
-// that denies writing, commands, and the network. Kimi's accepts only an
-// automation mode, so its investigation rests on the authored prompt alone.
+// that denies writing, commands, and the network.
 const INVESTIGATION_POLICY_ADAPTERS = new Set([
     'claude',
     'codex',
-    'gemini',
     'opencode',
 ]);
 const READ_ONLY_POLICY = Object.freeze({
@@ -2733,9 +2719,9 @@ function controlCallSettings(agent) {
 }
 // The native-skill half of a decision, Judge or reporting call's settings
 // (playbook-captain-88). Only an adapter Cligent reports can honor the switch
-// is asked to; tmux-play rejects `false` for any other, so a Kimi Captain
-// keeps its runtime's own skills rather than failing every control call
-// (DR-093). Working calls never carry it.
+// is asked to; otherwise its runtime keeps native discovery rather than
+// failing a control call over an unsupported switch (DR-093). Working calls
+// never carry it.
 function controlNativeSkills(adapter) {
     return getNativeSkillSupport(adapter)?.disableSupported === true
         ? { nativeSkills: false }

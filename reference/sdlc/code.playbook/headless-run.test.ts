@@ -19,17 +19,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  AGENT_RUNTIME_TARGETS,
   createEvent,
   type AgentAdapter,
   type AgentEvent,
   type AgentOptions,
-  type RuntimeReadiness,
-  type RuntimeTarget,
+  type AgentRuntimeName,
 } from '@sublang/cligent';
 import { createTmuxPlayRuntime } from '@sublang/cligent/tmux-play';
 import { createXStatePlaybookRuntime } from '@sublang/playbook/xstate-runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captainMachine } from '../captain.playbook/captain.fsm.js';
+import { runningPackageSpec, runtimeVerdict, runtimeVerdicts } from './test-support/runtime-readiness.js';
 import type {
   PlaybookCallResult,
   PlaybookRuntime,
@@ -39,6 +40,8 @@ import type {
 } from '../../../src/runtime.js';
 import { emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
 import { loadLaunchPlan, openSessionHost } from './session-host.js';
+
+const quoteReplay = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 
 const { runPlaybookCli, runPlaybookCliEntry } = await import(
   new URL('./bin/playbook.js', import.meta.url).href
@@ -134,7 +137,7 @@ class FakeAdapter implements AgentAdapter {
 }
 
 const adapterImports = Object.fromEntries(
-  ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+  ['claude', 'codex', 'opencode'].map((adapter) => [
     adapter,
     async () => FakeAdapter,
   ]),
@@ -792,7 +795,7 @@ async function headlessHarness(
     createLogicalSessionId: () =>
       '90000000-0000-4000-8000-000000000001',
     createCaptainSessionId: uuidSequence(),
-    probeAdapterSdk: async () => true,
+    getAgentRuntimeReadiness: async () => [],
     ...(injectSessionsDir ? { sessionsDir } : {}),
     stdout,
     stderr,
@@ -1472,9 +1475,9 @@ playbooks:
           }
         },
       },
-      probeAdapterSdk: async (adapter: string) => {
+      getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
         probed.push(adapter);
-        return adapter === 'codex';
+        return runtimeVerdicts(adapter, adapter === 'codex' ? 'satisfied' : 'missing');
       },
       entryTransform: (entry: ReturnType<typeof nestedEntries>['review']) => ({
         ...entry,
@@ -1789,9 +1792,9 @@ playbooks:
         loads += 1;
         return {};
       },
-      probeAdapterSdk: async () => {
+      getAgentRuntimeReadiness: async () => {
         probes += 1;
-        return true;
+        return [];
       },
       stdout,
       stderr,
@@ -2193,6 +2196,88 @@ playbooks:
     }
   });
 
+  it.each(['satisfied', 'untested', 'unknown'] as const)(
+    'admits a %s runtime without a second availability probe',
+    async (state) => {
+      const probes: string[] = [];
+      const out = await headlessHarness(['run', 'ready'], {
+        getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
+          probes.push(adapter);
+          return runtimeVerdicts(adapter, state, state === 'untested' ? { installed: '999.0.0' } : {});
+        },
+      });
+      expect(out.result.code, out.stderr).toBe(0);
+      expect(probes).toEqual(['claude', 'codex']);
+      expect(out.inputs).toEqual(['ready']);
+    },
+  );
+
+  it.each([
+    ['absent SDK', 'missing', undefined],
+    ['damaged installed runtime', 'missing', '999.0.0'],
+    ['below-floor runtime', 'unsupported', '0.0.1'],
+    ['rejected probe', 'rejected', undefined],
+  ] as const)('reports %s and independent credential faults before host construction', async (label, state, installed) => {
+    const home = dirname(await writeConfig(''));
+    const probes: string[] = [];
+    const createHostRuntime = vi.fn(() => { throw new Error('must not construct a host'); });
+    const diagnostic = `fixture ${label}: preserve "quotes", /installation/path and repair instructions unchanged.`;
+    const out = await headlessHarness(['run', 'must not work'], {
+      env: {}, homeDir: home, createHostRuntime,
+      getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
+        probes.push(adapter);
+        if (adapter === 'codex') return runtimeVerdicts(adapter, 'satisfied');
+        if (state === 'rejected') throw new Error(diagnostic);
+        return runtimeVerdicts(adapter, state, { installed, diagnostic });
+      },
+    });
+    expect(out.result.code).toBe(1);
+    expect(out.stdout).toBe('');
+    expect(out.stderr).toContain('playbook run:');
+    expect(out.stderr).toContain(diagnostic);
+    expect(out.stderr).toContain('adapters not ready: claude, codex');
+    expect(probes).toEqual(['claude', 'codex']);
+    expect(out.inputs).toEqual([]);
+    expect(out.events).toEqual([]);
+    expect(FakeAdapter.calls).toEqual([]);
+    expect(createHostRuntime).not.toHaveBeenCalled();
+    if (state === 'rejected') expect(out.stderr).not.toContain('not installed');
+  });
+
+  it.each(['sdk', 'cli', 'both'] as const)(
+    'reports only the refused OpenCode runtimes (%s) before the npm exec re-run',
+    async failure => {
+      const [sdk, cli] = AGENT_RUNTIME_TARGETS.opencode;
+      const sdkFault = 'Repair the SDK at /client path.';
+      const cliFault = 'Install the CLI before starting the managed server.';
+      const out = await headlessHarness(['run', 'check this'], {
+        userConfigPath: await writeConfig(sharedConfig().replace('adapter: codex', 'adapter: opencode')),
+        ephemeralNpx: true,
+        getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => adapter === 'opencode' ? [
+          runtimeVerdict(sdk, failure === 'cli' ? 'satisfied' : 'unsupported', {
+            diagnostic: sdkFault,
+            guidance: { kind: 'manual', location: '/client path', instruction: sdkFault },
+          }),
+          runtimeVerdict(cli, failure === 'sdk' ? 'satisfied' : 'missing', {
+            diagnostic: cliFault,
+            guidance: { kind: 'command', commands: [cliFault] },
+          }),
+        ] : runtimeVerdicts(adapter, 'satisfied'),
+      });
+      expect(out.result.code).toBe(1);
+      expect(out.stdout).toBe('');
+      expect(out.stderr).toContain('playbook run: Adapter runtimes not usable:');
+      expect(out.stderr).toContain('no credential check for adapter "opencode"');
+      expect(out.stderr.includes(sdkFault)).toBe(failure !== 'cli');
+      expect(out.stderr.includes(cliFault)).toBe(failure !== 'sdk');
+      const rerun = `npx -y -p ${runningPackageSpec} -p ${sdk.repairSpec} playbook run 'check this'`;
+      expect(out.stderr).toContain(rerun);
+      expect(out.stderr.indexOf(rerun)).toBeGreaterThan(out.stderr.indexOf(cliFault));
+      expect(out.inputs).toEqual([]);
+      expect(FakeAdapter.calls).toEqual([]);
+    },
+  );
+
   it('drains stdin before config preparation, import, and readiness', async () => {
     const input = 'piped prompt';
     const order: string[] = [];
@@ -2214,11 +2299,10 @@ playbooks:
         order.push(`load:${specifier}`);
         return modules[specifier];
       },
-      probeAdapterSdk: async () => {
+      getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
         order.push('probe');
-        return false;
+        return runtimeVerdicts(adapter, 'missing');
       },
-      classifyRuntime: classifyMissing,
       ephemeralNpx: true,
     });
 
@@ -2237,10 +2321,12 @@ playbooks:
   });
 
   it('preserves the full run argv and replays consumed stdin behind an effective terminator', async () => {
-    const input = '--flag-shaped prompt';
-    const first = await writeConfig(
+    const input = '--flag-shaped "prompt" with Boss\'s $HOME\nsecond line';
+    const firstPath = await writeConfig(
       'captain: { adapter: claude, model: replay-one }\n',
     );
+    const first = join(dirname(firstPath), "Boss's overlay.yaml");
+    await rename(firstPath, first);
     const second = await writeConfig(
       'captain: { adapter: claude, model: replay-two }\n',
     );
@@ -2255,8 +2341,7 @@ playbooks:
     ];
     const out = await headlessHarness(argv, {
       readStdin: async () => input,
-      probeAdapterSdk: async () => false,
-      classifyRuntime: classifyMissing,
+      getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => runtimeVerdicts(adapter, 'missing'),
       ephemeralNpx: true,
     });
 
@@ -2264,13 +2349,45 @@ playbooks:
     expect(out.stdout).toBe('');
     expect(FakeAdapter.calls).toEqual([]);
     expect(out.stderr).toContain(
-      `playbook.js run --json --verbose --no-provision --with ${first} ` +
-        `--with=${second} -- '${input}'`,
+      `npx -y -p ${runningPackageSpec} playbook run --json --verbose --no-provision --with ${quoteReplay(first)} ` +
+        `--with=${second} -- ${quoteReplay(input)}`,
     );
+    expect(out.stderr).not.toContain('-p @anthropic-ai/claude-agent-sdk');
+    expect(out.stderr).not.toContain('-p @openai/codex-sdk');
     expect(parseRunArgs(['--with', '--'])).toMatchObject({
       terminated: false,
       withPaths: ['--'],
     });
+  });
+
+  it.each([
+    ['active terminator', ['--']],
+    ['terminator consumed as overlay value', ['--with', '--']],
+    ['overlay value followed by active terminator', ['--with', '--', '--']],
+  ])('replays stdin with one effective terminator: %s', async (_label, args) => {
+    const home = dirname(await writeConfig(''));
+    await writeFile(join(home, '--'), 'captain: { model: replay }\n');
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(home);
+    const input = '-- Boss\'s "quoted" input\n$literal';
+    try {
+      const out = await headlessHarness(['run', ...args], {
+        cwd: home, readStdin: async () => input, ephemeralNpx: true,
+        getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => runtimeVerdicts(adapter, 'missing'),
+      });
+      const hasActiveTerminator = args.at(-1) === '--' && args.length !== 2;
+      const replayArgs = [...args, ...(hasActiveTerminator ? [] : ['--'])];
+      expect(out.result.code).toBe(1);
+      expect(out.stdout).toBe('');
+      expect(out.stderr).toContain(
+        `npx -y -p ${runningPackageSpec} playbook run ${replayArgs.join(' ')} ${quoteReplay(input)}`,
+      );
+      expect(out.stderr).not.toContain('-p @anthropic-ai/claude-agent-sdk');
+      expect(out.stderr).not.toContain('-p @openai/codex-sdk');
+      expect(out.inputs).toEqual([]);
+      expect(FakeAdapter.calls).toEqual([]);
+    } finally {
+      cwd.mockRestore();
+    }
   });
 
   it('rejects a retired top-level run block instead of silently rebinding', async () => {
@@ -2739,7 +2856,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         'players:',
         '  dev.coder: { adapter: claude, model: coder-model }',
         '  dev.reviewer: { adapter: codex, model: reviewer-model }',
-        '  ignored.worker: { adapter: gemini, model: poison-primary }',
+        '  ignored.worker: { adapter: opencode, model: poison-primary }',
         'playbooks:',
         '  code:',
         '    from: mod://code',
@@ -2794,9 +2911,9 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           if (specifier === 'mod://review') return { default: entries.review };
           return { default: { id: 'ignored' } };
         },
-        probeAdapterSdk: async (adapter: string) => {
+        getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
           probes.push(adapter);
-          return true;
+          return [];
         },
         createHostRuntime: async (options: any) => {
           hostPlayers = options.players.map((player: any) => player.id);
@@ -3628,11 +3745,11 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       );
       const playerId = execution.catalog.code.roles.coder.playerId;
       structural.players.find((player: any) => player.id === playerId).adapter =
-        'gemini';
+        'opencode';
       const player = execution.players.find(
         (candidate: any) => candidate.id === playerId,
       );
-      player.adapter = 'gemini';
+      player.adapter = 'opencode';
       // Drop the Claude delegation default (DR-076) so only fast mode speaks.
       clearSubagentTuning(player, execution.catalog.code.roles.coder);
       execution.catalog.code.roles.coder.fastMode = fastMode;
@@ -3644,7 +3761,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           prepareRegistryModule,
           loadModule,
         }),
-      ).rejects.toThrow(/fast.*gemini|gemini.*fast/i);
+      ).rejects.toThrow(/fast.*opencode|opencode.*fast/i);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     }
@@ -3665,11 +3782,11 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       );
       const playerId = execution.catalog.code.roles.coder.playerId;
       structural.players.find((player: any) => player.id === playerId).adapter =
-        'gemini';
+        'opencode';
       const player = execution.players.find(
         (candidate: any) => candidate.id === playerId,
       );
-      player.adapter = 'gemini';
+      player.adapter = 'opencode';
       clearSubagentTuning(player, execution.catalog.code.roles.coder);
       if (where === 'player') player.subagentModel = 'frozen-subagents';
       else execution.catalog.code.roles.coder.subagentModel = 'frozen-subagents';
@@ -3681,7 +3798,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           prepareRegistryModule,
           loadModule,
         }),
-      ).rejects.toThrow(/subagentModel is not supported for adapter "gemini"/);
+      ).rejects.toThrow(/subagentModel is not supported for adapter "opencode"/);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     }
@@ -3716,15 +3833,15 @@ describe('durable Captain continuation (PBCLI-24)', () => {
             ? player
             : execution.catalog.code.roles.coder;
       if (where === 'captain') {
-        structural.captain.adapter = 'gemini';
-        execution.captain.adapter = 'gemini';
+        structural.captain.adapter = 'opencode';
+        execution.captain.adapter = 'opencode';
         clearSubagentTuning(execution.captain);
         execution.captain.effort = { kind: 'provider-default' };
       } else {
         structural.players.find(
           (candidate: any) => candidate.id === playerId,
-        ).adapter = 'gemini';
-        player.adapter = 'gemini';
+        ).adapter = 'opencode';
+        player.adapter = 'opencode';
         player.effort = { kind: 'provider-default' };
         execution.catalog.code.roles.coder.effort = { kind: 'provider-default' };
         clearSubagentTuning(player, execution.catalog.code.roles.coder);
@@ -3738,7 +3855,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           prepareRegistryModule,
           loadModule,
         }),
-      ).rejects.toThrow(/subagentEffort is not supported for adapter "gemini"/);
+      ).rejects.toThrow(/subagentEffort is not supported for adapter "opencode"/);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     }
@@ -5009,9 +5126,9 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           calls.load += 1;
           throw new Error('must not import');
         },
-        probeAdapterSdk: async () => {
+        getAgentRuntimeReadiness: async () => {
           calls.probe += 1;
-          return false;
+          throw new Error('must not probe');
         },
         createHostRuntime: async () => {
           calls.host += 1;
@@ -5053,9 +5170,9 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           freshCalls.load += 1;
           throw new Error('must not import');
         },
-        probeAdapterSdk: async () => {
+        getAgentRuntimeReadiness: async () => {
           freshCalls.probe += 1;
-          return false;
+          throw new Error('must not probe');
         },
         createHostRuntime: async () => {
           freshCalls.host += 1;
@@ -5114,9 +5231,9 @@ describe('durable Captain continuation (PBCLI-24)', () => {
           legacyCalls.load += 1;
           throw new Error('must not import');
         },
-        probeAdapterSdk: async () => {
+        getAgentRuntimeReadiness: async () => {
           legacyCalls.probe += 1;
-          return false;
+          throw new Error('must not probe');
         },
         createHostRuntime: async () => {
           legacyCalls.host += 1;
@@ -5216,7 +5333,7 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       createLogicalSessionId: () => firstId,
       createCaptainSessionId: uuidSequence(),
       createAttemptId: () => secondId,
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       sessionsDir,
       stdout,
       stderr,
@@ -5450,17 +5567,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
   });
 });
 
-function classifyMissing(
-  target: RuntimeTarget,
-  available: boolean,
-): RuntimeReadiness {
-  return {
-    state: available ? 'unknown' : 'missing',
-    target,
-    repair: { spec: target.repairSpec, steps: target.steps ?? [] },
-  };
-}
-
 const ENGINE_REGISTRY = `import 'xstate';
 import '@sublang/playbook/xstate-runtime';
 const active = {
@@ -5684,7 +5790,7 @@ describe('configured engine provisioning parity (PBCLI-38/48)', () => {
       env: { ANTHROPIC_API_KEY: 'a' },
       hostRoots: roots,
       sessionsDir: join(interactiveStateRoot, 'sessions'),
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       tmuxPlayBin: '/tmp/tmux-play.js',
       spawn,
       createLogicalSessionId: () =>
@@ -5733,7 +5839,7 @@ describe('configured engine provisioning parity (PBCLI-38/48)', () => {
       userConfigPath: headless.configPath,
       env: { ANTHROPIC_API_KEY: 'a' },
       hostRoots: roots,
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       adapterImports,
       createCaptainRuntime: scriptedCaptainRuntime(inputs),
       createCaptainSessionId: uuidSequence(),
@@ -5976,7 +6082,7 @@ describe('pre-existing changes carried by a real commit (DR-062)', () => {
         throw new Error(`no module ${specifier}`);
       },
       adapterImports: Object.fromEntries(
-        ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+        ['claude', 'codex', 'opencode'].map((adapter) => [
           adapter,
           async () => CarriedChangesAdapter,
         ]),
@@ -6129,7 +6235,7 @@ describe('a parked failure explains itself (DR-063)', () => {
         throw new Error(`no module ${specifier}`);
       },
       adapterImports: Object.fromEntries(
-        ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+        ['claude', 'codex', 'opencode'].map((adapter) => [
           adapter,
           async () => ResidualCommitAdapter,
         ]),

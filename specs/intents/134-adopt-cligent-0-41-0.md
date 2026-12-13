@@ -6,7 +6,8 @@
 ## Status
 
 Planned on `feat/adopt-cligent-0.41.0` against decision commit `0e83feb4`, reviewed through `57e63ce5`.
-Implementation and independent REVIEW are pending.
+Task 1 is implemented.
+Task 2 remains open, followed by one independent REVIEW of both tasks.
 Boss handles publication separately.
 
 ## Intent
@@ -17,14 +18,14 @@ Structured outside failures could later inform retry timing, service backoff or 
 
 ## Deliverables
 
-- [ ] Registry dependency `@sublang/cligent@^0.41.0`, `@anthropic-ai/claude-agent-sdk` and `@openai/codex-sdk` at `*` in ordinary dependencies only, and a matching lockfile [[release-12](../packages/release.md#release-12)] [[release-14](../packages/release.md#release-14)].
-- [ ] Claude Code, Codex and OpenCode across launch, Captain control, investigation and fixtures, with the retired adapters removed [[playbook-captain-88](../packages/playbook-captain.md#playbook-captain-88)] [[troubleshooting-8](../packages/troubleshooting.md#troubleshooting-8)].
-- [ ] Credential-based seeding and both front ends' runtime checks, diagnostics and re-runs [[playbook-cli-11](../packages/playbook-cli.md#playbook-cli-11)] [[playbook-cli-39](../packages/playbook-cli.md#playbook-cli-39)] [[playbook-cli-40](../packages/playbook-cli.md#playbook-cli-40)].
+- [x] Registry dependency `@sublang/cligent@^0.41.0`, `@anthropic-ai/claude-agent-sdk` and `@openai/codex-sdk` at `*` in ordinary dependencies only, and a matching lockfile [[release-12](../packages/release.md#release-12)] [[release-14](../packages/release.md#release-14)].
+- [x] Claude Code, Codex and OpenCode across launch, Captain control, investigation and fixtures, with the retired adapters removed [[playbook-captain-88](../packages/playbook-captain.md#playbook-captain-88)] [[troubleshooting-8](../packages/troubleshooting.md#troubleshooting-8)].
+- [x] Credential-based seeding and both front ends' runtime checks, diagnostics and re-runs [[playbook-cli-11](../packages/playbook-cli.md#playbook-cli-11)] [[playbook-cli-39](../packages/playbook-cli.md#playbook-cli-39)] [[playbook-cli-40](../packages/playbook-cli.md#playbook-cli-40)].
 - [ ] Packed-install evidence and accurate setup, upgrade and troubleshooting guidance [[release-13](../packages/release.md#release-13)] [[release-27](../packages/release.md#release-27)] [[release-29](../packages/release.md#release-29)].
 
 ## Tasks
 
-1. [ ] **Adopt the runtime and update both launchers.** Change the manifest and lock together with the exhaustive Captain adapter tables, release capability checks, shared preflight, interactive and headless callers, starter template and corresponding tests and fixtures. Use `getAgentRuntimeReadiness` and its installation-specific `repair.guidance`. Remove local verdict reconstruction and obsolete repair commands. Rebuild tracked JavaScript and declarations.
+1. [x] **Adopt the runtime and update both launchers.** Change the manifest and lock together with the exhaustive Captain adapter tables, release capability checks, shared preflight, interactive and headless callers, starter template and corresponding tests and fixtures. Use `getAgentRuntimeReadiness` and its installation-specific `repair.guidance`. Remove local verdict reconstruction and obsolete repair commands. Rebuild tracked JavaScript and declarations.
 2. [ ] **Verify standalone installs and finish the guidance.** Update the installed-runtime probes, packed smoke and acceptance setup so the harness cannot supply either default SDK for Playbook. Cover real resolution, native executables, sibling interference and damaged installations. Align the README, CLI and configuration guides with the seed, optional OpenCode setup and retired-session consequences. Finish the removal sweep across code, seeds, documentation and tests, then run final verification.
 
 Each task is one local commit and includes any necessary corrections to its specs and map entries.

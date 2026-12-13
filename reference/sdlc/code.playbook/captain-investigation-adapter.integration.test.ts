@@ -286,6 +286,8 @@ function expectClaudeInvestigationOptions(call: Observed, decision: Observed): v
   expect((sdk.settings as any).disableBundledSkills).toBe(true);
   // No delegation requested, though the Captain has a subagent model and effort.
   expect(sdk.agents).toBeUndefined();
+  expect(sdk.hooks).toBeUndefined();
+  expect((sdk.settings as any).env).toBeUndefined();
   expect(sdk.systemPrompt).toBeUndefined();
   expect(sdk.env).toEqual({ subagentModel: undefined, subagentForce: undefined });
   // A fresh call: no resume, a session id of its own.

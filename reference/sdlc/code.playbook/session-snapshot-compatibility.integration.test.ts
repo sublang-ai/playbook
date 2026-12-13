@@ -104,7 +104,7 @@ it.each(['SDK continue', 'CLI session', 'CLI continue', 'CLI retry', 'SDK recove
         let stdout = '', stderr = '';
         const argv = path === 'CLI retry' ? ['run', '--session', sessionId, '--retry-uncertain']
           : path === 'CLI continue' ? ['run', '--continue', '/flow'] : ['run', '--session', sessionId, '/flow'];
-        const result = await runPlaybookCli({ argv, cwd, userConfigPath: configPath, sessionStore: store, loadModule, adapterImports: options.adapterImports, env: { ANTHROPIC_API_KEY: 'fixture' }, probeAdapterSdk: async () => true, stdout: { write: (text: string) => { stdout += text; } }, stderr: { write: (text: string) => { stderr += text; } } });
+        const result = await runPlaybookCli({ argv, cwd, userConfigPath: configPath, sessionStore: store, loadModule, adapterImports: options.adapterImports, env: { ANTHROPIC_API_KEY: 'fixture' }, getAgentRuntimeReadiness: async () => [], stdout: { write: (text: string) => { stdout += text; } }, stderr: { write: (text: string) => { stderr += text; } } });
         expect(result.code, stderr).toBe(0);
         expect(stdout).toContain(uncertain ? 'no work was repeated' : 'No playbook is engaged.');
       }

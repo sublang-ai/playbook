@@ -149,7 +149,7 @@ it.each([
           ...options, userConfigPath: configPath, stdout: writer, stderr: writer,
           argv: ['--session', sessionId, '--no-provision', closeLabel],
           env: { ANTHROPIC_API_KEY: 'fixture' },
-          probeAdapterSdk: async () => true,
+          getAgentRuntimeReadiness: async () => [],
           // Model the host selecting the advertised action after restore.
           async installRetainedGenerationsForLaunch(args: Parameters<typeof installRetainedGenerationsForLaunch>[0]) {
             await installRetainedGenerationsForLaunch(args);

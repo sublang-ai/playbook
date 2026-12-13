@@ -157,9 +157,8 @@ function satisfiesCaret(version: string, range: string): boolean {
   }
   const lower = numbers(range.slice(1));
   const [major = 0, minor = 0, patch = 0] = lower;
-  // Caret pins the leftmost non-zero component, which is why a 0.x range
-  // admits only patch moves — the rule that froze the SDK ranges DR-027
-  // deletes.
+  // Caret pins the leftmost non-zero component, so a 0.x range with a
+  // nonzero minor admits only patch moves.
   const upper =
     major > 0
       ? [major + 1, 0, 0]
@@ -223,8 +222,8 @@ describe("runtime dependency specifiers (RELEASE-19)", () => {
       .map(Number);
     expect(
       declaredFloor[0] > 0 ||
-        (declaredFloor[0] === 0 && declaredFloor[1] >= 40),
-      `${CLIGENT_DEP} declares ${packageSpecifier}, below the 0.40.0 included-SDK floor (RELEASE-14)`,
+        (declaredFloor[0] === 0 && declaredFloor[1] >= 41),
+      `${CLIGENT_DEP} declares ${packageSpecifier}, below the 0.41.0 runtime-readiness floor (RELEASE-14)`,
     ).toBe(true);
     // A pnpm override rewrites the importer's recorded specifier as well as
     // its resolution, so both checks admit the link only while the local
@@ -251,8 +250,8 @@ describe("runtime dependency specifiers (RELEASE-19)", () => {
         .map(Number);
       expect(
         resolvedFloor[0] > 0 ||
-          (resolvedFloor[0] === 0 && resolvedFloor[1] >= 40),
-        `${CLIGENT_DEP} pins ${lockEntry.version.split("(")[0]}, below the 0.40.0 included-SDK floor (RELEASE-14)`,
+          (resolvedFloor[0] === 0 && resolvedFloor[1] >= 41),
+        `${CLIGENT_DEP} pins ${lockEntry.version.split("(")[0]}, below the 0.41.0 runtime-readiness floor (RELEASE-14)`,
       ).toBe(true);
     }
   });
@@ -469,6 +468,11 @@ describe("runtime dependency specifiers (RELEASE-19)", () => {
         expect(result.otherDiagnostics).toEqual([]);
         expect(result.unproven).toEqual([]);
         expect(result.proven).toEqual([
+          "getAgentRuntimeReadiness signature",
+          "AgentRuntimeReadiness.state",
+          "AgentRuntimeReadiness.repair.spec",
+          "AgentRuntimeReadiness.diagnostic",
+          "AgentRuntimeReadiness.repair.guidance",
           "CaptainContext.emitReply",
           "CaptainRunResult.resumeToken",
           "CaptainRunResult.errorCode",
@@ -519,6 +523,7 @@ describe("runtime dependency specifiers (RELEASE-19)", () => {
           "runManagedTmuxPlaySession runtime export",
           "getNativeSkillSupport runtime semantics",
           "provider defaults and independent Ultracode runtime semantics",
+          "getAgentRuntimeReadiness runtime verdicts",
         ]);
         expect(result.ok).toBe(true);
       } finally {
@@ -530,22 +535,27 @@ describe("runtime dependency specifiers (RELEASE-19)", () => {
 });
 
 describe("adapter SDK declarations (RELEASE-27)", () => {
-  // DR-027: cligent's own optional-peer declaration is the single range npm
-  // checks. Absence, not identity — a restated range here is a second copy
-  // that can only drift, and the earlier identity requirement froze at
-  // cligent's old floor the first time cligent's moved.
+  // DR-120: Playbook supplies both default SDKs; Cligent owns compatibility
+  // floors, while the repository lock pins development and CI versions.
   const ADAPTER_SDKS = [
     "@anthropic-ai/claude-agent-sdk",
     "@openai/codex-sdk",
   ] as const;
 
-  it.each(ADAPTER_SDKS)("declares no runtime range for %s", (sdk) => {
+  it.each(ADAPTER_SDKS)("supplies and concretely locks %s as an ordinary dependency", (sdk) => {
     expect(pkg.peerDependencies?.[sdk]).toBeUndefined();
     expect(pkg.peerDependenciesMeta?.[sdk]).toBeUndefined();
-    expect(pkg.dependencies[sdk]).toBeUndefined();
+    expect(pkg.dependencies[sdk]).toBe("*");
     expect(pkg.optionalDependencies?.[sdk]).toBeUndefined();
-    // The repo's own tests, CI, and acceptance runs still need real SDKs.
-    expect(pkg.devDependencies[sdk]).toBeTypeOf("string");
+    expect(pkg.devDependencies[sdk]).toBeUndefined();
+    const importer = lockfile.importers["."];
+    expect(importer.dependencies[sdk]?.specifier).toBe("*");
+    expect(importer.dependencies[sdk]?.version).toMatch(
+      /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\(|$)/,
+    );
+    for (const group of ["devDependencies", "optionalDependencies"] as const) {
+      expect((importer as Record<string, Record<string, unknown>>)[group]?.[sdk]).toBeUndefined();
+    }
   });
 });
 

@@ -3,7 +3,7 @@
 
 import { readFixtureManifest, readFixtureReplay, writeFixtureFile as writeFile, writeRecoveryFixture } from './test-support/session-persistence.js';
 import { EventEmitter } from 'node:events';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import {
   chmod,
   lstat,
@@ -21,15 +21,21 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import {
   AGENT_RUNTIME_TARGETS,
-  classifyRuntime,
   createEvent,
-  type RuntimeReadiness,
-  type RuntimeTarget,
+  type AgentRuntimeName,
+  type AgentRuntimeReadiness,
+  type RuntimeRepairGuidance,
 } from '@sublang/cligent';
 import { loadTmuxPlayConfig } from '@sublang/cligent/tmux-play';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import codeRegistry from './code.registry.js';
+import {
+  playbookHost,
+  runningPackageSpec,
+  runtimeVerdict,
+  runtimeVerdicts,
+} from './test-support/runtime-readiness.js';
 
 const playbook = await import(
   new URL('./bin/playbook.js', import.meta.url).href
@@ -414,10 +420,7 @@ describe('playbook launcher — config migration (PBCLI-33)', () => {
       stderr: stderr as never,
       spawn: spawn.fn,
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
     expect(stderr.text()).not.toContain('migrated');
     expect(await readFile(configPath, 'utf8')).toBe(afterFirst);
@@ -857,7 +860,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
     return {
       result,
@@ -956,7 +959,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
         spawn: spawn.fn,
         launchManagedTmuxPlay: fakeManagedLaunch(spawn),
         tmuxPlayBin: '/tmp/tmux-play.js',
-        probeAdapterSdk: async () => true,
+        getAgentRuntimeReadiness: async () => [],
       });
       const written = await readFile(configPath, 'utf8');
       const seeded = seedConfigText({ env, homeDir: home });
@@ -995,10 +998,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
@@ -1143,10 +1143,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(stderr.text()).not.toContain('created config');
@@ -1179,7 +1176,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     // The bytes move intact, the old path is gone, and no seed happened.
@@ -1202,7 +1199,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       spawn: fakeSpawn().fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
     expect(again.text()).not.toContain('moved config from');
     expect(await readFile(canonical, 'utf8')).toBe(source);
@@ -1443,7 +1440,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
@@ -1493,7 +1490,7 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
         spawn: spawn.fn,
         launchManagedTmuxPlay: fakeManagedLaunch(spawn),
         tmuxPlayBin: '/tmp/tmux-play.js',
-        probeAdapterSdk: async () => true,
+        getAgentRuntimeReadiness: async () => [],
       });
 
       expect(result).toEqual({ code: 0 });
@@ -1645,10 +1642,7 @@ describe('playbook launcher — readiness (PBCLI-16)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result.code).not.toBe(0);
@@ -1658,9 +1652,9 @@ describe('playbook launcher — readiness (PBCLI-16)', () => {
     expect(spawn.calls).toHaveLength(0);
   });
 
-  it('warns on an unknown adapter without blocking launch', async () => {
+  it('warns once for an adapter without a credential predicate', async () => {
     const home = await makeTempHome();
-    await writeUserConfig(home, geminiConfig());
+    await writeUserConfig(home, openCodeConfig());
     const spawn = fakeSpawn();
     const stderr = writer();
 
@@ -1673,422 +1667,164 @@ describe('playbook launcher — readiness (PBCLI-16)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
     expect(stderr.text()).toContain(
-      'no readiness check for adapter "gemini"',
+      'no credential check for adapter "opencode"',
     );
     expect(spawn.calls).toHaveLength(1);
   });
 });
 
-// PBCLI-41 (DR-027): the agent runtimes are cligent's to know; a launch
-// must render cligent's verdict — absent and below-floor distinctly, each
-// with its pinned repair — instead of letting a runtime fail mid-turn.
-// Expectations derive from cligent's descriptor, never restated literals.
-const CLAUDE_TARGET = AGENT_RUNTIME_TARGETS.claude[0];
-const CODEX_TARGET = AGENT_RUNTIME_TARGETS.codex[0];
-const [OPENCODE_SDK, OPENCODE_CLI] = AGENT_RUNTIME_TARGETS.opencode;
+describe('playbook launcher — runtime preflight (PBCLI-41)', () => {
+  const [sdk, cli] = AGENT_RUNTIME_TARGETS.opencode;
+  const credentials = { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' };
 
-// Drives cligent's real classifier from an injected version table rather
-// than the host's installed runtimes, so a missing or below-floor verdict
-// is reproducible on any machine. An absent key classifies as missing —
-// built directly, because `classifyRuntime`'s version parameter defaults
-// on an explicit `undefined` and would read the host's runtimes.
-function classifyWith(versions: Record<string, string>) {
-  return (target: RuntimeTarget, available: boolean): RuntimeReadiness => {
-    const installed = versions[target.package];
-    if (installed === undefined) {
-      return {
-        state: available ? 'unknown' : 'missing',
-        target,
-        repair: { spec: target.repairSpec, steps: target.steps ?? [] },
-      };
-    }
-    return classifyRuntime(target, available, installed);
-  };
-}
-
-describe('playbook launcher — adapter SDK preflight (PBCLI-41)', () => {
-  function fakeProbe(unavailable: string[]) {
-    const probed: string[] = [];
-    return {
-      probed,
-      fn: async (adapter: string) => {
+  async function launch(
+    probe: (adapter: AgentRuntimeName) => Promise<readonly AgentRuntimeReadiness[]>,
+    { config = twoAdapterConfig(), env = credentials as Record<string, string>, argv = [] as string[], ephemeralNpx = false } = {},
+  ) {
+    const home = await makeTempHome();
+    await writeUserConfig(home, config);
+    const spawn = fakeSpawn();
+    const stderr = writer();
+    const stdout = writer();
+    const probed: AgentRuntimeName[] = [];
+    const result = await runPlaybookCli({
+      argv, env, homeDir: home, stderr, stdout, ephemeralNpx,
+      spawn: spawn.fn,
+      launchManagedTmuxPlay: fakeManagedLaunch(spawn),
+      tmuxPlayBin: '/tmp/tmux-play.js',
+      getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
         probed.push(adapter);
-        return !unavailable.includes(adapter);
+        return probe(adapter);
       },
-    };
+    });
+    return { code: result.code, stderr: stderr.text(), stdout: stdout.text(), calls: spawn.calls, probed };
   }
 
-  it('launches unchanged when every adapter SDK probes available', async () => {
-    const home = await makeTempHome();
-    await writeUserConfig(home, minimalConfig());
-    const spawn = fakeSpawn();
-    const probe = fakeProbe([]);
-
-    const result = await runPlaybookCli({
-      argv: [],
-      env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-      homeDir: home,
-      stderr: writer(),
-      stdout: writer(),
-      spawn: spawn.fn,
-      launchManagedTmuxPlay: fakeManagedLaunch(spawn),
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: probe.fn,
-    });
-
-    expect(result).toEqual({ code: 0 });
-    expect(spawn.calls).toHaveLength(1);
-  });
-
-  it('blocks with the adapter id and its actual owner repair command', async () => {
-    const home = await makeTempHome();
-    await writeUserConfig(home, twoAdapterConfig());
-    const spawn = fakeSpawn();
-    const stderr = writer();
-
-    const result = await runPlaybookCli({
-      argv: [],
-      env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-      homeDir: home,
-      stderr,
-      stdout: writer(),
-      spawn: spawn.fn,
-      launchManagedTmuxPlay: fakeManagedLaunch(spawn),
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: fakeProbe(['codex']).fn,
-      classifyRuntime: classifyWith({
-        [CLAUDE_TARGET.package]: CLAUDE_TARGET.tested,
-      }),
-    });
-
-    expect(result.code).not.toBe(0);
-    expect(result.code).not.toBe(127);
-    expect(stderr.text()).toContain(
-      `Adapter runtimes not usable: codex (${CODEX_TARGET.bundles} not installed)`,
-    );
-    expect(stderr.text()).toContain(includedRepairCommand());
-    // The available vendor's SDK is not advertised as a remedy.
-    expect(stderr.text()).not.toContain(
-      `npm install -g ${CLAUDE_TARGET.repairSpec}`,
-    );
-    expect(spawn.calls).toHaveLength(0);
-  });
-
-  it('reports a below-floor runtime with versions, never as absent', async () => {
-    const home = await makeTempHome();
-    await writeUserConfig(home, twoAdapterConfig());
-    const spawn = fakeSpawn();
-    const stderr = writer();
-
-    // Codex's runtime IS installed — at the version DR-013 was written
-    // about — so the report must carry the installed and required versions
-    // with the same pinned repair; "not installed" would send the user
-    // hunting for something already present.
-    const result = await runPlaybookCli({
-      argv: [],
-      env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-      homeDir: home,
-      stderr,
-      stdout: writer(),
-      spawn: spawn.fn,
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: fakeProbe(['codex']).fn,
-      classifyRuntime: classifyWith({
-        [CLAUDE_TARGET.package]: CLAUDE_TARGET.tested,
-        [CODEX_TARGET.package]: '0.139.0',
-      }),
-    });
-
-    expect(result.code).not.toBe(0);
-    expect(result.code).not.toBe(127);
-    expect(stderr.text()).toContain(
-      `Adapter runtimes not usable: codex (${CODEX_TARGET.bundles} 0.139.0 ` +
-        `installed, >=${CODEX_TARGET.supportedFrom} required)`,
-    );
-    expect(stderr.text()).toContain(includedRepairCommand());
-    expect(stderr.text()).not.toContain('not installed');
-    expect(spawn.calls).toHaveLength(0);
-  });
-
-  it('reports a missing credential and a missing SDK together', async () => {
-    const home = await makeTempHome();
-    await writeUserConfig(home, minimalConfig());
-    const spawn = fakeSpawn();
-    const stderr = writer();
-
-    // No credentials at all, and claude's SDK absent: two independent
-    // failures with two different remedies — reporting one would send the
-    // user round the loop twice.
-    const result = await runPlaybookCli({
-      argv: [],
-      env: {},
-      homeDir: home,
-      stderr,
-      stdout: writer(),
-      spawn: spawn.fn,
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: fakeProbe(['claude']).fn,
-      classifyRuntime: classifyWith({
-        [CODEX_TARGET.package]: CODEX_TARGET.tested,
-      }),
-    });
-
-    expect(result.code).not.toBe(0);
-    expect(result.code).not.toBe(127);
-    expect(stderr.text()).toContain(
-      `Adapter runtimes not usable: claude (${CLAUDE_TARGET.bundles ?? CLAUDE_TARGET.package} not installed)`,
-    );
-    expect(stderr.text()).toContain(includedRepairCommand());
-    expect(stderr.text()).toContain('Adapters not ready:');
-    expect(spawn.calls).toHaveLength(0);
-  });
-
-  it('gates gemini too and probes each declared adapter once', async () => {
-    const home = await makeTempHome();
-    await writeUserConfig(home, geminiConfig());
-    const spawn = fakeSpawn();
-    const stderr = writer();
-    const probe = fakeProbe([]);
-
-    const result = await runPlaybookCli({
-      argv: [],
-      env: { ANTHROPIC_API_KEY: 'a' },
-      homeDir: home,
-      stderr,
-      stdout: writer(),
-      spawn: spawn.fn,
-      launchManagedTmuxPlay: fakeManagedLaunch(spawn),
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: probe.fn,
-    });
-
-    expect(result).toEqual({ code: 0 });
-    // The config declares captain claude plus two gemini players. DR-027
-    // ends gemini's exemption — cligent publishes its CLI target — and each
-    // distinct adapter is probed once, not once per declaration.
-    expect([...probe.probed].sort()).toEqual(['claude', 'gemini']);
-    // PBCLI-12 still warns about gemini's absent credential check; the
-    // runtime gate adds no second warning.
-    expect(
-      stderr.text().match(/no readiness check for adapter "gemini"/g),
-    ).toHaveLength(1);
-    expect(spawn.calls).toHaveLength(1);
-  });
-
-  it('excludes an adapter cligent publishes no targets for', async () => {
-    const probe = fakeProbe([]);
-    const { unusableAdapters } = await adapterSdk.checkAdapterSdks(
-      ['claude', 'mystery'],
-      probe.fn,
-    );
-    expect(unusableAdapters).toEqual([]);
-    // The unknown adapter stays with PBCLI-12's unknown-adapter warning;
-    // probing it would import a module path that cannot exist.
-    expect(probe.probed).toEqual(['claude']);
-  });
-
-  it('runs no probe for a raw --config launch', async () => {
-    const home = await makeTempHome();
-    const spawn = fakeSpawn();
-    const probe = fakeProbe(['claude', 'codex']);
-
-    const result = await runPlaybookCli({
-      argv: ['--config', '/tmp/raw.yaml'],
-      env: {},
-      homeDir: home,
-      stderr: writer(),
-      stdout: writer(),
-      spawn: spawn.fn,
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: probe.fn,
-    });
-
-    expect(result).toEqual({ code: 0 });
-    expect(probe.probed).toEqual([]);
-    expect(spawn.calls).toHaveLength(1);
-  });
-
-  it('maps every descriptor adapter by module path alone', () => {
-    // DR-027: the map is API-shape knowledge — module and export — and
-    // nothing else. Version knowledge living here is exactly the copy this
-    // decision deletes, so its absence is asserted structurally.
-    expect(Object.keys(adapterSdk.ADAPTER_MODULES).sort()).toEqual(
-      Object.keys(AGENT_RUNTIME_TARGETS).sort(),
-    );
-    for (const entry of Object.values(adapterSdk.ADAPTER_MODULES)) {
-      expect(Object.keys(entry as object).sort()).toEqual([
-        'export',
-        'module',
-      ]);
-      expect((entry as { module: string }).module).toMatch(
-        /^@sublang\/cligent\/adapters\//,
+  it.each(['satisfied', 'untested', 'unknown'] as const)(
+    'admits %s and probes only the distinct referenced adapters',
+    async (state) => {
+      const out = await launch(
+        async adapter => runtimeVerdicts(adapter, state),
+        { config: minimalConfig() },
       );
+      expect(out.code, out.stderr).toBe(0);
+      expect(out.probed).toEqual(['claude']);
+      expect(out.calls).toHaveLength(1);
+    },
+  );
+
+  it('bypasses both launcher gates for raw --config', async () => {
+    const out = await launch(async () => { throw new Error('unexpected probe'); }, {
+      env: {}, argv: ['--config', '/tmp/raw.yaml'],
+    });
+    expect(out.code).toBe(0);
+    expect(out.probed).toEqual([]);
+    expect(out.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['missing', undefined, 'SDK absent. Reinstall the owner.'],
+    ['missing', '999.0.0', 'Installed SDK has no native executable.'],
+    ['unsupported', '0.0.1', 'Installed 0.0.1 is below the supported floor.'],
+    ['rejected', undefined, 'Probe could not load the adapter module.'],
+  ] as const)('blocks %s (%s) before launch with help and both faults', async (state, installed, diagnostic) => {
+    const out = await launch(async adapter => {
+      if (adapter === 'codex') return runtimeVerdicts(adapter, 'satisfied');
+      if (state === 'rejected') throw new Error(diagnostic);
+      return runtimeVerdicts(adapter, state, { installed, diagnostic });
+    }, { env: {} });
+    expect(out.probed).toEqual(['claude', 'codex']);
+    expect(out.code).toBeGreaterThan(0);
+    expect(out.code).not.toBe(127);
+    expect(out.calls).toEqual([]);
+    expect(out.stdout).toBe('');
+    expect(out.stderr).toContain('Usage:');
+    expect(out.stderr).toContain('Adapters not ready: claude, codex');
+    expect(out.stderr).toContain(diagnostic);
+    expect(out.stderr).toContain('claude:');
+    if (state === 'rejected') {
+      expect(out.stderr).toContain('runtime probe failed');
+      expect(out.stderr).not.toContain('After repair');
+    } else {
+      expect(out.stderr).toContain(runningPackageSpec);
+      expect(out.stderr).toContain(`node ${adapterSdk.shellQuote(fileURLToPath(new URL('./bin/playbook.js', import.meta.url)))}`);
     }
   });
 
-  it('names both installs for an adapter that also needs a CLI', () => {
-    const verdicts = AGENT_RUNTIME_TARGETS.opencode.map((target) =>
-      classifyWith({})(target, false),
-    );
-    const lines = adapterSdk.adapterSdkFailureLines(
-      [{ adapter: 'opencode', verdicts }],
-      { ephemeralNpx: false },
-    );
-    expect(lines).toEqual([
-      `Adapter runtimes not usable: opencode (${OPENCODE_SDK.package} ` +
-        `not installed; ${OPENCODE_CLI.package} not installed)`,
-      `  npm install -g ${OPENCODE_SDK.repairSpec}`,
-      `  npm install -g ${OPENCODE_CLI.repairSpec}`,
-      '',
-    ]);
-  });
-
-  it('names only the opencode half actually at fault', async () => {
-    // The CLI is present and in range; only the SDK is absent. Naming the
-    // healthy half sends the user to install what is already there, so the
-    // verdict set carries the faulty runtime alone.
-    const probe = fakeProbe(['opencode']);
-    const { unusableAdapters } = await adapterSdk.checkAdapterSdks(
-      ['opencode'],
-      probe.fn,
-      classifyWith({ [OPENCODE_CLI.package]: OPENCODE_CLI.tested }),
-    );
-    const lines = adapterSdk.adapterSdkFailureLines(unusableAdapters, {
-      ephemeralNpx: false,
-    });
-    expect(lines).toEqual([
-      `Adapter runtimes not usable: opencode (${OPENCODE_SDK.package} not installed)`,
-      `  npm install -g ${OPENCODE_SDK.repairSpec}`,
-      '',
-    ]);
-  });
-
-  it('repairs an included SDK in its exec tree and preserves the exact running command', () => {
-    // A global SDK install is not on the ephemeral tree's ancestor walk, so
-    // an `npm install -g` remedy there is a command that cannot work.
-    expect(
-      adapterSdk.detectEphemeralNpxInstall(
-        'file:///home/dev/.npm/_npx/9ce5e27bec6c6909/node_modules/@sublang/playbook/reference/sdlc/code.playbook/bin/adapter-sdk.js',
-      ),
-    ).toBe(true);
-    expect(adapterSdk.detectEphemeralNpxInstall()).toBe(false);
-
-    // The partial-tree case that alternated forever: claude is present in
-    // THIS tree, codex is not. The re-run must still name BOTH — a fresh
-    // exec tree starts empty — at cligent's pinned repair specs, and must
-    // carry the original arguments instead of a literal `...` no surface
-    // accepts.
-    const lines = adapterSdk.adapterSdkFailureLines(
-      [
-        {
-          adapter: 'codex',
-          verdicts: [classifyWith({})(CODEX_TARGET, false)],
-        },
-      ],
-      {
-        ephemeralNpx: true,
-        requiredSdks: adapterSdk.mappedSdksFor(['claude', 'codex']),
-        invocation: ['run', 'do the thing'],
-      },
-    );
-    expect(lines).toContain(
-      `    node ${adapterSdk.shellQuote(fileURLToPath(new URL('./bin/playbook.js', import.meta.url)))} run 'do the thing'`,
-    );
-    // One re-run line — not one npx line per SDK, no literal `...`, and no
-    // npm install command that would land outside the tree.
-    expect(lines.filter((l: string) => l.includes('npx -y'))).toHaveLength(0);
-    expect(lines).toContain('    ' + includedRepairCommand());
-    expect(lines.some((l: string) => l.includes('...'))).toBe(false);
-    expect(
-      lines.some((l: string) => l.trim().startsWith('npm install')),
-    ).toBe(false);
-  });
-
-  it('prints prerequisite CLI installs before the ephemeral re-run', () => {
-    // The re-run probes the CLI again, so following the output
-    // top-to-bottom must install it first — printed after the re-run, the
-    // user's first hop fails and needs another.
-    const lines = adapterSdk.adapterSdkFailureLines(
-      [
-        {
-          adapter: 'opencode',
-          verdicts: AGENT_RUNTIME_TARGETS.opencode.map((target) =>
-            classifyWith({})(target, false),
-          ),
-        },
-      ],
-      {
-        ephemeralNpx: true,
-        requiredSdks: [OPENCODE_SDK.repairSpec],
-        invocation: ['run', 'mod://x'],
-      },
-    );
-    const cliIndex = lines.findIndex((l: string) =>
-      l.includes(`npm install -g ${OPENCODE_CLI.repairSpec}`),
-    );
-    const rerunIndex = lines.findIndex((l: string) => l.includes('npx -y'));
-    expect(cliIndex).toBeGreaterThan(-1);
-    expect(rerunIndex).toBeGreaterThan(cliIndex);
-    expect(lines[rerunIndex - 1]).toContain('Then re-run');
-  });
-
-  it('dedupes and orders the lineup SDK set canonically', () => {
-    // captain and a player sharing an adapter must not produce a repeated
-    // -p flag. gemini is descriptor-gated but CLI-kind, so it contributes
-    // no -p sibling: PATH persists across exec trees.
-    expect(
-      adapterSdk.mappedSdksFor(['codex', 'claude', 'codex', 'gemini']),
-    ).toEqual([CLAUDE_TARGET.repairSpec, CODEX_TARGET.repairSpec]);
-  });
-
-  it('prints the owned helper and same installed entry for a damaged exec tree', async () => {
-    const home = await makeTempHome();
-    await writeUserConfig(home, twoAdapterConfig());
-    const spawn = fakeSpawn();
-    const stderr = writer();
-
-    // Claude's SDK is present in this exec tree, codex's is not.
-    const result = await runPlaybookCli({
-      argv: [],
-      env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
-      homeDir: home,
-      stderr,
-      stdout: writer(),
-      spawn: spawn.fn,
-      tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async (adapter: string) => adapter !== 'codex',
-      classifyRuntime: classifyWith({
-        [CLAUDE_TARGET.package]: CLAUDE_TARGET.tested,
+  it('preserves every refusal and the order of Cligent commands without guessing installs', async () => {
+    const sdkDiagnostic = "Repair the selected SDK in /project dir:\nfirst 'command'\nsecond --exact";
+    const cliDiagnostic = 'Check opencode --version: executable not usable';
+    const out = await launch(async adapter => adapter === 'opencode' ? [
+      runtimeVerdict(sdk, 'unsupported', {
+        installed: '0.0.1', diagnostic: sdkDiagnostic,
+        guidance: { kind: 'command', commands: ["first 'command'", 'second --exact'] },
       }),
-      ephemeralNpx: true,
-    });
+      runtimeVerdict(cli, 'missing', {
+        diagnostic: cliDiagnostic,
+        guidance: { kind: 'manual', location: 'opencode', instruction: cliDiagnostic },
+      }),
+    ] : runtimeVerdicts(adapter, 'satisfied'), { config: openCodeConfig() });
+    expect(out.probed).toEqual(['claude', 'opencode']);
+    expect(out.calls).toEqual([]);
+    expect(out.stderr).toContain(sdkDiagnostic);
+    expect(out.stderr).toContain(cliDiagnostic);
+    expect(out.stderr).not.toContain('npm install');
+    expect(out.stderr).not.toContain('After repair');
+    expect(out.stderr.match(/no credential check for adapter "opencode"/g)).toHaveLength(1);
+  });
 
-    expect(result.code).not.toBe(0);
-    expect(result.code).not.toBe(127);
-    const rerun = stderr
-      .text()
-      .split('\n')
-      .find((l) => l.includes('playbook.js'));
-    expect(stderr.text()).toContain(includedRepairCommand());
-    // With no original arguments the command ends at the bin — never a
-    // literal `...`, which tmux-play rejects as a positional.
-    expect(rerun?.trim()).toBe(`node ${adapterSdk.shellQuote(fileURLToPath(new URL('./bin/playbook.js', import.meta.url)))}`);
-    expect(spawn.calls).toHaveLength(0);
+  it.each([
+    [{ kind: 'none', reason: 'node-version', running: '18', required: '22' }, 'Use Node 22 and restart.'],
+    [{ kind: 'none', reason: 'unsupported-host', platform: 'linux', arch: 'arm' }, 'No binary for linux-arm.'],
+    [{ kind: 'none', reason: 'restart' }, 'Restart to load the replacement.'],
+    [{ ...playbookHost, path: '/other/playbook' }, 'Repair the host at /other/playbook.'],
+  ] satisfies [RuntimeRepairGuidance, string][])('retains %j without adding a Playbook repair', async (guidance, diagnostic) => {
+    const out = await launch(async adapter => runtimeVerdicts(adapter, 'missing', { guidance, diagnostic }));
+    expect(out.calls).toEqual([]);
+    expect(out.stderr).toContain(`claude: ${diagnostic}`);
+    expect(out.stderr).toContain(`codex: ${diagnostic}`);
+    expect(out.stderr).not.toMatch(/npm install|After repair|Running package to repair/);
+  });
+
+  it.each(['sdk', 'cli', 'neither'] as const)(
+    'replays every external peer in npm exec when the OpenCode failure is %s',
+    async culprit => {
+      const sdkDiagnostic = 'Supply the client to the running installation.';
+      const cliDiagnostic = 'Install the required CLI before continuing.';
+      const config = openCodeConfig();
+      const out = await launch(async adapter => {
+        if (adapter !== 'opencode') return runtimeVerdicts(adapter, culprit === 'neither' ? 'missing' : 'satisfied');
+        return [
+          runtimeVerdict(sdk, culprit === 'sdk' ? 'missing' : 'satisfied', {
+            diagnostic: sdkDiagnostic,
+            guidance: { kind: 'manual', location: '/tree', instruction: sdkDiagnostic },
+          }),
+          runtimeVerdict(cli, culprit === 'cli' ? 'missing' : 'satisfied', {
+            diagnostic: cliDiagnostic,
+            guidance: { kind: 'command', commands: [cliDiagnostic] },
+          }),
+        ];
+      }, { config, ephemeralNpx: true, argv: ['--theme-diagnostics', 'entry with spaces'] });
+      expect(out.calls).toEqual([]);
+      expect(out.stderr.includes(sdkDiagnostic)).toBe(culprit === 'sdk');
+      expect(out.stderr.includes(cliDiagnostic)).toBe(culprit === 'cli');
+      const cmd = `npx -y -p ${runningPackageSpec} -p ${sdk.repairSpec} playbook --theme-diagnostics 'entry with spaces'`;
+      expect(out.stderr).toContain(cmd);
+      expect(out.stderr.indexOf(cmd)).toBeGreaterThan(out.stderr.indexOf(cliDiagnostic));
+      expect(out.stderr.match(/npx -y/g)).toHaveLength(1);
+    },
+  );
+
+  it('recognizes the npm exec tree from the installed module path', () => {
+    expect(adapterSdk.detectEphemeralNpxInstall('file:///cache/_npx/abc/node_modules/playbook/bin/playbook.js')).toBe(true);
+    expect(adapterSdk.detectEphemeralNpxInstall('file:///project/node_modules/playbook/bin/playbook.js')).toBe(false);
   });
 });
-
-function includedRepairCommand(): string {
-  const root = realpathSync(fileURLToPath(new URL('../../../node_modules/@sublang/cligent', import.meta.url)));
-  return `node ${adapterSdk.shellQuote(join(root, 'bin', 'repair-included-runtimes.mjs'))}`;
-}
 
 describe('playbook launcher — CLI surface (PBCLI-17)', () => {
   it('lists configured playbooks without launching', async () => {
@@ -2111,10 +1847,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout,
       spawn: spawn.fn,
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
@@ -2136,7 +1869,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout: invalidStdout,
       spawn: spawn.fn,
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(invalid).toEqual({ code: 1 });
@@ -2158,10 +1891,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout,
       spawn: spawn.fn,
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
@@ -2210,10 +1940,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout: writer(),
       spawn: spawn.fn,
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
@@ -2236,10 +1963,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stderr: writer(),
       stdout: writer(),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      // PBCLI-39: the real probe reads host state (installed SDKs, the
-      // gemini/opencode CLIs on PATH), so a gated lineup would pass or fail
-      // by machine. Gate behaviour has its own tests, which inject their own.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     };
 
     const exit3 = await runPlaybookCli({ ...base, spawn: fakeSpawn({ exitCode: 3 }).fn });
@@ -2278,7 +2002,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout: writer(),
       spawn: spawn.fn,
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(result).toEqual({ code: 0 });
@@ -2306,7 +2030,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stderr: writer(),
       stdout: writer(),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       launchManagedTmuxPlay: async () => {
         managedCalls += 1;
         throw new Error('managed preparation must not run');
@@ -3046,7 +2770,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
         imports += 1;
         throw new Error('selected outer process must not import a registry');
       },
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       launchManagedTmuxPlay: async ({ configPath: projectedPath }: any) => {
         projected = parseYaml(readFileSync(projectedPath, 'utf8'));
         const authoritative = validateCaptainSessionRecord(
@@ -3216,7 +2940,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout: writer(),
       tmuxPlayBin: '/tmp/tmux-play.js',
       sessionStore,
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       launchManagedTmuxPlay: async () => {
         events.push('launch');
         throw new Error('stop after recovered planning');
@@ -3236,7 +2960,7 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       stdout: writer(),
       tmuxPlayBin: '/tmp/tmux-play.js',
       sessionStore,
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       launchManagedTmuxPlay: async () => {
         events.push('launch');
         throw new Error('stop after settled-marker synchronization');
@@ -3275,7 +2999,7 @@ async function formerDefaultInteractiveSession() {
     userConfigPath: configPath, sessionsDir: sourceDir,
     loadModule: loader({ 'mod://code': { default: { ...fakeEntry, requiredRoleIds: ['coder'] } } }),
     adapterImports: { claude: async () => MigrationAdapter },
-    probeAdapterSdk: async () => true,
+    getAgentRuntimeReadiness: async () => [],
     createLogicalSessionId: () => '96000000-0000-4000-8000-000000000011',
     stdout: writer(), stderr,
   });
@@ -3301,7 +3025,7 @@ describe('former default location (DR-111)', () => {
     const result = await runPlaybookCli({
       argv: ['--session', f.id], homeDir: f.home, env: f.env,
       userConfigPath: f.configPath, stderr, stdout: writer(),
-      tmuxPlayBin: '/tmp/tmux-play.js', probeAdapterSdk: async () => true,
+      tmuxPlayBin: '/tmp/tmux-play.js', getAgentRuntimeReadiness: async () => [],
       launchManagedTmuxPlay: async () => { launches += 1; throw new Error('must not launch'); },
     });
     expect(result, stderr.text()).toEqual({ code: 1 });
@@ -3376,7 +3100,7 @@ async function managedCliHarness(options: any) {
     stdout: writer(),
     tmuxPlayBin: '/tmp/tmux-play.js',
     createLogicalSessionId: () => options.sessionId,
-    probeAdapterSdk: async () => true,
+    getAgentRuntimeReadiness: async () => [],
     launchManagedTmuxPlay,
     ...(options.loadModule ? { loadModule: options.loadModule } : {}),
     ...(options.sessionStore ? { sessionStore: options.sessionStore } : {}),
@@ -3503,12 +3227,12 @@ function twoAdapterConfig(): string {
   ].join('\n');
 }
 
-function geminiConfig(): string {
+function openCodeConfig(): string {
   return [
     'captain: claude',
     'players:',
-    '  dev.coder: gemini',
-    '  dev.reviewer: gemini',
+    '  dev.coder: opencode',
+    '  dev.reviewer: opencode',
     'playbooks:',
     '  code:',
     '    from: "@sublang/playbook/code/registry"',
@@ -3640,7 +3364,7 @@ describe('playbook --with overlays (PBCLI-27)', () => {
       tmuxPlayBin: '/tmp/tmux-play.js',
       // PBCLI-39: overlay behavior is independent of host SDK availability;
       // adapter-preflight behavior has its own injected-probe tests above.
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     }).then((result: any) => ({
       code: result.code,
       stdout: stdout.text(),
@@ -3819,7 +3543,7 @@ describe('playbook --module (PBCLI-95)', () => {
       spawn: spawn.fn,
       launchManagedTmuxPlay: fakeManagedLaunch(spawn),
       tmuxPlayBin: '/tmp/tmux-play.js',
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       ...extra,
     }).then((result: any) => ({
       code: result.code,

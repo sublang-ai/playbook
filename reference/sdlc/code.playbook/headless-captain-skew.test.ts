@@ -88,7 +88,7 @@ class StubAdapter implements AgentAdapter {
 }
 
 const adapterImports = Object.fromEntries(
-  ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+  ['claude', 'codex', 'opencode'].map((adapter) => [
     adapter,
     async () => StubAdapter,
   ]),
@@ -230,7 +230,7 @@ it('settles the Captain construction rejection as the prefixed setup diagnostic'
       throw new Error(`no module ${specifier}`);
     },
     adapterImports,
-    probeAdapterSdk: async () => true,
+    getAgentRuntimeReadiness: async () => [],
     sessionsDir: join(dir, 'sessions'),
     stdout,
     stderr,

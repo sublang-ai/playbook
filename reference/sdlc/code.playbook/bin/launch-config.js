@@ -1721,15 +1721,12 @@ const SECOND_ADAPTER_PLAYER = "dev.reviewer";
 const SECOND_ADAPTER_EFFORT = "high";
 
 /**
- * PBCLI-11: the lineup a seed would write here, and whether anything
- * actually probed ready. `reviewer` is the row `dev.reviewer` takes;
+ * PBCLI-11: the lineup a seed would write here, and whether either
+ * adapter has credentials. `reviewer` is the row `dev.reviewer` takes;
  * every other agent takes `lineup`.
  *
- * Only the credential check participates. The SDK probe constructs an
- * adapter and awaits `isAvailable()`, which reads whatever happens to
- * be installed and spawns a subprocess for CLI-backed adapters: a seed
- * consulting it would differ between a developer's machine and a clean
- * one, and would make creating a file asynchronous.
+ * Keep seeding synchronous and independent of installed runtimes.
+ * Both launchers ask Cligent for runtime readiness after selection.
  */
 export function selectSeedLineup(env = process.env, home = homedir(), modelEnv, modelHome) {
   const ready = SEED_ADAPTERS.filter(

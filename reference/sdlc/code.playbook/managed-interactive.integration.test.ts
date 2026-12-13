@@ -130,7 +130,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
       createCaptainRuntime: fixtureCaptainRuntime,
       createCaptainSessionId: uuidSequence('73000000'),
       createAttemptId: uuidSequence('74000000'),
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
 
     expect(headless.code, stderr.text()).toBe(0);
@@ -186,7 +186,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
       createLogicalSessionId: () => fixture.sessionId,
       createCaptainSessionId: uuidSequence('75000000'),
       createAttemptId: uuidSequence('76000000'),
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       cwd: fixture.cwd,
     });
     expect(headless.code, firstStderr.text()).toBe(0);
@@ -222,7 +222,7 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
       createCaptainRuntime: fixtureCaptainRuntime,
       createCaptainSessionId: uuidSequence('77000000'),
       createAttemptId: uuidSequence('78000000'),
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
     });
     expect(contender.code).toBe(1);
     expect(contenderStdout.text()).toBe('');
@@ -931,7 +931,7 @@ class FixtureAdapter {
 }
 
 const adapterImports = Object.fromEntries(
-  ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+  ['claude', 'codex', 'opencode'].map((adapter) => [
     adapter,
     async () => FixtureAdapter,
   ]),

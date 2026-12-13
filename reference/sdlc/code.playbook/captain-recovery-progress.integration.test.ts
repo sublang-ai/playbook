@@ -648,7 +648,7 @@ it.each([
         await controller.dispose(); controller = undefined;
         await expect(openSessionHost({ ...options, mode: 'resume', sessionId })).rejects.toThrow('select Retry to restore and report');
         let stderr = '';
-        const cli = await runPlaybookCli({ argv: ['run', '--session', sessionId, 'continue'], cwd: dir, userConfigPath: configPath, sessionStore: wrappedStore, loadModule, adapterImports: { claude: async () => Adapter }, probeAdapterSdk: async () => true, env: { ANTHROPIC_API_KEY: 'fixture' }, stderr: { write: (text: string) => { stderr += text; } }, stdout: { write() {} } });
+        const cli = await runPlaybookCli({ argv: ['run', '--session', sessionId, 'continue'], cwd: dir, userConfigPath: configPath, sessionStore: wrappedStore, loadModule, adapterImports: { claude: async () => Adapter }, getAgentRuntimeReadiness: async () => [], env: { ANTHROPIC_API_KEY: 'fixture' }, stderr: { write: (text: string) => { stderr += text; } }, stdout: { write() {} } });
         expect(cli.code, stderr).toBe(1);
         expect(stderr).toContain('--retry-uncertain');
         expect(stderr).not.toContain('--discard-uncertain');
