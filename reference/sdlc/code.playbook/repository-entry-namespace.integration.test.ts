@@ -32,13 +32,13 @@ describe('repository entry account namespace', () => {
     const facts = { platform, run, profile: scratch };
     const expected = platform === 'darwin' ? scratch : join(scratch, 'AppData', 'Local');
     await privateDirectory(expected);
-    vi.spyOn(_internal.entryPaths, 'parent').mockImplementation((legacy) => parent(legacy, facts));
+    vi.spyOn(_internal.entryPaths, 'parent').mockImplementation(() => parent(facts));
     const worktree = await privateDirectory(join(scratch, 'worktree'));
     for (const settings of ['first', 'second']) {
       for (const name of ['HOME', 'TMPDIR', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'SPEX_HOME']) {
         vi.stubEnv(name, join(scratch, settings, name));
       }
-      expect(await parent(false, facts)).toBe(expected);
+      expect(await parent(facts)).toBe(expected);
       expect(await _internal.entryClaimDirectory(worktree)).toBe(join(expected, '.playbook-repository-entry-v2'));
     }
     if (platform === 'darwin') expect(run).toHaveBeenCalledWith('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR']);
@@ -49,14 +49,14 @@ describe('repository entry account namespace', () => {
     const runUser = await privateDirectory(join(scratch, 'run'));
     const runtime = await privateDirectory(join(runUser, String(process.getuid!())));
     const facts = { platform: 'linux', runUser, tmp: scratch };
-    expect(await parent(false, facts)).toBe(runtime);
+    expect(await parent(facts)).toBe(runtime);
     await chmod(runtime, 0o755);
-    await expect(parent(false, facts)).rejects.toThrow('permissions must be 0700');
+    await expect(parent(facts)).rejects.toThrow('permissions must be 0700');
     await rm(runtime, { recursive: true });
-    const fallback = await parent(false, facts);
+    const fallback = await parent(facts);
     expect(fallback).toBe(join(scratch, `playbook-entry-${process.getuid!()}-0`));
     expect((await lstat(fallback)).mode & 0o777).toBe(0o700);
-    vi.spyOn(_internal.entryPaths, 'parent').mockImplementation((legacy) => parent(legacy, facts));
+    vi.spyOn(_internal.entryPaths, 'parent').mockImplementation(() => parent(facts));
     for (const expected of [runtime, fallback]) {
       if (expected === runtime) await privateDirectory(runtime);
       else await rm(runtime, { recursive: true });
@@ -73,7 +73,7 @@ describe('repository entry account namespace', () => {
     const facts = { platform: 'linux', runUser: join(scratch, 'missing'), tmp: scratch };
     await privateDirectory(slot);
     await chmod(slot, 0o755);
-    await expect(parent(false, facts)).rejects.toThrow('permissions must be 0700');
+    await expect(parent(facts)).rejects.toThrow('permissions must be 0700');
     expect((await lstat(slot)).mode & 0o777).toBe(0o755);
     await rm(slot, { recursive: true });
     await writeFile(slot, 'foreign occupant');
@@ -81,7 +81,7 @@ describe('repository entry account namespace', () => {
       expect(path).toBe(slot);
       return { ...await lstat(path), uid: uid + 1 };
     });
-    expect(await parent(false, { ...facts, lstat: foreignStat })).toBe(join(scratch, `playbook-entry-${uid}-1`));
+    expect(await parent({ ...facts, lstat: foreignStat })).toBe(join(scratch, `playbook-entry-${uid}-1`));
     expect(foreignStat).toHaveBeenCalledOnce();
     expect(await readFile(slot, 'utf8')).toBe('foreign occupant');
   });

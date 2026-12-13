@@ -267,17 +267,15 @@ function containsPath(root, path) {
 // HOME, TMPDIR and XDG settings can differ between hosts. The private
 // resolver lets fixtures supply a scratch parent even in a child process.
 const entryPaths = {
-  async parent(legacy, system = {}) {
+  async parent(system = {}) {
     const platform = system.platform ?? process.platform;
     if (platform === 'darwin') {
-      const key = legacy ? 'DARWIN_USER_TEMP_DIR' : 'DARWIN_USER_CACHE_DIR';
-      const output = await (system.run ?? runCommand)('/usr/bin/getconf', [key]);
+      const output = await (system.run ?? runCommand)('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR']);
       return physicalDirectory(output.toString().trimEnd());
     }
     if (platform === 'win32') {
       const profile = await physicalDirectory(system.profile ?? userInfo().homedir);
-      const local = join(profile, 'AppData', 'Local');
-      return legacy ? join(local, 'Temp') : local;
+      return join(profile, 'AppData', 'Local');
     }
     const uid = process.getuid();
     const runtime = join(system.runUser ?? '/run/user', String(uid));
@@ -302,11 +300,77 @@ const entryPaths = {
   },
 };
 
-async function entryClaimDirectory(worktree, legacy = false) {
-  const parent = await entryPaths.parent(legacy);
-  const root = join(parent, legacy ? '.playbook-repository-entry' : '.playbook-repository-entry-v2');
+async function entryClaimDirectory(worktree) {
+  const root = join(await entryPaths.parent(), '.playbook-repository-entry-v2');
   if (containsPath(worktree, root)) throw new Error('no external repository entry location');
   return root;
+}
+
+// Encode one physical component per level. Keep branch names distinct from
+// UUIDs and independent of case folding and name limits on the store volume.
+function entryScopeBranches(root, worktree) {
+  const branches = [join(root, 'scopes')];
+  const path = process.platform === 'win32' ? worktree.toLowerCase() : worktree;
+  for (const part of path.split(sep).filter(Boolean)) {
+    const key = Buffer.byteLength(part) < 32
+      ? Buffer.from(part).toString('hex')
+      : createHash('sha256').update(part).digest('hex');
+    branches.push(join(branches.at(-1), `p-${key}`));
+  }
+  return branches;
+}
+
+function entryScopeBranch(root, worktree) {
+  return entryScopeBranches(root, worktree).at(-1);
+}
+
+async function readEntryScope(root, path, expected) {
+  try {
+    // Re-check the containing directories when using a previously observed
+    // claim. The initial walk already checked them before following each edge.
+    if (expected) {
+      for (const part of entryScopeBranches(root, expected.worktree)) {
+        await assertPrivateDirectory(part, `repository entry branch ${part}`);
+      }
+    }
+    const owner = await readClaimOwner(path, true);
+    if (join(entryScopeBranch(root, owner.worktree), owner.ownerToken) !== path ||
+        (expected && !isDeepStrictEqual(owner, expected))) {
+      throw new Error('scope path or ownership mismatch');
+    }
+    return owner;
+  } catch (error) {
+    throw new Error(`repository entry scope ${path}: ${error.message}`, { cause: error });
+  }
+}
+
+// Admission serializes this walk with all changes to the published tree.
+// Never even stat a sibling branch. A token directory is a claim even if
+// its owner file is gone, whereas an empty branch has no owner.
+async function overlappingScopes(root, target) {
+  const found = [];
+  async function visit(branch) {
+    await assertPrivateDirectory(branch, `repository entry branch ${branch}`);
+    for (const name of await readdir(branch)) {
+      const path = join(branch, name);
+      if (name.startsWith('p-')) {
+        if (containsPath(path, target) || containsPath(target, path)) await visit(path);
+      } else {
+        found.push({ path, owner: await readEntryScope(root, path) });
+      }
+    }
+  }
+  const scopes = join(root, 'scopes');
+  await ensureClaimRoot(scopes, `repository entry scopes ${scopes}`);
+  await visit(scopes);
+  return found;
+}
+
+async function pruneScopeBranches(branches) {
+  for (let i = branches.length - 1; i > 0; --i) {
+    try { await rmdir(branches[i]); }
+    catch { break; } // A sibling or another scope may still need this branch.
+  }
 }
 
 async function physicalDirectory(path) {
@@ -1001,6 +1065,16 @@ export async function prepareRepositoryEntry(options) {
   let scope;
   let claim;
   let result;
+  const checkPublication = async (mutation) => {
+    phase = 'claim';
+    if (await physicalDirectory(cwd) !== scope.worktree) {
+      throw new Error('repository entry directory changed before publication');
+    }
+    await claim.assertOwner();
+    await scope.assertOwner();
+    signal?.throwIfAborted();
+    phase = mutation;
+  };
   const failed = (error) => ({
     status: 'failed',
     cause: {
@@ -1039,6 +1113,7 @@ export async function prepareRepositoryEntry(options) {
       const stage = await mkdtemp(join(directory, '.playbook-init-'));
       try {
         await runGit(stage, ['init', '--quiet', '--template=', '.']);
+        await checkPublication('init');
         await rename(join(stage, '.git'), join(directory, '.git'));
       } finally {
         await rm(stage, { recursive: true, force: true });
@@ -1077,7 +1152,7 @@ export async function prepareRepositoryEntry(options) {
       assertOid(root, 'empty root');
       await checkIdentity();
       if ((await entryHead(worktree)).branch !== branch) throw new Error('unborn branch changed during entry');
-      signal?.throwIfAborted();
+      await checkPublication('root');
       await runGit(worktree, ['-c', 'core.hooksPath=/dev/null', 'update-ref', branch, root, '0'.repeat(root.length)]);
       head = await resolveHead(worktree);
       if (head !== root) throw new Error('installed empty root is no longer HEAD');
@@ -1902,7 +1977,7 @@ export function createRepositoryEffectCoordinator(options = {}) {
         if (activeOwner.ownerToken === owner.ownerToken) {
           throw new Error('repository claim owner token was reused');
         }
-        if (identity ? await ownerIsLive(activeOwner, owner) : await processIsLive(activeOwner)) {
+        if (await ownerIsLive(activeOwner, owner)) {
           await waitForRetry(pollIntervalMs, signal);
           continue;
         }
@@ -2007,85 +2082,109 @@ export function createRepositoryEffectCoordinator(options = {}) {
     return issueClaim(identity, owner.ownerToken, { ...disk, local: false });
   };
 
-  // A short admission lock protects the scan and publication of path claims.
-  // Git runs after admission, so unrelated directories can initialize in parallel.
   const acquireEntryScope = async (worktree, signal) => {
-    // This namespace is machine-local. Each launcher may use a different
-    // state-directory identity for ordinary repository and session claims.
-    const localOwner = () => newOwner(true);
-    const owner = { ...(await localOwner()), worktree };
-    const root = await entryClaimDirectory(worktree, true);
-    await ensureClaimRoot(root);
-    const scopes = join(root, 'scopes');
-    await ensureClaimRoot(scopes);
-    const path = join(scopes, owner.ownerToken);
+    const owner = { ...(await newOwner(true)), worktree };
+    const root = await entryClaimDirectory(worktree);
+    const branches = entryScopeBranches(root, worktree);
+    const branch = branches.at(-1);
+    const path = join(branch, owner.ownerToken);
+    const detached = join(root, 'detached');
+    const dispose = async (item) => {
+      try {
+        if (options._testRemoveDetached) await options._testRemoveDetached(item);
+        else await rm(item, { recursive: true, force: true });
+      } catch { /* The next admission retries this detached token. */ }
+    };
 
-    const retire = async () => {
-      if ((await readClaimOwner(path, true)).ownerToken !== owner.ownerToken) {
-        throw new Error('repository entry claim ownership changed');
-      }
-      if (!(await retireClaim(root, path, owner))) {
-        throw new Error('repository entry claim was already retired');
+    // A crash can leave a detached record and its now empty branches.
+    // Nothing in this directory confers ownership or gates a new claim.
+    const retryCleanup = async () => {
+      let tokens;
+      try {
+        await assertPrivateDirectory(detached, 'detached repository scopes');
+        tokens = await readdir(detached);
+      } catch { return; }
+      for (const token of tokens) {
+        if (!UUID_PATTERN.test(token)) continue;
+        const item = join(detached, token);
+        try {
+          const previous = await readClaimOwner(item, true);
+          const spent = entryScopeBranches(root, previous.worktree);
+          for (const part of spent) await assertPrivateDirectory(part, 'repository scope branch');
+          await pruneScopeBranches(spent);
+        } catch { /* Already pruned or partly deleted. */ }
+        await dispose(item);
       }
     };
-    while (true) {
+
+    const underAdmission = async (action, waitSignal) => {
+      const admission = await acquireEntryAdmission(root, { signal: waitSignal, probeProcess, pollIntervalMs });
+      try {
+        await retryCleanup();
+        return await action();
+      } finally {
+        await admission.release();
+      }
+    };
+
+    const retire = async (activePath, active) => {
+      await ensureClaimRoot(detached, `detached repository scopes ${detached}`);
+      const item = join(detached, active.ownerToken);
+      await readEntryScope(root, activePath, active);
+      await options._testBeforeScopeDetach?.(activePath);
+      await renameWithRetry(activePath, item, { rename });
+      await options._testAfterScopeDetach?.(item);
+      await pruneScopeBranches(entryScopeBranches(root, active.worktree));
+      await dispose(item);
+    };
+
+    const publish = async () => {
       signal?.throwIfAborted();
-      const admission = await acquireDisk(root, await localOwner(), signal);
-      let blocker;
+      const overlaps = await overlappingScopes(root, branch);
+      for (const { path: activePath, owner: active } of overlaps) {
+        if (active.ownerToken === owner.ownerToken) {
+          throw new Error(`repository entry token reused at ${activePath}`);
+        }
+        try {
+          if (await processIsLive(active)) return false;
+        } catch (error) {
+          throw new Error(`repository entry scope ${activePath}: ${error.message}`, { cause: error });
+        }
+        signal?.throwIfAborted();
+        await retire(activePath, active);
+      }
+
+      signal?.throwIfAborted();
+      const stage = await createClaimStage(root, owner);
       let published = false;
       try {
-        for (const token of await readdir(scopes)) {
-          const activePath = join(scopes, token);
-          let active;
-          try {
-            active = await readClaimOwner(activePath, true);
-          } catch (error) {
-            if (errorCode(error) === 'ENOENT') continue;
-            throw error;
-          }
-          if (active.ownerToken !== token) throw new Error('repository entry claim token changed');
-          if (!containsPath(active.worktree, worktree) && !containsPath(worktree, active.worktree)) continue;
-          if (await processIsLive(active)) {
-            blocker = { path: activePath, owner: active };
-            break;
-          }
-          await retireClaim(root, activePath, active);
+        for (const part of branches.slice(1)) await ensureClaimRoot(part, `repository entry branch ${part}`);
+        signal?.throwIfAborted();
+        await renameWithRetry(stage, path, { rename });
+        published = true;
+        await options._testAfterScopePublished?.(path);
+        await syncDirectory(branch);
+        await readEntryScope(root, path, owner);
+        signal?.throwIfAborted();
+        return true;
+      } catch (error) {
+        if (published) await retire(path, owner);
+        else {
+          await rm(stage, { recursive: true, force: true });
+          await pruneScopeBranches(branches);
         }
-        if (!blocker) {
-          signal?.throwIfAborted();
-          await assertOwnerTokenAvailable(root, owner.ownerToken);
-          const stage = await createClaimStage(root, owner);
-          try {
-            await rename(stage, path);
-            published = true;
-            await syncDirectory(scopes);
-          } catch (error) {
-            if (published) await retire();
-            else await rm(stage, { recursive: true, force: true });
-            published = false;
-            throw error;
-          }
-        }
-      } finally {
-        try {
-          await admission.retire();
-        } catch (error) {
-          if (published) await retire();
-          throw error;
-        }
+        throw error;
       }
-      if (published) return { release: retire };
-      // The token-specific path cannot be inherited by a successor.
-      while (await processIsLive(blocker.owner)) {
-        await waitForRetry(pollIntervalMs, signal);
-        try {
-          await lstat(blocker.path);
-        } catch (error) {
-          if (errorCode(error) === 'ENOENT') break;
-          throw error;
-        }
-      }
-    }
+    };
+
+    // Release admission before waiting. Recheck coverage on every retry,
+    // including if a live blocker loses its record while we wait.
+    while (!(await underAdmission(publish, signal))) await waitForRetry(pollIntervalMs, signal);
+    return {
+      worktree,
+      assertOwner: async () => { await readEntryScope(root, path, owner); },
+      release: () => underAdmission(() => retire(path, owner)),
+    };
   };
 
   const acquire = async (cwd, claimOptions = {}) => {
@@ -4182,5 +4281,6 @@ export const _internal = Object.freeze({
   claimRootName: CLAIM_ROOT_NAME,
   entryPaths,
   entryClaimDirectory,
+  entryScopeBranch,
   acquireEntryAdmission,
 });

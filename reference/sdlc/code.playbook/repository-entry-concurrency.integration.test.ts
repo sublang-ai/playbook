@@ -4,12 +4,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntryResult } from './host-capabilities.js';
+import { _internal } from './bin/repository-effects.js';
 
 const exec = promisify(execFile);
 const facadeUrl = new URL('./host-capabilities.js', import.meta.url).href;
@@ -20,6 +21,16 @@ const entrySource = `
   if (process.platform === 'linux') os.userInfo = () => { throw new Error('no passwd entry'); };
   os.hostname = () => process.env.PLAYBOOK_ENTRY_GATE ? 'previous-name' : 'current-name';
   syncBuiltinESMExports();
+  const kill = process.kill.bind(process);
+  let notified = false;
+  process.kill = (pid, signal) => {
+    const result = kill(pid, signal);
+    if (!notified && signal === 0 && pid === Number(process.env.PLAYBOOK_ENTRY_WAIT_PID)) {
+      notified = true;
+      process.send('waiting');
+    }
+    return result;
+  };
   const { _internal } = await import(${JSON.stringify(effectsUrl)});
   _internal.entryPaths.parent = async () => process.argv[3];
   const { prepareRepositoryEntry } = await import(${JSON.stringify(facadeUrl)});
@@ -30,7 +41,7 @@ const entrySource = `
     process.send('aborted');
   });
   const result = prepareRepositoryEntry({
-    cwd: process.argv[1], mode: 'new-work', signal: controller.signal,
+    cwd: process.argv[1], mode: process.env.PLAYBOOK_ENTRY_MODE || 'new-work', signal: controller.signal,
   });
   process.send('started');
   if (process.argv[2] === 'cancel') setTimeout(abort, 500).unref();
@@ -109,7 +120,10 @@ describe.skipIf(process.platform === 'win32')('cross-process repository entry (p
     return stdout.trim();
   }
 
-  async function startEntry(cwd: string, gate?: Gate, cancelWhileWaiting = false) {
+  async function startEntry(
+    cwd: string, gate?: Gate, cancelWhileWaiting = false,
+    options: { mode?: 'existing-work'; waitForPid?: number } = {},
+  ) {
     const control = await mkdtemp(join(scratch, 'caller-'));
     await writeFile(join(control, 'mutations'), '');
     const child = spawn(
@@ -124,6 +138,8 @@ describe.skipIf(process.platform === 'win32')('cross-process repository entry (p
           HOME: control,
           XDG_STATE_HOME: join(control, 'state'),
           PLAYBOOK_ENTRY_GATE: gate,
+          PLAYBOOK_ENTRY_MODE: options.mode,
+          PLAYBOOK_ENTRY_WAIT_PID: options.waitForPid?.toString(),
         },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       },
@@ -140,6 +156,9 @@ describe.skipIf(process.platform === 'win32')('cross-process repository entry (p
       closed,
       async waitForStarted() {
         await vi.waitFor(() => expect(messages.has('started'), stderr).toBe(true), { timeout: 5_000 });
+      },
+      async waitForOwnerProbe() {
+        await vi.waitFor(() => expect(messages.has('waiting'), stdout || stderr).toBe(true), { timeout: 5_000 });
       },
       async abort() {
         child.send('abort');
@@ -276,4 +295,54 @@ describe.skipIf(process.platform === 'win32')('cross-process repository entry (p
       expect(await successor.mutations()).not.toContain('init');
     },
   );
+
+  it('lets disjoint entry progress while existing-work waits across a hostname change', async () => {
+    const owner = await startEntry(worktree, 'before-init');
+    await owner.waitForGate();
+    const waiter = await startEntry(worktree, undefined, false, {
+      mode: 'existing-work', waitForPid: owner.child.pid,
+    });
+    await waiter.waitForOwnerProbe();
+    expect(waiter.child.exitCode).toBeNull();
+    expect(await waiter.mutations()).toEqual([]);
+
+    const unrelatedPath = join(scratch, 'unrelated');
+    await mkdir(unrelatedPath);
+    const unrelated = await startEntry(unrelatedPath);
+    expect(await unrelated.result()).toMatchObject({
+      status: 'ready', identity: { worktree: unrelatedPath }, effects: { initialized: true },
+    });
+    expect(owner.child.exitCode).toBeNull();
+    expect(waiter.child.exitCode).toBeNull();
+    expect(existsSync(join(worktree, '.git'))).toBe(false);
+    await owner.release();
+
+    const [first, next] = await Promise.all([owner.result(), waiter.result()]);
+    const head = await assertEmptyRoot();
+    expect(first).toMatchObject({ status: 'ready', head, effects: { initialized: true, emptyRoot: head } });
+    expect(next).toEqual({
+      status: 'ready', identity: { worktree, gitDir: join(worktree, '.git') },
+      head, effects: { initialized: false },
+    });
+    expect(await waiter.mutations()).toEqual([]);
+  });
+
+  it.each(['before-init', 'before-root'] as const)('refuses publication after losing scope ownership (%s)', async (gate) => {
+    if (gate === 'before-root') await git('init', '--quiet');
+    const owner = await startEntry(worktree, gate);
+    await owner.waitForGate();
+    const branch = _internal.entryScopeBranch(join(scratch, '.playbook-repository-entry-v2'), worktree);
+    const scopes = await readdir(branch);
+    expect(scopes).toHaveLength(1);
+    await rm(join(branch, scopes[0], 'owner.json'));
+    await owner.release();
+    expect(await owner.result()).toEqual({
+      status: 'failed',
+      cause: { phase: 'claim', reason: expect.stringMatching(/\S/) },
+      effects: { initialized: false },
+    });
+    if (gate === 'before-init') expect(existsSync(join(worktree, '.git'))).toBe(false);
+    else await expect(git('rev-parse', '--verify', 'HEAD')).rejects.toMatchObject({ code: 128 });
+    expect(await owner.mutations()).not.toContain('update-ref');
+  });
 });

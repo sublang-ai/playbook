@@ -5,9 +5,11 @@
 
 ## Status
 
-Task 1 implemented (2026-12-13) on `fix-repository-entry-claims`.
+Both Coder tasks implemented (2026-12-13) on `fix-repository-entry-claims`.
 DECIDE recorded [DR-121](../decisions/121-repository-entry-claims.md) in `872faca8` and refined it through `16423147` and `7ba13b2a`.
-Task 2 remains open, including the production switch and final verification.
+Task 1 was committed in `7bd48af5`.
+The Task 2 commit records final implementation verification.
+Independent REVIEW, Boss acceptance and PR delivery remain pending.
 
 ## Intent
 
@@ -18,8 +20,8 @@ Preserve the released worktree and session claim protocols.
 ## Deliverables
 
 - [x] Private account namespace and recoverable admission with isolated process tests.
-- [ ] Path-based scope selection, ownership checks at publication and retirement without permanent entry guards.
-- [ ] Regression and concurrency coverage, upgrade guidance and verification results for the final implementation.
+- [x] Path-based scope selection, ownership checks at publication and retirement without permanent entry guards.
+- [x] Regression and concurrency coverage, upgrade guidance and verification results for the final implementation.
 
 ## Tasks
 
@@ -31,7 +33,7 @@ Never write to the account's real claim stores, including through tests or child
    - Build the private namespace selection and admission operations for `reference/sdlc/code.playbook/bin/repository-effects.js` under [[playbook-cli-112](../packages/playbook-cli.md#playbook-cli-112)] and [[playbook-cli-117](../packages/playbook-cli.md#playbook-cli-117)].
    - Give the `repository-entry` suites and their child processes private scratch parents without a public option or environment override. Cover platform selection, concurrent initialization, cleanup, refusal and delayed reclamation [[playbook-cli-118](../packages/playbook-cli.md#playbook-cli-118)].
    - Keep the production switch with Task 2 so there is no mixed protocol.
-2. [ ] **Switch both entry modes and verify the fix.**
+2. [x] **Switch both entry modes and verify the fix.**
    - Replace the old scan and admission together. Implement overlap selection [[playbook-cli-116](../packages/playbook-cli.md#playbook-cli-116)], ownership checks before Git publication [[playbook-cli-112](../packages/playbook-cli.md#playbook-cli-112)] and scope retirement [[playbook-cli-117](../packages/playbook-cli.md#playbook-cli-117)].
    - Complete the isolated matrix [[playbook-cli-118](../packages/playbook-cli.md#playbook-cli-118)], including two empty scope directories beside a valid claim, interrupted retirement and failed deletion.
    - Update the unreleased entry note in `CHANGELOG.md` with the coordinated upgrade [[release-3](../packages/release.md#release-3)]. Report how damaged overlapping scopes are handled, what the code establishes about active claims and cleanup, and what can remain after retirement.
