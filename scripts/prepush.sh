@@ -37,7 +37,7 @@ else
   fi
 fi
 echo "prepush: checking commit messages in $base..HEAD"
-bash scripts/check-commit-messages.sh "$base" HEAD
+node scripts/artifact-policy.mjs commit-range "$base" HEAD
 
 PATH="$root/node_modules/.bin:$PATH"
 echo "prepush: spex lint"

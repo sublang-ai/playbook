@@ -86,8 +86,21 @@ The stable release lane on GitHub shall:
    `CHANGELOG.md` into a file (not a shell variable), so backticks
    and `$()` in the notes can't be interpreted as commands when the
    release is created.
-5. Publish to npm with provenance attestation.
-6. Create a GitHub Release with the extracted notes attached.
+5. Check the exact source and prepared notes [[release-52](#release-52)].
+6. Publish to npm with provenance attestation.
+7. Create a GitHub Release with the extracted notes attached.
+
+#### release-52
+
+When preparing a GitHub release, the tag workflow shall check the exact source commit and prepared notes before publishing to npm or GitHub:
+
+- Require GitHub to verify the source signature, and check its commit message against the AI attribution rules [[git-4](git.md#git-4)] [[git-7](git.md#git-7)] [[git-8](git.md#git-8)].
+- Check the prepared notes for AI credits, attribution footers and agent session metadata or links under the same rules.
+- Fail publication when verification evidence is unavailable or any check fails.
+
+#### release-53
+
+When a GitHub release is published, edited or explicitly audited by ID, the artifact policy shall check the current title and description for AI credits, attribution footers and agent session metadata or links [[git-7](git.md#git-7)] [[git-8](git.md#git-8)].
 
 #### release-8
 
@@ -111,9 +124,9 @@ The repository's normal Vitest configuration shall run at most two test-file wor
 
 #### release-40
 
-When a pull request into `main` is ready, the maintainer shall ask GitHub to merge it on green, and the repository shall merge it with a merge commit once every job of the CI workflow has passed on the pull request's head, requiring no job to be re-run for a later move of `main` ([DR-095](../decisions/095-merge-on-green.md)):
+When a pull request into `main` is ready, the maintainer shall ask GitHub to merge it on green, and the repository shall merge it with a merge commit once every job of the CI workflow and the artifact policy [[release-50](#release-50)] have passed on the pull request's head, requiring no job to be re-run for a later move of `main` ([DR-095](../decisions/095-merge-on-green.md)):
 
-- `main` is a protected branch whose required status checks are exactly the jobs the CI workflow runs for a pull request, with the branch not required to be up to date;
+- `main` is a protected branch whose required status checks are the jobs the CI workflow runs for a pull request and `artifact-policy`, with the branch not required to be up to date;
 - a conflicting pull request merges only once its branch merges `main` and its checks pass again on that head;
 - a base branch is never deleted while a pull request still targets it.
 
@@ -133,7 +146,13 @@ The pre-push check shall stop at the first failure in this order:
 
 #### release-50
 
-When CI runs for a pull request, the required `licensing` job [[release-40](#release-40)] shall fetch full history and fail if the commit message check [[git-9](git.md#git-9)] fails for the pull-request event's base and head SHAs ([DR-095](../decisions/095-merge-on-green.md)).
+When a pull request opens, reopens, changes head, is edited or closes, the artifact policy shall inspect the current title, description and introduced commit messages using the shared attribution rules [[git-4](git.md#git-4)] [[git-7](git.md#git-7)] [[git-8](git.md#git-8)]:
+
+- Run trusted code from the default branch without executing pull-request code or repeating package CI.
+- Reject AI credits in pull-request text as well as prohibited session metadata, links and footers.
+- For `main`, report `artifact-policy` on the checked head after checking every open pull request into `main` sharing that head.
+- Recheck the old head after a synchronization or removal from the default-branch group.
+- For an open pull request into another base, use a pull-request-specific status.
 
 #### release-43
 
@@ -522,6 +541,10 @@ When a same-repository branch candidate is published for pre-merge delivery acce
 
 ## Verification
 
+#### release-54
+
+When the hosted release metadata audit reads the workflow, it shall assert that the policy runs after the exact notes file is prepared and before publishing [[release-52](#release-52)] and that publication and edits invoke the release text audit [[release-53](#release-53)].
+
 ### Install Closure Coverage
 
 #### release-13
@@ -653,10 +676,10 @@ When the merge-gate audit reads the CI workflow and runs the pre-push check over
 
 #### release-51
 
-When the merge-gate audit checks commit message enforcement, it shall assert both paths:
+When the merge-gate audit checks artifact policy enforcement, it shall assert both paths:
 
 - In a temporary Git repository, `npm run prepush` refuses a bad outgoing commit before lint, ignores violations confined to the base for existing branches, new branches and explicit bases, and refuses an unavailable base [[release-42](#release-42)].
-- The CI workflow gives `licensing` full history and a blocking step on every pull request that checks the event's base and head SHAs [[release-50](#release-50)].
+- The PR policy uses a trusted default-branch checkout and reports on the PR head without duplicating the gate in package CI [[release-50](#release-50)].
 
 #### release-45
 

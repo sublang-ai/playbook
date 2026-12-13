@@ -150,6 +150,7 @@ describe('hosted release metadata', () => {
       '- name: Verify .ts and compiled siblings are in sync',
       'run: pnpm test',
       'run: node scripts/check-release-metadata.mjs "$GITHUB_REF_NAME" /tmp/release-notes.md',
+      'run: node scripts/artifact-policy.mjs release-file "$(git rev-parse HEAD)" /tmp/release-notes.md',
       'run: npm publish --provenance --access public',
       'run: gh release create "$GITHUB_REF_NAME"',
     ];
