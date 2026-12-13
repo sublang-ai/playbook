@@ -30,7 +30,7 @@ import { createTmuxPlayRuntime } from '@sublang/cligent/tmux-play';
 import { createXStatePlaybookRuntime } from '@sublang/playbook/xstate-runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captainMachine } from '../captain.playbook/captain.fsm.js';
-import { runningPackageSpec, runtimeVerdict, runtimeVerdicts } from './test-support/runtime-readiness.js';
+import { runningPackageSpec, runtimeRefusalCases, runtimeVerdict, runtimeVerdicts } from './test-support/runtime-readiness.js';
 import type {
   PlaybookCallResult,
   PlaybookRuntime,
@@ -2212,18 +2212,15 @@ playbooks:
     },
   );
 
-  it.each([
-    ['absent SDK', 'missing', undefined],
-    ['damaged installed runtime', 'missing', '999.0.0'],
-    ['below-floor runtime', 'unsupported', '0.0.1'],
-    ['rejected probe', 'rejected', undefined],
-  ] as const)('reports %s and independent credential faults before host construction', async (label, state, installed) => {
+  it.each(runtimeRefusalCases)('reports $label before host construction (credential fault: $credentialFault)', async ({
+    label, state, installed, credentialFault,
+  }) => {
     const home = dirname(await writeConfig(''));
     const probes: string[] = [];
     const createHostRuntime = vi.fn(() => { throw new Error('must not construct a host'); });
     const diagnostic = `fixture ${label}: preserve "quotes", /installation/path and repair instructions unchanged.`;
     const out = await headlessHarness(['run', 'must not work'], {
-      env: {}, homeDir: home, createHostRuntime,
+      ...(credentialFault ? { env: {} } : {}), homeDir: home, createHostRuntime,
       getAgentRuntimeReadiness: async (adapter: AgentRuntimeName) => {
         probes.push(adapter);
         if (adapter === 'codex') return runtimeVerdicts(adapter, 'satisfied');
@@ -2233,15 +2230,15 @@ playbooks:
     });
     expect(out.result.code).toBe(1);
     expect(out.stdout).toBe('');
-    expect(out.stderr).toContain('playbook run:');
-    expect(out.stderr).toContain(diagnostic);
-    expect(out.stderr).toContain('adapters not ready: claude, codex');
+    const report = state === 'rejected' ? `runtime probe failed: ${diagnostic}` : diagnostic;
+    expect(out.stderr).toContain(`playbook run: Adapter runtimes not usable:\n  claude: ${report}`);
+    if (credentialFault) expect(out.stderr).toContain('playbook run: adapters not ready: claude, codex');
+    else expect(out.stderr).not.toContain('adapters not ready:');
     expect(probes).toEqual(['claude', 'codex']);
     expect(out.inputs).toEqual([]);
     expect(out.events).toEqual([]);
     expect(FakeAdapter.calls).toEqual([]);
     expect(createHostRuntime).not.toHaveBeenCalled();
-    if (state === 'rejected') expect(out.stderr).not.toContain('not installed');
   });
 
   it.each(['sdk', 'cli', 'both'] as const)(
@@ -2272,7 +2269,9 @@ playbooks:
       expect(out.stderr.includes(cliFault)).toBe(failure !== 'sdk');
       const rerun = `npx -y -p ${runningPackageSpec} -p ${sdk.repairSpec} playbook run 'check this'`;
       expect(out.stderr).toContain(rerun);
-      expect(out.stderr.indexOf(rerun)).toBeGreaterThan(out.stderr.indexOf(cliFault));
+      const beforeRerun = out.stderr.slice(0, out.stderr.indexOf(rerun));
+      if (failure !== 'cli') expect(beforeRerun).toContain(sdkFault);
+      if (failure !== 'sdk') expect(beforeRerun).toContain(cliFault);
       expect(out.inputs).toEqual([]);
       expect(FakeAdapter.calls).toEqual([]);
     },

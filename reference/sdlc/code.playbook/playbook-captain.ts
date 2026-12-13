@@ -16,7 +16,7 @@ import {
   type PlayerAdapterName,
   type TuningSelection,
 } from '@sublang/cligent/tmux-play';
-import { getNativeSkillSupport } from '@sublang/cligent';
+import { EFFORT_SUPPORT, getNativeSkillSupport } from '@sublang/cligent';
 import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 import {
@@ -135,7 +135,7 @@ interface SessionAgent {
   readonly subagentModel?: string;
   /** The effort every subagent of this agent runs at (DR-076). Absence leaves
    * each subagent's effort to the agent. */
-  readonly subagentEffort?: string;
+  readonly subagentEffort?: Effort;
   readonly instruction?: string;
   readonly permissions?: PermissionPolicy;
 }
@@ -616,7 +616,7 @@ interface EffectivePlayerBinding {
   readonly fastMode?: boolean;
   readonly ultracode?: boolean;
   readonly subagentModel?: string;
-  readonly subagentEffort?: string;
+  readonly subagentEffort?: Effort;
   readonly agent: SessionAgent;
 }
 
@@ -4479,28 +4479,26 @@ function snapshotTuningSelection(
   throw new TypeError(`${path}.kind must be "value" or "provider-default"`);
 }
 
-const EFFORT_VALUES: ReadonlySet<string> = new Set([
-  'on',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'ultra',
-  'ultracode',
-  'off',
-]);
+// The launcher checks adapter-specific support. Keep the shell's Effort
+// vocabulary in sync with the installed Cligent for all normalized settings.
+const EFFORT_VALUES = Object.values(EFFORT_SUPPORT).flatMap(({ values }) => values);
+
+function snapshotEffort(value: JsonValue, path: string): Effort {
+  const effort = EFFORT_VALUES.find(candidate => candidate === value);
+  if (effort === undefined) {
+    throw new TypeError(`${path} is not a supported effort selection`);
+  }
+  return effort;
+}
 
 function snapshotEffortSelection(
   value: JsonValue | undefined,
   path: string,
 ): TuningSelection<Effort> {
   const selection = snapshotTuningSelection(value, path);
-  if (selection.kind === 'value' && !EFFORT_VALUES.has(selection.value)) {
-    throw new TypeError(`${path}.value is not a supported effort selection`);
-  }
-  return selection as TuningSelection<Effort>;
+  return selection.kind === 'value'
+    ? { kind: 'value', value: snapshotEffort(selection.value, `${path}.value`) }
+    : selection;
 }
 
 function snapshotFastMode(
@@ -4600,7 +4598,7 @@ function snapshotSessionAgent(
     ...(agent.subagentEffort === undefined
       ? {}
       : {
-          subagentEffort: snapshotNonblankTuning(
+          subagentEffort: snapshotEffort(
             agent.subagentEffort,
             `${path}.subagentEffort`,
           ),
@@ -4637,7 +4635,7 @@ function callSettings(
       : { subagentModel: tuning.subagentModel }),
     ...(tuning.subagentEffort === undefined
       ? {}
-      : { subagentEffort: tuning.subagentEffort as Effort }),
+      : { subagentEffort: tuning.subagentEffort }),
     ...(agent.instruction === undefined ? {} : { instruction: agent.instruction }),
     ...(agent.permissions === undefined ? {} : { permissions: agent.permissions }),
   };
@@ -4980,7 +4978,7 @@ async function buildEnablements(
         ...(rawBinding.subagentEffort === undefined
           ? {}
           : {
-              subagentEffort: snapshotNonblankTuning(
+              subagentEffort: snapshotEffort(
                 rawBinding.subagentEffort,
                 `${path}.subagentEffort`,
               ),

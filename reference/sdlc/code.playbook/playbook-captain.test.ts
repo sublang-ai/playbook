@@ -7717,6 +7717,31 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
     );
   });
 
+  it.each(['on', 'off'])('rejects retired effort %s during shell initialization', async value => {
+    const code = fakeCodeEntry();
+    for (const field of ['effort', 'subagentEffort']) {
+      for (const target of ['captain', 'player', 'role'] as const) {
+        const agents = structuredClone(sessionAgents);
+        const roles = structuredClone(codeRoles);
+        const tuning = {
+          captain: agents.captain,
+          player: agents.players['code-coder'],
+          role: roles.coder,
+        }[target];
+        Object.assign(tuning, { [field]: field === 'effort' ? { kind: 'value', value } : value });
+        await expect(initWith(
+          {
+            sessionAgents: agents,
+            playbooks: { code: { from: CODE_FROM, roles, options: {} } },
+          },
+          async () => ({ default: code.entry }),
+          { code: fakeHostCapabilities(code.entry, `retired-${field}-${target}`) },
+        )).rejects.toThrow('not a supported effort selection');
+      }
+    }
+    expect(code.createRuntime).not.toHaveBeenCalled();
+  });
+
   it('reports a setVisiblePlayers rejection without driving the runtime', async () => {
     const registry = fakeCodeEntry();
     const shell = createPlaybookCaptainShell(

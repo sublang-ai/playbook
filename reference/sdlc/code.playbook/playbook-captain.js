@@ -5,7 +5,7 @@ import { posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import PQueue from 'p-queue';
 import { isAgentCallSettingsError, } from '@sublang/cligent/tmux-play';
-import { getNativeSkillSupport } from '@sublang/cligent';
+import { EFFORT_SUPPORT, getNativeSkillSupport } from '@sublang/cligent';
 import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 import { captureRegistryRepositoryEntry, } from './registry-repository-entry.js';
@@ -2586,24 +2586,21 @@ function snapshotTuningSelection(value, path) {
     }
     throw new TypeError(`${path}.kind must be "value" or "provider-default"`);
 }
-const EFFORT_VALUES = new Set([
-    'on',
-    'minimal',
-    'low',
-    'medium',
-    'high',
-    'xhigh',
-    'max',
-    'ultra',
-    'ultracode',
-    'off',
-]);
+// The launcher checks adapter-specific support. Keep the shell's Effort
+// vocabulary in sync with the installed Cligent for all normalized settings.
+const EFFORT_VALUES = Object.values(EFFORT_SUPPORT).flatMap(({ values }) => values);
+function snapshotEffort(value, path) {
+    const effort = EFFORT_VALUES.find(candidate => candidate === value);
+    if (effort === undefined) {
+        throw new TypeError(`${path} is not a supported effort selection`);
+    }
+    return effort;
+}
 function snapshotEffortSelection(value, path) {
     const selection = snapshotTuningSelection(value, path);
-    if (selection.kind === 'value' && !EFFORT_VALUES.has(selection.value)) {
-        throw new TypeError(`${path}.value is not a supported effort selection`);
-    }
-    return selection;
+    return selection.kind === 'value'
+        ? { kind: 'value', value: snapshotEffort(selection.value, `${path}.value`) }
+        : selection;
 }
 function snapshotFastMode(value, path) {
     if (value !== undefined && typeof value !== 'boolean') {
@@ -2673,7 +2670,7 @@ function snapshotSessionAgent(value, path) {
         ...(agent.subagentEffort === undefined
             ? {}
             : {
-                subagentEffort: snapshotNonblankTuning(agent.subagentEffort, `${path}.subagentEffort`),
+                subagentEffort: snapshotEffort(agent.subagentEffort, `${path}.subagentEffort`),
             }),
     };
 }
@@ -2921,7 +2918,7 @@ async function buildEnablements(options, loadModule, hostCapabilities) {
                 ...(rawBinding.subagentEffort === undefined
                     ? {}
                     : {
-                        subagentEffort: snapshotNonblankTuning(rawBinding.subagentEffort, `${path}.subagentEffort`),
+                        subagentEffort: snapshotEffort(rawBinding.subagentEffort, `${path}.subagentEffort`),
                     }),
                 agent,
             });

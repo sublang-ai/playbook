@@ -17,14 +17,18 @@ import { fileURLToPath } from 'node:url';
 import { runPlaybookCli } from './reference/sdlc/code.playbook/bin/playbook.js';
 const home = process.argv[2];
 let stderr = '';
-function forbidden() { throw Error('PRE_AGENT_BOUNDARY_CROSSED'); }
+let launches = 0;
+function forbidden() {
+  launches++;
+  throw Error('PRE_AGENT_BOUNDARY_CROSSED');
+}
 const result = await runPlaybookCli({
   argv: ['--no-provision'], homeDir: home, userConfigPath: home + '/playbook.config.yaml',
   env: { PATH: process.env.PATH, HOME: home },
   stdout: { write() { return true; } }, stderr: { write(text) { stderr += text; return true; } },
   spawn: forbidden, launchManagedTmuxPlay: forbidden,
 });
-console.log(JSON.stringify({ code: result.code, stderr,
+console.log(JSON.stringify({ code: result.code, stderr, launches,
   cligent: fileURLToPath(import.meta.resolve('@sublang/cligent')) }));
 `;
 
@@ -71,8 +75,9 @@ export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, shar
     }));
     const driver = join(playbook, '.sdk-fault-guard.mjs');
     writeFileSync(driver, faultDriver);
-    const { code, stderr, cligent } = JSON.parse(run('node', [driver, home], playbook));
+    const { code, stderr, cligent, launches } = JSON.parse(run('node', [driver, home], playbook));
     assert(realpathSync(cligent).startsWith(realpathSync(owner) + '/'), cligent);
+    assert.equal(launches, 0, stderr);
     assert(code > 0 && code !== 127, stderr);
     const { id, readiness } = record;
     assert(stderr.includes(id + ': ' + readiness.diagnostic), stderr);
@@ -86,7 +91,7 @@ export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, shar
       if (shape !== 'exec') assert(stderr.includes('playbook.js --no-provision'), stderr);
     }
     if (shape === 'exec') assert(stderr.includes('npx -y -p ' + spec + ' playbook --no-provision'), stderr);
-    return { id, damaged, guidance, code };
+    return { id, damaged, guidance, code, launches };
   }
 
   function verifyShape(shape, playbook, modules, siblings) {
@@ -158,7 +163,10 @@ export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, shar
   // npm exec hoists the SDKs beside Cligent. A copy private to Playbook
   // would fool a harness importing from Playbook instead of Cligent.
   const execReport = verifyShape('exec', execPlaybook, execModules, join(execPlaybook, 'node_modules'));
-  const result = { global, nested: nestedReport, ephemeral: { ...execReport, bin }, agentCalls: 0 };
+  const agentCalls = [global, nestedReport, execReport]
+    .flatMap(report => report.faults)
+    .reduce((sum, fault) => sum + fault.launches, 0);
+  const result = { global, nested: nestedReport, ephemeral: { ...execReport, bin }, agentCalls };
   writeFileSync(join(root, 'result.json'), JSON.stringify(result, null, 2));
   return ['global, nested and ephemeral tarball-only SDK acquisition verified',
     'both SDKs and native executables verified in each shape, with sibling checks and 12 pre-agent refusals'];

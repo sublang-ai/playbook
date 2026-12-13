@@ -19,6 +19,17 @@ export const playbookHost = {
   kind: 'host', owner: manifest.name, path: dirname(manifestPath),
 } as const;
 
+// A credential failure must neither mask a runtime refusal nor be needed
+// to block launch. Exercise the same combinations through both front ends.
+export const runtimeRefusalCases = ([
+  ['absent SDK', 'missing', undefined],
+  ['damaged installed runtime', 'missing', '999.0.0'],
+  ['below-floor runtime', 'unsupported', '0.0.1'],
+  ['rejected probe', 'rejected', undefined],
+] as const).flatMap(([label, state, installed]) =>
+  [false, true].map(credentialFault => ({ label, state, installed, credentialFault })),
+);
+
 type Observation = {
   installed?: string;
   diagnostic?: string;
