@@ -4,8 +4,8 @@
 
 // RELEASE-28: the local, model-free release smoke — `pnpm smoke:release`.
 //
-// It packs the candidate, installs it into throwaway npm prefixes in both
-// documented included-SDK installation shapes, exercises the installed CLI, drives the shared
+// It packs the candidate, verifies global, nested and npm exec installs,
+// exercises the installed CLI, drives the shared
 // compiled Captain over a provisioned filesystem registry deterministically,
 // and checks that what the tarball carries is byte-for-byte what the
 // repository committed.
@@ -259,7 +259,7 @@ function installGlobally(prefix, packages) {
       '-g',
       '--prefix',
       prefix,
-            '--no-audit',
+      '--no-audit',
       '--no-fund',
       '--prefer-offline',
       ...packages,
@@ -303,7 +303,9 @@ function probeAdapters(prefix, expectation) {
       `stdout:\n${tail(result.stdout)}\nstderr:\n${tail(result.stderr)}`,
     );
   }
-  return result.stdout.trimEnd();
+  return JSON.parse(result.stdout).records.map(({ id, readiness }) =>
+    `${id} SDK ${readiness.installed}: ${readiness.state}`,
+  );
 }
 
 function expectContains(haystack, needle, what) {
@@ -1075,7 +1077,7 @@ process.exitCode = result.code ?? 0;
 // Exercise malformed fast-mode configuration through the packed public CLI
 // boundary. Both boolean literals are semantically meaningful, so an adapter
 // that does not support fast mode must reject either one before any external
-// registry, SDK-readiness, or runtime work begins.
+// registry, runtime-readiness, or host work begins.
 function installedFastModeBoundaryDriverSource() {
   return `import { readFileSync, writeFileSync } from 'node:fs';
 import { FAST_MODE_SUPPORT } from '@sublang/cligent';
@@ -1617,8 +1619,8 @@ async function main() {
   const state = {};
   const steps = [
     ['pack the publishable tarball', () => stepPack(root, state)],
-    ['install the complete global shape', () => stepLean(root, state)],
-    ['verify nested, ephemeral and damaged SDK shapes', () => stepOptedIn(root, state)],
+    ['install the complete global shape', () => stepGlobal(root, state)],
+    ['verify nested, ephemeral and damaged SDK shapes', () => stepSdkShapes(root, state)],
     ['run the installed CLI surfaces', () => stepInstalledCli(root, state)],
     ['drive the installed headless Captain', () => stepHermetic(root, state)],
     ['reconcile packed repository effects', () =>
@@ -1720,22 +1722,21 @@ function stepPack(root, state) {
   ];
 }
 
-// Steps 2/3 verify the included-SDK contract using only the candidate tarball.
-function stepLean(root, state) {
+// Steps 2/3 use only the candidate tarball to install Playbook and both SDKs.
+function stepGlobal(root, state) {
   const prefix = join(root, 'complete');
   const { installed, cligent, bin } = installGlobally(prefix, [state.tarball]);
-  state.leanPrefix = prefix;
-  state.optinPrefix = prefix;
-  state.optinBin = bin;
+  state.globalPrefix = prefix;
+  state.globalBin = bin;
   return [
     `cligent nested under ${relative(root, installed)}`,
-    ...probeAdapters(prefix, 'available').split('\n'),
+    ...probeAdapters(prefix, 'available'),
     `probed from ${relative(root, cligent)}`,
   ];
 }
 
-function stepOptedIn(root, state) {
-  return verifySdkInstallShapes(state.tarball, join(root, 'sdk-shapes'), state.leanPrefix, isolatedNpmCache, smokeEnv());
+function stepSdkShapes(root, state) {
+  return verifySdkInstallShapes(state.tarball, join(root, 'sdk-shapes'), state.globalPrefix, isolatedNpmCache, smokeEnv());
 }
 
 // Step 4 — the installed executable's own non-launching surfaces.
@@ -1784,17 +1785,17 @@ function stepInstalledCli(root, state) {
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_STATE_HOME: join(home, '.local', 'state'),
   });
-  const help = run(state.optinBin, ['--help'], { cwd: root, env });
+  const help = run(state.globalBin, ['--help'], { cwd: root, env });
   expectContains(help.stdout, 'playbook run [--with <path>]', '--help output');
   expectContains(help.stdout, '--session <id>', '--help output');
   expectContains(help.stdout, 'Default config:', '--help output');
-  const runHelp = run(state.optinBin, ['run', '--help'], { cwd: root, env });
+  const runHelp = run(state.globalBin, ['run', '--help'], { cwd: root, env });
   expectContains(runHelp.stdout, 'playbook run [--with <path>]', 'run help');
   expectContains(runHelp.stdout, '--continue', 'run help');
   expectContains(runHelp.stdout, '--retry-uncertain', 'run help');
   expectContains(runHelp.stdout, '--discard-uncertain', 'run help');
   expectContains(runHelp.stdout, 'Default config:', 'run help');
-  const list = run(state.optinBin, ['--list'], { cwd: root, env });
+  const list = run(state.globalBin, ['--list'], { cwd: root, env });
   for (const expected of [
     '/code  code  —',
     '/review  review  —',
@@ -1889,12 +1890,12 @@ function stepHermetic(root, state) {
   });
   const processEnv = (name) => ({ ...env, PLAYBOOK_SMOKE_PROCESS: name });
   const driverPath = join(
-    installedPackageRoot(state.optinPrefix),
+    installedPackageRoot(state.globalPrefix),
     'release-smoke-headless.mjs',
   );
   writeFileSync(driverPath, installedHeadlessDriverSource());
   const fastModeBoundaryDriverPath = join(
-    installedPackageRoot(state.optinPrefix),
+    installedPackageRoot(state.globalPrefix),
     'release-smoke-fast-mode-boundary.mjs',
   );
   writeFileSync(
@@ -1925,10 +1926,10 @@ function stepHermetic(root, state) {
     );
   }
   expectOneOrderedLifecycle(first.stderr, 'smoke');
-  assertProvisionedEngineTree(repo, state.optinPrefix);
+  assertProvisionedEngineTree(repo, state.globalPrefix);
   const firstEnvelope = parseExactHeadlessReply(first.stdout, smokeToken);
   const sessionsDir = join(env.SPEX_HOME, 'sessions');
-  const firstRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const firstRecord = readPackedSessionManifest(state.globalPrefix, sessionsDir, firstEnvelope.sessionId);
   const frozenCwd = realpathSync(repo);
   const firstPlayerIds = firstRecord.structuralProjection?.players?.map(
     (player) => player.id,
@@ -1981,13 +1982,13 @@ function stepHermetic(root, state) {
       `stderr:\n${tail(second.stderr)}`,
     );
   }
-  assertProvisionedEngineTree(repo, state.optinPrefix);
+  assertProvisionedEngineTree(repo, state.globalPrefix);
   parseExactHeadlessReply(
     second.stdout,
     smokeContinuedReply,
     firstEnvelope.sessionId,
   );
-  const secondRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const secondRecord = readPackedSessionManifest(state.globalPrefix, sessionsDir, firstEnvelope.sessionId);
   if (
     secondRecord.state !== 'settled' ||
     secondRecord.cwd !== frozenCwd ||
@@ -2020,7 +2021,7 @@ function stepHermetic(root, state) {
     fail('the first lane process did not park its active job', tail(laneA.stderr));
   }
   parseExactHeadlessReply(laneA.stdout, smokeToken, firstEnvelope.sessionId);
-  const parkedLane = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const parkedLane = readPackedSessionManifest(state.globalPrefix, sessionsDir, firstEnvelope.sessionId);
   const parkedRoot = parkedLane.snapshot?.frames?.[0]?.sessionId;
   const parkedHints = readPackedHints(sessionsDir, firstEnvelope.sessionId);
   if (
@@ -2050,7 +2051,7 @@ function stepHermetic(root, state) {
     fail('the reopened lane process did not finish the same job', tail(laneB.stderr));
   }
   parseExactHeadlessReply(laneB.stdout, smokeToken, firstEnvelope.sessionId);
-  const finalRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const finalRecord = readPackedSessionManifest(state.globalPrefix, sessionsDir, firstEnvelope.sessionId);
   const finalHints = readPackedHints(sessionsDir, firstEnvelope.sessionId);
   const finalExecution = finalRecord.lastAppliedExecutionProjection;
   const finalPlayers = Object.fromEntries(
@@ -2129,9 +2130,9 @@ function stepHermetic(root, state) {
   ], { cwd: continuationCwd, env: processEnv('lane-fresh') });
   expectOneOrderedLifecycle(freshLane.stderr, 'lanes');
   parseExactHeadlessReply(freshLane.stdout, smokeToken, firstEnvelope.sessionId);
-  const freshRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const freshRecord = readPackedSessionManifest(state.globalPrefix, sessionsDir, firstEnvelope.sessionId);
   const freshHints = readPackedHints(sessionsDir, firstEnvelope.sessionId);
-  const { players: trace, resets } = readPackedPlayerTrace(state.optinPrefix, sessionsDir, firstEnvelope.sessionId);
+  const { players: trace, resets } = readPackedPlayerTrace(state.globalPrefix, sessionsDir, firstEnvelope.sessionId);
   if (
     JSON.stringify(freshRecord.retainedGenerations) !== '{}' ||
     JSON.stringify(freshHints.jobs) !== '{}' ||
@@ -2188,7 +2189,7 @@ function stepHermetic(root, state) {
     smokeToken,
   );
   const recoverPath = join(sessionsDir, `${recoverEnvelope.sessionId}.json`);
-  const parkedRecover = readPackedSessionManifest(state.optinPrefix, sessionsDir, recoverEnvelope.sessionId);
+  const parkedRecover = readPackedSessionManifest(state.globalPrefix, sessionsDir, recoverEnvelope.sessionId);
   const parkedFrame = parkedRecover.snapshot?.frames?.[0];
   if (
     parkedRecover.state !== 'settled' ||
@@ -2227,7 +2228,7 @@ function stepHermetic(root, state) {
     smokeToken,
     recoverEnvelope.sessionId,
   );
-  const recoveredRecord = readPackedSessionManifest(state.optinPrefix, sessionsDir, recoverEnvelope.sessionId);
+  const recoveredRecord = readPackedSessionManifest(state.globalPrefix, sessionsDir, recoverEnvelope.sessionId);
   const recoverCalls = readFileSync(env.PLAYBOOK_SMOKE_AGENT_LOG, 'utf8')
     .trimEnd()
     .split('\n')
@@ -2352,7 +2353,7 @@ function stepEffectReconciliation(root, state) {
   });
   const processEnv = (name) => ({ ...env, PLAYBOOK_SMOKE_PROCESS: name });
   const driverPath = join(
-    installedPackageRoot(state.optinPrefix),
+    installedPackageRoot(state.globalPrefix),
     'release-smoke-effect-reconciliation.mjs',
   );
   writeFileSync(driverPath, installedEffectReconciliationDriverSource());
@@ -2479,7 +2480,7 @@ function stepEffectReconciliation(root, state) {
     }
   };
   const sessionsDir = join(env.SPEX_HOME, 'sessions');
-  const sessionRecord = (id) => readPackedSessionManifest(state.optinPrefix, sessionsDir, id);
+  const sessionRecord = (id) => readPackedSessionManifest(state.globalPrefix, sessionsDir, id);
 
   const resolvedBaseline = head();
   const resolvedRun = run(process.execPath, [driverPath, 'run', '--json'], {
@@ -2914,7 +2915,7 @@ function assertSmokeCalls(calls) {
 // imports and constructs with its declared required contract surface.
 function stepCompiledRuntimeIntegrity(state) {
   const probePath = join(
-    installedPackageRoot(state.optinPrefix),
+    installedPackageRoot(state.globalPrefix),
     'smoke-runtime-imports.mjs',
   );
   writeFileSync(probePath, compiledRuntimeImportProbeSource());
@@ -3067,7 +3068,7 @@ function stepCligentFloor(root, state) {
   if (typeof declared !== 'string') {
     fail('the packed manifest declares no @sublang/cligent dependency');
   }
-  const cligentRoot = nestedCligentRoot(state.optinPrefix);
+  const cligentRoot = nestedCligentRoot(state.globalPrefix);
   const installedVersion = readJson(join(cligentRoot, 'package.json')).version;
   const satisfied = satisfiesCligentSpecifier(installedVersion, declared, state.packedManifest.version);
   if (satisfied === undefined) {
@@ -3144,7 +3145,7 @@ function installPackedConsumer(root, state, { name, artifacts }) {
     'npm',
     [
       'install',
-            '--no-audit',
+      '--no-audit',
       '--no-fund',
       '--prefer-offline',
     ],
@@ -3241,7 +3242,7 @@ function stepPackedSessionStore(root, state) {
   if (fixture === undefined) {
     fail('the installed CLI produced no session-store smoke fixture');
   }
-  const oldManifest = readPackedSessionManifest(state.optinPrefix, fixture.sessionsDir, fixture.oldSessionId);
+  const oldManifest = readPackedSessionManifest(state.globalPrefix, fixture.sessionsDir, fixture.oldSessionId);
   if (
     oldManifest.schemaVersion !== 7 ||
     oldManifest.sessionId !== fixture.oldSessionId

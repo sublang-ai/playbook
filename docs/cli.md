@@ -13,25 +13,33 @@ the headless form requires neither presentation tool.
 
 ## Installing agent SDKs
 
-Installing `@sublang/playbook` automatically acquires both Claude Agent SDK
-and Codex SDK through its ordinary Cligent dependency. Authenticate the selected
-backend separately; SDK availability does not prove provider access.
-Cligent owns their supported floors, tested targets, physical runtime lookup
-and dependency diagnostics.
+Playbook directly declares both `@anthropic-ai/claude-agent-sdk` and
+`@openai/codex-sdk` as ordinary dependencies. Installing Playbook alone supplies
+both SDKs and their native executables on supported hosts. Authenticate the
+selected provider separately.
+Cligent owns supported floors, tested targets, runtime lookup and diagnostics.
 
 ```sh
 npm install -g @sublang/playbook
-# Only when selecting optional OpenCode:
-npm install -g @opencode-ai/sdk opencode-ai
 ```
 
-The Gemini transport ships with Cligent but needs its supported native CLI on
-`PATH`. Optional backends retain their own setup. A damaged installed SDK or
-native component must be repaired in the dependency tree that the selected
-Cligent package actually resolves; an unrelated sibling SDK cannot replace a
-nearer damaged package. Follow the reported installation-specific repair.
-Both front ends refuse unavailable or unsupported selected runtimes before
-business execution, with installed/required identity where available.
+The maintained adapters are Claude Code (`claude`), Codex (`codex`), and
+OpenCode (`opencode`). OpenCode users supply `@opencode-ai/sdk` where the running
+Cligent can resolve it and, for managed servers, the `opencode-ai` CLI on `PATH`.
+
+Both front ends check every required runtime and collect runtime and credential
+failures before agent work. Usable versions above the tested target or with an
+unreadable version are admitted. Missing, unusable or unsupported runtimes and
+failed probes block launch. Follow each runtime's reported installation-specific
+guidance, which may require commands, host repair, manual steps, a restart or a
+compatible host. A damaged SDK or native component must be repaired in the tree
+that the running Cligent resolves.
+When Playbook owns the repair, the report names its running version and shows
+the invocation to repeat after repair. Playbook does not run repairs for you.
+
+When upgrading from a retired adapter, select a supported adapter and start a
+new session. For details on restoring session discovery and adoption, see
+[Upgrading from a retired adapter](configuration.md#upgrading-from-a-retired-adapter).
 
 ## Register a local workflow
 
@@ -72,8 +80,12 @@ npx -y @sublang/playbook
 ```
 
 An optional SDK must be reachable from that invocation's Cligent tree. For
-OpenCode, name its SDK in the same npx package set; an unrelated global SDK is
-not a substitute for that ephemeral tree.
+OpenCode, the failure report supplies a re-run pinned to the running Playbook
+version and every required user-supplied SDK, including one already available
+in the original tree. Complete the reported prerequisites first. Changing the
+package set can select a different dependency tree. An unrelated global SDK is
+not a substitute. Re-runs preserve arguments and consumed headless stdin as
+quoted Boss text.
 
 For a managed launch, the outer command resolves current config (seeding it on
 first use), prepares the complete stored catalog and presenter, waits for the
