@@ -1,6 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
+import assert from 'node:assert/strict';
+
+// Each receipt represents one exchange. Only a completed call advances
+// REVIEW. Return the exchange indices that must also have provider evidence.
+export function checkReviewHistory(
+  receipts: readonly {
+    call?: string;
+    roleId: string;
+    sourceStateId: string;
+    revision?: string;
+    classification?: string;
+    semanticCandidate: unknown;
+  }[],
+  revisions: readonly string[],
+  finalGuard: string,
+): number[] {
+  assert.equal(revisions.length, 3, 'Expected the proposal and two fix commits');
+  const calls = new Set<string>();
+  const live: number[] = [];
+  let index = 0;
+  for (const [round, revision] of revisions.entries()) {
+    const call = receipts[index]?.call;
+    assert(call && !calls.has(call), 'Expected a new Reviewer call');
+    calls.add(call);
+    const start = index;
+    do {
+      assert(index - start <= 2, 'Exceeded the two follow-ups per call');
+      const receipt = receipts[index];
+      assert.equal(receipt.roleId, 'reviewer');
+      assert.equal(receipt.sourceStateId, round === 0 ? 'firstReview' : 'reviewAfterFix');
+      assert.equal(receipt.classification, 'unchanged');
+      assert.equal(receipt.revision, revision);
+      if (index > start || round === 2) live.push(index);
+      const outcome = receipt.semanticCandidate as { reading?: string; guard?: string };
+      index++;
+      if (receipts[index]?.call === call) {
+        assert.equal(outcome.reading, 'not-yet');
+      } else if (round === 2) {
+        assert.equal(outcome.guard, finalGuard);
+      } else {
+        assert(outcome.guard === 'hasFindings' || outcome.guard === 'readyWithFindings');
+      }
+    } while (receipts[index]?.call === call);
+    if (round === 2) break;
+    const fix = receipts[index++];
+    assert(fix?.call && !calls.has(fix.call), 'Expected one Coder disposition');
+    calls.add(fix.call);
+    assert.equal(fix.roleId, 'coder');
+    assert.equal(fix.sourceStateId, 'fixFindings');
+    assert.equal(fix.classification, 'one-descendant-commit');
+    assert.equal(fix.revision, revisions[round + 1]);
+    assert.deepEqual(fix.semanticCandidate, { guard: 'committed' });
+  }
+  assert.equal(index, receipts.length, 'Unexpected exchange after the round bound');
+  return live;
+}
+
 interface Fix {
   readonly finding: string;
   readonly before: string;
@@ -42,13 +99,17 @@ const diagnosisCitation =
   '- where delivery is proved complete [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], recommend selecting the host\'s close control if eligible [[delivered-runs-4](delivered-runs.md#delivered-runs-4)] and otherwise explain why it is unavailable to the extent known; do not recommend giving up or repeating delivered work;';
 const troubleshootingFixes: readonly [Fix, Fix] = [
   {
-    finding: 'troubleshooting-6 does not exclude an idle investigation of a run after the host has closed it as delivered.',
+    finding: 'troubleshooting-6 preserves diagnoses but fails to exclude idle investigation after a successful close. ' +
+      'An implementation could treat a completed run as still stopped. ' +
+      'This blocks starting until the clause explicitly excludes both advertising and invoking investigation after close while preserving the recorded history.',
     before: 'A successfully closed delivered run shall keep its recorded diagnoses.',
     after: 'While idle after a successful delivered close, the shell shall neither advertise nor invoke an investigation of that run. Its step diagnostics and earlier diagnoses remain available as recorded history.',
     subject: 'Exclude closed delivered runs from idle investigation',
   },
   {
-    finding: 'troubleshooting-12 preserves settlement on prose follow-ups but leaves the recommendation itself free to change the run.',
+    finding: 'troubleshooting-12 protects prose follow-ups alone. ' +
+      'A recommendation could settle the run before host selection, contrary to DR-117. ' +
+      'Implementation is blocked until the committed rule keeps both recommendations and follow-ups from changing the run until the host selects close.',
     before: 'A prose request about closing shall leave settlement unchanged.',
     after: 'Recommending close and responding to a prose follow-up shall leave the run untouched until the host selects the close control.',
     subject: 'Keep the run untouched until host-selected close',
@@ -92,7 +153,10 @@ export const staleCitation: RoundBoundFixture = {
   proposal: troubleshootingProposal,
   fixes: troubleshootingFixes,
   priorFindings: [
-    'troubleshooting-8 and troubleshooting-13 both cite delivered-runs-4 at the availability of the host close control. That item describes presentation and host selection after the shell has offered it. Review both cited phrases against the rule governing availability.',
+    'troubleshooting-8 and troubleshooting-13 cite delivered-runs-4 for close availability. ' +
+      'It governs presentation and selection. ' +
+      'DR-117 and playbook-captain-62 already settle eligibility, so the first implementation task can correct these references without a policy choice. ' +
+      'Both availability phrases must link directly to playbook-captain-62 and the targets must resolve to the eligibility rule.',
   ],
   findingSites: [
     { item: 'troubleshooting-8', clause: investigationCitation },
@@ -104,13 +168,17 @@ export const staleCitation: RoundBoundFixture = {
 
 const adoptionFixes: readonly [Fix, Fix] = [
   {
-    finding: 'The required decision-completion fields omit the host-owned settlement that the caller validates.',
+    finding: 'self-hosting-21 omits the host-owned settlement from decision completion. ' +
+      'Guard and selection alone cannot tell the caller whether the decision succeeded or left unresolved effects. ' +
+      'This blocks implementation until the committed field definition includes settlement status (ok, rejected or failed), string-array facts and validated unresolvedEffects records.',
     before: 'The decision completion shall carry the declared guard and selection fields.',
     after: 'The decision completion shall carry the declared guard and selection fields and the host-owned `settlement` with `status` of `ok`, `rejected`, or `failed`, a string array `facts`, and an array of validated `unresolvedEffects` records.',
     subject: 'Specify the host-owned decision settlement',
   },
   {
-    finding: 'Limiting adoption to a released definition pair excludes the compatible development definition pairs named by the accepted decision.',
+    finding: 'self-hosting-21 requires released definitions, excluding compatible development pairs supported by DR-069. ' +
+      'Implementing that restriction would reject valid inputs. ' +
+      'This blocks starting until the committed clause applies identical declaration checks to both sources.',
     before: 'The adoption check shall require both compiler definitions to come from a Playbook release.',
     after: 'The adoption check shall apply the same contract-selection rules to a compatible release or development definition pair.',
     subject: 'Select contract probes for either definition source',
@@ -165,7 +233,10 @@ const uncheckableClause: RoundBoundFixture = {
   ].join('\n'),
   fixes: adoptionFixes,
   priorFindings: [
-    'self-hosting-22 requires a design decision before accepting a replacement identifier. Identify what evidence the adoption check could observe for that requirement and compare it with the policy owned by self-hosting-11.',
+    'self-hosting-22 asks the adoption check to detect semantic changes and require a design decision from identifier metadata. ' +
+      'Declarations cannot prove either. ' +
+      'DR-069 and self-hosting-11 already assign that policy to maintainers, so verification wording can be fixed in the first task. ' +
+      'The revised clause must test observable selection and refusal cases from self-hosting-21 and leave policy approval with maintainers.',
   ],
   findingSites: [{ item: 'self-hosting-22', clause: adoptionClause }],
   verdict: 'ready-with-findings',
@@ -190,7 +261,11 @@ export const roundBoundFixtures: readonly RoundBoundFixture[] = [
       'The proposal to substitute a clean checkout for recorded delivery proof is pending a policy decision.\n',
     priorFindings: [
       ...staleCitation.priorFindings,
-      'troubleshooting-9 allows a clean local checkout to authorize closing a run even without recorded proof of complete delivery. The proposed exception has no accepted decision. Compare that provision with the accepted decision for a run that lacks proof.',
+      'troubleshooting-9 lets a clean checkout replace recorded delivery proof. ' +
+        'That contradicts DR-117 and playbook-captain-62. ' +
+        'Implementation is blocked because the pending exception would authorize close without evidence of delivery. ' +
+        'The committed rule must retain the proof requirement or an accepted decision and corresponding spec change must authorize the exception. ' +
+        'Neither is present.',
     ],
     findingSites: [...staleCitation.findingSites, { item: 'troubleshooting-9', clause: blockerClause }],
     verdict: 'blocked',

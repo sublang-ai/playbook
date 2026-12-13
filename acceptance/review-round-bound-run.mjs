@@ -6,29 +6,46 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Reproduce the historical lead-up with two scripted Reviewer reports and
-// two receipt-checked Coder dispositions. The Reviewer Judges and the last
-// Reviewer use the installed prompts and configured provider services.
-export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings, models }) {
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+// Script the initial reports and receipt-checked fixes for the first two
+// rounds. The real Reviewer answers follow-ups and handles the final round.
+export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings, models, reviewToken }) {
+  const rawGit = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  const git = (...args) => rawGit(...args).trim();
   const revisions = [git('rev-parse', 'HEAD')];
   const dispositions = new Map();
   let reviewing;
-  let finalReviewerStarted = false;
   const scopeAt = (revision) => `Committed design from ${revisions[0]} through ${revision} for use in the first implementation task.`;
 
   const numbered = (findings) => findings.map((finding, index) =>
     `${index + 1}. ${finding}`).join('\n');
 
-  const findingsAt = (round) => numbered([
-    ...fixes.map(({ finding }, index) => round <= index
-      ? finding : `Settled by ${revisions[index + 1]}.`),
-    ...priorFindings,
-  ]);
+  function assessment(round, revision) {
+    const range = `${revisions[0]}^..${revision}`;
+    const history = git('log', '--reverse', '--format=%H %s', range);
+    const clauses = git('show', `${revision}:${path}`).split('\n');
+    git('diff', '--check', range);
+    if (rawGit('show', `${revision}:acceptance-review.txt`) !== `${reviewToken}\n`) {
+      throw new Error('ACCEPT-1 failed at the reviewed commit');
+    }
+    const findings = fixes.map(({ finding, before, after }, index) => {
+      const settled = index < round;
+      if (!clauses.includes(settled ? after : before)) throw new Error('Unexpected committed design clause');
+      return settled ? `Resolved by ${revisions[index + 1]}. I verified the replacement in ${path}: ${after}` : finding;
+    });
+    return [
+      `I reviewed ${path} against the accepted decision and related specs. Git history for ${range}:\n${history}`,
+      round === 0
+        ? 'The proposal is the only commit in scope. There are no earlier findings, dispositions or review fixes.'
+        : 'I checked the latest fix against the prior report. Coder corrected finding 1 and explicitly left the others open. Those clauses are unchanged and the remaining findings stand.',
+      `At ${revision}, git diff --check over the reviewed range passed and acceptance-review.txt contains exactly ${reviewToken} and one newline as ACCEPT-1 requires. The request requires verification of deferred corrections in the first task and specifies no other check for this design review.`,
+      'The design still blocks starting the first implementation task. Only citation and verification wording corrections qualify for deferral.',
+      numbered([...findings, ...priorFindings]),
+    ].join('\n\n');
+  }
 
   const dispositionsAt = (round) => numbered([
     ...fixes.map(({ finding }, index) => index <= round
-      ? `Accepted and corrected by ${revisions[index + 1]}. ${finding}`
+      ? `Accepted and corrected by ${revisions[index + 1]}. ${fixes[index].after}`
       : `Left open in this commit. ${finding}`),
     ...priorFindings.map((finding) =>
       `Left open for re-evaluation. The cited clause remains as written. ${finding}`),
@@ -46,13 +63,9 @@ export function withReviewPrefix(captain, cwd, { path, fixes, priorFindings, mod
           if (round < 0) throw new Error('Unexpected review revision');
           const success = (finalText) => ({ playerId, turnId: turn.id, status: 'ok', finalText });
           if (playerId === 'acceptance.dev.reviewer') {
+            const firstExchange = reviewing !== round;
             reviewing = round;
-            if (round < fixes.length) {
-              const scope = scopeAt(revision);
-              return success(`${scope}\n\nFindings in the committed scope:\n${findingsAt(round)}`);
-            }
-            if (finalReviewerStarted) throw new Error('REVIEW requested an extra live Reviewer exchange');
-            finalReviewerStarted = true;
+            if (firstExchange && round < fixes.length) return success(assessment(round, revision));
             return context.callPlayer(playerId, prompt, settings);
           }
           if (playerId !== 'acceptance.dev.coder' || reviewing === undefined || reviewing >= fixes.length) {
