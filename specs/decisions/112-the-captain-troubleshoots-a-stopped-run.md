@@ -39,7 +39,7 @@ Amended by [DR-117](117-close-a-delivered-run.md).
   - a new controller action for troubleshooting: SLC's verifier admits two closed controller domains, the seven actions with or without `recover` [[1]], and an advertised action selected by its id needs no new key;
   - restoring a writable call's baseline: a receipt holds the identity of each file and not its content, so the baseline cannot always be rebuilt, and a call is continued over what it left instead ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   - making the Captain's calls with tools visible calls: a visible call's text reaches Boss unvalidated, and such a call's result is control data;
-  - tools on the routing conversation: every later turn would carry the tool transcripts, and three adapters cannot return to an enforced tool-free call;
+  - tools on the routing conversation, because every later turn would carry the tool transcripts and neither Codex nor OpenCode can enforce a return to tool-free calls ([DR-013](013-routing-only-captain-control.md)).
   - a troubleshooting playbook run by a player: it needs a second root beside the parked one, and it would act on the run itself, which no player may;
   - letting the Captain finish the stopped step: the work would land with no governed call and no receipt behind it;
   - editing the saved machine or the effect ledger to move a run on: the saved state would no longer say what happened;
