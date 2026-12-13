@@ -8,12 +8,18 @@ importers:
 
   .:
     dependencies:
+      '@anthropic-ai/claude-agent-sdk':
+        specifier: '*'
+        version: 0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6)
       '@babel/parser':
         specifier: ^7.29.7
         version: 7.29.14
+      '@openai/codex-sdk':
+        specifier: '*'
+        version: 0.159.3
       '@sublang/cligent':
-        specifier: ^0.40.0
-        version: 0.40.0(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))
+        specifier: ^0.41.0
+        version: 0.41.0(@anthropic-ai/claude-agent-sdk@0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6))(@openai/codex-sdk@0.159.3)
       '@sublang/spex':
         specifier: ^3.0.0
         version: 3.0.0
@@ -26,17 +32,7 @@ importers:
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
-    optionalDependencies:
-      '@openclaw/fs-safe':
-        specifier: 0.26.13
-        version: 0.26.13
     devDependencies:
-      '@anthropic-ai/claude-agent-sdk':
-        specifier: ^0.3.325
-        version: 0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6)
-      '@openai/codex-sdk':
-        specifier: ^0.159.1
-        version: 0.159.3
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
@@ -46,13 +42,12 @@ importers:
       vitest:
         specifier: ^3.0.0
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.19)(yaml@2.9.0)
+    optionalDependencies:
+      '@openclaw/fs-safe':
+        specifier: 0.26.13
+        version: 0.26.13
 
 packages:
-
-  '@agentclientprotocol/sdk@1.4.0':
-    resolution: {integrity: sha512-/eufudw+aFY1LKLolT6yFE6UMmYRl7fMJ/DEONSIyR6wI3slHWITBsANRGqXEY8FRzqUxwh7QEaGiZHcJPVThg==, tarball: https://registry.npmjs.org/@agentclientprotocol/sdk/-/sdk-1.4.0.tgz}
-    peerDependencies:
-      zod: ^3.25.0 || ^4.0.0
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.325':
     resolution: {integrity: sha512-0u8bTug2zH+zWE8CMiFrm/ldmH20uA9B/zhXpI7ATHFJnpPMdwTqE56CFM0m3LOwnNum0jpRn7XV1dn6Pf2pqA==, tarball: https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.325.tgz}
@@ -570,13 +565,19 @@ packages:
   '@stablelib/base64@1.0.1':
     resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==, tarball: https://registry.npmjs.org/@stablelib/base64/-/base64-1.0.1.tgz}
 
-  '@sublang/cligent@0.40.0':
-    resolution: {integrity: sha512-MCbCwCi3KrRmLc2P+Tlt7PjN89DE0b6UIPjnt12Hc9iMHgLv+5iNWdAVDsQ2rkANRlW5MVg2BUJHoPzKiIVQLg==}
+  '@sublang/cligent@0.41.0':
+    resolution: {integrity: sha512-PvSwTgDvNtn6tRs7yuZbUH1tQuSjxM53ADzZHuq4/0Fv1BWs5P7JrQ3peiROq8lUuIcIMgafhtAyayNe9BYsXQ==}
     engines: {node: '>=18.3.0'}
     hasBin: true
     peerDependencies:
+      '@anthropic-ai/claude-agent-sdk': '>=0.3.321'
+      '@openai/codex-sdk': '>=0.159.1'
       '@opencode-ai/sdk': '>=1.18.29'
     peerDependenciesMeta:
+      '@anthropic-ai/claude-agent-sdk':
+        optional: true
+      '@openai/codex-sdk':
+        optional: true
       '@opencode-ai/sdk':
         optional: true
 
@@ -1235,6 +1236,11 @@ packages:
   safer-buffer@2.1.2:
     resolution: {integrity: sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==, tarball: https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz}
 
+  semver@7.8.5:
+    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
+    engines: {node: '>=10'}
+    hasBin: true
+
   send@1.2.1:
     resolution: {integrity: sha512-1gnZf7DFcoIcajTjTwjwuDjzuz4PPcY2StKPlsGAQ1+YH20IRVrBaXSWmdjowTJ6u8Rc01PoYOGHXfP1mYcZNQ==, tarball: https://registry.npmjs.org/send/-/send-1.2.1.tgz}
     engines: {node: '>= 18'}
@@ -1485,10 +1491,6 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
-
-  '@agentclientprotocol/sdk@1.4.0(zod@4.6.6)':
-    dependencies:
-      zod: 4.6.6
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.325':
     optional: true
@@ -1815,18 +1817,15 @@ snapshots:
 
   '@stablelib/base64@1.0.1': {}
 
-  '@sublang/cligent@0.40.0(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))':
+  '@sublang/cligent@0.41.0(@anthropic-ai/claude-agent-sdk@0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6))(@openai/codex-sdk@0.159.3)':
     dependencies:
-      '@agentclientprotocol/sdk': 1.4.0(zod@4.6.6)
-      '@anthropic-ai/claude-agent-sdk': 0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6)
-      '@openai/codex-sdk': 0.159.3
       '@playwright/mcp': 0.0.77
+      semver: 7.8.5
       smol-toml: 1.9.1
       yaml: 2.9.0
-      zod: 4.6.6
-    transitivePeerDependencies:
-      - '@anthropic-ai/sdk'
-      - '@modelcontextprotocol/sdk'
+    optionalDependencies:
+      '@anthropic-ai/claude-agent-sdk': 0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6)
+      '@openai/codex-sdk': 0.159.3
 
   '@sublang/spex@3.0.0':
     dependencies:
@@ -2717,6 +2716,8 @@ snapshots:
     optional: true
 
   safer-buffer@2.1.2: {}
+
+  semver@7.8.5: {}
 
   send@1.2.1:
     dependencies:

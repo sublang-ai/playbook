@@ -38,12 +38,16 @@ const loadModule = async () => ({ default: {
   createRuntime: (configuredOptions: unknown, hostCapabilities: any) => factory({ configuredOptions, hostCapabilities }),
 } });
 
-it.each(['continue', 'recover'] as const)('persists skill settings through %s and isolates Captain control', async mode => {
+it.each([
+  ['claude', 'continue'], ['claude', 'recover'],
+  ['codex', 'continue'], ['codex', 'recover'],
+  ['opencode', 'continue'], ['opencode', 'recover'],
+] as const)('persists skill settings for %s through %s and isolates Captain control', async (adapter, mode) => {
   const dir = await mkdtemp(join(tmpdir(), 'session-skills-'));
   let controller: Awaited<ReturnType<typeof openSessionHost>> | undefined;
   const calls: Array<{ prompt: string; options?: AgentOptions }> = [];
   class Adapter {
-    readonly agent = 'claude-code';
+    readonly agent = adapter === 'claude' ? 'claude-code' : adapter;
     async *run(prompt: string, options?: AgentOptions) {
       calls.push({ prompt, options });
       const result = prompt.includes('hidden-control judge') ? '{"guard":"done"}' : 'The check is complete.';
@@ -54,11 +58,13 @@ it.each(['continue', 'recover'] as const)('persists skill settings through %s an
     const cwd = join(dir, 'workspace');
     await mkdir(cwd);
     const configPath = join(dir, 'config.yaml');
-    const source = (skill: string) => JSON.stringify({ skills: [skill], captain: { adapter: 'claude', model: 'fixture' }, players: { worker: { adapter: 'claude', model: 'fixture' } }, playbooks: { flow: { from: 'mod://flow', roles: { worker: 'worker' } } } });
+    const source = (skill: string) => JSON.stringify({ skills: [skill], captain: { adapter, model: 'fixture' }, players: { worker: { adapter, model: 'fixture' } }, playbooks: { flow: { from: 'mod://flow', roles: { worker: 'worker' } } } });
     await writeFile(configPath, source('./first'));
     const config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: configPath, loadModule }));
     const store = createSessionStore({ sessionsDir: join(dir, 'sessions') });
-    const options = { store, cwd, config, loadModule, adapterImports: { claude: async () => Adapter } };
+    const options = { store, cwd, config, loadModule, adapterImports: {
+      claude: async () => Adapter, codex: async () => Adapter, opencode: async () => Adapter,
+    } };
     controller = await openSessionHost({ ...options, mode: 'new' });
     const sessionId = controller.sessionId;
     const initial = await controller.handleBossTurn('/flow Check the task');
@@ -84,14 +90,15 @@ it.each(['continue', 'recover'] as const)('persists skill settings through %s an
     }
     await controller.handleBossTurn('/flow Check again');
     const expected = join(dir, mode === 'recover' ? 'first' : 'second');
-    const workingCalls = calls.filter(call => call.options?.allowedTools === undefined);
+    const workingCalls = calls.filter(call => call.prompt.startsWith('Role: worker'));
     expect(workingCalls).toHaveLength(1);
     expect(workingCalls[0].options?.skills).toEqual([expected]);
     // DR-093: native skill discovery stays on for working actors only.
     expect(workingCalls[0].options?.nativeSkills).toBeUndefined();
-    const controlCalls = calls.filter(call => call.options?.allowedTools?.length === 0);
+    const controlCalls = calls.filter(call => !call.prompt.startsWith('Role: worker'));
     expect(controlCalls.length).toBeGreaterThan(0);
     for (const call of controlCalls) {
+      expect(call.options?.allowedTools).toEqual(adapter === 'claude' ? [] : undefined);
       expect(call.options?.skills).toEqual([]);
       expect(call.options?.nativeSkills).toBe(false);
     }

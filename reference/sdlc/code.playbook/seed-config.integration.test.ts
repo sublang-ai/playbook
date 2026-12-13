@@ -13,6 +13,21 @@ describe('model selection in the public seed', () => {
   const homes: string[] = [];
   afterEach(async () => { await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); });
 
+  it.each([
+    ['both', { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' }],
+    ['Claude only', { ANTHROPIC_API_KEY: 'a' }],
+    ['Codex only', { OPENAI_API_KEY: 'o' }],
+    ['neither', {}],
+  ])('keeps installation, credentials and runtime repair guidance in the %s seed', (_label, seedEnv) => {
+    const { text } = seedConfigText({ env: seedEnv, homeDir: '/unused/credentials', modelEnv: {} });
+    expect(text).toContain('Playbook installs the Claude Code and Codex SDKs with its own package.');
+    expect(text).toContain('Supply credentials separately: sign in with the vendor CLI or set');
+    expect(text).toContain('ANTHROPIC_API_KEY for Claude and OPENAI_API_KEY or CODEX_ACCESS_TOKEN for Codex.');
+    expect(text).toContain("follow the launcher's runtime repair report");
+    expect(text).toContain('Optional OpenCode users supply its SDK and, for managed servers, its CLI.');
+    expect(text).not.toContain('npm install -g');
+  });
+
   it('keeps the adapter lineup when a host supplies a separate custom Claude route', () => {
     const { captain, players } = parse(seedConfigText({
       env, homeDir: '/unused/credentials', modelEnv: { ANTHROPIC_BASE_URL: 'https://provider.example' },

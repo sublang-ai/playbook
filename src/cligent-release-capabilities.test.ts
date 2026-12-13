@@ -34,6 +34,12 @@ function write(path: string, contents: string): void {
 }
 
 interface FixtureShape {
+  readonly readinessSignature?: string;
+  readonly readinessState?: string;
+  readonly readinessSpec?: string;
+  readonly readinessGuidance?: string;
+  readonly readinessDiagnostic?: string;
+  readonly readinessRuntime?: string;
   readonly runtimeApprovalHandler?: string;
   readonly rootApprovalDecision?: string;
   readonly rootApprovalRequest?: string;
@@ -105,6 +111,22 @@ interface FixtureShape {
 // is what made the substring scan unfalsifiable.
 function fixtureCligent(root: string, shape: FixtureShape = {}): string {
   const {
+    readinessSignature = "export declare function getAgentRuntimeReadiness(agent: 'claude' | 'codex' | 'opencode', options?: { mode?: 'managed' | 'external' }): Promise<readonly AgentRuntimeReadiness[]>;",
+    readinessState = "readonly state: 'satisfied' | 'missing' | 'unsupported' | 'untested' | 'unknown';",
+    readinessSpec = 'readonly spec: string;',
+    readinessGuidance = `readonly guidance:
+      | { readonly kind: 'none' }
+      | { readonly kind: 'command' }
+      | { readonly kind: 'host'; readonly owner: string; readonly path: string }
+      | { readonly kind: 'manual' };`,
+    readinessDiagnostic = 'readonly diagnostic?: string;',
+    readinessRuntime = `export async function getAgentRuntimeReadiness(agent, options = {}) {
+  return AGENT_RUNTIME_TARGETS[agent]
+    .filter(target => options.mode !== 'external' || target.kind !== 'cli')
+    .map(target => ({ target, state: 'missing', repair: { spec: target.repairSpec,
+      guidance: { kind: 'host', owner: '@sublang/playbook', path: '/fixture/playbook' } },
+      diagnostic: target.package + ' missing; repair the owning Playbook installation' }));
+}`,
     runtimeApprovalHandler = 'readonly approvalHandler?: TmuxPlayApprovalHandler;',
     rootApprovalDecision = "export type ApprovalDecision = 'allow_once' | 'deny';",
     rootApprovalRequest = `export interface ApprovalRequest {
@@ -137,7 +159,6 @@ function fixtureCligent(root: string, shape: FixtureShape = {}): string {
     settingsSubagentModel = 'readonly subagentModel?: string;',
     settingsSubagentEffort = 'readonly subagentEffort?: Effort;',
     rootEffort = `export type Effort =
-      | 'off' | 'on'
       | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
       | 'ultra' | 'ultracode';`,
     rootPermissionPolicy = `export interface PermissionPolicy {
@@ -221,7 +242,7 @@ export declare function getNativeSkillSupport(agent: string): NativeSkillSupport
     `${JSON.stringify(
       {
         name: '@sublang/cligent',
-        version: '0.19.0',
+        version: '0.41.0',
         type: 'module',
         exports: {
           '.': {
@@ -246,7 +267,7 @@ export declare function getNativeSkillSupport(agent: string): NativeSkillSupport
         ? `export const FAST_MODE_SUPPORT = Object.freeze({
   'claude-code': Object.freeze({ requestSupported: true }),
   codex: Object.freeze({ requestSupported: true }),
-  gemini: Object.freeze({ requestSupported: false }),
+  opencode: Object.freeze({ requestSupported: false }),
 });
 export function assertFastModeSupported(agent, path = 'fastMode') {
   ${
@@ -265,7 +286,7 @@ export function assertFastModeSupported(agent, path = 'fastMode') {
         ? `export const SUBAGENT_MODEL_SUPPORT = Object.freeze({
   'claude-code': Object.freeze({ requestSupported: true }),
   codex: Object.freeze({ requestSupported: true }),
-  gemini: Object.freeze({ requestSupported: false }),
+  opencode: Object.freeze({ requestSupported: false }),
 });
 export function assertSubagentModelSupported(agent, path = 'subagentModel') {
   ${
@@ -284,7 +305,8 @@ export function assertSubagentModelSupported(agent, path = 'subagentModel') {
         ? `const folders = Object.freeze({ project: '.agents/skills', user: '~/.agents/skills' });
 export const NATIVE_SKILL_SUPPORT = Object.freeze({
   'claude-code': Object.freeze({ folders, disableSupported: true, notes: '' }),
-  kimi: Object.freeze({ folders, disableSupported: false, notes: '' }),
+  codex: Object.freeze({ folders, disableSupported: true, notes: '' }),
+  opencode: Object.freeze({ folders, disableSupported: true, notes: '' }),
 });
 export function getNativeSkillSupport(agent) {
   ${
@@ -298,13 +320,28 @@ export function getNativeSkillSupport(agent) {
         : ''
     }${defaultModelsRuntime}
 ${ultracodeSupportRuntime}
+export const AGENT_RUNTIME_TARGETS = {
+  claude: [{ kind: 'peer', package: '@anthropic-ai/claude-agent-sdk', repairSpec: '@anthropic-ai/claude-agent-sdk@1.0.0' }],
+  codex: [{ kind: 'peer', package: '@openai/codex-sdk', repairSpec: '@openai/codex-sdk@1.0.0' }],
+  opencode: [
+    { kind: 'peer', package: '@opencode-ai/sdk', repairSpec: '@opencode-ai/sdk@1.0.0' },
+    { kind: 'cli', package: 'opencode-ai', repairSpec: 'opencode-ai@1.0.0' },
+  ],
+};
+${readinessRuntime}
 export {};
 `,
   );
   write(
     join(packageRoot, 'dist', 'index.d.ts'),
     `export type { Effort, PermissionPolicy, Attachment, McpServerConfig, McpServers, ApprovalDecision, ApprovalRequest } from './app/tmux-play/contract.js';
-export type AgentType = 'claude-code' | 'codex' | 'gemini' | 'kimi' | 'opencode';
+export type AgentType = 'claude-code' | 'codex' | 'opencode';
+export interface AgentRuntimeReadiness {
+  ${readinessState}
+  readonly repair: { ${readinessSpec} ${readinessGuidance} };
+  ${readinessDiagnostic}
+}
+${readinessSignature}
 ${fastModeAssertion}
 ${subagentModelAssertion}
 ${nativeSkillLookup}
@@ -528,6 +565,11 @@ ${runManagedSignature}
   approvalHandler: unknown;
   invocationId: unknown;
   expiresAt: unknown;
+  getAgentRuntimeReadiness: unknown;
+  state: unknown;
+  spec: unknown;
+  guidance: unknown;
+  diagnostic: unknown;
 }
 /** Answers a {@link TmuxPlayApprovalRequest} through a {@link TmuxPlayApprovalHandler}. */
 export type ApprovalDecisionDecoy = 'allow_once' | 'deny';
@@ -580,6 +622,11 @@ const NAIVE_REQUIRED_SPELLINGS = [
   'TmuxPlayApprovalHandler',
   'invocationId',
   'expiresAt',
+  'getAgentRuntimeReadiness',
+  'state',
+  'spec',
+  'guidance',
+  'diagnostic',
   "'allow_once' | 'deny'",
 ] as const;
 
@@ -614,6 +661,11 @@ describe('the cligent release-capability guard', () => {
     expect(result.otherDiagnostics).toEqual([]);
     expect(result.unproven).toEqual([]);
     expect(result.proven).toEqual([
+      'getAgentRuntimeReadiness signature',
+      'AgentRuntimeReadiness.state',
+      'AgentRuntimeReadiness.repair.spec',
+      'AgentRuntimeReadiness.diagnostic',
+      'AgentRuntimeReadiness.repair.guidance',
       'CaptainContext.emitReply',
       'CaptainRunResult.resumeToken',
       'CaptainRunResult.errorCode',
@@ -664,6 +716,7 @@ describe('the cligent release-capability guard', () => {
       'runManagedTmuxPlaySession runtime export',
       'getNativeSkillSupport runtime semantics',
       'provider defaults and independent Ultracode runtime semantics',
+      'getAgentRuntimeReadiness runtime verdicts',
     ]);
     expect(result.ok).toBe(true);
     expect(result.specifier).toBe('@sublang/cligent/tmux-play');
@@ -675,6 +728,69 @@ describe('the cligent release-capability guard', () => {
 
     expect(result.unproven).toEqual([]);
     expect(result.ok).toBe(true);
+  });
+
+  it.each(['satisfied', 'untested', 'unknown'])('accepts usable %s verdicts without refusal diagnostics', async state => {
+    await setImmediate();
+    const root = scratch();
+    const result = check(fixtureCligent(root, {
+      readinessRuntime: `export async function getAgentRuntimeReadiness(agent, options = {}) {
+        return AGENT_RUNTIME_TARGETS[agent].filter(target => options.mode !== 'external' || target.kind !== 'cli')
+          .map(target => ({ target, state: '${state}', repair: { spec: target.repairSpec, guidance: { kind: 'none', reason: 'ready' } } }));
+      }`,
+    }), root);
+    expect(result.unproven).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  it.each([
+    ['missing root probe', { readinessSignature: '' }, 'getAgentRuntimeReadiness signature'],
+    ['synchronous root probe', { readinessSignature: "export declare function getAgentRuntimeReadiness(agent: 'claude' | 'codex' | 'opencode', options?: { mode?: 'managed' | 'external' }): readonly AgentRuntimeReadiness[];" }, 'getAgentRuntimeReadiness signature'],
+    ['missing external mode', { readinessSignature: "export declare function getAgentRuntimeReadiness(agent: 'claude' | 'codex' | 'opencode', options?: { mode?: 'managed' }): Promise<readonly AgentRuntimeReadiness[]>;" }, 'getAgentRuntimeReadiness signature'],
+    ['missing state', { readinessState: '' }, 'AgentRuntimeReadiness.state'],
+    ['narrowed state', { readinessState: "readonly state: 'satisfied' | 'missing';" }, 'AgentRuntimeReadiness.state'],
+    ['widened state', { readinessState: 'readonly state: string;' }, 'AgentRuntimeReadiness.state'],
+    ['missing repair spec', { readinessSpec: '' }, 'AgentRuntimeReadiness.repair.spec'],
+    ['missing guidance', { readinessGuidance: '' }, 'AgentRuntimeReadiness.repair.guidance'],
+    ['narrowed guidance', { readinessGuidance: "readonly guidance: { readonly kind: 'command'; readonly commands: readonly string[] };" }, 'AgentRuntimeReadiness.repair.guidance'],
+    ['untyped guidance', { readinessGuidance: 'readonly guidance: any;' }, 'AgentRuntimeReadiness.repair.guidance'],
+    ['missing diagnostic', { readinessDiagnostic: '' }, 'AgentRuntimeReadiness.diagnostic'],
+    ['required diagnostic', { readinessDiagnostic: 'readonly diagnostic: string | undefined;' }, 'AgentRuntimeReadiness.diagnostic'],
+  ] as const)('rejects deficient readiness declarations: %s', async (_name, shape, capability) => {
+    await setImmediate();
+    const root = scratch();
+    const packageRoot = fixtureCligent(root, shape);
+    const result = check(packageRoot, root);
+    expect(result.ok).toBe(false);
+    expect(result.unproven.map(member => member.id)).toContain(capability);
+    expect(naiveDeclarationScanIsGreen(packageRoot)).toBe(true);
+  });
+
+  it.each([
+    ['missing callable', ''],
+    ['non-callable export', 'export const getAgentRuntimeReadiness = {};'],
+    ['aggregate verdict', "export async function getAgentRuntimeReadiness() { return { state: 'satisfied' }; }"],
+    ['missing CLI verdict', "export async function getAgentRuntimeReadiness(agent) { return AGENT_RUNTIME_TARGETS[agent].filter(target => target.kind !== 'cli').map(target => ({ target, state: 'missing', repair: { spec: target.repairSpec, guidance: { kind: 'none', reason: 'restart' } }, diagnostic: 'restart required' })); }"],
+    ...[
+      ['missing per-runtime state', 'delete verdict.state;'],
+      ['invalid per-runtime state', "verdict.state = 'ready';"],
+      ['missing installation guidance', 'delete verdict.repair.guidance;'],
+      ['missing refusal diagnostic', 'delete verdict.diagnostic;'],
+      ['missing host installation owner', "verdict.repair.guidance = { kind: 'host', path: '/fixture/playbook' };"],
+      ['missing host installation path', "verdict.repair.guidance = { kind: 'host', owner: '@sublang/playbook' };"],
+    ].map(([name, mutation]) => [name, `export async function getAgentRuntimeReadiness(agent, options = {}) {
+      return AGENT_RUNTIME_TARGETS[agent].filter(target => options.mode !== 'external' || target.kind !== 'cli').map(target => {
+        const verdict = { target, state: 'missing', repair: { spec: target.repairSpec, guidance: { kind: 'none', reason: 'restart' } }, diagnostic: 'restart required' };
+        ${mutation}
+        return verdict;
+      });
+    }`]),
+  ] as const)('rejects deficient readiness runtime: %s', async (_name, readinessRuntime) => {
+    await setImmediate();
+    const root = scratch();
+    const result = check(fixtureCligent(root, { readinessRuntime }), root);
+    expect(result.ok).toBe(false);
+    expect(result.unproven.map(member => member.id)).toContain('getAgentRuntimeReadiness runtime verdicts');
   });
 
   it.each([

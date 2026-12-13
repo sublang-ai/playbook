@@ -33,12 +33,7 @@ import {
   createPlaybookCaptainShell,
   projectUnresolvedEffects,
 } from "../playbook-captain.js";
-import {
-  adapterSdkFailureLines,
-  checkAdapterSdks,
-  mappedSdksFor,
-  probeAdapterSdk,
-} from "./adapter-sdk.js";
+import { runtimeFailureLines } from "./adapter-sdk.js";
 import {
   checkReadiness,
   invalidRegistryEntryReason,
@@ -463,14 +458,14 @@ export async function runPlaybookRun(options = {}) {
 
   const adapters = adaptersFromExecutionConfig(config);
   const readiness = checkReadiness(adapters, env, home);
-  let sdkReadiness;
+  let runtimeFailures;
   try {
-    sdkReadiness = await awaitWithAbort(
-      checkAdapterSdks(
-        adapters,
-        options.probeAdapterSdk ?? probeAdapterSdk,
-        ...(options.classifyRuntime ? [options.classifyRuntime] : []),
-      ),
+    runtimeFailures = await awaitWithAbort(
+      runtimeFailureLines(adapters, {
+        getAgentRuntimeReadiness: options.getAgentRuntimeReadiness,
+        ephemeralNpx: options.ephemeralNpx,
+        invocation: replayInvocation(argv, args, input),
+      }),
       options.signal,
     );
   } catch (error) {
@@ -491,21 +486,19 @@ export async function runPlaybookRun(options = {}) {
   for (const adapter of readiness.unknownAdapters) {
     await writeStream(
       stderr,
-      `playbook run: warning: no readiness check for adapter "${adapter}"\n`,
+      `playbook run: warning: no credential check for adapter "${adapter}"\n`,
     );
   }
-  if (
-    readiness.failingAdapters.length > 0 ||
-    sdkReadiness.unusableAdapters.length > 0
-  ) {
-    await reportReadinessFailure({
-      stderr,
-      adapters,
-      failingAdapters: readiness.failingAdapters,
-      unusableAdapters: sdkReadiness.unusableAdapters,
-      invocation: replayInvocation(argv, args, input),
-      ephemeralNpx: options.ephemeralNpx,
-    });
+  if (readiness.failingAdapters.length > 0 || runtimeFailures.length > 0) {
+    if (runtimeFailures.length > 0) {
+      await writeStream(stderr, `playbook run: ${runtimeFailures.join("\n")}\n`);
+    }
+    if (readiness.failingAdapters.length > 0) {
+      await writeStream(
+        stderr,
+        `playbook run: adapters not ready: ${readiness.failingAdapters.join(", ")}\n`,
+      );
+    }
     const releaseError = await releaseLease(lease);
     if (releaseError !== undefined) {
       await writeStream(
@@ -1932,36 +1925,6 @@ export function parseRunArgs(argv) {
   }
   parsed.input = positionals[0];
   return parsed;
-}
-
-async function reportReadinessFailure({
-  stderr,
-  adapters,
-  failingAdapters,
-  unusableAdapters,
-  invocation,
-  ephemeralNpx,
-}) {
-  if (unusableAdapters.length > 0) {
-    const lines = adapterSdkFailureLines(unusableAdapters, {
-      requiredSdks: mappedSdksFor(adapters),
-      invocation,
-      ...(ephemeralNpx !== undefined ? { ephemeralNpx } : {}),
-    });
-    const [first, ...rest] = lines;
-    await writeStream(
-      stderr,
-      [...(first ? [`playbook run: ${first}`] : []), ...rest]
-        .map((line) => `${line}\n`)
-        .join(""),
-    );
-  }
-  if (failingAdapters.length > 0) {
-    await writeStream(
-      stderr,
-      `playbook run: adapters not ready: ${failingAdapters.join(", ")}\n`,
-    );
-  }
 }
 
 async function resolveBossInput(input, options, stderr) {

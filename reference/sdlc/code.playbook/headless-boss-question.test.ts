@@ -111,7 +111,7 @@ class ScriptedAdapter implements AgentAdapter {
 }
 
 const adapterImports = Object.fromEntries(
-  ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+  ['claude', 'codex', 'opencode'].map((adapter) => [
     adapter,
     async () => ScriptedAdapter,
   ]),
@@ -252,7 +252,7 @@ describe('headless Boss-question settlement', () => {
         return () =>
           `10000000-0000-4000-8000-${String(++value).padStart(12, '0')}`;
       })(),
-      probeAdapterSdk: async () => true,
+      getAgentRuntimeReadiness: async () => [],
       cwd,
       sessionsDir,
       stdout,

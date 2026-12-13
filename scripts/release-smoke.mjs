@@ -950,7 +950,7 @@ export default {
 }
 
 // Run from the packed installation's own module scope. The injected adapter
-// and SDK probe make the boundary deterministic, while omitting both
+// and runtime probe make the boundary deterministic, while omitting both
 // createCaptainRuntime and createHostRuntime deliberately selects the shipped
 // compiled Captain and cligent's real no-presenter runtime core.
 function installedHeadlessDriverSource() {
@@ -1066,7 +1066,7 @@ const result = await runPlaybookCli({
     claude: async () => DeterministicAdapter,
     codex: async () => DeterministicCodexAdapter,
   },
-  probeAdapterSdk: async () => true,
+  getAgentRuntimeReadiness: async () => [],
 });
 process.exitCode = result.code ?? 0;
 `;
@@ -1130,7 +1130,7 @@ for (const configPath of cases) {
     stderr: stderr.stream,
     prepareRegistryModule: forbidden('prepare'),
     loadModule: forbidden('import'),
-    probeAdapterSdk: forbidden('readiness'),
+    getAgentRuntimeReadiness: forbidden('readiness'),
     createCaptainRuntime: forbidden('captain-runtime'),
     createHostRuntime: forbidden('host-runtime'),
     sessionStore: new Proxy({}, {
@@ -1348,7 +1348,7 @@ const result = await runPlaybookCli({
     claude: async () => EffectAdapter,
     codex: async () => EffectCodexAdapter,
   },
-  probeAdapterSdk: async () => true,
+  getAgentRuntimeReadiness: async () => [],
 });
 process.exitCode = result.code ?? 0;
 `;
