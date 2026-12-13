@@ -26,7 +26,7 @@ interface SessionAgent {
     readonly subagentModel?: string;
     /** The effort every subagent of this agent runs at (DR-076). Absence leaves
      * each subagent's effort to the agent. */
-    readonly subagentEffort?: string;
+    readonly subagentEffort?: Effort;
     readonly instruction?: string;
     readonly permissions?: PermissionPolicy;
 }

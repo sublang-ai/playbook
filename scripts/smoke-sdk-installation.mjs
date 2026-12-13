@@ -2,35 +2,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, renameSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync, renameSync, realpathSync, rmSync } from 'node:fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const scriptRoot = dirname(fileURLToPath(import.meta.url));
-export function sdkFaultDriverSource(home, playbookRoot, cligentRoot) {
-  return `
+// Run the actual installed front end. The two launch hooks are tripwires,
+// never substitutes for the real runtime or credential checks.
+const faultDriver = `
+import { fileURLToPath } from 'node:url';
 import { runPlaybookCli } from './reference/sdlc/code.playbook/bin/playbook.js';
-let launches = 0, stderr = '';
-const home = ${JSON.stringify(home)};
-const result = await runPlaybookCli({ argv: [], homeDir: home,
-  env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home + '/.config',
-    ANTHROPIC_API_KEY: 'sdk-smoke-unused', OPENAI_API_KEY: 'sdk-smoke-unused', CODEX_API_KEY: 'sdk-smoke-unused' },
-  stdout: { write() { return true; } }, stderr: { write(text) { stderr += text; return true; } },
-  spawn() { launches++; throw Error('PRE_AGENT_BOUNDARY_CROSSED'); },
-  launchManagedTmuxPlay() { launches++; throw Error('PRE_AGENT_BOUNDARY_CROSSED'); },
-});
-console.log(JSON.stringify({ code: result.code, launches, stderr }));
-if (!result.code || result.code === 127 || launches !== 0) throw Error('Installed readiness gate did not stop before Agent launch');
-if (!stderr.includes(${JSON.stringify(join(realpathSync(cligentRoot), 'bin/repair-included-runtimes.mjs'))}))
-  throw Error('Installed readiness diagnostic did not target its Cligent owner');
-if (stderr.includes('npm install -g @anthropic-ai/claude-agent-sdk') || stderr.includes('npm install -g @openai/codex-sdk'))
-  throw Error('Installed help still advertises an ineffective sibling SDK install');
-if (!stderr.includes(${JSON.stringify(join(realpathSync(playbookRoot), 'reference/sdlc/code.playbook/bin/playbook.js'))}))
-  throw Error('Installed repair did not preserve the same runnable frontend');
-`;
+const home = process.argv[2];
+let stderr = '';
+let launches = 0;
+function forbidden() {
+  launches++;
+  throw Error('PRE_AGENT_BOUNDARY_CROSSED');
 }
+const result = await runPlaybookCli({
+  argv: ['--no-provision'], homeDir: home, userConfigPath: home + '/playbook.config.yaml',
+  env: { PATH: process.env.PATH, HOME: home },
+  stdout: { write() { return true; } }, stderr: { write(text) { stderr += text; return true; } },
+  spawn: forbidden, launchManagedTmuxPlay: forbidden,
+});
+console.log(JSON.stringify({ code: result.code, stderr, launches,
+  cligent: fileURLToPath(import.meta.resolve('@sublang/cligent')) }));
+`;
 
 export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, sharedCache = join(root, 'npm-cache'), environment = process.env) {
   mkdirSync(root, { recursive: true });
@@ -54,10 +54,15 @@ export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, shar
     writeFileSync(join(owner, 'smoke-adapters.mjs'), readFileSync(join(scriptRoot, 'smoke-adapters.mjs')));
     return JSON.parse(run('node', ['./smoke-adapters.mjs', expectation, allowedRoot], owner));
   }
-  function frontendFault(playbookRoot, cligentRoot, adapter) {
-    const home = join(root, 'fault-home-' + adapter);
-    mkdirSync(join(home, '.spex/config'), { recursive: true });
-    writeFileSync(join(home, '.spex/config/playbook.config.yaml'), JSON.stringify({
+  function frontendFault(playbook, owner, record, shape, damaged) {
+    const home = mkdtempSync(join(root, 'fault-home-'));
+    // For the native fault, let both credential predicates pass without keys.
+    // For the absent SDK, require both independent credential failures too.
+    if (damaged === 'native') {
+      mkdirSync(join(home, '.claude'));
+      mkdirSync(join(home, '.codex'));
+    }
+    writeFileSync(join(home, 'playbook.config.yaml'), JSON.stringify({
       captain: { adapter: 'claude', model: 'claude-fable-5-2' },
       players: {
         'sdk.coder': { adapter: 'claude', model: 'claude-fable-5-2' },
@@ -68,40 +73,84 @@ export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, shar
         review: { from: '@sublang/playbook/review/registry', roles: { coder: 'sdk.coder', reviewer: 'sdk.reviewer' } },
       },
     }));
-    const driver = join(playbookRoot, '.sdk-fault-guard.mjs');
-    writeFileSync(driver, sdkFaultDriverSource(home, playbookRoot, cligentRoot));
-    return JSON.parse(run('node', [driver]));
+    const driver = join(playbook, '.sdk-fault-guard.mjs');
+    writeFileSync(driver, faultDriver);
+    const { code, stderr, cligent, launches } = JSON.parse(run('node', [driver, home], playbook));
+    assert(realpathSync(cligent).startsWith(realpathSync(owner) + '/'), cligent);
+    assert.equal(launches, 0, stderr);
+    assert(code > 0 && code !== 127, stderr);
+    const { id, readiness } = record;
+    assert(stderr.includes(id + ': ' + readiness.diagnostic), stderr);
+    assert.equal(stderr.includes('Adapters not ready: claude, codex'), damaged === 'sdk', stderr);
+    const pkg = JSON.parse(readFileSync(join(playbook, 'package.json')));
+    const spec = pkg.name + '@' + pkg.version;
+    const guidance = readiness.repair.guidance;
+    if (guidance.kind === 'host' && guidance.owner === pkg.name) {
+      assert.equal(realpathSync(guidance.path), realpathSync(playbook));
+      assert(stderr.includes('Running package to repair: ' + spec), stderr);
+      if (shape !== 'exec') assert(stderr.includes('playbook.js --no-provision'), stderr);
+    }
+    if (shape === 'exec') assert(stderr.includes('npx -y -p ' + spec + ' playbook --no-provision'), stderr);
+    return { id, damaged, guidance, code, launches };
   }
+
+  function verifyShape(shape, playbook, modules, siblings) {
+    const owner = join(modules, '@sublang/cligent');
+    const allowed = shape === 'exec' ? modules : playbook;
+    const manifest = JSON.parse(readFileSync(join(playbook, 'package.json')));
+    assert(manifest.dependencies['@sublang/cligent']);
+    for (const name of ['@opencode-ai/sdk', 'opencode-ai', '@sublang/slc']) {
+      assert(!existsSync(join(modules, name)), 'Unexpected dependency: ' + name);
+    }
+    const first = probe(owner, allowed);
+    const decoys = [];
+    try {
+      for (const { sdk } of first.records) {
+        assert.equal(manifest.dependencies[sdk], '*');
+        for (const group of ['devDependencies', 'optionalDependencies', 'peerDependencies'])
+          assert.equal(manifest[group]?.[sdk], undefined);
+        const decoy = join(siblings, sdk);
+        mkdirSync(dirname(decoy), { recursive: true });
+        mkdirSync(decoy);
+        decoys.push(decoy);
+        writeFileSync(join(decoy, 'package.json'), JSON.stringify({ name: sdk, version: '0.0.1', main: 'index.js' }));
+        writeFileSync(join(decoy, 'index.js'), "throw Error('Unrelated SDK loaded');");
+      }
+      const shadow = probe(owner, allowed);
+      assert.deepEqual(shadow.records, first.records, shape + ' sibling changed SDK resolution');
+    } finally {
+      for (const decoy of decoys) rmSync(decoy, { recursive: true });
+    }
+
+    const faults = [];
+    for (const { id, sdkRoot, native } of first.records) {
+      for (const [damaged, path] of [['sdk', sdkRoot], ['native', native.path]]) {
+        const held = path + '.smoke-held';
+        renameSync(path, held);
+        try {
+          const failed = probe(owner, allowed, 'missing-' + id).records.find(item => item.id === id);
+          assert.equal(Boolean(failed.readiness.installed), damaged === 'native');
+          faults.push(frontendFault(playbook, owner, failed, shape, damaged));
+        } finally {
+          renameSync(held, path);
+        }
+      }
+    }
+    assert.deepEqual(probe(owner, allowed).records, first.records);
+    return { ...first, siblingSdkIgnored: true, faults };
+  }
+
   const globalPrefix = existingGlobalPrefix ?? join(root, 'global');
   if (!existingGlobalPrefix) run('npm', ['install', '-g', '--prefix', globalPrefix,
     '--no-audit', '--no-fund', '--prefer-offline', tarball]);
   const playbook = join(globalPrefix, 'lib/node_modules/@sublang/playbook');
-  const owner = join(playbook, 'node_modules/@sublang/cligent');
-  const first = probe(owner, playbook);
-
-  for (const name of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk']) {
-    const decoy = join(globalPrefix, 'lib/node_modules', name); mkdirSync(decoy, { recursive: true });
-    writeFileSync(join(decoy, 'package.json'), JSON.stringify({ name, version: '99.0.0', main: 'index.js' }));
-    writeFileSync(join(decoy, 'index.js'), "throw Error('UNRELATED SDK MUST NOT LOAD');");
-  }
-  const shadow = probe(owner, playbook);
-  if (JSON.stringify(first.records.map(x => x.sdkRoot)) !== JSON.stringify(shadow.records.map(x => x.sdkRoot)))
-    throw Error('Sibling SDK shadowed included ownership');
+  const global = verifyShape('global', playbook, join(playbook, 'node_modules'), join(globalPrefix, 'lib/node_modules'));
 
   const nested = join(root, 'nested'); mkdirSync(nested, { recursive: true });
   writeFileSync(join(nested, 'package.json'), '{"private":true}');
   run('npm', ['install', '--install-strategy=nested', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline', tarball], nested);
-  const nestedOwner = join(nested, 'node_modules/@sublang/playbook/node_modules/@sublang/cligent');
-  const nestedReport = probe(nestedOwner, nested);
-  for (const item of nestedReport.records) {
-    const held = item.sdkRoot + '.smoke-held'; renameSync(item.sdkRoot, held);
-    try {
-      probe(nestedOwner, nested, 'missing-' + item.id);
-      frontendFault(join(nested, 'node_modules/@sublang/playbook'), nestedOwner, item.id);
-    }
-    finally { renameSync(held, item.sdkRoot); }
-  }
-  probe(nestedOwner, nested);
+  const consumer = join(nested, 'node_modules/@sublang/playbook');
+  const nestedReport = verifyShape('nested', consumer, join(consumer, 'node_modules'), join(nested, 'node_modules'));
 
   const ephemeral = join(root, 'ephemeral'); mkdirSync(ephemeral, { recursive: true });
   writeFileSync(join(ephemeral, 'package.json'), '{"private":true}');
@@ -110,12 +159,17 @@ export function verifySdkInstallShapes(tarball, root, existingGlobalPrefix, shar
   if (cacheRelative === '..' || cacheRelative.startsWith('../') || isAbsolute(cacheRelative))
     throw Error('Ephemeral command was not acquired in the isolated npm cache');
   const execModules = dirname(dirname(bin));
-  probe(join(execModules, '@sublang/cligent'), execModules);
-  const result = { global: first, nested: nestedReport, ephemeral: bin,
-    siblingSdkIgnored: true, damagedIncludedSdkControls: ['claude', 'codex'], agentCalls: 0 };
+  const execPlaybook = join(execModules, '@sublang/playbook');
+  // npm exec hoists the SDKs beside Cligent. A copy private to Playbook
+  // would fool a harness importing from Playbook instead of Cligent.
+  const execReport = verifyShape('exec', execPlaybook, execModules, join(execPlaybook, 'node_modules'));
+  const agentCalls = [global, nestedReport, execReport]
+    .flatMap(report => report.faults)
+    .reduce((sum, fault) => sum + fault.launches, 0);
+  const result = { global, nested: nestedReport, ephemeral: { ...execReport, bin }, agentCalls };
   writeFileSync(join(root, 'result.json'), JSON.stringify(result, null, 2));
   return ['global, nested and ephemeral tarball-only SDK acquisition verified',
-    'SDK/native owner and Cligent readiness agree; sibling and damage controls passed'];
+    'both SDKs and native executables verified in each shape, with sibling checks and 12 pre-agent refusals'];
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const tarball = resolve(process.argv[2]);

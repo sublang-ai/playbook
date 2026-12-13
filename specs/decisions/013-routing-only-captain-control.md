@@ -18,7 +18,7 @@ The ready-state classifier also paraphrased Boss text before the compiled Captai
 Generated acting prompts exposed guard names and result-property instructions, and hidden adjudication could replace the human prose that Boss already saw.
 Those behaviors blur routing, execution, machine control, and presentation even though the XState machine correctly completes its selected terminal transition.
 
-Cligent's Codex, Kimi, and OpenCode adapters reject any `allowedTools` or `disallowedTools` value — including the empty list used to express tool-free — because their provider surfaces expose no enforced tool-registry restriction, so requesting an empty allowlist from them fails every control call.
+Cligent's Codex and OpenCode adapters reject any `allowedTools` or `disallowedTools` value — including the empty list used to express tool-free — because their provider surfaces expose no enforced tool-registry restriction, so requesting an empty allowlist from them fails every control call.
 
 ## Decision
 

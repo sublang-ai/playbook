@@ -157,7 +157,7 @@ let config = executionConfigFromPlan(await loadLaunchPlan({ userConfigPath: join
 if (scenario === 'command-override') Object.assign(config = structuredClone(config), { catalog: { ...config.catalog, flow: { ...config.catalog.flow, command: 'go' } } });
 if (carriedCancellation && scenario.includes('-cli')) {
   let stdout = '', stderr = '';
-  const options = { cwd: dir, userConfigPath: join(dir, 'config.yaml'), sessionStore: wrapped, loadModule, adapterImports: { claude: async () => Adapter }, env: { ANTHROPIC_API_KEY: 'fixture' }, probeAdapterSdk: async () => true, stdout: { write: (text) => { stdout += text; } }, stderr: { write: (text) => { stderr += text; } } };
+  const options = { cwd: dir, userConfigPath: join(dir, 'config.yaml'), sessionStore: wrapped, loadModule, adapterImports: { claude: async () => Adapter }, env: { ANTHROPIC_API_KEY: 'fixture' }, getAgentRuntimeReadiness: async () => [], stdout: { write: (text) => { stdout += text; } }, stderr: { write: (text) => { stderr += text; } } };
   const first = await runPlaybookCli({ ...options, argv: ['run', '/flow Keep the accepted Boss instruction'], signal: headlessAbort.signal, createSessionId: () => sessionId });
   assert.equal(first.code, 2, stderr);
   assert.equal(stdout, '', 'an aborted turn has no stdout reply');
@@ -177,7 +177,7 @@ if (carriedCancellation && scenario.includes('-cli')) {
 if (phase === 'cli') {
   const calls = await readFile(join(dir, 'calls'), 'utf8');
   let stdout = '', stderr = '';
-  const result = await runPlaybookCli({ argv: ['run', '--session', sessionId, '--retry-uncertain'], cwd: dir, userConfigPath: join(dir, 'config.yaml'), sessionStore: wrapped, loadModule, adapterImports: { claude: async () => Adapter }, env: { ANTHROPIC_API_KEY: 'fixture' }, probeAdapterSdk: async () => true, stdout: { write: (text) => { stdout += text; } }, stderr: { write: (text) => { stderr += text; } } });
+  const result = await runPlaybookCli({ argv: ['run', '--session', sessionId, '--retry-uncertain'], cwd: dir, userConfigPath: join(dir, 'config.yaml'), sessionStore: wrapped, loadModule, adapterImports: { claude: async () => Adapter }, env: { ANTHROPIC_API_KEY: 'fixture' }, getAgentRuntimeReadiness: async () => [], stdout: { write: (text) => { stdout += text; } }, stderr: { write: (text) => { stderr += text; } } });
   assert.equal(result.code ?? result, 0, stderr);
   assert(stdout.includes('no work was repeated'));
   assert.equal((await store.read(sessionId)).state, 'settled');

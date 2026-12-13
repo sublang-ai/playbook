@@ -78,7 +78,7 @@ class RecoveryAdapter implements AgentAdapter {
     let result: string;
     if (prompt.includes('Check whether existing instructions already answer')) {
       RecoveryAdapter.calls.at(-1)!.kind = 'question-check';
-      expect(options?.allowedTools).toEqual(['claude', 'gemini'].includes(RecoveryAdapter.captainAdapter) ? [] : undefined);
+      expect(options?.allowedTools).toEqual(RecoveryAdapter.captainAdapter === 'claude' ? [] : undefined);
       if (RecoveryAdapter.questionReply === 'error') throw new Error('question check disconnected');
       result = RecoveryAdapter.questionReply ?? JSON.stringify({ instructionIndex: RecoveryAdapter.alreadyAnswered && RecoveryAdapter.calls.filter(({ kind }) => kind === 'question-check').length === 1 ? 0 : null });
     } else if (kind === 'prepare') {
@@ -242,7 +242,7 @@ class RecoveryAdapter implements AgentAdapter {
     );
   }
 }
-const adapterImports = Object.fromEntries(['claude', 'gemini', 'codex', 'kimi', 'opencode'].map((name) => [name, async () => RecoveryAdapter])) as never;
+const adapterImports = Object.fromEntries(['claude', 'codex', 'opencode'].map((name) => [name, async () => RecoveryAdapter])) as never;
 async function initializeTestRepository(root: string) {
   const cwd = join(root, 'repository');
   await mkdir(cwd);
@@ -367,7 +367,7 @@ describe('Captain preparation through a durable session', () => {
         expect(call.options).toMatchObject({ subagentModel: 'inherit', subagentEffort: 'low' });
       }
       expect(call.options?.nativeSkills, `${RecoveryAdapter.captainAdapter} ${call.kind}`).toBe(
-        isControlCall(call) && RecoveryAdapter.captainAdapter !== 'kimi' ? false : undefined,
+        isControlCall(call) ? false : undefined,
       );
     }
   });
@@ -382,7 +382,7 @@ describe('Captain preparation through a durable session', () => {
     // recovery-7: never a `followUp` where the continuation delivers Boss's answer.
     { startWithQuestion: true, preparation: 'ready', followUp: true },
     { startWithQuestion: true, preparation: 'ready', alreadyAnswered: true, automatic: true, composedStart: true },
-    ...['codex', 'kimi', 'opencode', 'gemini'].flatMap((captainAdapter) => [
+    ...['codex', 'opencode'].flatMap((captainAdapter) => [
       { startWithQuestion: true, preparation: 'ready', alreadyAnswered: true, automatic: true, captainAdapter },
       // A model-decided first turn, so every Captain adapter also makes a
       // decision call (playbook-captain-89).
@@ -577,7 +577,7 @@ describe('Captain preparation through a durable session', () => {
             argv: ['run', ...argv], cwd, userConfigPath: configPath,
             sessionStore: store, loadModule, adapterImports, signal,
             env: { ANTHROPIC_API_KEY: 'fixture-only' },
-            probeAdapterSdk: async () => true,
+            getAgentRuntimeReadiness: async () => [],
             stdout: { write(text: string) { stdout += text; return true; } },
             stderr: { write(text: string) { stderr += text; return true; } },
           });

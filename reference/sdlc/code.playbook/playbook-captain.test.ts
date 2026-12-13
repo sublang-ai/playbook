@@ -104,6 +104,18 @@ const ISOLATED_VISIBLE_CAPTAIN_OPTIONS = {
   allowedTools: [],
 } as const;
 
+// All maintained adapters support the switch. Keep an explicit negative
+// capability distinct from a missing one in the control-call matrix.
+vi.mock('@sublang/cligent', async importOriginal => {
+  const actual = await importOriginal<typeof import('@sublang/cligent')>();
+  return {
+    ...actual,
+    getNativeSkillSupport: (adapter: string) => adapter === 'fixture-no-switch'
+      ? { ...actual.getNativeSkillSupport('claude')!, disableSupported: false }
+      : actual.getNativeSkillSupport(adapter),
+  };
+});
+
 const DEFAULT_AGENT_SETTINGS = {
   browser: false,
   skills: [],
@@ -2504,10 +2516,10 @@ describe('createPlaybookCaptainShell internal Captain and lifecycle routing', ()
       nativeSkillsOff: true,
     },
     {
-      label: 'Gemini',
-      captainAdapter: 'gemini',
+      label: 'an adapter without a native-skill switch',
+      captainAdapter: 'fixture-no-switch',
       enforced: true,
-      nativeSkillsOff: true,
+      nativeSkillsOff: false,
     },
     {
       label: 'an unrecognized adapter',
@@ -2520,12 +2532,6 @@ describe('createPlaybookCaptainShell internal Captain and lifecycle routing', ()
       captainAdapter: 'codex',
       enforced: false,
       nativeSkillsOff: true,
-    },
-    {
-      label: 'Kimi without tool enforcement',
-      captainAdapter: 'kimi',
-      enforced: false,
-      nativeSkillsOff: false,
     },
     {
       label: 'OpenCode without tool enforcement',
@@ -2583,8 +2589,7 @@ describe('createPlaybookCaptainShell internal Captain and lifecycle routing', ()
       }
       const settings = nativeSkillsOff
         ? CONTROL_AGENT_SETTINGS
-        : // Kimi Code has no per-run lever and an unrecognized adapter has
-          // no published support, so both keep their native skills.
+        : // Omit the switch unless the adapter explicitly supports it.
           { ...DEFAULT_AGENT_SETTINGS, mcpServers: {} };
       const sessionCall = context.captainCalls.find(({ prompt }) =>
         isClosingReplyPrompt(prompt),
@@ -7712,6 +7717,31 @@ describe('createPlaybookCaptainShell registry loading (CAPTAIN-16/22/23)', () =>
     );
   });
 
+  it.each(['on', 'off'])('rejects retired effort %s during shell initialization', async value => {
+    const code = fakeCodeEntry();
+    for (const field of ['effort', 'subagentEffort']) {
+      for (const target of ['captain', 'player', 'role'] as const) {
+        const agents = structuredClone(sessionAgents);
+        const roles = structuredClone(codeRoles);
+        const tuning = {
+          captain: agents.captain,
+          player: agents.players['code-coder'],
+          role: roles.coder,
+        }[target];
+        Object.assign(tuning, { [field]: field === 'effort' ? { kind: 'value', value } : value });
+        await expect(initWith(
+          {
+            sessionAgents: agents,
+            playbooks: { code: { from: CODE_FROM, roles, options: {} } },
+          },
+          async () => ({ default: code.entry }),
+          { code: fakeHostCapabilities(code.entry, `retired-${field}-${target}`) },
+        )).rejects.toThrow('not a supported effort selection');
+      }
+    }
+    expect(code.createRuntime).not.toHaveBeenCalled();
+  });
+
   it('reports a setVisiblePlayers rejection without driving the runtime', async () => {
     const registry = fakeCodeEntry();
     const shell = createPlaybookCaptainShell(
@@ -8153,7 +8183,6 @@ describe('createPlaybookCaptainShell session bridge (CAPTAIN-26/27)', () => {
     const adapterImports = {
       claude: async () => UnusedCaptainAdapter,
       codex: async () => PlayerAdapter,
-      gemini: async () => UnusedCaptainAdapter,
       opencode: async () => UnusedCaptainAdapter,
     };
     const host = await createTmuxPlayRuntime({
@@ -18973,7 +19002,7 @@ describe('attachment scope across Captain engagement boundaries (playbook-captai
  it('reports the public adapter-scoped Ultracode capability through Cligent', async () => {
   const runtime = await import('@sublang/cligent');
   const facade = await import('./playbook-captain.js');
-  for (const adapter of ['claude', 'claude-code', 'codex', 'gemini', 'kimi', 'opencode'] as const) {
+  for (const adapter of ['claude', 'claude-code', 'codex', 'opencode'] as const) {
     expect(facade.isUltracodeSupported(adapter)).toBe(runtime.isUltracodeSupported(adapter));
   }
 });
@@ -19278,9 +19307,9 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   it('limits each adapter kind\'s tools by the policy or tool list it enforces', async () => {
     const expected: Record<string, object> = {
       codex: { permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
-      gemini: { allowedTools: ['read_file', 'read_many_files', 'list_directory', 'glob', 'grep_search', 'search_file_content'], permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
-      kimi: {},
+      claude: { allowedTools: ['Read', 'Glob', 'Grep'], permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
       opencode: { permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
+      'future-agent': { allowedTools: [], permissions: { fileWrite: 'deny', shellExecute: 'deny', networkAccess: 'deny' } },
     };
     for (const [adapter, tools] of Object.entries(expected)) {
       const { shell } = await engaged({ captainAdapter: adapter });
@@ -20808,25 +20837,17 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
   });
 
   // troubleshooting-19: what an adapter cannot enforce rests on the authored
-  // prompt alone — for an adapter enforcing neither a tool list nor a policy
-  // (kimi), the whole restriction; for the others, what they cannot.
-  it('gives every adapter kind the whole authored restriction ahead of the evidence, the only one where the adapter enforces nothing', async () => {
-    for (const adapter of ['claude', 'codex', 'gemini', 'kimi', 'opencode']) {
+  // prompt alone, including natively configured servers and delegation.
+  it('gives every adapter kind the whole authored restriction ahead of the evidence', async () => {
+    for (const adapter of ['claude', 'codex', 'opencode', 'future-agent']) {
       const { shell } = await engaged({ captainAdapter: adapter });
       const asked = routed(() => ({ action: 'runtime', actionId: INVESTIGATE.id }));
       await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
-      const { prompt, options } = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))! as {
-        prompt: string;
-        options: { allowedTools?: unknown; settings: { permissions?: unknown } };
-      };
+      const { prompt } = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!;
       expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
       expect(INVESTIGATION_INSTRUCTION[1]).toBe(
         'Change nothing: write, create, move, or delete no file; run no command that changes the repository, the machine, or any service; start no work and delegate to no subagent; use only tools that read. The run stays exactly as it stands, and a pending question stays pending.',
       );
-      if (adapter === 'kimi') {
-        expect(options.allowedTools).toBeUndefined();
-        expect(options.settings.permissions).toBeUndefined();
-      }
       await shell.dispose?.();
     }
   });

@@ -7,7 +7,7 @@
 # same Playbook Captain shell interactively or headlessly.
 
 # The Captain and each stable session player carries its own defaults inline:
-# an adapter shorthand (claude, codex) or a block with
+# an adapter shorthand (claude, codex, opencode) or a block with
 # adapter/model/effort/fastMode/ultracode/subagentModel/subagentEffort/browser/permissions. A
 # role may override only model, effort, fastMode, ultracode, subagentModel, or
 # subagentEffort.
@@ -19,22 +19,21 @@
 # (subagentModel: inherit), its delegates at efforts it chooses per task;
 # subagentModel: false on its block switches delegation off.
 
-# Each adapter needs its vendor SDK installed as its own top-level
-# install root — they are optional peer dependencies, so you pay only
-# for the vendors named below:
-#   claude -> npm install -g @anthropic-ai/claude-agent-sdk
-#   codex  -> npm install -g @openai/codex-sdk
-# Drop an adapter from this file and you can skip its SDK entirely.
+# Playbook installs the Claude Code and Codex SDKs with its own package.
+# Supply credentials separately: sign in with the vendor CLI or set
+# ANTHROPIC_API_KEY for Claude and OPENAI_API_KEY or CODEX_ACCESS_TOKEN for Codex.
+# If a runtime is unavailable, follow the launcher's runtime repair report
+# for this installation before repeating the invocation.
+# Optional OpenCode users supply its SDK and, for managed servers, its CLI.
 # Every seeded agent runs in cligent's protected auto mode
 # (permissions.mode: auto): claude maps it to permissionMode auto, codex to
 # on-request + auto_review. A codex agent additionally needs
 # writablePaths: ['.git'] to write git metadata under its sandbox.
-# so they can inspect and work with repository metadata under the sandbox.
 
 # The Captain/Judge agent.
-# Captain routing/adjudication calls run tool-free. Claude and Gemini enforce
-# that at the provider level; codex, kimi, and opencode cannot enforce a tool
-# list, so those captains degrade to a prompt-level restriction (DR-013 A1).
+# Captain routing/adjudication calls run tool-free. Claude enforces that at
+# the provider level; codex and opencode use a prompt-level restriction
+# because they cannot enforce a tool list (DR-013 A1).
 captain:
   adapter: claude
   effort: medium

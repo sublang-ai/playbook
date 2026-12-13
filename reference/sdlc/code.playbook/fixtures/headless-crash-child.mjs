@@ -242,7 +242,7 @@ const result = await runPlaybookCli({
   })(),
   createAttemptId: () =>
     mode.startsWith('crash') ? attemptId : nextAttemptId,
-  probeAdapterSdk: async () => true,
+  getAgentRuntimeReadiness: async () => [],
   sessionsDir,
   readStdin: async () => {
     process.send?.({ type: 'stdin-read' });

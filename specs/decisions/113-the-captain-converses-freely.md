@@ -23,7 +23,8 @@ Amends [DR-013](013-routing-only-captain-control.md), [DR-063](063-failures-expl
 - A conversational turn costs one Captain call today.
 - Considered and declined:
   - a separate chat agent or a mode Boss switches: two voices and a split memory, and Boss must know which one he is addressing;
-  - tools on the conversational call so the Captain can read the project: the session conversation would carry the transcripts into every later turn, three adapters cannot enforce a tool list, so a restriction to reading would rest there on a permission policy alone, which one of them does not accept, and an inspecting worker already exists;
+  - tools on the conversational call to read the project, because every later turn would carry the tool transcripts and an inspecting worker already exists.
+    Codex and OpenCode cannot enforce a tool list ([DR-013](013-routing-only-captain-control.md)), so read-only access would depend on each adapter's permission policy.
   - a second call to write the conversational reply: it doubles the cost of the most common turn;
   - lifting the reply bounds everywhere: a report of work must stay short and exact.
 

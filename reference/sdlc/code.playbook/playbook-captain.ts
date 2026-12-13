@@ -16,7 +16,7 @@ import {
   type PlayerAdapterName,
   type TuningSelection,
 } from '@sublang/cligent/tmux-play';
-import { getNativeSkillSupport } from '@sublang/cligent';
+import { EFFORT_SUPPORT, getNativeSkillSupport } from '@sublang/cligent';
 import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 import {
@@ -135,7 +135,7 @@ interface SessionAgent {
   readonly subagentModel?: string;
   /** The effort every subagent of this agent runs at (DR-076). Absence leaves
    * each subagent's effort to the agent. */
-  readonly subagentEffort?: string;
+  readonly subagentEffort?: Effort;
   readonly instruction?: string;
   readonly permissions?: PermissionPolicy;
 }
@@ -616,7 +616,7 @@ interface EffectivePlayerBinding {
   readonly fastMode?: boolean;
   readonly ultracode?: boolean;
   readonly subagentModel?: string;
-  readonly subagentEffort?: string;
+  readonly subagentEffort?: Effort;
   readonly agent: SessionAgent;
 }
 
@@ -1730,7 +1730,7 @@ function controlReplyJson(reply: string | undefined): unknown {
 type CaptainToolIsolation = 'provider-enforced' | 'prompt-only';
 
 // DR-013 A1: adapters with no provider-enforced tool-restriction surface.
-// Cligent's Codex, Kimi, and OpenCode adapters reject any `allowedTools`
+// Cligent's Codex and OpenCode adapters reject any `allowedTools`
 // value — including the empty list that expresses tool-free — because their
 // supported provider surfaces cannot enforce one, so requesting it fails
 // every control call before the model is reached. Omitting the option is the
@@ -1740,8 +1740,6 @@ type CaptainToolIsolation = 'provider-enforced' | 'prompt-only';
 const CAPTAIN_TOOL_ISOLATION_BY_ADAPTER = {
   claude: 'provider-enforced',
   codex: 'prompt-only',
-  gemini: 'provider-enforced',
-  kimi: 'prompt-only',
   opencode: 'prompt-only',
 } as const satisfies Readonly<Record<PlayerAdapterName, CaptainToolIsolation>>;
 
@@ -1771,27 +1769,15 @@ function controlCallToolOptions(
 }
 
 // troubleshooting-8: the read-only tools of each adapter that enforces a tool
-// list, by the names its runtime gives them. Gemini's content search is
-// listed under both names its releases have given it; a name a release does
-// not know admits nothing.
+// list, by the names its runtime gives them.
 const INVESTIGATION_READ_TOOLS: Readonly<Partial<Record<PlayerAdapterName, readonly string[]>>> = {
   claude: ['Read', 'Glob', 'Grep'],
-  gemini: [
-    'read_file',
-    'read_many_files',
-    'list_directory',
-    'glob',
-    'grep_search',
-    'search_file_content',
-  ],
 };
 // troubleshooting-8: the adapters whose permission mapping accepts a policy
-// that denies writing, commands, and the network. Kimi's accepts only an
-// automation mode, so its investigation rests on the authored prompt alone.
+// that denies writing, commands, and the network.
 const INVESTIGATION_POLICY_ADAPTERS: ReadonlySet<string> = new Set([
   'claude',
   'codex',
-  'gemini',
   'opencode',
 ]);
 const READ_ONLY_POLICY: PermissionPolicy = Object.freeze({
@@ -4493,28 +4479,26 @@ function snapshotTuningSelection(
   throw new TypeError(`${path}.kind must be "value" or "provider-default"`);
 }
 
-const EFFORT_VALUES: ReadonlySet<string> = new Set([
-  'on',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'ultra',
-  'ultracode',
-  'off',
-]);
+// The launcher checks adapter-specific support. Keep the shell's Effort
+// vocabulary in sync with the installed Cligent for all normalized settings.
+const EFFORT_VALUES = Object.values(EFFORT_SUPPORT).flatMap(({ values }) => values);
+
+function snapshotEffort(value: JsonValue, path: string): Effort {
+  const effort = EFFORT_VALUES.find(candidate => candidate === value);
+  if (effort === undefined) {
+    throw new TypeError(`${path} is not a supported effort selection`);
+  }
+  return effort;
+}
 
 function snapshotEffortSelection(
   value: JsonValue | undefined,
   path: string,
 ): TuningSelection<Effort> {
   const selection = snapshotTuningSelection(value, path);
-  if (selection.kind === 'value' && !EFFORT_VALUES.has(selection.value)) {
-    throw new TypeError(`${path}.value is not a supported effort selection`);
-  }
-  return selection as TuningSelection<Effort>;
+  return selection.kind === 'value'
+    ? { kind: 'value', value: snapshotEffort(selection.value, `${path}.value`) }
+    : selection;
 }
 
 function snapshotFastMode(
@@ -4614,7 +4598,7 @@ function snapshotSessionAgent(
     ...(agent.subagentEffort === undefined
       ? {}
       : {
-          subagentEffort: snapshotNonblankTuning(
+          subagentEffort: snapshotEffort(
             agent.subagentEffort,
             `${path}.subagentEffort`,
           ),
@@ -4651,7 +4635,7 @@ function callSettings(
       : { subagentModel: tuning.subagentModel }),
     ...(tuning.subagentEffort === undefined
       ? {}
-      : { subagentEffort: tuning.subagentEffort as Effort }),
+      : { subagentEffort: tuning.subagentEffort }),
     ...(agent.instruction === undefined ? {} : { instruction: agent.instruction }),
     ...(agent.permissions === undefined ? {} : { permissions: agent.permissions }),
   };
@@ -4670,9 +4654,9 @@ function controlCallSettings(agent: SessionAgent): AgentCallSettings {
 
 // The native-skill half of a decision, Judge or reporting call's settings
 // (playbook-captain-88). Only an adapter Cligent reports can honor the switch
-// is asked to; tmux-play rejects `false` for any other, so a Kimi Captain
-// keeps its runtime's own skills rather than failing every control call
-// (DR-093). Working calls never carry it.
+// is asked to; otherwise its runtime keeps native discovery rather than
+// failing a control call over an unsupported switch (DR-093). Working calls
+// never carry it.
 function controlNativeSkills(adapter: string): { nativeSkills?: false } {
   return getNativeSkillSupport(adapter)?.disableSupported === true
     ? { nativeSkills: false }
@@ -4994,7 +4978,7 @@ async function buildEnablements(
         ...(rawBinding.subagentEffort === undefined
           ? {}
           : {
-              subagentEffort: snapshotNonblankTuning(
+              subagentEffort: snapshotEffort(
                 rawBinding.subagentEffort,
                 `${path}.subagentEffort`,
               ),

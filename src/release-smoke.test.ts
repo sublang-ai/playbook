@@ -537,7 +537,7 @@ describe('deterministic packed release lane smoke', () => {
     for (const hook of [
       'prepareRegistryModule',
       'loadModule',
-      'probeAdapterSdk',
+      'getAgentRuntimeReadiness',
       'createCaptainRuntime',
       'createHostRuntime',
       'session-store',
@@ -549,7 +549,6 @@ describe('deterministic packed release lane smoke', () => {
     expect(source).toContain('FAST_MODE_SUPPORT');
     expect(source).toContain('capability.requestSupported === false');
     expect(source).toContain('replaceAll(adapterMarker, unsupportedAdapter)');
-    expect(source).not.toContain('gemini');
   });
 
   it('pins both shared-role directions, fresh jobs, isolated tokens, and current tuning', () => {

@@ -47,8 +47,9 @@ Inspector binds `inspect.inspector`.
 npm install -g @sublang/playbook
 ```
 
-Cligent automatically installs the Claude and Codex SDKs with Playbook. Optional backends retain their own runtime setup; see [Configuring agents](docs/configuration.md).
-If an SDK is missing or older than cligent supports, Playbook reports the selected runtime and its repair before launching anything; see [Installing agent SDKs](docs/cli.md#installing-agent-sdks) for upgrades, `npx`, and other adapters.
+Playbook installs the SDKs for Claude Code (`claude`) and Codex (`codex`). Sign in to the providers you use.
+For OpenCode (`opencode`), supply its SDK and, for managed servers, its CLI.
+If a runtime is unavailable, follow Cligent’s guidance for your installation. See [Installing agent SDKs](docs/cli.md#installing-agent-sdks) for repairs, `npx` and upgrades.
 
 Prerequisites:
 

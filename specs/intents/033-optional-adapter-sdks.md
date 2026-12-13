@@ -35,10 +35,8 @@ at the two install shapes users actually produce.
       documented install line.
 - [x] The peer ranges identical to cligent's, so npm never rejects an
       application-owned SDK version the loader accepts.
-- [x] The probe map covering exactly cligent's optional-peer SDK
-      adapters — `opencode` gated with both its SDK and CLI remedies,
-      `gemini` excluded because its transport SDK is cligent's regular
-      dependency.
+- [x] The probe map covering exactly the adapters with optional-peer SDKs
+      at the time, including both SDK and CLI remedies for `opencode`.
 - [x] The ephemeral `npx` / `npm exec` path: a documented and
       CI-verified multi-package form, and a preflight that detects an
       exec tree and prints that re-run instead of an install command no
@@ -63,8 +61,8 @@ at the two install shapes users actually produce.
    `docs/cli.md`, the config template comment, and `CHANGELOG.md`.
 5. **Review-round corrections.** _[done]_ Align the codex peer range to
    cligent's exact `>=0.138.0` with release-27 demanding identity; map
-   `opencode` into the preflight with SDK-plus-CLI remedies and narrow
-   `gemini` out explicitly; add the exec-tree smoke shapes and the
+   `opencode` into the preflight with SDK-plus-CLI remedies.
+   Add the exec-tree smoke shapes and the
    npx-aware remedy per amended release-12/13 and playbook-cli-39/40/41; and
    replace the false upgrade-compatibility claim with the measured
    prune-and-reinstall migration in DR-027, README, `docs/cli.md`, and

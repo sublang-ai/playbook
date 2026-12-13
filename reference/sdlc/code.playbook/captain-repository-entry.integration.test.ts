@@ -287,7 +287,7 @@ async function repositoryEntryFixture(
         argv: ['run', '--no-provision', ...args, input],
         cwd, userConfigPath, sessionStore: store, loadModule, adapterImports,
         env: { ANTHROPIC_API_KEY: 'fixture-only' },
-        probeAdapterSdk: async () => true,
+        getAgentRuntimeReadiness: async () => [],
         stdout: { write() { return true; } },
         stderr: { write(text: string) { stderr += text; return true; } },
       });

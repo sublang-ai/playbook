@@ -46,6 +46,63 @@ const typeCapability = (id, file, why, source) =>
 
 export const CLIGENT_RELEASE_TYPE_CAPABILITIES = Object.freeze([
   typeCapability(
+    'getAgentRuntimeReadiness signature',
+    'runtime-readiness-signature.ts',
+    'Both launchers ask the running Cligent for each required runtime verdict.',
+    `import { getAgentRuntimeReadiness, type AgentRuntimeReadiness } from '@sublang/cligent';
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2)
+    ? (<T>() => T extends B ? 1 : 2) extends (<T>() => T extends A ? 1 : 2)
+      ? true : false : false;
+type Assert<T extends true> = T;
+type Exact = Assert<Equal<typeof getAgentRuntimeReadiness,
+  (agent: 'claude' | 'codex' | 'opencode', options?: { mode?: 'managed' | 'external' }) => Promise<readonly AgentRuntimeReadiness[]>
+>>;
+export const exact: Exact = true;
+`,
+  ),
+  ...[
+    ['state', "'satisfied' | 'missing' | 'unsupported' | 'untested' | 'unknown'"],
+    ['repair.spec', 'string'],
+    ['diagnostic', 'string | undefined'],
+  ].map(([member, expected]) => typeCapability(
+    `AgentRuntimeReadiness.${member}`,
+    `runtime-readiness-${member.replace('.', '-')}.ts`,
+    'The host preserves per-runtime verdicts and installation-specific repair guidance rather than reconstructing them.',
+    `import type { AgentRuntimeReadiness } from '@sublang/cligent';
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2)
+    ? (<T>() => T extends B ? 1 : 2) extends (<T>() => T extends A ? 1 : 2)
+      ? true : false : false;
+type Assert<T extends true> = T;
+type Exact = Assert<Equal<AgentRuntimeReadiness${member.split('.').map(part => `['${part}']`).join('')}, ${expected}>>;
+${member === 'diagnostic' ? "type Optional = Assert<{} extends Pick<AgentRuntimeReadiness, 'diagnostic'> ? true : false>;\nexport const optional: Optional = true;" : ''}
+export const exact: Exact = true;
+`,
+  )),
+  typeCapability(
+    'AgentRuntimeReadiness.repair.guidance',
+    'runtime-readiness-repair-guidance.ts',
+    'The launcher recognizes Cligent guidance and identifies a host-owned installation from its owner and path.',
+    `import type { AgentRuntimeReadiness } from '@sublang/cligent';
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2)
+    ? (<T>() => T extends B ? 1 : 2) extends (<T>() => T extends A ? 1 : 2)
+      ? true : false : false;
+type Assert<T extends true> = T;
+type Guidance = AgentRuntimeReadiness['repair']['guidance'];
+type Typed = Assert<0 extends (1 & Guidance) ? false : true>;
+type Kinds = Assert<Equal<Guidance['kind'], 'none' | 'command' | 'host' | 'manual'>>;
+type Host = Extract<Guidance, { readonly kind: 'host' }>;
+type Owner = Assert<Equal<Host['owner'], string>>;
+type Path = Assert<Equal<Host['path'], string>>;
+export const typed: Typed = true;
+export const kinds: Kinds = true;
+export const owner: Owner = true;
+export const path: Path = true;
+`,
+  ),
+  typeCapability(
     'CaptainContext.emitReply',
     'captain-context-emit-reply.ts',
     'Validated durable Captain prose reaches Boss only through this member.',
@@ -392,7 +449,6 @@ export const exact: Exact = true;
     `import type { Effort } from '@sublang/cligent';
 import type { AgentCallSettings, TuningSelection } from '${CLIGENT_RELEASE_SPECIFIER}';
 type ShellEffort =
-  | 'off' | 'on'
   | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   | 'ultra' | 'ultracode';
 type Equal<A, B> =
@@ -933,6 +989,7 @@ export const CLIGENT_RELEASE_RUNTIME_CAPABILITIES = Object.freeze([
   'runManagedTmuxPlaySession runtime export',
   'getNativeSkillSupport runtime semantics',
   'provider defaults and independent Ultracode runtime semantics',
+  'getAgentRuntimeReadiness runtime verdicts',
 ]);
 
 function formatDiagnostic(diagnostic) {
@@ -1008,10 +1065,8 @@ export function checkCligentReleaseCapabilities({ cligentRoot, workRoot }) {
       target: ts.ScriptTarget.ES2022,
       strict: true,
       noEmit: true,
-      // Declaration files are the subject, not the object: cligent's own
-      // `.d.ts` graph reaches optional peer SDKs that a lean install does not
-      // carry, and their absence is not this guard's business. The fixtures
-      // are `.ts`, so their own checking is unaffected.
+      // Cligent's declarations can reference optional peers such as OpenCode.
+      // Check the TypeScript consumer fixtures without requiring every peer.
       skipLibCheck: true,
       types: [],
     },
@@ -1161,8 +1216,6 @@ const runtime = await createTmuxPlayRuntime({
   adapterImports: {
     claude: importAdapter,
     codex: importAdapter,
-    gemini: importAdapter,
-    kimi: importAdapter,
     opencode: importAdapter,
   },
 });
@@ -1371,10 +1424,9 @@ if (
 const entries = Object.entries(NATIVE_SKILL_SUPPORT);
 if (
   entries.length === 0 ||
-  !entries.some(([, support]) => support?.disableSupported === true) ||
-  !entries.some(([, support]) => support?.disableSupported === false)
+  !entries.some(([, support]) => support?.disableSupported === true)
 ) {
-  throw new Error('NATIVE_SKILL_SUPPORT lacks supported and unsupported cases');
+  throw new Error('NATIVE_SKILL_SUPPORT lacks native-skill isolation support');
 }
 for (const [adapter, support] of entries) {
   if (typeof support?.disableSupported !== 'boolean') {
@@ -1422,6 +1474,32 @@ for (const ultracode of [true, false]) {
     return path;
   });
   probes.push({ id: CLIGENT_RELEASE_RUNTIME_CAPABILITIES[8], why: 'The required floor supplies provider model defaults and independent adapter-scoped Ultracode tuning.', runner: modelTuningRunner, args: tuningPaths });
+
+  const readinessRunner = join(root, 'runtime-readiness.mjs');
+  writeFileSync(readinessRunner, `import { AGENT_RUNTIME_TARGETS, getAgentRuntimeReadiness } from '@sublang/cligent';
+if (typeof getAgentRuntimeReadiness !== 'function') throw new Error('getAgentRuntimeReadiness is not callable');
+const states = ['satisfied', 'missing', 'unsupported', 'untested', 'unknown'];
+for (const agent of ['claude', 'codex', 'opencode']) {
+  for (const mode of ['managed', 'external']) {
+    const targets = AGENT_RUNTIME_TARGETS[agent].filter(target => mode !== 'external' || target.kind !== 'cli');
+    const pending = getAgentRuntimeReadiness(agent, { mode });
+    if (!(pending instanceof Promise)) throw new Error('readiness is not asynchronous');
+    const verdicts = await pending;
+    if (!Array.isArray(verdicts) || verdicts.length !== targets.length) throw new Error(agent + ' lacks one verdict per required runtime');
+    for (const [index, verdict] of verdicts.entries()) {
+      const target = targets[index];
+      if (verdict?.target?.package !== target.package || verdict.target.kind !== target.kind) throw new Error('verdict runtime identity or order was lost');
+      if (!states.includes(verdict.state)) throw new Error('invalid per-runtime state');
+      if (verdict.repair?.spec !== target.repairSpec) throw new Error('runtime repair spec was lost');
+      const guidance = verdict.repair?.guidance;
+      if (!guidance || !['none', 'command', 'host', 'manual'].includes(guidance.kind)) throw new Error('repair.guidance is absent or invalid');
+      if (guidance.kind === 'host' && (typeof guidance.owner !== 'string' || !guidance.owner || typeof guidance.path !== 'string' || !guidance.path)) throw new Error('host guidance lacks its installation owner');
+      if ((verdict.state === 'missing' || verdict.state === 'unsupported') && (typeof verdict.diagnostic !== 'string' || !verdict.diagnostic.trim())) throw new Error('refused runtime lacks its diagnostic');
+    }
+  }
+}
+`);
+  probes.push({ id: CLIGENT_RELEASE_RUNTIME_CAPABILITIES[9], why: 'The installed root probe returns every required runtime verdict, preserving state, repair guidance, and refusal diagnostics.', runner: readinessRunner, args: [] });
 
   const proven = [];
   const unproven = [];

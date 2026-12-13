@@ -605,7 +605,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
         players: {
           'dev.shared': 'codex',
           'dev.reviewer': 'claude',
-          'unused.offline': 'gemini',
+          'unused.offline': 'opencode',
         },
         playbooks: {
           code: {
@@ -767,7 +767,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
         launchConfig.normalizeLaunchPlan(
           {
             captain: 'claude',
-            players: { 'dev.coder': 'gemini' },
+            players: { 'dev.coder': 'opencode' },
             playbooks: {
               code: {
                 from: 'mod://code',
@@ -779,7 +779,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
           },
           { prepareRegistryModule, loadModule },
         ),
-      ).rejects.toThrow(/fastMode.*not supported.*gemini/i);
+      ).rejects.toThrow(/fastMode.*not supported.*opencode/i);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     },
@@ -791,7 +791,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       const initial = await launchConfig.normalizeLaunchPlan(
         {
           captain: 'claude',
-          players: { 'dev.coder': 'gemini' },
+          players: { 'dev.coder': 'opencode' },
           playbooks: {
             code: {
               from: 'mod://code',
@@ -811,7 +811,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
         launchConfig.normalizeSelectedLaunchPlanDataOnly(
           {
             captain: 'claude',
-            players: { 'dev.coder': 'gemini' },
+            players: { 'dev.coder': 'opencode' },
             playbooks: {
               code: {
                 from: 'mod://code',
@@ -828,7 +828,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
             loadModule,
           },
         ),
-      ).rejects.toThrow(/fastMode.*not supported.*gemini/i);
+      ).rejects.toThrow(/fastMode.*not supported.*opencode/i);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     },
@@ -2292,7 +2292,7 @@ describe('adapter-scoped subagent model', () => {
       'a role binding',
       {
         captain: 'claude',
-        players: { 'dev.coder': 'gemini' },
+        players: { 'dev.coder': 'opencode' },
         playbooks: {
           code: {
             from: 'mod://code',
@@ -2305,14 +2305,14 @@ describe('adapter-scoped subagent model', () => {
       'a player block',
       {
         captain: 'claude',
-        players: { 'dev.coder': { adapter: 'gemini', subagentModel: 'sub' } },
+        players: { 'dev.coder': { adapter: 'opencode', subagentModel: 'sub' } },
         playbooks: {
           code: { from: 'mod://code', roles: { coder: 'dev.coder' } },
         },
       },
     ],
   ])(
-    'rejects a subagent model on a gemini player in %s before registry work',
+    'rejects a subagent model on an OpenCode player in %s before registry work',
     async (_case, config) => {
       const prepareRegistryModule = vi.fn();
       const loadModule = vi.fn();
@@ -2321,16 +2321,16 @@ describe('adapter-scoped subagent model', () => {
           prepareRegistryModule,
           loadModule,
         }),
-      ).rejects.toThrow(/subagentModel is not supported for adapter "gemini"/);
+      ).rejects.toThrow(/subagentModel is not supported for adapter "opencode"/);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     },
   );
 
-  it('rejects a gemini binding subagent model on a selected reopen', async () => {
+  it('rejects an OpenCode binding subagent model on a selected reopen', async () => {
     const config = {
       captain: 'claude',
-      players: { 'dev.coder': 'gemini' },
+      players: { 'dev.coder': 'opencode' },
       playbooks: {
         code: { from: 'mod://code', roles: { coder: 'dev.coder' } },
       },
@@ -2354,7 +2354,7 @@ describe('adapter-scoped subagent model', () => {
           stored: structuralProjection(initial),
         },
       ),
-    ).rejects.toThrow(/subagentModel is not supported for adapter "gemini"/);
+    ).rejects.toThrow(/subagentModel is not supported for adapter "opencode"/);
   });
 });
 
@@ -2674,7 +2674,7 @@ describe('subagent effort and the delegation default (DR-076)', () => {
       'a role binding',
       {
         captain: 'claude',
-        players: { 'dev.coder': 'gemini' },
+        players: { 'dev.coder': 'opencode' },
         playbooks: {
           code: {
             from: 'mod://code',
@@ -2687,14 +2687,14 @@ describe('subagent effort and the delegation default (DR-076)', () => {
       'a player block',
       {
         captain: 'claude',
-        players: { 'dev.coder': { adapter: 'gemini', subagentEffort: 'high' } },
+        players: { 'dev.coder': { adapter: 'opencode', subagentEffort: 'high' } },
         playbooks: {
           code: { from: 'mod://code', roles: { coder: 'dev.coder' } },
         },
       },
     ],
   ])(
-    'rejects a subagent effort on a gemini player in %s before registry work',
+    'rejects a subagent effort on an OpenCode player in %s before registry work',
     async (_case, config) => {
       const prepareRegistryModule = vi.fn();
       const loadModule = vi.fn();
@@ -2703,7 +2703,7 @@ describe('subagent effort and the delegation default (DR-076)', () => {
           prepareRegistryModule,
           loadModule,
         }),
-      ).rejects.toThrow(/subagentEffort is not supported for adapter "gemini"/);
+      ).rejects.toThrow(/subagentEffort is not supported for adapter "opencode"/);
       expect(prepareRegistryModule).not.toHaveBeenCalled();
       expect(loadModule).not.toHaveBeenCalled();
     },

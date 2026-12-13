@@ -82,7 +82,7 @@ class FixtureAdapter {
 }
 
 const adapterImports = Object.fromEntries(
-  ['claude', 'codex', 'gemini', 'kimi', 'opencode'].map((adapter) => [
+  ['claude', 'codex', 'opencode'].map((adapter) => [
     adapter,
     async () => FixtureAdapter,
   ]),

@@ -10,12 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchManagedTmuxPlay } from "@sublang/cligent/tmux-play";
 import { stringify as stringifyYaml } from "yaml";
-import {
-  adapterSdkFailureLines,
-  checkAdapterSdks,
-  mappedSdksFor,
-  probeAdapterSdk,
-} from "./adapter-sdk.js";
+import { runtimeFailureLines } from "./adapter-sdk.js";
 import {
   adaptersFromLaunchPlan,
   extractModuleFlags,
@@ -184,16 +179,8 @@ export async function runPlaybookCli(options = {}) {
           }
         : {}),
       ...(options.signal ? { signal: options.signal } : {}),
-      // PBCLI-39: the run path gates on SDK availability too.
-      ...(options.probeAdapterSdk
-        ? { probeAdapterSdk: options.probeAdapterSdk }
-        : {}),
-      ...(options.classifyRuntime
-        ? { classifyRuntime: options.classifyRuntime }
-        : {}),
-      ...(options.ephemeralNpx !== undefined
-        ? { ephemeralNpx: options.ephemeralNpx }
-        : {}),
+      getAgentRuntimeReadiness: options.getAgentRuntimeReadiness,
+      ephemeralNpx: options.ephemeralNpx,
     });
   }
 
@@ -431,34 +418,25 @@ export async function runPlaybookCli(options = {}) {
   // that both front ends consume, independent of its tmux projection.
   const declaredAdapters = adaptersFromLaunchPlan(plan);
   const readiness = checkReadiness(declaredAdapters, env, home);
-  // PBCLI-39/40: SDK availability is an independent check with its own
-  // remedy — a credential and an SDK can be missing at once, and reporting
+  // PBCLI-39/40: Runtime readiness is an independent check with its own
+  // remedy — credentials and a runtime can be missing at once, and reporting
   // only the first would send the user round the loop twice.
-  const { unusableAdapters } = await checkAdapterSdks(
-    declaredAdapters,
-    options.probeAdapterSdk ?? probeAdapterSdk,
-    ...(options.classifyRuntime ? [options.classifyRuntime] : []),
-  );
+  const runtimeFailures = await runtimeFailureLines(declaredAdapters, {
+    getAgentRuntimeReadiness: options.getAgentRuntimeReadiness,
+    ephemeralNpx: options.ephemeralNpx,
+    invocation: argv,
+  });
   for (const adapter of readiness.unknownAdapters) {
     stderr.write(
-      `playbook: warning: no readiness check for adapter "${adapter}"\n`,
+      `playbook: warning: no credential check for adapter "${adapter}"\n`,
     );
   }
-  if (readiness.failingAdapters.length > 0 || unusableAdapters.length > 0) {
+  if (readiness.failingAdapters.length > 0 || runtimeFailures.length > 0) {
     stderr.write(
       helpText({
         userConfigPath,
         failingAdapters: readiness.failingAdapters,
-        // PBCLI-40: the ephemeral re-run must carry the lineup's full mapped
-        // SDK set and the user's own arguments, so it completes in one hop
-        // and is executable exactly as printed.
-        sdkFailureLines: adapterSdkFailureLines(unusableAdapters, {
-          requiredSdks: mappedSdksFor(declaredAdapters),
-          invocation: argv,
-          ...(options.ephemeralNpx !== undefined
-            ? { ephemeralNpx: options.ephemeralNpx }
-            : {}),
-        }),
+        runtimeFailures,
       }),
     );
     return { code: READINESS_FAILURE_EXIT_CODE };
@@ -950,16 +928,16 @@ function throwIfSignalAborted(signal) {
 function helpText({
   userConfigPath,
   failingAdapters = [],
-  sdkFailureLines = [],
+  runtimeFailures = [],
 }) {
   const failures =
     failingAdapters.length > 0
       ? [`Adapters not ready: ${failingAdapters.join(", ")}`, ""]
       : [];
   return [
-    // PBCLI-40: the SDK remedy leads, because an unusable adapter cannot be
+    // PBCLI-40: the runtime remedy leads, because an unusable adapter cannot be
     // fixed by the credential advice further down.
-    ...sdkFailureLines,
+    ...runtimeFailures,
     ...failures,
     "Usage:",
     "  playbook [--with <path>]... [--module <id>=<specifier>]...",
@@ -1005,16 +983,18 @@ function helpText({
     "  process boundary and do not create or select a durable Captain session.",
     "",
     "Adapter setup:",
-    "  Claude Code and Codex SDKs are included automatically through Cligent.",
+    "  Playbook installs the Claude Code and Codex SDKs automatically.",
+    "  For runtime failures, follow Cligent's guidance for this installation.",
     "  claude: sign in to Claude Code or set ANTHROPIC_API_KEY",
-    "    (or CLAUDE_CODE_OAUTH_TOKEN).",
+    "    (or ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN).",
     "  codex: sign in to Codex CLI or set OPENAI_API_KEY",
     "    (or CODEX_API_KEY, CODEX_ACCESS_TOKEN).",
+    "  opencode: supply the OpenCode SDK and, for managed mode, its CLI.",
     "  Authentication and native-host support are separate from SDK installation.",
     "",
     "Agent swap recipe:",
     "  - set the top-level captain and each stable players.<id> to an",
-    "    adapter shorthand (claude, codex) or an inline agent block",
+    "    adapter shorthand (claude, codex, opencode) or an inline agent block",
     "  - bind every playbooks.<id>.roles.<role> explicitly to a player id;",
     "    a scalar names the id, while { player, model?, effort?, fastMode?, ultracode?,",
     "    subagentModel?, subagentEffort? } may retune one role;",
