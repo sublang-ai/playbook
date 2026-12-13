@@ -45,6 +45,7 @@ import {
   skillsFixtureName,
 } from './live-fixtures.js';
 import { roundBoundFixtures, staleCitation } from './review-round-bound-fixtures.js';
+import { candidateInstallArgs, verifyInstalledRuntimes } from './installed-candidate.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const liveTimeoutMs = positiveIntegerEnv(
@@ -79,60 +80,6 @@ const turnFailureMarkers = [
   '[runtime error]',
   'workflow failed',
 ] as const;
-
-// DR-027 §1: an adapter SDK that is not an ordinary dependency is supplied
-// by the deliberately-installed root. Every scenario below spends real Claude and Codex calls
-// through the *installed* candidate, in a temp tree outside this repository,
-// so this gate is that deliberately-installed root and has to name them on
-// its own install lines. DR-027 §1's note that the repository's
-// devDependencies keep the acceptance suite on real adapters holds only for
-// suites that run in the repository's own module tree; RELEASE-24/25 pin
-// this one to a packed install, which the repository's `node_modules` never
-// reaches. Without them the launcher's §2 readiness gate refuses every
-// scenario before it starts.
-const adapterSdks = [
-  '@anthropic-ai/claude-agent-sdk',
-  '@openai/codex-sdk',
-] as const;
-
-// Install the exact SDK builds this repository resolves and tests against,
-// never whatever `latest` floats to mid-run. Both reasons are about a gate
-// that spends real model calls: a floating install makes the gate less
-// reproducible than the `pnpm test` it exists to corroborate, and it hands
-// an upstream publish window the power to fail a release gate for reasons
-// that have nothing to do with the candidate — observed here as an
-// `@openai/codex-sdk` release whose own pinned dependency was missing from
-// this host's cached packument, which `--prefer-offline` then honoured as a
-// hard ETARGET. Pinning to a version the repository already depends on is
-// immune to that: a stale packument still lists it.
-//
-// This is also the concrete form of DR-027 §1's intent — that the
-// repository's devDependencies keep the real-agent acceptance suite on real
-// adapters. The suite runs from a packed install outside this tree, so the
-// versions have to be carried across rather than resolved again.
-function adapterSdkSpecs(): string[] {
-  return adapterSdks.map((sdk) => {
-    const manifest = join(
-      repoRoot,
-      'node_modules',
-      ...sdk.split('/'),
-      'package.json',
-    );
-    if (!existsSync(manifest)) {
-      throw new Error(
-        `${sdk} is not installed under ${repoRoot}; run \`pnpm install\` ` +
-          'before the live acceptance gate',
-      );
-    }
-    const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as {
-      version?: string;
-    };
-    if (version === undefined) {
-      throw new Error(`${sdk} declares no version in ${manifest}`);
-    }
-    return `${sdk}@${version}`;
-  });
-}
 
 const codeCommand =
   '/code Implement the existing ACCEPT-1 requirement exactly. ' +
@@ -2235,16 +2182,7 @@ async function packAndInstallCandidate(root: string): Promise<string> {
   );
   await execTextAsync(
     'npm',
-    [
-      'install',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--no-package-lock',
-      '--prefer-offline',
-      tarball,
-      ...adapterSdkSpecs(),
-    ],
+    candidateInstallArgs(tarball),
     installRoot,
   );
 
@@ -2255,78 +2193,16 @@ async function packAndInstallCandidate(root: string): Promise<string> {
   if (!existsSync(installedBin)) {
     throw new Error(`installed playbook command is missing: ${installedBin}`);
   }
-  assertAdapterSdksVisible(
+  verifyInstalledRuntimes(
     installRoot,
-    installedCligentDir(installRoot),
-    'candidate consumer',
+    join(installRoot, 'node_modules/@sublang/playbook'),
   );
   return installedBin;
 }
 
-// npm hoists cligent flat in a project install and nests it under
-// `@sublang/playbook` in a global one. Either is fine — what the SDK check
-// below needs is where cligent actually landed, not where it usually does.
-function installedCligentDir(installRoot: string): string {
-  const found = [
-    join(installRoot, 'node_modules/@sublang/cligent'),
-    join(
-      installRoot,
-      'node_modules/@sublang/playbook/node_modules/@sublang/cligent',
-    ),
-  ].find((path) => existsSync(path));
-  if (!found) {
-    throw new Error(`@sublang/cligent did not install under ${installRoot}`);
-  }
-  return found;
-}
-
-// DR-027 §1: a supplied SDK is only usable if it sits on the directory
-// ancestor walk from cligent's installed location — the same walk the
-// adapter's own dynamic import performs. Assert that here, at install time
-// and in milliseconds, rather than discovering it from a preflight refusal
-// once a scenario has already claimed a live turn's budget.
-//
-// `require.resolve` cannot stand in for this: DR-027 §2 records that the SDKs'
-// `exports` maps make resolution report them missing when they are present.
-// (Neither exposes `./package.json`, and `@openai/codex-sdk` is ESM-only.)
-function assertAdapterSdksVisible(
-  installRoot: string,
-  cligentDir: string,
-  shape: string,
-): void {
-  const missing = adapterSdks.filter(
-    (sdk) => !sdkVisibleFrom(installRoot, cligentDir, sdk),
-  );
-  if (missing.length > 0) {
-    throw new Error(
-      `the ${shape} install left ${missing.join(' and ')} off the module ` +
-        `walk from ${cligentDir}; the live scenarios would be refused at ` +
-        'the DR-027 §2 readiness gate before spending a model call',
-    );
-  }
-}
-
-function sdkVisibleFrom(
-  installRoot: string,
-  cligentDir: string,
-  sdk: string,
-): boolean {
-  const segments = sdk.split('/');
-  for (let dir = cligentDir; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, 'node_modules', ...segments))) return true;
-    // Bounded at the install root deliberately. Node's own walk keeps
-    // climbing, but an SDK found above the gate's temp tree would be the
-    // maintainer's machine answering rather than the install under test.
-    if (dir === installRoot || dirname(dir) === dir) return false;
-  }
-}
-
-// RELEASE-25 fourth case: install the same packed candidate globally into
-// an isolated npm prefix. Inherited prefix configuration is neutralized so
-// a version manager's npm_config_prefix cannot leak the maintainer's real
-// global root into the gate, and the nested-cligent guard below fails
-// loudly if a machine-global standalone @sublang/cligent shadows the copy
-// nested under the prefix's @sublang/playbook.
+// RELEASE-25 fifth case: install only the packed candidate into an isolated
+// global prefix. Neutralize inherited prefix settings and verify Playbook's
+// actual Cligent resolution, including the nested-copy requirement.
 async function installGlobalCandidate(): Promise<string> {
   const prefix = join(suiteRoot, 'global');
   mkdirSync(prefix, { recursive: true });
@@ -2336,20 +2212,7 @@ async function installGlobalCandidate(): Promise<string> {
   delete env.NPM_CONFIG_PREFIX;
   await execTextAsync(
     'npm',
-    [
-      'install',
-      '-g',
-      '--prefix',
-      prefix,
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--prefer-offline',
-      candidateTarball,
-      // DR-027 §1: each SDK its own top-level install root, so it lands on
-      // the ancestor walk from the cligent nested under @sublang/playbook.
-      ...adapterSdkSpecs(),
-    ],
+    candidateInstallArgs(candidateTarball, prefix),
     suiteRoot,
     env,
   );
@@ -2357,20 +2220,11 @@ async function installGlobalCandidate(): Promise<string> {
     prefix,
     'lib/node_modules/@sublang/playbook',
   );
-  const nestedCligent = join(
-    installedPlaybook,
-    'node_modules/@sublang/cligent',
-  );
-  if (!existsSync(nestedCligent)) {
-    throw new Error(
-      `@sublang/cligent did not install nested under ${installedPlaybook}`,
-    );
-  }
   const globalBin = join(prefix, 'bin/playbook');
   if (!existsSync(globalBin)) {
     throw new Error(`global playbook command is missing: ${globalBin}`);
   }
-  assertAdapterSdksVisible(prefix, nestedCligent, 'global prefix');
+  verifyInstalledRuntimes(prefix, installedPlaybook, true);
   return globalBin;
 }
 

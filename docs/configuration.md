@@ -47,13 +47,16 @@ a stable configured agent with an exact ID such as
 names, nesting, and ancestry never infer a binding.
 
 Each `captain` or `players.<player-id>` value is either an adapter shorthand
-(`claude`, `codex`) or a block carrying that agent's own `adapter`, `model`,
+(`claude`, `codex`, `opencode`) or a block carrying that agent's own `adapter`, `model`,
 `effort`, `fastMode`, `ultracode`, `subagentModel`, `subagentEffort`, `instruction`, and
 `permissions`. Settings are inline per stable agent
 ([DR-021](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/021-inline-agent-settings.md)).
-Dots in a player ID are literal characters, not YAML hierarchy. Other adapter
-IDs pass through to `tmux-play` with a warning because `playbook` cannot
-preflight their auth.
+Dots in a player ID are literal characters, not YAML hierarchy. Claude Code,
+Codex, and OpenCode are the supported adapters. OpenCode receives a credential
+warning because Playbook checks its runtime but cannot verify its credentials.
+Other adapter IDs fail config validation without aliases or migration.
+Playbook supplies both Claude and Codex SDKs directly. OpenCode users supply its
+SDK and managed-server CLI. See [Installing agent SDKs](cli.md#installing-agent-sdks).
 
 Within a `playbooks.<id>` block, `from` (the registry module), `command` (an
 optional slash-command override), and `roles` are launcher-owned; every other
@@ -238,7 +241,10 @@ choice runs through `delegate-<effort>` subagents and a call naming no type
 runs `general-purpose` at `medium`; `Explore` and `Plan` are never replaced and
 keep the agent's own effort
 ([Cligent DR-029](https://github.com/sublang-ai/cligent/blob/main/specs/decisions/029-subagent-effort.md)).
-On Codex with Cligent 0.39 or later, these fields set native subagent defaults;
+When Claude delegation is available, Cligent requests foreground subagents.
+In the seeded `auto` permission mode, this also disables background commands
+for that query. Players wait for and verify the work they start.
+On Codex, these fields set native subagent defaults.
 `subagentEffort` accepts `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
 Explicit spawn settings and custom role definitions follow the model and history rules of the native spawn tool.
 When a user config omits the child model, Claude requests `inherit`. Codex leaves delegation to the runtime unless a child model or effort is explicitly selected. Tool-free Captain control calls carry neither child setting
@@ -291,8 +297,8 @@ before registry import, host creation, or agent work.
 ## Choosing the Captain agent
 
 Ordinary Captain decisions, replies, question checks and adjudication are hidden and tool-free.
-Claude and Gemini enforce the tool restriction at the
-provider level. The Codex, Kimi, and OpenCode adapters cannot — they
+Claude enforces the tool restriction at the
+provider level. The Codex and OpenCode adapters cannot — they
 reject any tool list — so a `captain:` using one of them falls back to a
 prompt-level restriction
 ([DR-013](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/013-routing-only-captain-control.md)).
@@ -302,13 +308,13 @@ Recovery preparation is separate: Captain may use its configured tools and permi
 It may not finish the specialist’s task or invent a decision; discarding work or rewriting history requires your explicit instruction.
 Preparation has a 150-second limit.
 
-Adapter readiness is intentionally light: `claude` is ready with local
-Claude Code auth, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
-`CLAUDE_CODE_OAUTH_TOKEN`; `codex` with local Codex CLI auth,
-`OPENAI_API_KEY`, `CODEX_API_KEY`, or `CODEX_ACCESS_TOKEN`. Only presence
-counts; no token is checked. A known adapter that is not ready blocks the
-launch and prints the help text. The same check picks the starter config's
-lineup.
+The starter config uses the same credential checks as both launchers.
+For `claude`, Playbook looks for `~/.claude/`, `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`. For `codex`, it looks
+for `~/.codex/`, `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`.
+Only presence counts. Playbook does not validate tokens or probe installed
+runtimes when seeding. At launch it checks each selected runtime and reports
+missing credentials alongside any runtime faults.
 
 ## Skills across agents
 
@@ -342,15 +348,13 @@ such as `.claude/skills` and `.agents/skills`. Captain routing, judging and
 replies turn that discovery off as far as the agent allows, so a skill
 installed there no longer steers them; what an agent keeps regardless stays,
 such as OpenCode's configuration-directory skills and plugin or extension
-skills. Kimi Code has no switch for this, so a Kimi Captain still reads those
-folders. Working players and recovery preparation keep them.
+skills. Working players and recovery preparation keep native discovery.
 
 A session whose Captain conversation began before Captain control turned this
 discovery off, with the Playbook release that requires Cligent 0.36.0, keeps the
 skill listings already in that conversation; start a new session for full
 isolation. A Captain whose agent offers the switch but cannot apply it where it
-runs now fails its control calls with an error, for example a Gemini CLI Captain
-under its native sandbox or run from the home directory, or a Codex Captain with
+runs now fails its control calls with an error, for example a Codex Captain with
 an unreadable skill root.
 
 ## Browser capability
@@ -468,6 +472,16 @@ entry cannot enter or invalidate the session. Structural drift fails closed;
 compatible model, effort, fast-mode, subagent-model, or subagent-effort
 changes apply on the next provider call. Legacy record, shell, runtime-snapshot, and trace schemas are rejected
 rather than having role or player identity guessed.
+
+## Upgrading from a retired adapter
+
+Select a supported adapter in the config and start a new session. Adapter
+identity is structural, so changing it cannot reopen an existing session.
+A stored record whose Captain or player projection names a retired adapter
+fails validation. It blocks bare `--continue` from every working directory
+using that store and prevents fresh sessions from adopting prior work because
+predecessor order cannot be proved. Archive or remove each invalid record from
+the store to restore normal discovery.
 
 ## External playbooks
 

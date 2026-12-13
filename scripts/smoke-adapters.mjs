@@ -2,52 +2,63 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-// Copy into installed Cligent so all probes start at the adapter's module owner.
-import { createRequire } from 'node:module';
+// Copied into the installed Cligent. Resolve each SDK from the same module
+// scope as the adapter, then its native package from the SDK's own scope.
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, relative, isAbsolute } from 'node:path';
+import { accessSync, constants, readFileSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ClaudeCodeAdapter } from '@sublang/cligent/adapters/claude-code';
-import { CodexAdapter } from '@sublang/cligent/adapters/codex';
-import { agentRuntimeTargets, classifyRuntime, describeRuntimeReadiness, locateAgentExecutable } from '@sublang/cligent';
+import { getAgentRuntimeReadiness, locateAgentExecutable } from '@sublang/cligent';
 
 const [expectation, allowedRoot] = process.argv.slice(2);
-if (!['available', 'missing-codex', 'missing-claude'].includes(expectation) || !allowedRoot)
-  throw Error('usage: smoke-adapters.mjs <available|missing-codex|missing-claude> <owned-root>');
-const root = realpathSync(allowedRoot), owner = realpathSync(dirname(fileURLToPath(import.meta.url)));
-const require = createRequire(import.meta.url);
-const owned = (path) => { const rel = relative(root, realpathSync(path)); if (rel === '..' || rel.startsWith('..' + (process.platform === 'win32' ? '\\' : '/')) || isAbsolute(rel)) throw Error('SDK/native lookup escaped installed owner tree'); };
+const root = realpathSync(allowedRoot);
+const owner = realpathSync(dirname(fileURLToPath(import.meta.url)));
+function owned(path, parent = root) {
+  const real = realpathSync(path);
+  assert(real.startsWith(parent + sep), `${real} escaped ${parent}`);
+  return real;
+}
 owned(owner);
+
+function sdkExecutable(id, entry, sdk) {
+  // Constructing the Codex client selects its executable without starting
+  // a thread. Compare that actual selection, even if the platform package
+  // contains other executables.
+  if (id === 'codex') return new sdk.Codex().exec.executablePath;
+  const musl = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime;
+  const pkg = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}${musl ? '-musl' : ''}`;
+  return createRequire(entry).resolve(pkg + (process.platform === 'win32' ? '/claude.exe' : '/claude'));
+}
+
 const records = [];
-for (const [id, name, adapter] of [
-  ['claude', '@anthropic-ai/claude-agent-sdk', new ClaudeCodeAdapter()],
-  ['codex', '@openai/codex-sdk', new CodexAdapter()],
+for (const [id, name] of [
+  ['claude', '@anthropic-ai/claude-agent-sdk'],
+  ['codex', '@openai/codex-sdk'],
 ]) {
-  const want = expectation !== 'missing-' + id;
-  const available = await adapter.isAvailable();
-  if (available !== want) throw Error(id + ' SDK availability mismatch');
-  const target = agentRuntimeTargets().find(target => target.package === name);
-  if (!target) throw Error('Cligent omitted the SDK runtime target');
-  const readiness = classifyRuntime(target, available);
-  if (want && !['satisfied', 'untested'].includes(readiness.state)) throw Error('Installed SDK is not supported/loadable');
-  if (!want && (readiness.state !== 'missing' || !readiness.repair.spec.startsWith(name + '@')))
-    throw Error('Damaged SDK lacks the real pre-Agent repair verdict');
-  let sdkRoot = null, native = null;
-  if (want) {
-    for (const base of require.resolve.paths(name) ?? []) {
-      try { const file = join(base, name, 'package.json'); if (JSON.parse(readFileSync(file)).name === name) { sdkRoot = realpathSync(dirname(file)); break; } }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-    }
-    if (!sdkRoot) throw Error('SDK manifest is unreachable from Cligent');
-    owned(sdkRoot);
-    native = locateAgentExecutable(id);
-    if (native.state !== 'present') throw Error('SDK-owned native executable missing');
-    owned(native.path);
+  const verdicts = await getAgentRuntimeReadiness(id);
+  assert.equal(verdicts.length, 1);
+  const [readiness] = verdicts;
+  assert.equal(readiness.target.package, name);
+  if (expectation === 'missing-' + id) {
+    assert.equal(readiness.state, 'missing', JSON.stringify(readiness));
+    assert(readiness.diagnostic && readiness.repair.guidance.kind);
+    records.push({ id, sdk: name, readiness });
+    continue;
   }
-  records.push({ id, sdk: name, available, sdkRoot, native, readiness,
-    diagnostic: describeRuntimeReadiness(readiness),
-    nativeSHA256: native ? createHash('sha256').update(readFileSync(native.path)).digest('hex') : null });
+  assert(['satisfied', 'untested'].includes(readiness.state), JSON.stringify(readiness));
+  const sdkRoot = owned(join(readiness.resolvedFrom, name));
+  const entry = owned(fileURLToPath(import.meta.resolve(name)), sdkRoot);
+  const sdk = await import(name);
+  assert.equal(JSON.parse(readFileSync(join(sdkRoot, 'package.json'))).version, readiness.installed);
+  const native = locateAgentExecutable(id);
+  assert.equal(native.state, 'present', JSON.stringify(native));
+  const path = owned(native.path);
+  assert.equal(path, realpathSync(sdkExecutable(id, entry, sdk)), id + ' executable identity');
+  accessSync(path, constants.X_OK);
+  records.push({ id, sdk: name, sdkRoot, native, readiness,
+    nativeSHA256: createHash('sha256').update(readFileSync(path)).digest('hex') });
 }
 console.log(JSON.stringify({ owner, cligentVersion: JSON.parse(readFileSync(join(owner, 'package.json'))).version,
   allowedRoot: root, expectation, records }));

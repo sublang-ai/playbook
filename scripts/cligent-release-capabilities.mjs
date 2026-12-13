@@ -1065,10 +1065,8 @@ export function checkCligentReleaseCapabilities({ cligentRoot, workRoot }) {
       target: ts.ScriptTarget.ES2022,
       strict: true,
       noEmit: true,
-      // Declaration files are the subject, not the object: cligent's own
-      // `.d.ts` graph reaches optional peer SDKs that a lean install does not
-      // carry, and their absence is not this guard's business. The fixtures
-      // are `.ts`, so their own checking is unaffected.
+      // Cligent's declarations can reference optional peers such as OpenCode.
+      // Check the TypeScript consumer fixtures without requiring every peer.
       skipLibCheck: true,
       types: [],
     },
