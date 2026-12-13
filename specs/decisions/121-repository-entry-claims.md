@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-13), revised (2026-12-13).
+Accepted (2026-12-13).
 
 ## Context
 
@@ -26,6 +26,7 @@ Ignore disjoint scopes, apply the malformed-claim refusal of [[playbook-cli-59](
 
 Keep the short admission lock that serializes scope selection and changes [[playbook-cli-117](../packages/playbook-cli.md#playbook-cli-117)].
 Initialize an absent state atomically, including after idle cleanup, so a delayed initializer cannot create a second lock.
+Keep held ownership identifiable even if cleanup removes every file inside the admission directory.
 Bind retirement to the observed generation and fresh owner token even across reinitialization.
 A reclaimer can pause after its last token check, so checking again before moving a reusable active path would still let it move a successor.
 Atomically detach each token-specific scope before deleting its contents so an interrupted retirement cannot leave an ownerless claim.
@@ -41,7 +42,8 @@ Neither location requires a passwd home.
 Stop all hosts using the unreleased entry layout before switching the account to the new layout.
 An empty legacy scope has no recoverable coverage, and hosts using separate layouts cannot exclude each other.
 Leave the old store untouched.
-Entry history no longer consumes one directory per retirement.
+Detached scopes no longer claim a path.
+Retry failed deletions without blocking entry or retirement, retaining only debris that cleanup has yet to remove.
 Missing idle admission state recovers automatically.
 Contradictory or malformed admission state requires repair.
 If cleanup removes an active scope's owner record, the holder fails its next ownership check and overlapping entries fail until the scope is repaired.

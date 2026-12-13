@@ -1239,7 +1239,7 @@ When acquiring an entry scope, the coordinator shall determine coverage from eac
 
 - Skip disjoint scopes without opening, validating or changing them, even if empty, malformed or unreadable.
 - For a valid overlapping scope, wait for a live owner or reclaim a proved-dead one [[playbook-cli-117](#playbook-cli-117)].
-- A path branch without a published scope claims nothing by itself. If a branch needed to check overlap cannot be inspected, fail at `claim` with that branch's path.
+- A scope is published while its token-named directory is present at the physical path's location, even if its owner record is gone. A path branch alone claims nothing. If a branch needed to check overlap cannot be inspected, fail at `claim` with that branch's path.
 - If a published overlapping scope's ownership is missing, unreadable, malformed, nonprivate or inconsistent with its path or token, fail at phase `claim` with the offending path and leave the scope intact.
 
 #### playbook-cli-117
@@ -1248,13 +1248,13 @@ When managing entry claims, the coordinator shall follow one lifecycle for admis
 
 | Phase | Required behavior |
 | --- | --- |
-| Initialization | When no admission state exists, including on first use or after idle cleanup, atomically establish one free generation only if the state is still absent. Concurrent or delayed initializers use the winning state. Fail at `claim` without replacement on conflicting, incomplete, malformed or unreadable state. |
-| Admission | Atomically change the single free generation to held. Serialize overlap checks and scope changes under that claim, releasing it before waiting on a scope or doing Git work. |
+| Initialization | Treat admission state as absent only if its directory is missing or verified private and empty. Atomically establish one free generation only while state is still absent. Concurrent or delayed initializers use the winning state. Fail at `claim` with the offending path, without replacement, on conflicting, malformed, nonprivate or unreadable state. |
+| Admission | The admission directory contains one subdirectory whose name gives the generation, free or held state and, while held, token and PID even when the subdirectory is empty. Atomically change the free generation to held. Serialize overlap checks and scope changes under that claim, releasing it before waiting on a scope or doing Git work. |
 | Publication | Publish each private claim atomically with a fresh owner token and local PID. Bind each scope to its physical path and token. |
-| Contention | Probe the local PID even after a hostname change. Wait for a live owner, reclaim only on definitive `ESRCH` and fail at `claim` on uncertain liveness or unprovable admission ownership [[playbook-cli-110](#playbook-cli-110)]. |
-| Retirement | On release, reclamation or failure after publication, retire only the exact verified claim. Leave no retired claims after cleanup. |
+| Contention | Probe the local PID even after a hostname change. Wait for a live owner, reclaim only on definitive `ESRCH` and fail at `claim` with the claim's path on uncertain liveness or unprovable admission ownership [[playbook-cli-110](#playbook-cli-110)]. |
+| Retirement | On release, reclamation or failure after publication, retire only the exact verified claim without retaining a permanent guard. |
 | Admission retirement | Atomically advance only the observed held generation with its exact token to the next free generation. A delayed reclaimer cannot disturb a successor even if reinitialization repeats a generation number. |
-| Scope retirement | Atomically detach the token's scope before deleting its contents and pruning empty branches. Interruption leaves the published scope whole or absent. Finish any interrupted disposal under admission before detaching another scope. |
+| Scope retirement | Atomically detach the token's scope to its own location outside the published scopes before deleting its contents and pruning empty branches. Interruption leaves the published scope whole or absent. Attempt deletion immediately and retry leftovers under subsequent admissions. A failed deletion leaves only that detached scope for retry and blocks neither entry nor retirement. |
 
 #### playbook-cli-63
 
@@ -1581,15 +1581,16 @@ When the entry-claim integration suite runs real processes and Git worktrees in 
 | --- | --- |
 | Namespace | Callers with different home, temporary and state settings share the specified parent on each platform. Exercise both Unix parents without a passwd home, a foreign slot and refusal of an unsafe parent [[playbook-cli-112](#playbook-cli-112)]. |
 | Earlier layout | Seed `.playbook-repository-entry/scopes/` with a valid record and two empty scope directories. Entry succeeds without reading or changing the old store [[playbook-cli-112](#playbook-cli-112)]. |
-| Initialization | Race first callers and pause one initializer until the winner holds admission. Only one holder enters. Remove the free state while idle and repeat successfully [[playbook-cli-117](#playbook-cli-117)]. |
+| Initialization | Race first callers and pause one initializer until the winner holds admission. Only one holder enters. Repeat with the admission directory missing, with it empty and after deleting only files from idle admission while leaving directories intact. File-only cleanup during held admission preserves the holder's exclusion [[playbook-cli-117](#playbook-cli-117)]. |
 | Disjoint damage | Beside a live valid scope and an empty scope directory for two other roots, a third entry completes. Repeat with malformed and unreadable scopes. All unrelated scopes remain untouched [[playbook-cli-116](#playbook-cli-116)]. |
 | Overlapping damage | In both `new-work` and `existing-work`, empty, malformed, unreadable, nonprivate and mismatched scopes at the same path, an ancestor or a descendant fail entry at `claim` with the path, without Git mutation or reclamation [[playbook-cli-116](#playbook-cli-116)]. |
-| Path branches | An empty branch permits entry. An unreadable branch needed to check overlap fails at `claim` with its path, while an unreadable disjoint branch has no effect [[playbook-cli-116](#playbook-cli-116)]. |
+| Path branches | An empty branch permits entry. A token-named scope directory there still blocks overlapping entry at `claim` after its owner record is deleted. An unreadable branch needed to check overlap fails at `claim` with its path, while an unreadable disjoint branch has no effect [[playbook-cli-116](#playbook-cli-116)]. |
 | Waiting | While `existing-work` waits on overlapping `new-work` across a hostname change, disjoint entry completes, proving admission was released [[playbook-cli-117](#playbook-cli-117)]. The waiter resolves the published commit after setup [[playbook-cli-112](#playbook-cli-112)]. |
 | Lost ownership | Remove the holder's record before publication. Entry fails at `claim` without publishing `.git` in a plain directory or installing a root in an unborn worktree [[playbook-cli-112](#playbook-cli-112)]. |
-| Refusal | Conflicting, incomplete, malformed or unreadable admission state and an unknown PID probe each fail at `claim` without replacing ownership [[playbook-cli-117](#playbook-cli-117)]. |
+| Refusal | Conflicting, malformed, nonprivate or unreadable admission state and an unknown PID probe each fail at `claim` with the offending path without replacing ownership [[playbook-cli-117](#playbook-cli-117)]. |
 | Retirement | Repeated release, failed acquisition after publication and reclamation of dead owners leave one free admission state, no retired claims and no spent scope branches [[playbook-cli-117](#playbook-cli-117)]. |
 | Interruption | Kill the retiring process just before and just after scope detachment in separate runs. A successor sees a whole reclaimable scope or none, completes entry and leaves no retirement debris [[playbook-cli-117](#playbook-cli-117)]. |
+| Failed deletion | Prevent deletion of one detached scope. Entry at the same path, normal release and dead-owner reclamation still succeed, leaving only that remnant. Restore deletion and verify the next admission removes it [[playbook-cli-117](#playbook-cli-117)]. |
 | Delayed reclamation | Pause a reclaimer after its last ownership check, reclaim the dead admission owner elsewhere and acquire a successor. Repeat after reinitializing idle state with the old generation number. In both runs the successor still excludes contenders when the reclaimer resumes [[playbook-cli-117](#playbook-cli-117)]. |
 
 #### playbook-cli-62
