@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-13).
+Accepted (2026-12-13), revised (2026-12-13).
 
 ## Context
 
@@ -19,19 +19,22 @@ An owner check just before publication cannot by itself prevent a cleanup betwee
 
 ## Decision
 
+Both entry modes wait for overlapping setup so an `existing-work` caller cannot mistake an initialization in progress for a missing repository or commit [[playbook-cli-112](../packages/playbook-cli.md#playbook-cli-112)].
 Give each scope a place in the namespace that identifies its physical path independently of its owner record [[playbook-cli-116](../packages/playbook-cli.md#playbook-cli-116)].
 An unreadable owner proves neither disjointness nor death.
-Ignore disjoint scopes, fail closed on damaged overlapping scopes and require the holder to prove ownership before publishing Git changes.
+Ignore disjoint scopes, apply the malformed-claim refusal of [[playbook-cli-59](../packages/playbook-cli.md#playbook-cli-59)] to damaged overlapping scopes and require the holder to prove ownership before publishing Git changes.
 
-Keep the short admission lock that serializes scope selection and publication.
-Give each acquisition a distinct generation so retirement can act atomically on the observed generation alone [[playbook-cli-117](../packages/playbook-cli.md#playbook-cli-117)].
+Keep the short admission lock that serializes scope selection and changes [[playbook-cli-117](../packages/playbook-cli.md#playbook-cli-117)].
+Initialize an absent state atomically, including after idle cleanup, so a delayed initializer cannot create a second lock.
+Bind retirement to the observed generation and fresh owner token even across reinitialization.
 A reclaimer can pause after its last token check, so checking again before moving a reusable active path would still let it move a successor.
-Scope paths already distinguish owners by token.
+Atomically detach each token-specific scope before deleting its contents so an interrupted retirement cannot leave an ownerless claim.
 Both kinds of entry claim can therefore retire without permanent guards.
 The released worktree protocol still needs those guards at its reusable active path [[playbook-cli-59](../packages/playbook-cli.md#playbook-cli-59)].
 
-Use the private macOS account cache directory, which avoids routine temporary-file cleanup [[1]] and preserves the shared location without a passwd home.
-Keep the existing parent locations on other systems.
+Use the macOS account cache, which avoids routine temporary-file cleanup [[1]], and the Windows profile's local application data directory outside `Temp`.
+Other Unix hosts use the private per-user runtime directory when present and a private directory under `/tmp` otherwise.
+Neither location requires a passwd home.
 
 ## Consequences
 
@@ -39,7 +42,11 @@ Stop all hosts using the unreleased entry layout before switching the account to
 An empty legacy scope has no recoverable coverage, and hosts using separate layouts cannot exclude each other.
 Leave the old store untouched.
 Entry history no longer consumes one directory per retirement.
-Damage to the shared admission state still requires repair before entry can proceed.
+Missing idle admission state recovers automatically.
+Contradictory or malformed admission state requires repair.
+If cleanup removes an active scope's owner record, the holder fails its next ownership check and overlapping entries fail until the scope is repaired.
+Exclusion requires hosts to see the same parent throughout entry, including the same availability of the Unix runtime directory.
+If a cleaner erases the entire live claim, the namespace can no longer guarantee exclusion.
 
 ## References
 

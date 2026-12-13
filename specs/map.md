@@ -132,7 +132,7 @@ meta.md       The spec of specs
 | [DR-118](decisions/118-review-at-the-round-bound.md) | 118-review-at-the-round-bound.md | Called playbooks are independent of their callers. REVIEW returns `clean`, `ready-with-findings` or `blocked` for the requested use within three rounds. Callers route the verdict. DEV assigns settled design corrections to the first implementation task and requires a clean review of the whole delivery. DECIDE gives its independent proposers one simplicity instruction. |
 | [DR-119](decisions/119-player-conversations-belong-to-the-root-call.md) | 119-player-conversations-belong-to-the-root-call.md | Working players share conversations within a root call and its same-session continuations. The Captain keeps one session conversation across jobs. |
 | [DR-120](decisions/120-playbook-installs-the-agent-sdks.md) | 120-playbook-installs-the-agent-sdks.md | Playbook installs the Claude and Codex SDKs directly and uses Cligent `^0.41.0` for runtime readiness and repair guidance |
-| [DR-121](decisions/121-repository-entry-claims.md) | 121-repository-entry-claims.md | Repository entry checks only overlapping scopes, retires claims by exact acquisition and uses the macOS account cache directory |
+| [DR-121](decisions/121-repository-entry-claims.md) | 121-repository-entry-claims.md | Both entry modes check only overlapping scopes, recover missing idle admission state, retire claims atomically and avoid temporary storage on macOS and Windows |
 
 ## Packages
 

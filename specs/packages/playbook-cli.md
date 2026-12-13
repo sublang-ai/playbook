@@ -1221,8 +1221,13 @@ When the package candidate is assembled, it shall carry the private repository-o
 #### playbook-cli-112
 
 When preparing either entry mode of [[playbook-cli-110](#playbook-cli-110)], the coordinator shall acquire a path scope before final resolution, serialize overlapping entries [[playbook-cli-116](#playbook-cli-116)] even when neither root has `.git`, and release the scope on settlement [[playbook-cli-117](#playbook-cli-117)].
-The private machine-local entry namespace shall be outside the worktree and shared by the OS account across different home, temporary and state settings without requiring a passwd home on Unix.
-It shall be separate from the legacy token-only scopes and use `DARWIN_USER_CACHE_DIR` on macOS [DR-121](../decisions/121-repository-entry-claims.md).
+The coordinator shall share one private machine-local directory `.playbook-repository-entry-v2` outside the worktree across the account's home, temporary and state settings, never reading or changing the earlier `.playbook-repository-entry` directory [DR-121](../decisions/121-repository-entry-claims.md).
+It shall select the parent without requiring a passwd home on Unix:
+
+- macOS uses `DARWIN_USER_CACHE_DIR`.
+- Windows uses `AppData\Local` under the OS account's profile, with private entries admitted under [[session-storage-26](session-storage.md#session-storage-26)].
+- Other Unix systems use the private `/run/user/<uid>`. Only if absent, use the private `/tmp/playbook-entry-<uid>-<slot>`, starting at slot zero and skipping only names owned by another account. Refuse an unsafe parent.
+
 Immediately before publishing `.git` or installing an empty root, the holder shall verify its scope's physical path and exact owner token, failing at phase `claim` without that mutation if ownership cannot be proved.
 When entry can create an empty root inside a worktree, the coordinator shall hold that worktree's exclusive claim [[playbook-cli-57](#playbook-cli-57)] and guard installation on HEAD still being unborn.
 While publishing Git metadata, the coordinator shall keep overlapping entry attempts waiting until it holds the existing worktree claim and shall recheck the worktree nearest `cwd` before each creation.
@@ -1234,7 +1239,8 @@ When acquiring an entry scope, the coordinator shall determine coverage from eac
 
 - Skip disjoint scopes without opening, validating or changing them, even if empty, malformed or unreadable.
 - For a valid overlapping scope, wait for a live owner or reclaim a proved-dead one [[playbook-cli-117](#playbook-cli-117)].
-- If coverage cannot be determined or an overlapping scope's ownership is missing, unreadable, malformed, nonprivate or inconsistent with its path or token, fail at phase `claim` with the offending path and leave the scope intact.
+- A path branch without a published scope claims nothing by itself. If a branch needed to check overlap cannot be inspected, fail at `claim` with that branch's path.
+- If a published overlapping scope's ownership is missing, unreadable, malformed, nonprivate or inconsistent with its path or token, fail at phase `claim` with the offending path and leave the scope intact.
 
 #### playbook-cli-117
 
@@ -1242,10 +1248,13 @@ When managing entry claims, the coordinator shall follow one lifecycle for admis
 
 | Phase | Required behavior |
 | --- | --- |
-| Admission | Atomically acquire the single free generation. Serialize overlap checks and scope changes under that claim, releasing it before waiting on a scope or doing Git work. |
+| Initialization | When no admission state exists, including on first use or after idle cleanup, atomically establish one free generation only if the state is still absent. Concurrent or delayed initializers use the winning state. Fail at `claim` without replacement on conflicting, incomplete, malformed or unreadable state. |
+| Admission | Atomically change the single free generation to held. Serialize overlap checks and scope changes under that claim, releasing it before waiting on a scope or doing Git work. |
 | Publication | Publish each private claim atomically with a fresh owner token and local PID. Bind each scope to its physical path and token. |
 | Contention | Probe the local PID even after a hostname change. Wait for a live owner, reclaim only on definitive `ESRCH` and fail at `claim` on uncertain liveness or unprovable admission ownership [[playbook-cli-110](#playbook-cli-110)]. |
-| Release, reclamation or failure after publication | Retire only the exact verified acquisition, leaving any successor undisturbed even by a delayed reclaimer. Atomically advance only the observed held admission generation to the next free generation, never reusing a generation. Remove only the observed token's scope and prune empty path branches. Retain no retired entry claims. |
+| Retirement | On release, reclamation or failure after publication, retire only the exact verified claim. Leave no retired claims after cleanup. |
+| Admission retirement | Atomically advance only the observed held generation with its exact token to the next free generation. A delayed reclaimer cannot disturb a successor even if reinitialization repeats a generation number. |
+| Scope retirement | Atomically detach the token's scope before deleting its contents and pruning empty branches. Interruption leaves the published scope whole or absent. Finish any interrupted disposal under admission before detaching another scope. |
 
 #### playbook-cli-63
 
@@ -1570,12 +1579,18 @@ When the entry-claim integration suite runs real processes and Git worktrees in 
 
 | Case | Required evidence |
 | --- | --- |
-| Disjoint damage | Beside a live valid scope and an empty scope directory for two other roots, a third entry completes while the holder waits. Repeat with malformed and unreadable scopes. All unrelated scopes remain untouched [[playbook-cli-116](#playbook-cli-116)]. |
-| Overlapping damage | Empty, malformed, unreadable and mismatched scopes at the same path, an ancestor or a descendant fail entry at `claim` with the path, without mutation or reclamation [[playbook-cli-116](#playbook-cli-116)]. |
+| Namespace | Callers with different home, temporary and state settings share the specified parent on each platform. Exercise both Unix parents without a passwd home, a foreign slot and refusal of an unsafe parent [[playbook-cli-112](#playbook-cli-112)]. |
+| Earlier layout | Seed `.playbook-repository-entry/scopes/` with a valid record and two empty scope directories. Entry succeeds without reading or changing the old store [[playbook-cli-112](#playbook-cli-112)]. |
+| Initialization | Race first callers and pause one initializer until the winner holds admission. Only one holder enters. Remove the free state while idle and repeat successfully [[playbook-cli-117](#playbook-cli-117)]. |
+| Disjoint damage | Beside a live valid scope and an empty scope directory for two other roots, a third entry completes. Repeat with malformed and unreadable scopes. All unrelated scopes remain untouched [[playbook-cli-116](#playbook-cli-116)]. |
+| Overlapping damage | In both `new-work` and `existing-work`, empty, malformed, unreadable, nonprivate and mismatched scopes at the same path, an ancestor or a descendant fail entry at `claim` with the path, without Git mutation or reclamation [[playbook-cli-116](#playbook-cli-116)]. |
+| Path branches | An empty branch permits entry. An unreadable branch needed to check overlap fails at `claim` with its path, while an unreadable disjoint branch has no effect [[playbook-cli-116](#playbook-cli-116)]. |
+| Waiting | While `existing-work` waits on overlapping `new-work` across a hostname change, disjoint entry completes, proving admission was released [[playbook-cli-117](#playbook-cli-117)]. The waiter resolves the published commit after setup [[playbook-cli-112](#playbook-cli-112)]. |
 | Lost ownership | Remove the holder's record before publication. Entry fails at `claim` without publishing `.git` in a plain directory or installing a root in an unborn worktree [[playbook-cli-112](#playbook-cli-112)]. |
-| Admission | Callers with different home, temporary and state settings share one namespace, under the account cache on macOS [[playbook-cli-112](#playbook-cli-112)]. Damaged admission or an unknown PID probe fails closed [[playbook-cli-117](#playbook-cli-117)]. |
+| Refusal | Conflicting, incomplete, malformed or unreadable admission state and an unknown PID probe each fail at `claim` without replacing ownership [[playbook-cli-117](#playbook-cli-117)]. |
 | Retirement | Repeated release, failed acquisition after publication and reclamation of dead owners leave one free admission state, no retired claims and no spent scope branches [[playbook-cli-117](#playbook-cli-117)]. |
-| Delayed reclamation | Pause a reclaimer after its last ownership check, reclaim the dead admission owner elsewhere and acquire a successor. Resume the reclaimer and verify the successor still excludes contenders [[playbook-cli-117](#playbook-cli-117)]. |
+| Interruption | Kill the retiring process just before and just after scope detachment in separate runs. A successor sees a whole reclaimable scope or none, completes entry and leaves no retirement debris [[playbook-cli-117](#playbook-cli-117)]. |
+| Delayed reclamation | Pause a reclaimer after its last ownership check, reclaim the dead admission owner elsewhere and acquire a successor. Repeat after reinitializing idle state with the old generation number. In both runs the successor still excludes contenders when the reclaimer resumes [[playbook-cli-117](#playbook-cli-117)]. |
 
 #### playbook-cli-62
 
