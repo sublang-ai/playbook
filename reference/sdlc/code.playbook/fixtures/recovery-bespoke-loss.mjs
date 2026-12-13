@@ -13,8 +13,11 @@ import { createSessionStore } from '../session-store.js';
 import { openSessionHost } from '../session-host.js';
 import { executionConfigFromPlan } from '../bin/run.js';
 import { loadLaunchPlan } from '../bin/launch-config.js';
+import { _internal } from '../bin/repository-effects.js';
 
-const [dir, nested, phase] = process.argv.slice(2);
+const [dir, nested, phase, entryParent] = process.argv.slice(2);
+assert(entryParent);
+_internal.entryPaths.parent = async () => entryParent;
 const acceptanceCancel = nested === 'acceptance-cancel';
 const parallelLoss = nested.startsWith('parallel-');
 const hasParent = nested === 'nested' || nested === 'parallel-nested';

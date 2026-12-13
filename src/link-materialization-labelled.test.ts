@@ -18,7 +18,13 @@ mkdirSync(join(root, 'node_modules/@sublang'), { recursive: true });
 symlinkSync(packageRoot, join(root, 'node_modules/@sublang/playbook'), 'dir');
 for (const name of ['xstate', 'vitest']) symlinkSync(dirname(engineRequire.resolve(`${name}/package.json`)), join(root, 'node_modules', name), 'dir');
 writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-writeFileSync(join(root, 'vitest.config.mjs'), 'export default { test: { include: ["*.acceptance.test.ts"] } };\n');
+// This nested Vitest project also runs real hosts through the maintained suites.
+writeFileSync(join(root, 'vitest.config.mjs'), `export default ${JSON.stringify({
+  test: {
+    include: ['*.acceptance.test.ts'],
+    setupFiles: [join(packageRoot, 'scripts/test-support/repository-entry.ts')],
+  },
+})};\n`);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const execFileAsync = promisify(execFile);
