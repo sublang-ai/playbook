@@ -5,11 +5,12 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { _internal } from './bin/repository-effects.js';
+import { entryParent } from '../../../scripts/test-support/repository-entry.js';
+import { _internal, prepareRepositoryEntry } from './bin/repository-effects.js';
 
 vi.mock('node:os', async (original) => ({
   ...await original<typeof import('node:os')>(),
-  userInfo: () => { throw new Error('no passwd entry'); },
+  ...(process.platform === 'win32' ? {} : { userInfo: () => { throw new Error('no passwd entry'); } }),
 }));
 let scratch: string;
 const parent = _internal.entryPaths.parent;
@@ -27,6 +28,25 @@ async function privateDirectory(path: string) {
 }
 
 describe('repository entry account namespace', () => {
+  it('keeps host imports on the shared scratch parent after restoring mocks', async () => {
+    vi.spyOn(_internal.entryPaths, 'parent').mockResolvedValue(scratch);
+    vi.restoreAllMocks();
+    const effects = await import(new URL('./bin/repository-effects.js', import.meta.url).href);
+    expect(effects._internal.entryPaths).toBe(_internal.entryPaths);
+    expect(await _internal.entryPaths.parent()).toBe(entryParent);
+    expect((await import('@sublang/playbook/host-capabilities')).prepareRepositoryEntry).toBe(prepareRepositoryEntry);
+  });
+
+  it.runIf(process.platform === 'win32')('resolves the native profile and folds case without opening the account store', async () => {
+    const { userInfo } = await import('node:os');
+    const profile = await realpath(userInfo().homedir);
+    vi.stubEnv('USERPROFILE', scratch);
+    vi.stubEnv('LOCALAPPDATA', scratch);
+    expect(await parent({ platform: 'win32' })).toBe(join(profile, 'AppData', 'Local'));
+    expect(_internal.entryScopeBranch(scratch, join(scratch, 'Mixed'))).toBe(
+      _internal.entryScopeBranch(scratch, join(scratch, 'mixed')));
+  });
+
   it.each(['darwin', 'win32'])('%s ignores host settings and selects the v2 root outside worktrees', async (platform) => {
     const run = vi.fn(async () => Buffer.from(`${scratch}\n`));
     const facts = { platform, run, profile: scratch };

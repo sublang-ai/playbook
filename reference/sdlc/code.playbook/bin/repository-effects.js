@@ -353,9 +353,9 @@ async function overlappingScopes(root, target) {
     await assertPrivateDirectory(branch, `repository entry branch ${branch}`);
     for (const name of await readdir(branch)) {
       const path = join(branch, name);
-      if (name.startsWith('p-')) {
+      if (/^p-(?:[0-9a-f]{2}){1,32}$/i.test(name)) {
         if (containsPath(path, target) || containsPath(target, path)) await visit(path);
-      } else {
+      } else if (UUID_PATTERN.test(name)) {
         found.push({ path, owner: await readEntryScope(root, path) });
       }
     }
@@ -1618,7 +1618,7 @@ async function acquireEntryAdmission(root, options = {}) {
       await options._testAfterClaimPublished?.({ activePath: held });
       await syncDirectory(directory);
       signal?.throwIfAborted();
-      return { release };
+      return { held, release };
     } catch (error) {
       await release();
       throw error;
@@ -2117,25 +2117,59 @@ export function createRepositoryEffectCoordinator(options = {}) {
       }
     };
 
-    const underAdmission = async (action, waitSignal) => {
-      const admission = await acquireEntryAdmission(root, { signal: waitSignal, probeProcess, pollIntervalMs });
-      try {
-        await retryCleanup();
-        return await action();
-      } finally {
-        await admission.release();
-      }
-    };
-
-    const retire = async (activePath, active) => {
+    const detach = async (activePath, active) => {
       await ensureClaimRoot(detached, `detached repository scopes ${detached}`);
       const item = join(detached, active.ownerToken);
       await readEntryScope(root, activePath, active);
       await options._testBeforeScopeDetach?.(activePath);
       await renameWithRetry(activePath, item, { rename });
       await options._testAfterScopeDetach?.(item);
+      return item;
+    };
+
+    const retire = async (activePath, active) => {
+      const item = await detach(activePath, active);
       await pruneScopeBranches(entryScopeBranches(root, active.worktree));
       await dispose(item);
+    };
+
+    const admit = (signal) => acquireEntryAdmission(root, { signal, probeProcess, pollIntervalMs });
+    const recoverRelease = async (admission, published) => {
+      // A release can fail before the rename or after it (sync). Never
+      // wait on our own admission or roll back under a successor's lock.
+      let lock;
+      try {
+        const current = await readAdmission(dirname(admission.held));
+        if (current?.path === admission.held) lock = admission;
+        else if (published) lock = await admit();
+      } catch {
+        // Broken admission permits only withdrawing our unused token.
+        // Leave shared branches and disposal to a later admission.
+        if (published) await detach(path, owner);
+        return;
+      }
+      try {
+        if (published) await retire(path, owner);
+      } finally {
+        await lock?.release();
+      }
+    };
+
+    const underAdmission = async (action, waitSignal) => {
+      const admission = await admit(waitSignal);
+      let published = false;
+      try {
+        await retryCleanup();
+        published = (await action()) === true;
+        return published;
+      } finally {
+        try {
+          await admission.release();
+        } catch (error) {
+          await recoverRelease(admission, published);
+          throw error;
+        }
+      }
     };
 
     const publish = async () => {

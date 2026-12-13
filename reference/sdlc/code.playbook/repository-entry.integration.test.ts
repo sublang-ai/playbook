@@ -363,7 +363,7 @@ describe('repository entry through public host capabilities (playbook-cli-110, p
     git(parent, 'init', '-q');
     const child = await directory('outer/project');
     await mkdir(join(child, '.git'));
-    expect(git(child, 'rev-parse', '--show-toplevel').trim()).toBe(parent);
+    expect(await realpath(git(child, 'rev-parse', '--show-toplevel').trim())).toBe(parent);
     await expect(prepareRepositoryEntry({ cwd: child, mode: 'new-work' })).resolves.toEqual(
       entryFailure('resolve', /broken Git metadata/),
     );

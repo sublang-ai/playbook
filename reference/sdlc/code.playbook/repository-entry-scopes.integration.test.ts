@@ -62,6 +62,25 @@ function failed(path: string) {
 }
 
 describe('entry scope selection (playbook-cli-112, playbook-cli-116, playbook-cli-118)', () => {
+  it('refuses conflicting admission at claim without replacing it or preparing Git', async () => {
+    const cwd = await directory('target');
+    await (await _internal.acquireEntryAdmission(root)).release();
+    const admission = join(root, 'admission');
+    await mkdir(join(admission, 'free-2'), { mode: 0o700 });
+    expect(await prepareRepositoryEntry({ cwd, mode: 'new-work' })).toEqual(failed(admission));
+    expect((await readdir(admission)).sort()).toEqual(['free-1', 'free-2']);
+    expect(await readdir(cwd)).toEqual([]);
+  });
+
+  it('leaves stray names alone at the scope root and along the selected path', async () => {
+    const cwd = await directory('target');
+    await mkdir(branch(cwd), { recursive: true, mode: 0o700 });
+    const files = [join(root, 'scopes', '.DS_Store'), join(branch(cwd), 'p-not-a-branch')];
+    for (const file of files) await writeFile(file, 'unrelated');
+    expect(await prepareRepositoryEntry({ cwd, mode: 'new-work' })).toMatchObject({ status: 'ready' });
+    for (const file of files) expect(await readFile(file, 'utf8')).toBe('unrelated');
+  });
+
   it('leaves the earlier layout with a valid owner and two empty directories untouched', async () => {
     const cwd = await directory('target');
     const legacy = await directory('.playbook-repository-entry/scopes');

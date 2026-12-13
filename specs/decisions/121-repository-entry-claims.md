@@ -30,6 +30,8 @@ Keep held ownership identifiable even if cleanup removes every file inside the a
 Bind retirement to the observed generation and fresh owner token even across reinitialization.
 A reclaimer can pause after its last token check, so checking again before moving a reusable active path would still let it move a successor.
 Atomically detach each token-specific scope before deleting its contents so an interrupted retirement cannot leave an ownerless claim.
+If damaged admission prevents a failed publisher from regaining the lock, it can still withdraw its own verified scope because no successor can use that token and the publisher has not begun Git work.
+Leave branch pruning and disposal to the next admission in that case.
 Both kinds of entry claim can therefore retire without permanent guards.
 The released worktree protocol still needs those guards at its reusable active path [[playbook-cli-59](../packages/playbook-cli.md#playbook-cli-59)].
 

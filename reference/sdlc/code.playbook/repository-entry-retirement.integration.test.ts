@@ -3,7 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -139,6 +139,52 @@ describe('entry scope retirement (playbook-cli-117, playbook-cli-118)', () => {
       await successor.release();
       await clean();
     }
+    expect(tokens.size).toBe(6);
+  });
+
+  it('retracts a published scope if admission disappears before release', async () => {
+    const admission = join(root, 'admission');
+    await expect(acquire(createRepositoryEffectCoordinator({
+      async _testAfterScopePublished(path: string) {
+        await published(path);
+        await rm(admission, { recursive: true });
+      },
+    }))).rejects.toThrow(admission);
+    await clean();
+    await (await acquire()).release();
+    await clean();
+  });
+
+  it('withdraws only its unused token if damaged admission prevents rollback', async () => {
+    const other = join(scratch, 'other');
+    await mkdir(other);
+    const active = await acquire(undefined, other);
+    const admission = join(root, 'admission');
+    let token: string;
+    await expect(acquire(createRepositoryEffectCoordinator({
+      async _testAfterScopePublished(path: string) {
+        token = basename(path);
+        const [held] = await readdir(admission);
+        await rename(join(admission, held), join(admission, 'damaged'));
+      },
+    }))).rejects.toThrow(join(admission, 'damaged'));
+    expect(await names(admission)).toEqual(['damaged']);
+    expect(await names(_internal.entryScopeBranch(root, worktree))).toEqual([]);
+    expect(await names(join(root, 'detached'))).toEqual([token!]);
+    await active.assertOwner();
+    await rm(join(admission, 'damaged'), { recursive: true });
+    await active.release();
+    await clean();
+  });
+
+  it.runIf(process.platform === 'win32')('verifies private ownership beyond the legacy Windows path limit', async () => {
+    const deep = join(worktree, 'a-long-worktree-component', 'another-long-component', 'and-one-more-component');
+    await mkdir(deep, { recursive: true });
+    expect(join(_internal.entryScopeBranch(root, deep), 'owner.json').length).toBeGreaterThan(260);
+    const scope = await acquire(undefined, deep);
+    await scope.assertOwner();
+    await scope.release();
+    await clean();
   });
 
   it('retires a scope when acquisition fails after publication', async () => {
