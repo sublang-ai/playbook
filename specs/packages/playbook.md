@@ -587,7 +587,10 @@ When the REVIEW integration suites drive its real artifact-schema-3 runtime with
 - In CODE's REVIEW, a real fix commit changes one check's inputs and leaves another's unchanged. Coder reruns the affected check against the fix commit's inputs and records the execution and result in the commit and disposition. REVIEW carries forward the unchanged check's pass and the IR association. For missing, failed, stale and uncommitted-input check evidence in separate cases with no other issue, the absent passing evidence is the finding, ending at `blocked` if it persists to the bound [[playbook-64](#playbook-64)] [[playbook-26](#playbook-26)]. On successful re-review, CODE reports the fix revision as `finalEvaluatedRevision` and its own final phase commit as `lastCodeCommit` [[playbook-24](#playbook-24)] [[playbook-26](#playbook-26)] [[playbook-64](#playbook-64)].
 - Each accepted row publishes its exact confirmed marker and status. An unaccepted fallback publishes neither. Source, GEARS, FSM, linked runtime, declarations, and registry agree on schema `3`, runtime ABI `1`, and the governed matrix [[playbook-1](#playbook-1)] [[playbook-34](#playbook-34)].
 
-When live acceptance runs the maintained Reviewer and adjudicator on the two committed design corrections and a decision still missing, it shall verify that the real prompts and guards admit the two corrections only where the request permits deferral, and report the missing decision as blocking [[playbook-21](#playbook-21)] [[playbook-26](#playbook-26)] [[playbook-62](#playbook-62)].
+When live acceptance runs the maintained Reviewer and adjudicator on the two committed design corrections and a decision still missing, it shall verify the verdict and review history:
+
+- The real prompts and guards admit the two corrections only where the request permits deferral and report the missing decision as blocking [[playbook-21](#playbook-21)] [[playbook-26](#playbook-26)].
+- Each history completes on the third Reviewer round after two committed fixes [[playbook-62](#playbook-62)]. The case counts each follow-up within its call and checks every exchange's receipt [[playbook-34](#playbook-34)].
 
 #### playbook-37
 

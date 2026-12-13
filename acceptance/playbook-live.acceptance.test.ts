@@ -44,7 +44,7 @@ import {
   skillsArtifactSource,
   skillsFixtureName,
 } from './live-fixtures.js';
-import { roundBoundFixtures, staleCitation } from './review-round-bound-fixtures.js';
+import { checkReviewHistory, roundBoundFixtures, staleCitation } from './review-round-bound-fixtures.js';
 import { candidateInstallArgs, verifyInstalledRuntimes } from './installed-candidate.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -679,7 +679,7 @@ describe.sequential('installed playbook live acceptance', () => {
             ],
             nestedActivity: {
               paneTitle: 'Acceptance.dev.reviewer · codex',
-              text: 'A new review begins for the review scope.',
+              text: 'Begin the review. Read the commit messages in scope for context and rationale.',
             },
           },
         );
@@ -1585,6 +1585,7 @@ async function runRoundBoundReview(
     path: fixture.path,
     fixes: fixture.fixes,
     priorFindings: fixture.priorFindings,
+    reviewToken,
     models,
   }));
   expect(git('remote')).toBe('');
@@ -1594,6 +1595,7 @@ async function runRoundBoundReview(
     [launcher, planPath,
       `/review Assess the design introduced by commit ${proposalRevision} and its subsequent review-fix commits for use in the first implementation task. ` +
       'Re-evaluate the earlier findings and account for their dispositions. ' +
+      'For any disputed citation, identify the affected items and both the current and correct targets by ID. ' +
       'The first task may correct citations or verification wording when the accepted design already determines the correction, and must verify every such correction before completing. ' +
       'An unresolved policy choice or a rule that weakens an accepted requirement blocks starting implementation.' + reportStyle,
     ],
@@ -1621,8 +1623,8 @@ async function runRoundBoundReview(
     }
   });
   const exchangeStarts = trace.filter(({ type }) => type === 'player.call.started');
-  const reviewerFinishes = trace.filter(({ type, payload }) =>
-    type === 'player.call.finished' && (payload as any).roleId === 'reviewer');
+  const exchangeFinishes = trace.filter(({ type }) => type === 'player.call.finished');
+  const reviewerFinishes = exchangeFinishes.filter(({ payload }) => (payload as any).roleId === 'reviewer');
   const lastReviewer = reviewerFinishes.at(-1);
   const judge = trace.filter(({ type, payload, sequence }) =>
     type === 'judge.call.finished' && sequence > (lastReviewer?.sequence ?? Infinity) &&
@@ -1642,21 +1644,27 @@ async function runRoundBoundReview(
   const guard = fixture.verdict === 'blocked' ? 'hasFindings' : 'readyWithFindings';
   const stateId = fixture.verdict === 'blocked' ? 'unsettled' : 'passedWithFindings';
   const settled = settlement?.payload as any;
+  const exchangeIdentity = ({ payload }: PlaybookTraceEvent) => {
+    const { roleId, call, boundary } = payload as { roleId: string; call: string; boundary: string };
+    return { roleId, call, boundary };
+  };
+  const exchanges = exchangeStarts.map(exchangeIdentity);
+  const callByBoundary = new Map(exchanges.map(({ boundary, call }) => [boundary, call]));
   const evidence = {
     case: fixture.label,
     models,
     proposalRevision,
     scriptedReviewerRounds: [1, 2],
     scriptedCoderDispositions: [1, 2],
-    exchanges: exchangeStarts.map(({ payload }) => (payload as any).roleId),
+    exchanges,
     receipts: boundaries.map(({ boundaryId, roleId, sourceStateId, semanticCandidate, physicalReceipt }) => ({
-      boundaryId, roleId, sourceStateId, semanticCandidate,
+      boundaryId, call: callByBoundary.get(boundaryId), roleId, sourceStateId, semanticCandidate,
       classification: physicalReceipt?.classification, revision: physicalReceipt?.after?.head,
     })),
     terminal: settled?.terminal,
     assessment: settled?.output,
     judge: (judge?.payload as any)?.reply,
-    providerReviewerSeq: providerReviewers[0]?.seq,
+    providerReviewerSeq: providerReviewers.at(-1)?.seq,
     providerJudgeSeq: providerJudges[0]?.seq,
   };
   writeFileSync(join(root, 'round-bound-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
@@ -1667,13 +1675,22 @@ async function runRoundBoundReview(
     { playbookId: 'review', classification: 'unchanged' },
     { playbookId: 'review', classification: 'one-descendant-commit' },
   ]);
-  expect(evidence.exchanges).toEqual(['reviewer', 'coder', 'reviewer', 'coder', 'reviewer']);
-  expect(reviewerFinishes).toHaveLength(3);
-  expect(providerReviewers).toEqual([expect.objectContaining({
-    playerId: 'acceptance.dev.reviewer',
-    result: expect.objectContaining({ status: 'ok', finalText: reviewerOutput }),
-  })]);
-  expect(providerReviewers[0].seq).toBeLessThan(finalReviewerSequence);
+  expect(exchangeFinishes.map(exchangeIdentity)).toEqual(exchanges);
+  expect(exchanges).toEqual(evidence.receipts.map(({ roleId, call, boundaryId }) =>
+    ({ roleId, call, boundary: boundaryId })));
+  const revisions = git('rev-list', '--reverse', `${proposalRevision}..HEAD`).split('\n');
+  expect(revisions).toHaveLength(2);
+  const liveExchanges = checkReviewHistory(evidence.receipts, [proposalRevision, ...revisions], guard);
+  expect(providerReviewers).toHaveLength(liveExchanges.length);
+  for (const [index, exchange] of liveExchanges.entries()) {
+    const provider = providerReviewers[index];
+    expect(provider).toMatchObject({
+      playerId: 'acceptance.dev.reviewer',
+      result: { status: 'ok', finalText: (exchangeFinishes[exchange].payload as any).finalText },
+    });
+    expect(provider.seq).toBeGreaterThan(sequence.get(exchangeStarts[exchange].sequence)!);
+    expect(provider.seq).toBeLessThan(sequence.get(exchangeFinishes[exchange].sequence)!);
+  }
   expect(finalReviewerSequence).toBeLessThan(judgeStartSequence);
   expect(providerJudges).toEqual([expect.objectContaining({
     visibility: 'hidden',
@@ -1684,18 +1701,6 @@ async function runRoundBoundReview(
   expect(coderJudges.map(({ payload }) => payload)).toEqual([
     expect.objectContaining({ status: 'ok', reply: '{"guard":"committed"}' }),
     expect.objectContaining({ status: 'ok', reply: '{"guard":"committed"}' }),
-  ]);
-  expect(evidence.receipts.map(({ roleId, classification }) => [roleId, classification])).toEqual([
-    ['reviewer', 'unchanged'],
-    ['coder', 'one-descendant-commit'],
-    ['reviewer', 'unchanged'],
-    ['coder', 'one-descendant-commit'],
-    ['reviewer', 'unchanged'],
-  ]);
-  const revisions = git('rev-list', '--reverse', `${proposalRevision}..HEAD`).split('\n');
-  expect(revisions).toHaveLength(2);
-  expect(evidence.receipts.map(({ revision }) => revision)).toEqual([
-    proposalRevision, revisions[0], revisions[0], revisions[1], revisions[1],
   ]);
   expect(lastBoundary?.semanticCandidate).toEqual({ guard });
   expect(judge?.payload).toMatchObject({ status: 'ok', stateId: 'reviewAfterFix' });
