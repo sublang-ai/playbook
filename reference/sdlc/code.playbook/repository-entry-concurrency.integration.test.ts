@@ -13,12 +13,15 @@ import type { RepositoryEntryResult } from './host-capabilities.js';
 
 const exec = promisify(execFile);
 const facadeUrl = new URL('./host-capabilities.js', import.meta.url).href;
+const effectsUrl = new URL('./bin/repository-effects.js', import.meta.url).href;
 const entrySource = `
   import os from 'node:os';
   import { syncBuiltinESMExports } from 'node:module';
   if (process.platform === 'linux') os.userInfo = () => { throw new Error('no passwd entry'); };
   os.hostname = () => process.env.PLAYBOOK_ENTRY_GATE ? 'previous-name' : 'current-name';
   syncBuiltinESMExports();
+  const { _internal } = await import(${JSON.stringify(effectsUrl)});
+  _internal.entryPaths.parent = async () => process.argv[3];
   const { prepareRepositoryEntry } = await import(${JSON.stringify(facadeUrl)});
   const controller = new AbortController();
   const abort = () => controller.abort(new Error('fixture cancellation'));
@@ -111,7 +114,7 @@ describe.skipIf(process.platform === 'win32')('cross-process repository entry (p
     await writeFile(join(control, 'mutations'), '');
     const child = spawn(
       process.execPath,
-      ['--input-type=module', '--eval', entrySource, cwd, cancelWhileWaiting ? 'cancel' : ''],
+      ['--input-type=module', '--eval', entrySource, cwd, cancelWhileWaiting ? 'cancel' : '', scratch],
       {
         env: {
           ...gitEnv,

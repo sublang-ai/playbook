@@ -5,9 +5,9 @@
 
 ## Status
 
-Planned (2026-12-13) on `fix-repository-entry-claims`.
+Task 1 implemented (2026-12-13) on `fix-repository-entry-claims`.
 DECIDE recorded [DR-121](../decisions/121-repository-entry-claims.md) in `872faca8` and refined it through `16423147` and `7ba13b2a`.
-Both implementation tasks remain open.
+Task 2 remains open, including the production switch and final verification.
 
 ## Intent
 
@@ -17,7 +17,7 @@ Preserve the released worktree and session claim protocols.
 
 ## Deliverables
 
-- [ ] Private account namespace and recoverable admission with isolated process tests.
+- [x] Private account namespace and recoverable admission with isolated process tests.
 - [ ] Path-based scope selection, ownership checks at publication and retirement without permanent entry guards.
 - [ ] Regression and concurrency coverage, upgrade guidance and verification results for the final implementation.
 
@@ -27,7 +27,7 @@ Each numbered task is one commit.
 Resolve any discrepancy in the affected specs before coding the change, update the map if needed and report any conflict and its resolution.
 Never write to the account's real claim stores, including through tests or child processes.
 
-1. [ ] **Implement and test admission in isolation.**
+1. [x] **Implement and test admission in isolation.**
    - Build the private namespace selection and admission operations for `reference/sdlc/code.playbook/bin/repository-effects.js` under [[playbook-cli-112](../packages/playbook-cli.md#playbook-cli-112)] and [[playbook-cli-117](../packages/playbook-cli.md#playbook-cli-117)].
    - Give the `repository-entry` suites and their child processes private scratch parents without a public option or environment override. Cover platform selection, concurrent initialization, cleanup, refusal and delayed reclamation [[playbook-cli-118](../packages/playbook-cli.md#playbook-cli-118)].
    - Keep the production switch with Task 2 so there is no mixed protocol.

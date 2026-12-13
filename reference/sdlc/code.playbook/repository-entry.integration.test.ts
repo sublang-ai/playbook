@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { _internal } from './bin/repository-effects.js';
 import {
   createWorktreeHostCapabilities,
   observeGitRepository,
@@ -33,6 +34,7 @@ let scratch: string;
 
 beforeEach(async () => {
   scratch = await realpath(await mkdtemp(join(tmpdir(), 'playbook-entry-')));
+  vi.spyOn(_internal.entryPaths, 'parent').mockResolvedValue(scratch);
   const config = join(scratch, 'gitconfig');
   const templates = join(scratch, 'templates');
   await mkdir(templates);
@@ -58,6 +60,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await rm(scratch, { recursive: true, force: true });
 });
