@@ -33,6 +33,7 @@ import codeRegistry from './code.registry.js';
 import {
   playbookHost,
   runningPackageSpec,
+  runtimeRefusalCases,
   runtimeVerdict,
   runtimeVerdicts,
 } from './test-support/runtime-readiness.js';
@@ -1727,30 +1728,32 @@ describe('playbook launcher — runtime preflight (PBCLI-41)', () => {
     expect(out.calls).toHaveLength(1);
   });
 
-  it.each([
-    ['missing', undefined, 'SDK absent. Reinstall the owner.'],
-    ['missing', '999.0.0', 'Installed SDK has no native executable.'],
-    ['unsupported', '0.0.1', 'Installed 0.0.1 is below the supported floor.'],
-    ['rejected', undefined, 'Probe could not load the adapter module.'],
-  ] as const)('blocks %s (%s) before launch with help and both faults', async (state, installed, diagnostic) => {
-    const out = await launch(async adapter => {
-      if (adapter === 'codex') return runtimeVerdicts(adapter, 'satisfied');
-      if (state === 'rejected') throw new Error(diagnostic);
-      return runtimeVerdicts(adapter, state, { installed, diagnostic });
-    }, { env: {} });
-    expect(out.probed).toEqual(['claude', 'codex']);
+  function expectRuntimeRefusal(out: Awaited<ReturnType<typeof launch>>, credentialFault = false) {
     expect(out.code).toBeGreaterThan(0);
     expect(out.code).not.toBe(127);
     expect(out.calls).toEqual([]);
     expect(out.stdout).toBe('');
     expect(out.stderr).toContain('Usage:');
-    expect(out.stderr).toContain('Adapters not ready: claude, codex');
-    expect(out.stderr).toContain(diagnostic);
-    expect(out.stderr).toContain('claude:');
+    if (credentialFault) expect(out.stderr).toContain('Adapters not ready: claude, codex');
+    else expect(out.stderr).not.toContain('Adapters not ready:');
+  }
+
+  it.each(runtimeRefusalCases)('blocks $label before launch (credential fault: $credentialFault)', async ({
+    label, state, installed, credentialFault,
+  }) => {
+    const diagnostic = `fixture ${label}: check /installation/path.`;
+    const out = await launch(async adapter => {
+      if (adapter === 'codex') return runtimeVerdicts(adapter, 'satisfied');
+      if (state === 'rejected') throw new Error(diagnostic);
+      return runtimeVerdicts(adapter, state, { installed, diagnostic });
+    }, { env: credentialFault ? {} : credentials });
+    expectRuntimeRefusal(out, credentialFault);
+    expect(out.probed).toEqual(['claude', 'codex']);
     if (state === 'rejected') {
-      expect(out.stderr).toContain('runtime probe failed');
+      expect(out.stderr).toContain(`claude: runtime probe failed: ${diagnostic}`);
       expect(out.stderr).not.toContain('After repair');
     } else {
+      expect(out.stderr).toContain(`claude: ${diagnostic}`);
       expect(out.stderr).toContain(runningPackageSpec);
       expect(out.stderr).toContain(`node ${adapterSdk.shellQuote(fileURLToPath(new URL('./bin/playbook.js', import.meta.url)))}`);
     }
@@ -1770,7 +1773,7 @@ describe('playbook launcher — runtime preflight (PBCLI-41)', () => {
       }),
     ] : runtimeVerdicts(adapter, 'satisfied'), { config: openCodeConfig() });
     expect(out.probed).toEqual(['claude', 'opencode']);
-    expect(out.calls).toEqual([]);
+    expectRuntimeRefusal(out);
     expect(out.stderr).toContain(sdkDiagnostic);
     expect(out.stderr).toContain(cliDiagnostic);
     expect(out.stderr).not.toContain('npm install');
@@ -1785,7 +1788,7 @@ describe('playbook launcher — runtime preflight (PBCLI-41)', () => {
     [{ ...playbookHost, path: '/other/playbook' }, 'Repair the host at /other/playbook.'],
   ] satisfies [RuntimeRepairGuidance, string][])('retains %j without adding a Playbook repair', async (guidance, diagnostic) => {
     const out = await launch(async adapter => runtimeVerdicts(adapter, 'missing', { guidance, diagnostic }));
-    expect(out.calls).toEqual([]);
+    expectRuntimeRefusal(out);
     expect(out.stderr).toContain(`claude: ${diagnostic}`);
     expect(out.stderr).toContain(`codex: ${diagnostic}`);
     expect(out.stderr).not.toMatch(/npm install|After repair|Running package to repair/);
@@ -1796,9 +1799,12 @@ describe('playbook launcher — runtime preflight (PBCLI-41)', () => {
     async culprit => {
       const sdkDiagnostic = 'Supply the client to the running installation.';
       const cliDiagnostic = 'Install the required CLI before continuing.';
+      const claudeDiagnostic = 'Repair the Claude SDK.';
       const config = openCodeConfig();
       const out = await launch(async adapter => {
-        if (adapter !== 'opencode') return runtimeVerdicts(adapter, culprit === 'neither' ? 'missing' : 'satisfied');
+        if (adapter !== 'opencode') return runtimeVerdicts(adapter, culprit === 'neither' ? 'missing' : 'satisfied', {
+          diagnostic: claudeDiagnostic,
+        });
         return [
           runtimeVerdict(sdk, culprit === 'sdk' ? 'missing' : 'satisfied', {
             diagnostic: sdkDiagnostic,
@@ -1810,12 +1816,13 @@ describe('playbook launcher — runtime preflight (PBCLI-41)', () => {
           }),
         ];
       }, { config, ephemeralNpx: true, argv: ['--theme-diagnostics', 'entry with spaces'] });
-      expect(out.calls).toEqual([]);
+      expectRuntimeRefusal(out);
       expect(out.stderr.includes(sdkDiagnostic)).toBe(culprit === 'sdk');
       expect(out.stderr.includes(cliDiagnostic)).toBe(culprit === 'cli');
       const cmd = `npx -y -p ${runningPackageSpec} -p ${sdk.repairSpec} playbook --theme-diagnostics 'entry with spaces'`;
       expect(out.stderr).toContain(cmd);
-      expect(out.stderr.indexOf(cmd)).toBeGreaterThan(out.stderr.indexOf(cliDiagnostic));
+      const refusal = { sdk: sdkDiagnostic, cli: cliDiagnostic, neither: claudeDiagnostic }[culprit];
+      expect(out.stderr.slice(0, out.stderr.indexOf(cmd))).toContain(refusal);
       expect(out.stderr.match(/npx -y/g)).toHaveLength(1);
     },
   );
