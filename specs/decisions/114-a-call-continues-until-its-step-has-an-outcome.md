@@ -25,7 +25,9 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
   - it must pick a declared outcome or answer that none fits, and that answer parks the run for Boss as a runtime defect.
 - Each earlier fix handled one more shape of unusable reply: an empty one, a judge reply without a guard, a commit claimed and not made, more than one commit, a commit that carried earlier changes, a judge reply of the wrong shape.
 - A reply such as "subagents are on it and I will report back" fits none of them.
-  Claude's runtime starts subagents in the background by default, and what becomes of such work when the turn ends is each provider's: a one-shot Claude run kills the tasks it held its result for [[2]], and OpenCode may deliver delayed work to the same session later [[3]].
+  Cligent 0.41.0 requests foreground execution for new Claude Agent and Task calls, with a query-level background-task switch in auto mode, while documented exceptions can still leave work running [[2]].
+  OpenCode may deliver delayed work to the same session later [[3]].
+  A player must still wait for and verify work it starts before reporting the step's result.
 - Two facts of today shape the design:
   - every step that calls a player can ask Boss, because the compiler adds the asking outcome and its wait to each one ([DR-038](038-universal-run-resumption.md));
   - the working calls of a parallel state run as one cohort in which a member's failure cancels its siblings ([DR-067](067-parallel-proposals-through-the-shared-factory.md)).
@@ -102,7 +104,7 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 - The adjudication makes the reading in its one reply and, where it reads a reply as not yet an outcome, writes the follow-up there [[call-continuation-8](../packages/call-continuation.md#call-continuation-8)].
   The last two readings of §2 replace its answer that no outcome fits ([DR-089](089-judge-replies-take-the-machines-shapes.md)).
 - It stays a fresh, tool-free call, and decides no repository fact: an outcome's effect is still proved by the receipt alone.
-- It is given bounded evidence, and is told what the bound leaves out: the step's instruction and declared outcomes, the call's exchanges, the run's exchanges with Boss, the runtime's finding from the cumulative receipt, the work the player's runtime reported that the turn left running [[2]], and what is left of the allowance.
+- It is given bounded evidence, and is told what the bound leaves out: the step's instruction and declared outcomes, the call's exchanges, the run's exchanges with Boss, the runtime's finding from the cumulative receipt, any optional observation of work the turn left running, and what is left of the allowance.
 - The scope of a follow-up is one authored instruction, the runtime's for every playbook, and not a list of permitted messages [[call-continuation-9](../packages/call-continuation.md#call-continuation-9)]:
   - it may say whatever helps the player finish the step as its playbook wrote it;
   - it speaks as the Captain, and states nothing the supplied evidence does not show;
@@ -159,7 +161,8 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
 ### 8. Adoption
 
-- The player result contract, and the host's bridge that validates each result of a player call, admit the optional observation of work left running [[2]] before a Cligent that emits it is adopted; where it is absent, nothing else changes [[call-continuation-19](../packages/call-continuation.md#call-continuation-19)].
+- The player result contract, and the host's bridge that validates each result of a player call, admit an optional observation of work left running before adopting a runtime that emits it.
+  Where it is absent, nothing else changes [[call-continuation-19](../packages/call-continuation.md#call-continuation-19)].
 - The linker definition that states the runtime's re-ask, adjudication reply, and retry changes with them, and SLC adopts the release that carries it before it compiles against that release [[4]].
 
 ### 9. What changes in the records amended
@@ -193,11 +196,11 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 - The change is in the runtime and the shell: the adjudication's instruction, evidence, and reply, the player prompt's blocks, the gate and continuation of a logical operation, the journal, the result contract, the linker definition, and the published cause.
 - A host sees each follow-up as another call of the same step by the same player, a parked call as the failed step it sees today, and one new cause; Spex's catalogue of causes gains it.
 - The saved logical operation and the journal gain members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
-- Cligent can make the unfinished case a fact instead of a reading, by reporting work a turn left running [[2]]; nothing here waits for it, and neither that report nor its absence shows what finished.
+- An optional runtime observation of work left running can inform the reading, and neither that observation nor its absence shows what finished.
 
 ## References
 
 [1]: https://github.com/sublang-ai/slc/blob/main/specs/decisions/053-recovery-controller-discrimination.md "SLC DR-053: Recovery-capable controller discrimination"
-[2]: https://github.com/sublang-ai/cligent/blob/main/specs/decisions/053-a-turn-reports-the-work-it-left-running.md "Cligent DR-053: A turn reports the work it left running"
-[3]: https://github.com/sublang-ai/cligent/blob/main/specs/packages/adapters/opencode.md#opencode-6 "Cligent opencode-6: delayed background work from an earlier invocation"
+[2]: https://github.com/sublang-ai/cligent/blob/v0.41.0/specs/decisions/057-foreground-claude-subagents.md "Cligent DR-057: Foreground Claude Subagents"
+[3]: https://github.com/sublang-ai/cligent/blob/v0.41.0/specs/packages/adapters/opencode.md#opencode-6 "Cligent opencode-6: delayed background work from an earlier invocation"
 [4]: https://github.com/sublang-ai/slc/blob/main/specs/decisions/028-contract-based-adoption-without-recompilation.md "SLC DR-028: Contract-based adoption without recompilation"

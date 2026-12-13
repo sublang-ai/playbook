@@ -14,7 +14,7 @@ This package specifies the generic `playbook` launcher, local `playbook add` reg
 #### playbook-cli-1
 
 Where `@sublang/playbook` is installed, the package shall expose a `playbook` executable.
-When the user invokes the interactive form of `playbook` without `--config`, `--help`, `-h`, `--list`, or `--theme-diagnostics`, the command shall resolve its top-level config (seeding it when absent per [[playbook-cli-3](#playbook-cli-3)]), compose the Captain projection of [[playbook-cli-8](#playbook-cli-8)], run the launcher-owned readiness gate of [[playbook-cli-12](#playbook-cli-12)], and, when readiness passes, prepare and attach the gated managed tmux-play presenter ([[release-14](release.md#release-14)]) of [[playbook-cli-49](#playbook-cli-49)], consuming launcher-owned session, working-directory, provisioning, and overlay arguments rather than forwarding them.
+When the user invokes the interactive form of `playbook` without `--config`, `--help`, `-h`, `--list`, or `--theme-diagnostics`, the command shall resolve its top-level config (seeding it when absent per [[playbook-cli-3](#playbook-cli-3)]), compose the Captain projection of [[playbook-cli-8](#playbook-cli-8)], check credentials [[playbook-cli-12](#playbook-cli-12)] and runtimes [[playbook-cli-39](#playbook-cli-39)], and, when readiness passes, prepare and attach the gated managed tmux-play presenter ([[release-14](release.md#release-14)]) of [[playbook-cli-49](#playbook-cli-49)], consuming launcher-owned session, working-directory, provisioning, and overlay arguments rather than forwarding them.
 The managed grammar shall accept only optional repeated `--with <path>`, optional repeated `--module <id>=<specifier>` under [[playbook-cli-96](#playbook-cli-96)], optional `--no-provision`, optional `--cwd <path>` on a fresh launch, and one optional `--session <id>` selector, and shall reject unknown tmux-play options rather than forwarding them across the managed durability boundary.
 When the user invokes `--theme-diagnostics` without `--config`, the command shall perform the same shared-config composition and readiness gate, launch the stock tmux-play diagnostic subprocess ([[release-14](release.md#release-14)]) with the composed config and inherited streams, consume launcher-owned overlay, supplied-module, and provisioning arguments, and forward the remaining diagnostic arguments verbatim.
 When the user supplies `--config <path>`, the command shall launch the stock tmux-play subprocess ([[release-14](release.md#release-14)]) with that path and inherited streams, bypass config seeding, composition, readiness, durable-session preparation, and managed attachment, reject every managed selector, overlay, or supplied module, and add no second config argument.
@@ -100,6 +100,7 @@ Every enabled playbook's `roles` map shall cover its manifest `requiredRoleIds` 
 The roles in each manifest `concurrentRoleSets` member under [[playbook-captain-5](playbook-captain.md#playbook-captain-5)] shall bind to pairwise-distinct player ids.
 An unreferenced top-level player shall remain valid but shall enter neither the host roster nor readiness checks.
 The launcher shall validate and normalize those agent blocks and the presentation fields through the installed cligent tmux-play config loader before preparing or importing a registry, so both front ends consume the same adapter, effort, permission, layout, notification, and theme semantics.
+The launcher shall reject any unrecognized adapter without substitution or session conversion ([DR-120](../decisions/120-playbook-installs-the-agent-sdks.md)).
 Whenever a Captain, player, or role supplies `fastMode`, a `subagentModel` string, or `subagentEffort`, the launcher shall delegate capability validation of that literal `true` or `false`, that model string, or that effort string to the installed cligent contract before registry preparation, import, readiness, or host work and shall maintain no adapter support list of its own ([DR-027](../decisions/027-runtime-compatibility-from-cligent.md)).
 A config that still carries a top-level `profiles` map or an agent-block
 `profile` key shall be migrated in place on the next launch, with the
@@ -121,7 +122,7 @@ When the user invokes `playbook` with `--help` or `-h`, the command shall print 
 The help text shall include the resolved top-level config path, the auth or CLI setup pointers for known adapters, and a recipe showing how to retune top-level `captain` and `players` blocks while binding each playbook role explicitly.
 The help text shall distinguish fresh managed `playbook [--cwd <path>] [--with <path>...] [--module <id>=<specifier>...] [--no-provision]`, selected managed `playbook --session <id> [--with <path>...] [--module <id>=<specifier>...] [--no-provision]`, raw `playbook --config <path> [tmux-play arguments...]`, and composed `playbook --theme-diagnostics [diagnostic arguments...]` forms.
 The help text shall state that only the fresh managed form accepts `--cwd`, that a selected form retains its stored working directory and accepts overlays only as opening current-config inputs, that `--module <id>=<specifier>` supplies a playbook's module ahead of its `from` under [[playbook-cli-96](#playbook-cli-96)], and that `playbook --session <id>` and `playbook run --session <id> [reply]` reopen one logical Captain session through [[playbook-cli-49](#playbook-cli-49)].
-When the readiness gate of [[playbook-cli-12](#playbook-cli-12)] blocks a composed launch, the command shall print the same help content to stderr, additionally name every failing adapter id, exit nonzero with a status distinct from `127`, and shall not prepare a managed session or launch a stock tmux-play subprocess.
+When a credential failure [[playbook-cli-12](#playbook-cli-12)] or runtime failure [[playbook-cli-40](#playbook-cli-40)] blocks a composed launch, the command shall print the same help content to stderr, additionally name every failing adapter id, exit nonzero with a status distinct from `127`, and shall not prepare a managed session or launch a stock tmux-play subprocess.
 
 #### playbook-cli-49
 
@@ -218,18 +219,21 @@ Where the shared config at the resolved top-level path carries the retired top-l
 The diagnostic shall name the removed `run` key and direct the user to the shared top-level `captain`, top-level `players`, and `playbooks.<id>.roles` blocks.
 The command shall never silently ignore the retired defaults, because doing so could bind a different Captain or player lineup after a major-version upgrade.
 
-### Adapter SDK availability
+### Runtime readiness report
 
 #### playbook-cli-40
 
-Where interactive or headless launch performs readiness, when a configured adapter is unavailable or incompatible, the command shall fail before Agent work with a complete actionable report:
+When a runtime check fails [[playbook-cli-39](#playbook-cli-39)], either front end shall block launch before agent work and give one stderr report covering all applicable cases ([DR-120](../decisions/120-playbook-installs-the-agent-sdks.md)):
 
-- determine runtime identity, availability, supported versions and repair facts through installed Cligent rather than a duplicated adapter/SDK table [[release-12](release.md#release-12)];
-- distinguish an absent or damaged included SDK, an unsupported native host, a too-old runtime, and an optional external runtime, naming actual and required versions where available;
-- for the included Claude and Codex stacks, target repair or upgrade of the running Playbook installation's dependency tree, never assume that adding a sibling global SDK overrides its nested SDK, and preserve the actual running package version and invocation in any executable re-run;
-- for remaining optional adapters, preserve Cligent's exact repair specifications and the install-versus-ephemeral-tree distinction, with an ephemeral re-run carrying every required optional SDK rather than a missing-only subset;
-- preserve consumed stdin as quoted positional data behind one effective `--` terminator in a printed headless re-run, preserve the original argv, and place required external CLI installation steps before that re-run;
-- report credential readiness independently [[playbook-cli-12](#playbook-cli-12)], including both faults where both exist, return nonzero distinct from `127`, and retain the raw `--config` gate bypass [[playbook-cli-1](#playbook-cli-1)].
+| Case | Report |
+| --- | --- |
+| Refused runtime | Name the adapter and print Cligent's `diagnostic` unchanged for each refusal. Preserve the action specified by `repair.guidance`, including ordered commands, the owning host and path, manual instructions or a reason no install is appropriate. Never invent an SDK installation command or run a repair. |
+| Rejected probe | Identify the adapter and probe error without inferring a missing SDK. |
+| Concurrent credential failure | Include the independent credential result [[playbook-cli-12](#playbook-cli-12)]. |
+| Running Playbook identified as the host to repair | Add its exact package name and version and the invocation to repeat after repair. |
+| Ephemeral npm exec | After all prerequisites, show a fresh invocation pinned to the running Playbook version. Include each distinct required peer SDK absent from Playbook's own dependencies [[release-12](release.md#release-12)] at its verdict's `repair.spec`, including peers already available in the original tree. |
+| Any printed re-run | Label it as a step after repair. Preserve the original arguments with shell quoting. Append consumed headless stdin verbatim as one quoted positional argument behind one effective `--` terminator [[playbook-cli-18](#playbook-cli-18)]. |
+| Interactive or headless failure | Preserve interactive help and failure status [[playbook-cli-6](#playbook-cli-6)] or the headless error prefix, argument exit status and empty stdout [[playbook-cli-18](#playbook-cli-18)]. |
 
 ### Config overlays
 
@@ -377,6 +381,7 @@ order: `claude`, then `codex` ([DR-096](../decisions/096-a-second-adapter-review
   [[playbook-cli-39](playbook-cli.md#playbook-cli-39)] shall take no part in
   this selection, so writing the file stays synchronous and depends on no
   installed runtime.
+The starter's setup guidance shall distinguish the Claude and Codex SDKs installed by Playbook [[release-12](release.md#release-12)] from the credentials users supply [[playbook-cli-12](#playbook-cli-12)] and direct runtime failures to the launcher's repair report [[playbook-cli-40](#playbook-cli-40)].
 The starter config shall carry no `profiles` map: Captain settings shall be inline under top-level `captain`, player settings shall be inline under top-level `players`, and each playbook shall contain only explicit role bindings ([DR-032](../decisions/032-explicit-roles-session-players.md)).
 Every seeded agent — the Captain and the four players — shall set
 `permissions.mode: auto`, so each runs in cligent's profile-scoped
@@ -399,7 +404,7 @@ Where either shared front end runs the readiness gate
 [[playbook-cli-6](playbook-cli.md#playbook-cli-6)]), the command shall collect
 the declared `adapter` values from the normalized launch plan — the
 `captain.adapter` and every referenced player's `adapter` — and treat
-each adapter as ready when any of its environment forms is set or its
+each adapter with a known credential predicate as credentialed when any of its environment forms is set or its
 sign-in folder exists, reading no form's value
 ([DR-097](../decisions/097-readiness-reads-each-agents-token-forms.md)):
 
@@ -408,58 +413,29 @@ sign-in folder exists, reading no form's value
 | `claude` | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` | `$HOME/.claude/` |
 | `codex` | `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` | `$HOME/.codex/` |
 
-When any declared adapter with a known readiness predicate is not
-ready, the command shall block the launch per
+When any declared adapter with a known credential predicate lacks credentials, the command shall block the launch per
 [[playbook-cli-6](playbook-cli.md#playbook-cli-6)].
 For every distinct adapter value other than `claude` or `codex`, the
 command shall emit one stderr warning and shall exclude that adapter
-from the blocking readiness result.
+from the blocking credential result only.
 Playbook registry entries shall not define adapter or credential
 readiness predicates; readiness remains launcher-owned
 ([DR-009](../decisions/009-generic-playbook-cli-and-registry.md) §7).
 
 #### playbook-cli-39
 
-Where the command determines adapter runtime availability
-([[playbook-cli-40](playbook-cli.md#playbook-cli-40)]), it shall probe each
-distinct declared adapter by constructing cligent's corresponding
-adapter and awaiting its `isAvailable()`.
-The gate shall derive each adapter's runtimes, supported floors, and
-repair specifiers from cligent's shipped runtime descriptor
-(`@sublang/cligent/runtime-targets`) and shall hold no adapter-to-SDK
-version knowledge of its own; only the cligent module path that exports
-each adapter class is this package's to know
-([DR-027](../decisions/027-runtime-compatibility-from-cligent.md)).
-The gate shall cover every declared adapter for which the descriptor
-publishes runtime targets. `gemini`'s former exemption ends: its
-missing-SDK rationale was true but incomplete, because its CLI can be
-absent or below cligent's floor, and the descriptor names both.
-Where an adapter is unavailable, the gate shall classify each of its
-descriptor runtimes through cligent's structured verdict and shall
-report only the runtimes at fault: an `opencode` failure whose CLI is
-present and in range names the SDK alone.
-The probe shall be the adapter's own loader rather than a resolution
-check: it performs the same dynamic import the adapter performs at run
-time, from the same installed module scope, so a passing probe cannot
-disagree with a failing run
-([DR-027](../decisions/027-runtime-compatibility-from-cligent.md) §2).
-A resolution-based probe shall not be substituted: neither SDK exports
-`./package.json` and `@openai/codex-sdk` is ESM-only, so
-`createRequire(...).resolve()` reports both absent when present.
+Where either front end runs readiness, the command shall call the running installation's `getAgentRuntimeReadiness` [[release-14](release.md#release-14)] once per distinct adapter in the normalized Captain and referenced player set [[playbook-cli-12](#playbook-cli-12)], regardless of the credential result ([DR-027](../decisions/027-runtime-compatibility-from-cligent.md)).
+It shall use the returned verdicts for every required runtime without a second probe, a local version comparison or an adapter-to-SDK table.
 
-An adapter whose module cannot be imported at all shall be treated as
-unavailable, not as an internal error.
-An adapter with no published runtime targets shall be excluded from the
-result and shall reuse the single unknown-adapter warning of
-[[playbook-cli-12](#playbook-cli-12)] rather than emitting a second one.
-Each probe shall run at most once per distinct adapter per invocation.
+| Probe result | Runtime gate |
+| --- | --- |
+| `satisfied`, `untested` or `unknown` | Admit the runtime, including a usable version above the tested target or one whose version is unreadable. |
+| `missing` or `unsupported` | Block launch and report only the refused runtimes. An installed runtime can be `missing` if unusable. |
+| Probe rejects | Block on the adapter whose readiness could not be established. |
 
-Where the interactive launcher runs the gate, the probe shall run over
-the adapters of the composed config, alongside the
-[[playbook-cli-12](#playbook-cli-12)] credential check, and both results shall be
-reported together before returning the non-`127` readiness exit code.
-Where `playbook run` hosts a new Captain turn ([[playbook-cli-20](#playbook-cli-20)]), the probe shall run over the same normalized Captain and player adapter values as interactive mode, after installed-cligent config validation and complete catalog preparation/import but before host construction, so no agent call or turn work precedes it.
-A failure shall exit with the argument exit code and the same named remedy, with stdout empty.
+The command shall collect all runtime and credential failures before reporting them [[playbook-cli-40](#playbook-cli-40)].
+Interactive launch shall check the composed config before preparing a managed session or launching the diagnostic subprocess, with raw `--config` bypassing the launcher gate [[playbook-cli-1](#playbook-cli-1)].
+For a new Captain turn, `playbook run` shall check after config validation and complete catalog preparation and import but before host construction [[playbook-cli-20](#playbook-cli-20)].
 
 #### playbook-cli-100
 
@@ -1344,6 +1320,7 @@ shall fail unless the command creates that file from the bundled starter config,
 
 - every agent takes effort `medium` in every row, except the both row's `dev.reviewer`;
 - each direct-service row carries the literal Claude Fable 5.2 / Opus 5.5 or GPT-6 Astra / GPT-6.1 Sol model IDs; a custom Claude endpoint and a custom Codex provider in a local or explicitly scoped settings file each omit both models for that adapter independently of credential selection [[playbook-cli-11](#playbook-cli-11)];
+- each seeded file shall distinguish SDK installation from credential setup and direct the user to the runtime repair report [[playbook-cli-11](#playbook-cli-11)].
 - each row shall be driven by an injected home directory and an explicit environment, so no case depends on the machine running the suite;
 - seeding twice in one invocation shall write one file and select one lineup;
 - a session `playbook run` starts on the both row's seed shall continue through `run --session` on that seed, its turn count advancing and its provider resumed [[playbook-cli-11](#playbook-cli-11)].
@@ -1388,7 +1365,7 @@ The suite shall further fail unless a config binding the non-ASCII role keys `�
 
 #### playbook-cli-16
 
-When the test suite runs the readiness gate over a composed config,
+Where the runtimes are usable [[playbook-cli-39](#playbook-cli-39)], when the test suite runs the credential gate over a composed config,
 the test suite shall fail unless: a config whose adapters all have
 credentials present launches tmux-play; a config with a missing
 `claude` or `codex` credential blocks the launch, prints the help
@@ -1482,8 +1459,17 @@ When the integration suite exercises configured filesystem registry preparation 
 
 #### playbook-cli-41
 
-When the integration suite exercises the adapter SDK preflight over an injected probe, the suite shall fail unless both front ends derive the same deduplicated adapter set from the normalized plan; available runtimes proceed; missing and unsupported runtimes block before host construction with cligent's exact pinned repairs and distinguish absence from version skew; credential and SDK failures report together; descriptor coverage includes `gemini` and precise `opencode` culprits; raw interactive `--config` bypasses the gate; and each adapter is probed at most once (verifying [[playbook-cli-40](#playbook-cli-40)], [[playbook-cli-39](#playbook-cli-39)]).
-Where the run is in an ephemeral npm exec tree, the suite shall further fail unless stdin is drained before preparation, import, and readiness; the remedy includes every lineup SDK, the pinned running package, and the complete original run argv; consumed stdin is appended verbatim and shell-quoted behind one effective terminator; an already active terminator is reused; a `--` consumed as `--with`'s value is not mistaken for a terminator; and prerequisite CLI installs precede the replay (verifying [[playbook-cli-40](#playbook-cli-40)], [[playbook-cli-18](#playbook-cli-18)]).
+When integration tests exercise both front ends with normalized launch plans, the suite shall verify the following readiness cases:
+
+| Case | Required observation |
+| --- | --- |
+| Repeated adapters, unreferenced players and raw interactive `--config` | One probe per distinct referenced adapter, none for unused players or the raw launch [[playbook-cli-39](#playbook-cli-39)] [[playbook-cli-1](#playbook-cli-1)]. |
+| Usable runtimes | Each of `satisfied`, `untested` and `unknown` permits launch with credentials [[playbook-cli-39](#playbook-cli-39)]. |
+| Absent SDK, installed but unusable runtime, below-floor version or rejected probe | Failure before host construction names the actual faults alongside independent credential failures, with the appropriate exit status and no headless stdout [[playbook-cli-39](#playbook-cli-39)] [[playbook-cli-40](#playbook-cli-40)]. |
+| Managed OpenCode SDK and CLI, singly or jointly unavailable | Only the failing runtimes appear, each with its own diagnostic [[playbook-cli-40](#playbook-cli-40)]. |
+| Command, host, manual, restart, Node version and unsupported-host guidance | The report preserves Cligent's diagnostic without guessing a repair. A Playbook host repair identifies the running package version and invocation [[playbook-cli-40](#playbook-cli-40)]. |
+| Ephemeral npm exec with a mixed lineup | CLI prerequisites precede the re-run. It pins Playbook and all required user-supplied SDKs, including already available ones, without adding the host's SDKs separately [[playbook-cli-40](#playbook-cli-40)]. |
+| Headless re-run with stdin | Stdin drains before preparation, import and readiness [[playbook-cli-18](#playbook-cli-18)]. The command preserves argv and quoted stdin, reuses an active `--` and distinguishes a `--` consumed as a `--with` value [[playbook-cli-40](#playbook-cli-40)]. |
 
 #### playbook-cli-42
 

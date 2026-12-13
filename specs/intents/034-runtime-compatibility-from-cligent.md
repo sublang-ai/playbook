@@ -23,8 +23,7 @@ absent.
       state the delegated contract.
 - [x] The gate module derives adapter runtimes, floors, and remedies from
       `@sublang/cligent/runtime-targets`, keeps only module-path knowledge,
-      and covers every declared adapter with published targets, `gemini`
-      included.
+      and covers every declared adapter with published targets.
 - [x] An unusable adapter reports per-runtime verdicts: absent runtimes as
       not installed, below-floor runtimes as unsupported with installed and
       required versions, each with cligent's pinned repair.
@@ -42,7 +41,7 @@ green at its boundary.
 
 1. [x] **Record the delegation.**
        Record DR-027; amend playbook-cli-39 for the descriptor-derived map and the
-       end of `gemini`'s exemption, playbook-cli-40 for the unsupported verdict and
+       inclusion of CLI-only targets, playbook-cli-40 for the unsupported verdict and
        pinned remedies, playbook-cli-41 for their test counterparts, release-12 to
        drop the identity requirement in favor of no declaration, and
        release-27 to verify the absence; add the DR-027 and IR-034 rows to
@@ -69,8 +68,7 @@ green at its boundary.
   the same pinned install; the two states are never conflated.
 - An `opencode` failure names only the half that is actually at fault when
   the other half is present and in range.
-- A `gemini` lineup with the CLI absent or below floor blocks at the gate
-  rather than failing mid-turn.
+- An absent or below-floor CLI blocks at the gate before a turn starts.
 - Under `npx` / `npm exec`, the re-run line names every required SDK at
   cligent's pinned repair spec.
 - `package.json` lists no agent SDK under `peerDependencies` or
