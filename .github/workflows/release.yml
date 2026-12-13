@@ -162,6 +162,11 @@ jobs:
         # text remains opaque to `gh release create --notes-file`.
         run: node scripts/check-release-metadata.mjs "$GITHUB_REF_NAME" /tmp/release-notes.md
 
+      - name: Check release source and prepared notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/artifact-policy.mjs release-file "$(git rev-parse HEAD)" /tmp/release-notes.md
+
       - name: Publish to npm with provenance
         # RELEASE-8 / RELEASE-9: --provenance attaches a signed
         # attestation linking the tarball to this workflow run;

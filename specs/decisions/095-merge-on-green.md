@@ -24,15 +24,14 @@ Commits made on GitHub bypass the local pre-push check.
 
 ## Decision
 
-- `main` is protected: a merge into it requires every job of the CI workflow to have passed on the pull request's head, with no requirement that the branch be up to date with `main`, so a green run stands until the branch itself changes.
+- `main` is protected: a merge into it requires every job of the CI workflow and the artifact-policy status to have passed on the pull request's head, with no requirement that the branch be up to date with `main`, so a green run stands until the branch itself changes.
 - A pull request merges with a merge commit by GitHub's auto-merge once its checks pass, the maintainer having asked for the merge when the pull request was ready, so no interval stands between green and merged for `main` to move in.
 - The CI workflow runs one run per pull-request head: a push to the branch cancels the run of the head it supersedes, while a push to `main` cancels nothing.
 - A pull request runs the whole workflow, including the native Windows storage check; no macOS job, reduced pull-request matrix or nightly run is introduced.
 - A base branch is never deleted while a pull request still targets it.
 - Before a push, the developer/agent runs the pre-push check — no conflict marker left in the tree, valid messages on outgoing commits, `spex lint` and the type check — so a push never carries what the first CI minute would refuse.
-- The pre-push check and an existing required CI job use the same standalone check for malformed credits, other trailers and agent session links on every commit the push or pull request adds.
-  It requires only Bash and Git so other repositories can reuse it.
-  The check accepts a credited model by its versioned spelling alone, without a model catalog or any claim to verify which model ran.
+- A shared Node.js validator checks outgoing commits locally and validates introduced commits, PR text and release notes in trusted workflows.
+  AI credits must name the versioned model that actually ran.
 - A test a change adds or changes is deterministic by construction: it takes no order from a tool's or a directory's listing but sorts both sides or reads the order its subject promises, bounds no step by wall-clock time but by the event the behavior names, counts no tool's calls exactly but asserts where they went, and scripts a fault to outlast every call that may consume it before the call under test.
 
 ## Consequences
@@ -41,7 +40,8 @@ Commits made on GitHub bypass the local pre-push check.
 - A conflicting pull request waits until its branch merges `main` and passes again; a merely stale one does not.
 - The required checks are the workflow's check names, so renaming, adding or removing a CI job changes them: the merge-gate audit fails until its list follows, and the branch protection must follow too, since a renamed job's old check never reports and blocks every merge.
 - Existing tests are not swept for the determinism rule; a test that breaks it comes under it when a change touches it.
-- A bad commit message fails the existing licensing job, so the required check names and branch protection stay unchanged.
-- The `release` merge-gate audit checks cancellation, required job names, refusal of conflict markers and both paths through the commit message check.
+- The artifact-policy status checks PR text on edits independently of CI.
+  The operator adds the status to the required checks for `main`.
+- The `release` merge-gate audit checks cancellation, required statuses, refusal of conflict markers and both paths through the commit message check.
   A review audits each added or changed test for determinism.
 - The branch protection on `main` and the repository's permission to auto-merge are the operator's to set; the record names them so a person can check them against the specs.

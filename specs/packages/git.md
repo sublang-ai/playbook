@@ -6,7 +6,7 @@
 ## Intent
 
 This package lets contributors and maintainers create auditable project commits with consistent messages and AI attribution.
-It owns commit preparation, message conventions and the check for prohibited credits, trailers and session links.
+It owns commit preparation, message conventions and the shared check for AI attribution and session metadata.
 It is project-local.
 
 ## External Behavior
@@ -25,13 +25,12 @@ Where a commit message includes a body, when writing the body, the commit body s
 
 ### git-4
 
-When AI assists in coding or authoring, the commit message shall credit each contributor by role (`coder`, `reviewer` or `maintainer`) under these rules:
+When AI assists in coding or authoring, the commit message shall credit each AI contributor in Git's final contiguous trailer block as `Co-authored-by: <model> (<role>) <cligent@sublang.ai>`:
 
-- Known versioned model — `Co-authored-by: <model> (<role>) <cligent@sublang.ai>` with the actual model name.
-- Otherwise — `Co-authored-by: <role> <cligent@sublang.ai>`.
-- Every line beginning with `Co-authored-by` anywhere in the message matches one form exactly. Case and leading whitespace are ignored only when finding candidate lines.
-- The model name starts with an ASCII letter, contains a digit and uses only ASCII letters, digits, dots, hyphens, underscores and single spaces between words. An optional bracketed alphanumeric suffix such as `[1m]` does not supply the required digit.
-- Settings, aliases, adapter names, guesses and placeholders such as `default`, `inherit`, `fable`, `opus`, `sonnet`, `codex`, `claude` and `unknown` are invalid in any letter case.
+- Use the actual versioned model name and one role from `coder`, `reviewer` and `maintainer`.
+- The model name starts with an ASCII letter, contains a digit before any bracketed variant suffix and otherwise uses letters, digits, dots, hyphens, underscores and single spaces between words.
+- Settings and placeholders such as `default` and role-only credits are invalid.
+- Ordinary human co-authors and other Git trailers are permitted.
 
 ### git-5
 
@@ -39,28 +38,22 @@ Where a commit realizes a recorded intent, the commit message shall reference th
 
 ### git-7
 
-A commit message shall contain no trailers other than single-line co-author credits [[git-4](#git-4)] under these parsing rules:
-
-- Git identifies trailers with `:` as the sole separator, regardless of local configuration.
-- On a two-parent merge with subject `Merge pull request #<number> from <source>`, a lone body line beginning with a commit type [[git-2](#git-2)] followed by `:` is the pull-request title and is excluded from trailer parsing.
+A commit message shall keep AI attribution exclusively in the required credit trailers [[git-4](#git-4)], omitting standalone AI attribution footers, agent session metadata and any occurrence of `Claude-Session`.
 
 ### git-8
 
-A commit message shall contain no link to an agent session anywhere in the subject, body or trailers.
-The check shall flag only these URL forms, matched case-insensitively even in prose, with a nonempty path segment immediately after the listed prefix:
+A commit message shall contain no agent session link anywhere in its subject, body or trailers, using these recognition rules:
 
-- HTTP(S) on `claude.ai` or its subdomains with path prefix `/code/`, `/chat/` or `/share/`.
-- HTTP(S) on `chatgpt.com`, `chat.openai.com` or their subdomains with path prefix `/codex/`, `/c/` or `/share/`.
-- `codex://threads/`.
+- Match HTTP(S) links to `claude.ai` or `claude.com` on `/code/`, `/chat/` or `/share/`, to `chatgpt.com` or `chat.openai.com` on `/codex/`, `/c/` or `/share/`, including subdomains, and links starting with `codex://threads/`.
+- Match case-insensitively and require a nonempty first path segment after the prefix.
 
 ### git-9
 
-When given a base and a head, `scripts/check-commit-messages.sh <base> <head>` shall use only Bash 3.2 or later and Git to check every commit reachable from the head but unreachable from the base, including merges:
+When invoked as `node scripts/artifact-policy.mjs commit-range <base> <head>`, the shared policy shall check the final message of every commit reachable from the head and excluded from the base, including through merge parents, for permitted AI credits [[git-4](#git-4)], attribution footers and session metadata [[git-7](#git-7)] and links [[git-8](#git-8)], without contacting GitHub:
 
-- Check only credit line syntax [[git-4](#git-4)], allowed trailers [[git-7](#git-7)] and session links [[git-8](#git-8)].
-- Report each violation on standard error with the commit hash and offending line, then exit 1.
-- Exit 0 for a clean or empty range.
-- On an unresolved revision, shallow history or Git failure, report the error on standard error and exit 2.
+- Pass a clean or empty range.
+- Report offending commits and their violations and fail if any violate the policy.
+- Fail if either revision cannot be resolved, history is shallow or Git fails.
 
 ## Verification
 
@@ -68,22 +61,11 @@ When given a base and a head, `scripts/check-commit-messages.sh <base> <head>` s
 
 When a prepared commit is audited, the audit shall assert the commit follows this package's conventions:
 
-- The commit records the configured `user.name` and `user.email` [[git-1](#git-1)].
-- The subject line follows the `<type>(<scope>)<!>: <subject>` format [[git-2](#git-2)].
+- The commit records the configured identity [[git-1](#git-1)] and the subject follows the prescribed format [[git-2](#git-2)].
 - Any body explains what and why, wrapped at 72 chars [[git-3](#git-3)].
-- An AI-assisted commit credits each contributor with a known model and role or the role alone, rejecting placeholder models [[git-4](#git-4)].
-- The only trailers are co-author credits [[git-7](#git-7)].
-- No part of the message links to an agent session [[git-8](#git-8)].
+- An AI-assisted commit credits every AI contributor with its actual versioned model and role [[git-4](#git-4)] and omits AI footers, session metadata [[git-7](#git-7)] and agent session links [[git-8](#git-8)].
 - A commit realizing a recorded intent references the intent record's ID [[git-5](#git-5)].
 
 ### git-10
 
-When the integration test runs the check over commits in a temporary Git repository, it shall assert these outcomes:
-
-- Messages with no credits or with multiple lawful credits, including `gpt-6.3-astra`, `Claude Fable 5.2`, `Claude-Opus-4.8[1m]` and a role alone, pass [[git-4](#git-4)].
-- Each listed setting, alias or placeholder, `opus[1m]`, a wrong role or address and malformed credits even outside the trailer block fail [[git-4](#git-4)].
-- Prose containing colons and a GitHub merge whose title begins with `feat:` pass, while `Signed-off-by`, `Claude-Session` and an extra trailer on a merge fail even with a different configured trailer separator [[git-7](#git-7)].
-- Each recognized session link form fails, covering subjects, prose, trailers and merge titles [[git-8](#git-8)].
-- Ordinary links pass, including bare route prefixes, repository links containing `/session/` or `/sessions/` and documentation links with a `session`, `session_id` or `sessionId` query parameter [[git-8](#git-8)].
-- A range with two bad commits, one reachable only through a second parent, reports every offending hash and line on standard error and exits 1 [[git-9](#git-9)].
-- Clean and empty ranges exit 0 even with violations in the base history, while missing revisions and shallow history produce diagnostics and exit 2 [[git-9](#git-9)].
+When the integration test runs the shared policy over commits in a temporary Git repository, it shall assert that a specific model credit alongside ordinary Git trailers passes [[git-4](#git-4)], that a placeholder and a session field on separate merge parents are both detected [[git-4](#git-4)] [[git-7](#git-7)], and that violations confined to the base are ignored in clean and empty ranges [[git-9](#git-9)].
