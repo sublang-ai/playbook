@@ -8587,9 +8587,13 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
     const prompt = investigations(harness)[0]!.prompt;
     expect(prompt).toContain(INVESTIGATION_INSTRUCTION[3]!);
     expect(INVESTIGATION_INSTRUCTION[3]).toBe(
-      'Where the record and another block differ, the receipts, the unresolved effects, the failure cause, and the pending questions prevail over the record.',
+      'Where the record and another block differ, the receipts, unresolved effects, failure cause, pending questions and authorized delivery evidence prevail. ' +
+      'Use only the delivery evidence in the Failure block as proof. A local commit alone does not prove publication.',
     );
     const record = prompt.split('\n\n[Run record]\n')[1]!.split('\n\n[Failure]\n')[0]!;
+    const failure = prompt.split('\n\n[Failure]\n')[1]!.split('\n\n[Receipts]\n')[0]!;
+    expect(failure).not.toContain('Delivered /decide:');
+    expect(failure).toContain('Host-only close as delivered is unavailable.');
     const receipts = prompt.split('\n\n[Receipts]\n')[1]!.split('\n\n[Pending questions]\n')[0]!;
     // The record holds the coder's claim; the receipts the ledger's commit alone.
     expect(record).toContain(CLAIMED);

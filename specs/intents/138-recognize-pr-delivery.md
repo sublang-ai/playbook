@@ -16,7 +16,9 @@ Task 4 added the stopping-turn explanation and grounded later diagnosis in the r
 Task 5 reproduced the PR compiler limit and verified generation of the action IDs, delivery milestones and relay on a scratch DEV build.
 Task 6 rebuilt the linked PR workflow with both opening routes, early auto-merge, independent confirmation and updated opening and conformance tests.
 Task 7 exercised direct and nested publication, interrupted waits and repairs, exact merge confirmation and successful closure after a later fault.
-Task 8 remains open for the 21.0.0 release records and final verification.
+Task 8 updated the 21.0.0 release records and verified the corrected local package.
+The task 8 commit records the commands, results and tarball SHA-256.
+Independent REVIEW, owner acceptance, delivery and release qualification remain pending.
 
 ## Intent
 
@@ -29,7 +31,7 @@ Boss should be able to see what stands, act on a genuine stop and close proved d
 - [x] Three spec corrections with evidence in the task 1 commit.
 - [x] Guarded live and recovered outcomes, actionable stop reports and preserved delivery closure.
 - [x] Pipeline-generated PR workflow with early auto-merge, exact confirmation and scripted integration coverage of every opening state.
-- [ ] Verified 21.0.0 candidate, final evidence for all three corrections, changelog and corrected-pack checklist.
+- [x] Verified 21.0.0 candidate, final evidence for all three corrections, changelog and corrected-pack checklist.
 
 ## Tasks
 
@@ -50,7 +52,7 @@ Record the selected inputs, command, stages and SHA-256 hashes of the inputs and
 5. [x] **Make regeneration preserve delivery evidence.** Reproduce the documented PR compilation limits in scratch. Resolve generation gaps in the repository's maintained inputs and pipeline, including the declarations required by [[playbook-1](../packages/playbook.md#playbook-1)] and [[delivered-runs-6](../packages/delivered-runs.md#delivered-runs-6)]. Exercise the generation path with the candidate definitions, catalog and runtime. Preserve compiler checks and the public workflow contracts.
 6. [x] **Compile the corrected PR workflow.** Update `reference/sdlc/pr.md` and regenerate the complete linked workflow. Implement entry, continuation, publication and diagnosis [[playbook-44](../packages/playbook.md#playbook-44)] [[playbook-46](../packages/playbook.md#playbook-46)], both waits, repair publication, merge and confirmation-only routing [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-70](../packages/playbook.md#playbook-70)] [[playbook-47](../packages/playbook.md#playbook-47)]. Update artifact conformance and opening tests together. Preserve caller independence under [DR-118](../decisions/118-review-at-the-round-bound.md).
 7. [x] **Prove the composed paths.** Complete the direct and nested scripted matrix [[playbook-71](../packages/playbook.md#playbook-71)]. Exercise repair races, interrupted waits, loss of acknowledgement, delivery relay, restored reports and successful closure after a later fault [[delivered-runs-7](../packages/delivered-runs.md#delivered-runs-7)] [[delivered-runs-8](../packages/delivered-runs.md#delivered-runs-8)].
-8. [ ] **Verify the corrected 21.0.0 pack.** Keep the version unchanged. Update `CHANGELOG.md` and `docs/releases/21.0.0-preparation.md`, distinguishing earlier artifacts, fresh evidence and checks still to repeat. Run all Verification on the intended tree and record results and the pack digest in the commit.
+8. [x] **Verify the corrected 21.0.0 pack.** Keep the version unchanged. Update `CHANGELOG.md` and `docs/releases/21.0.0-preparation.md`, distinguishing earlier artifacts, fresh evidence and checks still to repeat. Run all Verification on the intended tree and record results and the pack digest in the commit.
 
 Independent REVIEW of the full change, Boss acceptance, PR delivery with auto-merge and release qualification remain separate milestones.
 Before pushing, run `npm run prepush` [[release-42](../packages/release.md#release-42)] and name the corrected-pack reruns in the PR description.
@@ -63,6 +65,12 @@ Before pushing, run `npm run prepush` [[release-42](../packages/release.md#relea
 - Exercise enabled, unavailable, refused, pending and withdrawn auto-merge, compatible queues and repaired heads. Verify pending acceptance survives transient read failures, the six-read bound, late required failures and exact merge precedence. Verify the recovery and reporting matrices in tasks 2–4, including an attributed PR and commits, no publication inferred from a local commit, and one durable close without repeating work.
 - With intended outputs staged, run `pnpm build`, `git diff --exit-code -- '*.js' '*.d.ts'` and `git ls-files --others --exclude-standard -- '*.js' '*.d.ts'`. Require no drift or untracked outputs. Run `pnpm check:links`, `bash scripts/check-spdx.sh`, `git diff --cached --check` and `pnpm smoke:release`. Run `npm pack --pack-destination "$scratch"`, record the tarball's SHA-256 and compare its affected shipped files with the verified tree.
 - Check both release records name the corrected-pack reruns, including the scripted suites, build drift, smoke, installed 20.0.0 job upgrades, CI and artifact policy, live acceptance, manual terminal checks, managed installation and paired CLI/SDK qualification [[release-10](../packages/release.md#release-10)] [[release-46](../packages/release.md#release-46)] [[release-36](../packages/release.md#release-36)].
+
+## Evidence for the three reconstructed corrections
+
+- [Opening identifiers](../../reference/sdlc/pr.playbook/pr.playbook.test.ts) exercise numeric and padded PR numbers, correction and rejection on both opening arms. A reported merge enters read-only confirmation without publication or a check wait.
+- [Stopping replies](../../reference/sdlc/code.playbook/captain-stop-delivery.integration.test.ts) put fixed English guidance before the Spanish model reply and give the fallback reason once. The cases distinguish local commits, reported progress and confirmed delivery.
+- [Reconciliation](../../src/role-runtime-transition.test.ts) returns `no-action` while the invocation retains `judge-failed` with reason `saved semantic candidate is invalid`. [Step recovery](../../src/step-recovery.integration.test.ts) checks saved results, receipts and the correction budget across restart.
 
 ## Task 5 compiler evidence
 
