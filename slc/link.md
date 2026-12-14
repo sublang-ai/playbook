@@ -122,7 +122,7 @@ the optional `fsmSpecifier` — the `.js` sibling
 the build emits for the source FSM, such as `./code.fsm.js`, in the same
 directory and with the same basename — so the emitted import satisfies the
 NodeNext rule under Output. Omit it for a source-only host or a build
-with `rewriteRelativeImportExtensions`, including this repository. Import
+with `rewriteRelativeImportExtensions`. Import
 the checked TypeScript FSM directly in that case.
 An explicit `entryEvent: null` selects the shared classifier only where this
 definition permits no deterministic entry; it does not relax entry rules.

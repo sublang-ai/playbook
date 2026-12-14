@@ -83,30 +83,15 @@ never by a filename alone. Do not introduce an action to fill a slot.
 | PR | `pr-1` opening, `pr-2` first wait, `pr-40` diagnosis, `pr-3` CODE repair, `pr-4` fix publication, `pr-5` second wait, `pr-6` merge or confirmation, `pr-7` local update |
 | DEV | `dev-1` planning, `dev-2` direct CODE, `dev-3` DECIDE, `dev-4` CODE after DECIDE, `dev-5` BRANCH, `dev-6` PR |
 
-Use these stable guard names for the maintained PR actions. Keep the
-complete quoted command as the only prompt on each mechanical action.
-State zero exit first and nonzero second in Results, with no output fields.
+Keep each fixed command as the entire prompt on its mechanical action.
+Preserve the Source's guard names and outcome meanings. For a command
+decided by exit status alone, state zero first and nonzero second in
+Results, with no output fields. Cite every incoming action in a shared
+trigger, including repeated executions of the same command.
 
-| Action | Results in order |
-| --- | --- |
-| `pr-1` | `opened`, `reportedMerged`, `notPublished` |
-| `pr-2`, `pr-5` | `checksPassed` (including an exact merge), `checksFailed` |
-| `pr-40` | `reportedMerged`, `actionable`, `waitAgain`, `blocked` |
-| `pr-4` | `fixPublished`, `fixNotPublished` |
-| `pr-6` | `merged`, `mergeRefused` |
-| `pr-7` | `localDefaultUpdated`, `localDefaultNotUpdated` |
-
-The framework adds `needsBossReply` to both Coder calls at compilation.
-Each authored Coder outcome includes `coderOutput: <verbatim final text>`.
-Both opening success rows additionally declare `pullRequest`,
-`pullRequestUrl`, `pullRequestRepository`, `pullRequestBase`,
-`deliveryBranch` and receipt-owned `publishedHead`. Only `opened`
-adds `mergePolicy`. Cite both waits on the diagnosis trigger.
-
-In DEV the optional design corrections line belongs to the single
-`dev-4` input template. Preserve its whole authored line there and state
-the condition for including it as a requirement citing `dev-4`. A clean
-design and a design with findings enter that same call.
+Where a condition controls one line of a delegated input, keep the
+whole authored line in a single template. State its inclusion condition
+as a requirement citing the call. Do not split the call by variant.
 
 Each item shall be exactly one GEARS statement, `[Where <static precondition>] [While <run state>] [When <one event>] <subject> shall <behavior>`, standing first in the item, followed only by the attachments its closing colon introduces.
 The one line that may precede the statement is an action item's `Parallel group:` label ([Parallel behaviors](#parallel-behaviors)).
@@ -338,6 +323,14 @@ and the Source's acceptance condition in a requirement item; do not declare
 a Judge-extracted echo property for it. The semantic approval or refusal stays
 in the acting result contract.
 
+When the Source explicitly retains a copy of a result under a different
+context name for a later input, that copy is derived. Declare the original
+property exactly once on each producing outcome, including receipt-owned
+properties. State the assignment to the retained name as a requirement
+citing the producer. Never add the copy as a second result field. Preserve
+a Source-declared exhaustive field set even when later placeholders name
+copies, selected values or history built from those fields.
+
 A produced value consumed later shall have a declared producer: where any
 later item's blockquote reads a value through a `<placeholder>`, the item
 whose behavior produces that value shall declare the `Results:` contract
@@ -542,8 +535,7 @@ the machine already retains; Markdown escapes resolve exactly as in acting
 prompts.
 A script reads no conversation and produces no prose, so a placeholder is
 sound there only to identify a retained target or select a fixed operation
-from an already validated closed set such as PR's merge methods or
-`confirm-only`. It cannot supply program text or require judgment.
+from an already validated closed set. It cannot supply program text or require judgment.
 It shall occupy a single-quoted shell word, so the authored command is valid
 shell as written and the compiled one binds a literal
 ([gears2fsm "Setup"](gears2fsm.md#setup)).

@@ -39,16 +39,15 @@ const SHARED_TYPES = [
 
 describe('PR re-exports the shared runtime contract types (PBRT-36)', () => {
   it('imports every contract type from @sublang/playbook/runtime', () => {
-    // The linked module re-exports them straight from the shared contract.
-    const importStatement = dts.match(
-      /(?:import|export) type \{([\s\S]*?)\} from '@sublang\/playbook\/runtime';/,
-    )?.[0];
-    expect(
-      importStatement,
-      'no reference to @sublang/playbook/runtime',
-    ).toBeDefined();
+    // The linker can import host capabilities before the shared re-exports.
+    const declarations = dts.matchAll(
+      /(?:import|export) type \{([^}]*)\} from '@sublang\/playbook\/runtime';/g,
+    );
+    const runtimeTypes = [...declarations].flatMap(([, names]) =>
+      names.split(',').map(name => name.trim()),
+    );
     for (const name of SHARED_TYPES) {
-      expect(importStatement).toContain(name);
+      expect(runtimeTypes).toContain(name);
     }
   });
 
@@ -63,7 +62,7 @@ describe('PR re-exports the shared runtime contract types (PBRT-36)', () => {
       ...dts.matchAll(
         /export type \{([^}]*)\}(?: from '@sublang\/playbook\/runtime')?;/g,
       ),
-    ].map((match) => match[0]);
+    ].map(([, names]) => names.split(',').map(name => name.trim()));
     expect(
       reexports.some((statement) =>
         SHARED_TYPES.every((name) => statement.includes(name)),

@@ -50,9 +50,23 @@ describe('PR player prompt composition', () => {
     expect(prompt).toContain('Push the full candidate OID');
     expect(prompt).toContain('never force-push.');
     expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');
+    expect(prompt).toContain('Do not repeat a completed write.');
     expect(prompt).toContain('For either open or merged delivery, report the exact number and URL');
     expect(prompt).toContain('commits GitHub confirms it carries');
     expect(prompt).toContain('Do not wait for checks, request a merge, merge or change checkout.');
+  });
+
+  it('gives the opening Judge the meanings of reused publication and an exact merge during the call', () => {
+    const opening = enumeratePlayerStates(prMachine).find(({ stateId }) => stateId === 'openPullRequest')!;
+    const { result } = opening.getInput(ACTUAL_CONTEXT);
+    expect(result.opened).toMatch(/confirmed open delivery, new or reused/i);
+    expect(result.opened).toMatch(/even with nothing to push/i);
+    expect(result.opened).toMatch(/checks running, passed or failed/i);
+    expect(result.opened).toMatch(/merge already requested/i);
+    expect(result.opened).toMatch(/verified review, passing verification and resolved merge policy/i);
+    expect(result.reportedMerged).toMatch(/exact observed merge/i);
+    expect(result.reportedMerged).toMatch(/including one performed during this call/i);
+    expect(result.reportedMerged).toMatch(/requires no policy or review evidence/i);
   });
 
   it('keeps every line of the relayed caller input inside its Markdown quote', () => {

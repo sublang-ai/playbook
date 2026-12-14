@@ -18,6 +18,11 @@ const URL = 'https://example.invalid/project/pull/27';
 const REJECTED_PR = '999';
 const REJECTED_URL = 'https://example.invalid/project/pull/999';
 const MODEL_REPLY = 'El trabajo se ha detenido.';
+const STOP_PROMPT_LINES = [
+  'The shell explains why the step stopped and what Boss can do next. Do not quote the assessment account again.',
+  'Ask Boss for specific missing input only when the settlement facts identify it.',
+  'Attribute reported identifiers, states and commits to their source. A local commit does not prove publication. Use no identifier from a refused candidate and invent no account for a failed assessment.',
+];
 const meta = (stateId: string) => ({ playbook: { stateId, description: stateId } });
 type Proof = 'complete' | 'partial' | 'commit-only' | 'absent';
 type Failure = 'no-outcome' | 'exhausted' | 'saved';
@@ -104,9 +109,11 @@ function registry(proof: Proof, cwd: string, head: string, commit: boolean, fail
 
 async function fixture(testCase: Case, fallback: boolean, run: (f: {
   controller: Awaited<ReturnType<typeof openSessionHost>>;
+  firstStop: SessionRecovery;
   stopped: SessionRecovery;
   prompts: string[];
   committed: () => string;
+  allowRetry: () => void;
   reopen: () => Promise<Awaited<ReturnType<typeof openSessionHost>>>;
 }) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'captain-stop-delivery-'));
@@ -163,12 +170,13 @@ async function fixture(testCase: Case, fallback: boolean, run: (f: {
     const plan = await loadLaunchPlan({ userConfigPath: configPath, loadModule });
     const controller = await openSessionHost({ ...options, mode: 'new', cwd, plan });
     controllers.push(controller);
-    let stopped = await controller.handleBossTurn('/ship Entrega el trabajo y explica el estado.');
+    const firstStop = await controller.handleBossTurn('/ship Entrega el trabajo y explica el estado.');
+    let stopped = firstStop;
     if (failure === 'saved') {
       allowRecovery = true;
       stopped = await controller.submitRuntimeAction('retry:adjudication');
     }
-    await run({ controller, stopped, prompts, committed: () => committed,
+    await run({ controller, firstStop, stopped, prompts, committed: () => committed, allowRetry: () => { allowRecovery = true; },
       async reopen() {
         await controller.dispose();
         const reopened = await openSessionHost({ ...options, mode: 'continue', sessionId: controller.sessionId });
@@ -200,6 +208,11 @@ it.each(cases.flatMap(testCase => [false, true].map(fallback => ({ ...testCase, 
   'reports $proof delivery ($failure, record=$investigation, fallback=$fallback) before prose and surviving controls',
   async ({ fallback, ...testCase }) => fixture(testCase, fallback, async ({ controller, stopped, prompts, committed }) => {
     const reply = replyOf(stopped);
+    // The adapter supplies fixed Spanish prose. Check prompt duties and the
+    // shell's own report independently; this fixture proves no model adherence.
+    const shellReply = reply.replace(MODEL_REPLY, '');
+    const closing = prompts.findLast(prompt => prompt.includes('An action just settled'))!;
+    for (const line of STOP_PROMPT_LINES) expect(closing).toContain(line);
     const controls = controller.listShellActions();
     const close = controls.find(({ id }) => id === 'close-delivered');
     const complete = testCase.proof === 'complete';
@@ -231,14 +244,14 @@ it.each(cases.flatMap(testCase => [false, true].map(fallback => ({ ...testCase, 
       expect(reply.startsWith(`${complete ? 'Delivered' : 'Progress'} /ship:`)).toBe(true);
       expect(reply.slice(0, position)).toContain(`pullRequest=${PR} · pullRequestUrl=${URL}`);
     }
-    expect(reply).not.toContain(REJECTED_URL);
-    expect(reply).not.toContain(`pullRequest=${REJECTED_PR}`);
-    if (testCase.failure === 'exhausted') expect(reply).not.toContain('The assessment reported');
+    expect(shellReply).not.toContain(REJECTED_URL);
+    expect(shellReply).not.toContain(`pullRequest=${REJECTED_PR}`);
+    if (testCase.failure === 'exhausted') expect(shellReply).not.toContain('The assessment reported');
     if (testCase.proof === 'commit-only') {
       expect(reply.startsWith(`Commits /ship: made ${committed()}`)).toBe(true);
-      expect(reply).not.toContain('Delivered /ship:');
-      expect(reply).not.toContain('Pull request merged');
-      expect(reply).not.toContain('pullRequest=');
+      expect(shellReply).not.toContain('Delivered /ship:');
+      expect(shellReply).not.toContain('Pull request merged');
+      expect(shellReply).not.toContain('pullRequest=');
     }
     const fact = fallback ? reply.indexOf('The step made one new commit,') : reply.indexOf(`\n✓ ${committed()}`);
     if (testCase.commit || testCase.proof === 'commit-only') {
@@ -259,25 +272,61 @@ it.each(cases.flatMap(testCase => [false, true].map(fallback => ({ ...testCase, 
   }),
 );
 
-it.each(['exhausted', 'saved'] as const)('retains accepted PR identifiers after %s judgment, without borrowing the refused identity or inventing an account', async failure => {
-  await fixture({ proof: 'complete', investigation: false, failure, commit: true }, false, async ({ stopped, prompts }) => {
-    const reply = replyOf(stopped);
-    if (failure === 'saved') {
-      expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
-        reason: 'saved semantic candidate is invalid',
+it.each((['exhausted', 'saved'] as const).flatMap(failure => [false, true].map(fallback => ({ failure, fallback }))))(
+  'retains accepted PR identifiers in shell lines after $failure judgment (fallback=$fallback) and supplies the closing prompt duties',
+  async ({ failure, fallback }) => {
+    await fixture({ proof: 'complete', investigation: false, failure, commit: true }, fallback, async ({ firstStop, stopped, prompts }) => {
+      const reply = replyOf(stopped);
+      const shellReply = reply.replace(MODEL_REPLY, '');
+      for (const stop of [firstStop, stopped]) {
+        expect(replyOf(stop)).toContain('Delivery is confirmed.');
+        expect(replyOf(stop)).toContain('Choose “Close /ship as delivered” to finish without repeating the work.');
+        expect(replyOf(stop).includes("The step's result could not be verified.")).toBe(!fallback);
+      }
+      if (failure === 'saved') {
+        expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
+          reason: 'saved semantic candidate is invalid',
+        } } });
+        expect(stopped.snapshot.journal.findLast(({ kind }) => kind === 'outcome')!.payload).toMatchObject({
+          status: 'failed', receipt: { disposition: 'failed', error: { message: 'saved semantic candidate is invalid' } },
+        });
+      } else expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
+        reason: 'corrective semantic candidate is invalid',
       } } });
-      expect(stopped.snapshot.journal.findLast(({ kind }) => kind === 'outcome')!.payload).toMatchObject({
-        status: 'failed', receipt: { disposition: 'failed', error: { message: 'saved semantic candidate is invalid' } },
-      });
-    } else expect(stopped.snapshot.lastError).toMatchObject({ cause: { code: 'judge-failed', evidence: {
-      reason: 'corrective semantic candidate is invalid',
-    } } });
-    expect(reply.startsWith(`Delivered /ship: Pull request merged · pullRequest=${PR} · pullRequestUrl=${URL}`)).toBe(true);
-    expect(reply).toContain("The step's result could not be verified.");
-    expect(reply).not.toContain(REJECTED_URL);
-    expect(reply).not.toContain('The assessment reported');
-    expect(prompts.filter(prompt => prompt.includes('This is hidden control work.')).length).toBe(2);
-    expect(prompts.filter(prompt => prompt.startsWith('Role: worker'))).toHaveLength(1);
+      expect(reply.startsWith(`Delivered /ship: Pull request merged · pullRequest=${PR} · pullRequestUrl=${URL}`)).toBe(true);
+      expect(shellReply).not.toContain(REJECTED_URL);
+      expect(shellReply).not.toContain('The assessment reported');
+      const closing = prompts.findLast(prompt => prompt.includes('An action just settled'))!;
+      for (const line of STOP_PROMPT_LINES) expect(closing).toContain(line);
+      expect(prompts.flatMap(prompt => prompt.startsWith('Role: worker') ? ['worker:finish']
+        : prompt.includes('This is hidden control work.') ? ['judge:finish'] : []))
+        .toEqual(['worker:finish', 'judge:finish', 'judge:finish']);
+    });
+  },
+);
+
+it.each([false, true])('explains each actual retry stop but no merely parked turn (fallback=%s)', async fallback => {
+  await fixture({ proof: 'absent', investigation: false }, fallback, async ({ controller, stopped, prompts, allowRetry }) => {
+    const delivery = 'The run has no proof of delivery.';
+    const next = 'Check what has already been done before trying again.';
+    expect(replyOf(stopped)).toContain(`${delivery}\n${next}`);
+    const retry = controller.listRuntimeActions().find(({ id }) => id !== 'retry:adjudication' && id.startsWith('retry:'))!;
+    expect(retry).toBeDefined();
+    allowRetry();
+    const retried = await controller.submitRuntimeAction(retry.id);
+    expect(retried.snapshot.lastError).toMatchObject({ cause: { code: 'no-outcome' } });
+    expect(replyOf(retried)).toContain(`${delivery}\n${next}`);
+    const retryClosing = prompts.findLast(prompt => prompt.includes('An action just settled'))!;
+    for (const line of STOP_PROMPT_LINES) expect(retryClosing).toContain(line);
+
+    const parkedPromptStart = prompts.length;
+    const parked = await controller.handleBossTurn('Gracias; solo estoy pensando.');
+    expect(parked.snapshot.frames).toEqual(retried.snapshot.frames);
+    expect(replyOf(parked)).not.toContain(delivery);
+    expect(replyOf(parked)).not.toContain(next);
+    for (const prompt of prompts.slice(parkedPromptStart)) {
+      for (const line of STOP_PROMPT_LINES) expect(prompt).not.toContain(line);
+    }
   });
 });
 
@@ -299,7 +348,7 @@ it.each([
       ? 'closeUnavailable' in testCase
         ? 'If it is unavailable for the delivered run, explain why as far as the evidence allows.'
         : "When delivery is confirmed, recommend the host's close control if offered."
-      : 'If the run cannot go on and delivery is unconfirmed, recommend ending the defective run and starting a fresh one only where work remains.');
+      : 'If the run cannot go on and delivery is unconfirmed, recommend ending the defective run and, where work remains, starting a fresh one.');
     if (testCase.proof === 'complete') {
       expect(prompt).toContain(`Delivered /ship: Pull request merged · pullRequest=${PR} · pullRequestUrl=${URL}`);
       expect(prompt).toContain('Do not recommend giving up or repeating delivered work.');

@@ -57,7 +57,7 @@ When the local update [[pr-7](#pr-7)] completes, `pr` shall return status `merge
 
 ### pr-17
 
-When Boss answers a necessary question from the opening call [[pr-1](#pr-1)] or diagnosis [[pr-40](#pr-40)], `pr` shall resume that same governed call with Boss's answer.
+When Boss answers a necessary question from the opening call [[pr-1](#pr-1)] or diagnosis [[pr-40](#pr-40)], `pr` shall preserve the pending request and resume that same governed Coder call with the answer.
 
 ## Internal Behavior
 
@@ -203,7 +203,7 @@ When Coder reports an open pull request [[pr-1](#pr-1)] or a diagnosis permits a
 >       allowed = allowed.filter(method => permitted.includes(method));
 >     }
 >     if (rule.type === "MERGE_QUEUE") {
->       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       if (!pr.isMergeQueueEnabled) allowed = [];
 >       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
 >     }
 >     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
@@ -211,13 +211,13 @@ When Coder reports an open pull request [[pr-1](#pr-1)] or a diagnosis permits a
 >   }
 >   if (linear) allowed = allowed.filter(method => method !== "MERGE");
 >   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
->   if (!allowed.length) refuse("merge policy incompatible with current base");
 >   const entry = pr.mergeQueueEntry;
 >   const auto = pr.autoMergeRequest;
 >   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
 >       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
 >   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
 >   const pending = entry !== null || auto !== null;
+>   if (pending && !allowed.length) refuse("merge policy incompatible with current acceptance");
 >   const events = pr.timelineItems?.nodes;
 >   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
 >   const latest = events[0];
@@ -239,18 +239,21 @@ When Coder reports an open pull request [[pr-1](#pr-1)] or a diagnosis permits a
 >     return (app.slug === slug ? app.id : undefined);
 >   }
 >   let running = false;
+>   let registering = ["PENDING", "EXPECTED"].includes(rollup?.state);
 >   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
 >   for (const check of checks) {
+>     const status = check?.state ?? (check?.status === "COMPLETED" ? check.conclusion : check?.status);
+>     const active = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status);
+>     if (active) registering = true;
 >     if (check?.isRequired === false) continue;
 >     if (check?.isRequired !== true) refuse("required status unavailable");
->     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
 >     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
->     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     if (active) running = true;
 >     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running) return ("pending");
+>   if (running || (registering && (unknown || required.length))) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
 > const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
@@ -260,20 +263,31 @@ When Coder reports an open pull request [[pr-1](#pr-1)] or a diagnosis permits a
 > let accepted = false;
 > let empty = 0;
 > let uncertain = 0;
+> let unreadable = 0;
 > for (;;) {
->   const observation = observe();
->   const { repo, pr, method, pending, rollup } = observation;
->   if (accepted && !pending) refuse("merge acceptance lost");
->   accepted = pending;
->   if (first) {
->     first = false;
->     if (!pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
->       spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
->         "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
->       continue;
+>   let observation, required;
+>   try {
+>     observation = observe();
+>     const { repo, pr, method, pending } = observation;
+>     if (accepted && !pending) refuse("merge acceptance lost");
+>     accepted = pending;
+>     if (first) {
+>       first = false;
+>       if (method && !pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
+>         unreadable = 0;
+>         spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
+>           "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
+>         continue;
+>       }
 >     }
+>     required = requiredState(observation);
+>     unreadable = 0;
+>   } catch {
+>     if (++unreadable === 6) refuse("GitHub evidence unavailable");
+>     execFileSync("sleep", ["5"]);
+>     continue;
 >   }
->   const required = requiredState(observation);
+>   const { pending, rollup } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
@@ -296,7 +310,7 @@ Results:
 When either check wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)] exits nonzero, Captain shall prompt Coder:
 
 > Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.
-> First check GitHub for an exact intervening merge of this delivery. If merged, report it immediately for independent confirmation without starting a repair. Otherwise check standing requests, queue entries and withdrawal history for this head. Report incompatible, lost or unverifiable acceptance as blocked. Never repair a nonrequired failure alone while compatible acceptance stands.
+> First check GitHub for an exact intervening merge of this delivery. If merged, report it immediately for independent confirmation without starting a repair. Otherwise check standing requests, queue entries and withdrawal history for this head. Report incompatible or lost acceptance, or acceptance still unverifiable after six consecutive failed reads in the wait, as blocked. Never repair a nonrequired failure alone while compatible acceptance stands.
 > Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.
 > Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.
 > Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.
@@ -316,7 +330,7 @@ Results:
 - `reportedMerged`: An affirmatively supported exact intervening merge of this delivery, for independent confirmation without repair. Output shall include `coderOutput: <verbatim final text>`.
 - `actionable`: Evidence supports a repair on the matching open delivery and checkout, identifying the failing check, repository cause, concrete new remedy and new evidence compared with prior attempts. A nonrequired failure alone does not support repair while compatible acceptance stands. Output shall include `coderOutput: <verbatim final text>`.
 - `waitAgain`: Evidence supports progress from another wait for pending same-head checks or a cleared transient cause. Output shall include `coderOutput: <verbatim final text>`.
-- `blocked`: The diagnosis identifies a blocker, including incompatible, lost or unverifiable acceptance, mismatched pins, unavailable evidence, an external requirement or an exhausted remedy. Output shall include `coderOutput: <verbatim final text>`.
+- `blocked`: The diagnosis identifies a blocker, including incompatible or lost acceptance, acceptance still unverifiable after six consecutive failed reads in the wait, mismatched pins, unavailable evidence, an external requirement or an exhausted remedy. Output shall include `coderOutput: <verbatim final text>`.
 
 ### pr-3
 
@@ -582,7 +596,7 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 >       allowed = allowed.filter(method => permitted.includes(method));
 >     }
 >     if (rule.type === "MERGE_QUEUE") {
->       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       if (!pr.isMergeQueueEnabled) allowed = [];
 >       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
 >     }
 >     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
@@ -590,13 +604,13 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 >   }
 >   if (linear) allowed = allowed.filter(method => method !== "MERGE");
 >   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
->   if (!allowed.length) refuse("merge policy incompatible with current base");
 >   const entry = pr.mergeQueueEntry;
 >   const auto = pr.autoMergeRequest;
 >   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
 >       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
 >   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
 >   const pending = entry !== null || auto !== null;
+>   if (pending && !allowed.length) refuse("merge policy incompatible with current acceptance");
 >   const events = pr.timelineItems?.nodes;
 >   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
 >   const latest = events[0];
@@ -618,18 +632,21 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 >     return (app.slug === slug ? app.id : undefined);
 >   }
 >   let running = false;
+>   let registering = ["PENDING", "EXPECTED"].includes(rollup?.state);
 >   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
 >   for (const check of checks) {
+>     const status = check?.state ?? (check?.status === "COMPLETED" ? check.conclusion : check?.status);
+>     const active = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status);
+>     if (active) registering = true;
 >     if (check?.isRequired === false) continue;
 >     if (check?.isRequired !== true) refuse("required status unavailable");
->     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
 >     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
->     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     if (active) running = true;
 >     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running) return ("pending");
+>   if (running || (registering && (unknown || required.length))) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
 > const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
@@ -639,20 +656,31 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 > let accepted = false;
 > let empty = 0;
 > let uncertain = 0;
+> let unreadable = 0;
 > for (;;) {
->   const observation = observe();
->   const { repo, pr, method, pending, rollup } = observation;
->   if (accepted && !pending) refuse("merge acceptance lost");
->   accepted = pending;
->   if (first) {
->     first = false;
->     if (!pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
->       spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
->         "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
->       continue;
+>   let observation, required;
+>   try {
+>     observation = observe();
+>     const { repo, pr, method, pending } = observation;
+>     if (accepted && !pending) refuse("merge acceptance lost");
+>     accepted = pending;
+>     if (first) {
+>       first = false;
+>       if (method && !pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
+>         unreadable = 0;
+>         spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
+>           "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
+>         continue;
+>       }
 >     }
+>     required = requiredState(observation);
+>     unreadable = 0;
+>   } catch {
+>     if (++unreadable === 6) refuse("GitHub evidence unavailable");
+>     execFileSync("sleep", ["5"]);
+>     continue;
 >   }
->   const required = requiredState(observation);
+>   const { pending, rollup } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
@@ -672,7 +700,7 @@ Results:
 
 ### pr-6
 
-When either wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)] succeeds or read-only confirmation is required by [[pr-1](#pr-1)], [[pr-27](#pr-27)], [[pr-29](#pr-29)] or [[pr-34](#pr-34)], Captain shall run:
+When either wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)] succeeds or read-only confirmation is required by opening [[pr-1](#pr-1)], diagnosis [[pr-40](#pr-40)] under [[pr-27](#pr-27)], CODE [[pr-3](#pr-3)] under [[pr-29](#pr-29)] or publication [[pr-4](#pr-4)] under [[pr-34](#pr-34)], Captain shall run:
 
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
@@ -1116,7 +1144,7 @@ When the opening call [[pr-1](#pr-1)] reports either successful outcome, `pr` sh
 
 ### pr-23
 
-`pr` shall keep the original evaluated revision from the opening receipt and the complete opening report [[pr-1](#pr-1)] for every diagnosis [[pr-40](#pr-40)] and repair [[pr-3](#pr-3)].
+`pr` shall keep the initial `publishedHead` from [[pr-1](#pr-1)] as `originalEvaluatedRevision` and the complete `coderOutput` as `openingReport` for every diagnosis [[pr-40](#pr-40)] and repair [[pr-3](#pr-3)], with neither internal context name appearing as a result field.
 
 ### pr-24
 
@@ -1134,13 +1162,18 @@ When diagnosis [[pr-40](#pr-40)] reports `actionable`, `pr` shall retain the com
 
 When diagnosis [[pr-40](#pr-40)] completes, `pr` shall follow its outcome as follows:
 
-- `reportedMerged`: Go directly to read-only merge confirmation [[pr-6](#pr-6)].
+- For `reportedMerged`, go directly to read-only merge confirmation [[pr-6](#pr-6)].
 - `waitAgain` for pending checks or a cleared transient cause: Record `waitedHead` before repeating the first wait [[pr-2](#pr-2)] once per published OID.
 - Another `waitAgain` for that OID even after restore, or `blocked`: Retain `checksFailed` with Coder's complete diagnosis for read-only confirmation [[pr-6](#pr-6)].
 
 ### pr-28
 
-`pr` shall require only a canonical clean `code` success from [[pr-3](#pr-3)] to authorize fix publication [[pr-4](#pr-4)] at its verified and independently reviewed `finalEvaluatedRevision`, a strict descendant of the current published head; CODE supplies the evaluated revision with all repair commits.
+`pr` shall require the result of `code` [[pr-3](#pr-3)] to be a canonical clean success with exactly the following fields for fix publication [[pr-4](#pr-4)] governed by [[pr-48](#pr-48)]:
+
+- `status: "complete"`.
+- `allReviewsPassed: true`.
+- `lastCodeCommit` is a full lowercase 40- or 64-hex OID.
+- `finalEvaluatedRevision` is a full lowercase 40- or 64-hex OID.
 
 ### pr-29
 
@@ -1148,7 +1181,7 @@ When `code` [[pr-3](#pr-3)] supplies an authored abort or failure, or a terminal
 
 ### pr-30
 
-When the nested `code` call [[pr-3](#pr-3)] fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.
+When the nested `code` call [[pr-3](#pr-3)] fails outside its authored result contract under [[pr-28](#pr-28)] and [[pr-29](#pr-29)], including non-JSON output such as a nonfinite score, `pr` shall park as failed and retain the control-plane error, JSON-safe for non-JSON output, instead of reporting an authored outcome.
 
 ### pr-31
 
@@ -1160,7 +1193,7 @@ When the nested `code` call [[pr-3](#pr-3)] fails outside that authored result c
 
 ### pr-33
 
-`pr` shall bind each command's identities as inert single-quoted shell literals in [[pr-2](#pr-2)], [[pr-4](#pr-4)], [[pr-5](#pr-5)], [[pr-6](#pr-6)], [[pr-7](#pr-7)].
+`pr` shall bind each command's identities as inert single-quoted shell literals in [[pr-2](#pr-2)], [[pr-4](#pr-4)], [[pr-5](#pr-5)], [[pr-6](#pr-6)] and [[pr-7](#pr-7)], with each required literal selecting only a retained target or a fixed operation already encoded in that command.
 
 ### pr-34
 
@@ -1168,7 +1201,7 @@ When fix publication [[pr-4](#pr-4)] exits nonzero, `pr` shall retain `fixNotPub
 
 ### pr-35
 
-`pr` shall update the published head to the candidate OID only on confirmed fix publication [[pr-4](#pr-4)] before the second wait [[pr-5](#pr-5)] starts.
+When fix publication [[pr-4](#pr-4)] is confirmed, `pr` shall make `reviewedFixHead`, the candidate OID from the clean `code` result [[pr-3](#pr-3)] under [[pr-28](#pr-28)], the published head before the second wait [[pr-5](#pr-5)] starts.
 
 ### pr-36
 
@@ -1176,7 +1209,11 @@ When fix publication [[pr-4](#pr-4)] exits nonzero, `pr` shall retain `fixNotPub
 
 ### pr-37
 
-`pr` shall record the prior head, its diagnosis and remedy, and the confirmed revision after fix publication [[pr-4](#pr-4)] for the next diagnosis [[pr-40](#pr-40)].
+`pr` shall preserve the ordered repair history across suspension and supply it identically on resumption to diagnosis [[pr-40](#pr-40)] and nested CODE [[pr-3](#pr-3)] as follows:
+
+- After confirmed publication [[pr-4](#pr-4)], append the prior `publishedHead`, its `diagnosis` including remedy, and `finalEvaluatedRevision` from [[pr-28](#pr-28)].
+- Serialize the array to a compact JSON string, including `[]` before the first repair.
+- Bind `<repair-history>` to that string.
 
 ### pr-38
 
@@ -1184,10 +1221,11 @@ When fix publication [[pr-4](#pr-4)] exits nonzero, `pr` shall retain `fixNotPub
 
 ### pr-39
 
-`pr` shall select and retain the merge command action for [[pr-6](#pr-6)] as follows:
+`pr` shall select the merge command action and failure context for [[pr-6](#pr-6)] as follows:
 
-- Either wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)] succeeding: Set `mergeAction` to the retained `mergePolicy` [[pr-1](#pr-1)].
-- Either `reportedMerged` [[pr-1](#pr-1)] or [[pr-40](#pr-40)] or any retained failure [[pr-27](#pr-27)], [[pr-29](#pr-29)] or [[pr-34](#pr-34)]: Set `mergeAction` to `confirm-only`.
+- Every success of either wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)], even after a Boss jump: Clear any earlier `retainedFailure` and `childResult` and set `mergeAction` to the retained `mergePolicy` from [[pr-1](#pr-1)].
+- Every new `reportedMerged` at opening [[pr-1](#pr-1)] or diagnosis [[pr-40](#pr-40)], including after a Boss jump: Clear any earlier `retainedFailure` and `childResult` and set `mergeAction` to `confirm-only`.
+- Only a newly retained failure under [[pr-27](#pr-27)], [[pr-29](#pr-29)] or [[pr-34](#pr-34)]: Set `confirm-only` with that failure and its payload.
 
 ### pr-41
 
@@ -1215,11 +1253,16 @@ When either wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)] first confirms an open obser
 
 ### pr-47
 
-`pr` shall route six successful but inconclusive observations ten seconds apart in [[pr-2](#pr-2)] or [[pr-5](#pr-5)] to diagnosis [[pr-40](#pr-40)] and require six observations and no outstanding requirement to establish absence without acceptance.
+`pr` shall apply the observation bounds in either wait [[pr-2](#pr-2)] or [[pr-5](#pr-5)] as follows:
+
+- When requirements are uncertain, running checks or a pending rollup reset the registration count.
+- Six consecutive idle, inconclusive observations ten seconds apart lead to diagnosis [[pr-40](#pr-40)].
+- Retry an unreadable observation every five seconds without submitting; reset the failure count on a readable observation and diagnose the sixth consecutive read failure [[pr-40](#pr-40)].
+- Without acceptance require six observations and no outstanding requirement to establish absence.
 
 ### pr-48
 
-`pr` shall use the exact reviewed revision from `code` [[pr-3](#pr-3)] under [[pr-28](#pr-28)] in fix publication [[pr-4](#pr-4)] and require it to descend strictly from the current published revision.
+`pr` shall authorize fix publication [[pr-4](#pr-4)] only on a canonical clean `code` success [[pr-3](#pr-3)] under [[pr-28](#pr-28)], at its verified and independently reviewed `finalEvaluatedRevision`, a strict descendant of the current published head.
 
 ### pr-49
 
@@ -1285,16 +1328,58 @@ While merge confirmation [[pr-6](#pr-6)] uses submission mode, `pr` shall stop o
 
 While compatible acceptance stands, `pr` shall never repair a nonrequired failure alone following diagnosis [[pr-40](#pr-40)] through the CODE repair call [[pr-3](#pr-3)].
 
+### pr-70
+
+`pr` shall keep the opening outcome fields from [[pr-1](#pr-1)] exhaustive: every authored outcome carries `coderOutput`, both `opened` and `reportedMerged` also carry `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase`, `deliveryBranch` and receipt-owned `publishedHead`, only `opened` adds `mergePolicy`, and the separate question outcome carries the question alone.
+
+### pr-71
+
+`pr` shall validate all fields before accepting either opening delivery outcome [[pr-1](#pr-1)] as follows:
+
+- Apply the pull request number acceptance and normalization in [[pr-20](#pr-20)].
+- Require nonblank strings for the URL, base, branch and verbatim `coderOutput`.
+- Require exactly three nonempty slash-separated components without whitespace for `pullRequestRepository` (hostname/owner/name); reject a two-component repository even if the URL supplies a host.
+- Require a full lowercase 40- or 64-hex receipt OID.
+
+### pr-72
+
+When the opening call [[pr-1](#pr-1)] refuses a delivery, `pr` shall bind nothing and start no command.
+
+### pr-73
+
+When the opening call [[pr-1](#pr-1)] gives a new exact merge report, `pr` shall retain no policy.
+
+### pr-74
+
+`pr` shall allow retry of publication [[pr-4](#pr-4)] from the pins and reviewed fix revision under [[pr-28](#pr-28)] without requiring new evidence from a completed repair [[pr-3](#pr-3)].
+
+### pr-75
+
+`pr` shall copy each diagnosis outcome's complete `coderOutput` from [[pr-40](#pr-40)] into the internal `diagnosis` context field for later inputs to [[pr-3](#pr-3)], with neither that field nor the remedy or repair history adding any output property.
+
+### pr-76
+
+`pr` shall accept only nonnegative integer exit statuses consistent with the zero and nonzero guards, in that order, for the five commands [[pr-2](#pr-2)], [[pr-4](#pr-4)], [[pr-5](#pr-5)], [[pr-6](#pr-6)] and [[pr-7](#pr-7)].
+
+### pr-77
+
+`pr` shall keep the historical `checksFailed` terminal shape from [[pr-11](#pr-11)] without `coderOutput` readable and describe that outcome as “Check diagnosis stopped delivery and the exact merge was not confirmed.”
+
+### pr-78
+
+`pr` shall use the evaluated revision supplied by CODE [[pr-3](#pr-3)] with all repair commits under [[pr-28](#pr-28)].
+
 ## Verification
 
 ### pr-64
 
 While the caller has supplied the original request and optional context [[pr-8](#pr-8)], when the opening call completes, the run shall show the opening prompt delivered to Coder [[pr-1](#pr-1)] with outcome handling and identity retention matching the following cases:
 
-- Open delivery: The first wait prompt is delivered [[pr-2](#pr-2)] after affirmatively supported review, verification and policy [[pr-18](#pr-18)] [[pr-63](#pr-63)].
+- Open delivery: The first wait prompt is delivered [[pr-2](#pr-2)] after affirmatively supported review, verification and policy [[pr-1](#pr-1)] [[pr-18](#pr-18)] [[pr-63](#pr-63)].
 - Exact merged delivery: Read-only confirmation is delivered [[pr-25](#pr-25)] [[pr-6](#pr-6)] without requiring policy or review evidence [[pr-1](#pr-1)].
 - Refusal or failure: The complete report is returned [[pr-10](#pr-10)].
 - Identity: The original Judge candidate is retained and PR number normalized [[pr-20](#pr-20)]; confirmed pins [[pr-21](#pr-21)], receipt-owned head [[pr-22](#pr-22)] and original revision/report [[pr-23](#pr-23)] are retained; neither opening arm proves delivery [[pr-24](#pr-24)].
+- Validation: The exhaustive opening fields [[pr-70](#pr-70)] satisfy validation [[pr-71](#pr-71)]; refusal binds nothing and starts no command [[pr-72](#pr-72)], and a new exact merge report retains no policy [[pr-73](#pr-73)].
 - Boss question: Boss is asked one necessary question and the same call resumes on the answer [[pr-17](#pr-17)].
 - Repository: No PR-owned file edit or commit occurs [[pr-9](#pr-9)] and Coder preserves HEAD, index and worktree [[pr-19](#pr-19)].
 
@@ -1303,10 +1388,10 @@ While the caller has supplied the original request and optional context [[pr-8](
 While an open delivery has entered a check wait, when that wait completes, the run shall show the following check and diagnosis case matrix:
 
 - Wait prompts: The first wait [[pr-2](#pr-2)] and post-publication second wait [[pr-5](#pr-5)] have the same exit-based outcomes [[pr-38](#pr-38)].
-- Mechanical execution: The fixed commands run without reading conversation or producing prose [[pr-31](#pr-31)], query the pinned destination [[pr-32](#pr-32)] and bind identities as inert single-quoted literals [[pr-33](#pr-33)].
+- Mechanical execution: The fixed commands run without reading conversation or producing prose [[pr-31](#pr-31)], query the pinned destination [[pr-32](#pr-32)] and bind identities as inert single-quoted literals [[pr-33](#pr-33)] with nonnegative integer exit statuses consistent with the ordered outcomes [[pr-76](#pr-76)].
 - Acceptance: Eligible auto-merge is requested and reobserved [[pr-44](#pr-44)] without direct merge, replacement or withdrawal [[pr-45](#pr-45)]; required checks or the full rollup are used as applicable [[pr-46](#pr-46)] with six-observation bounds [[pr-47](#pr-47)].
 - Failure: The diagnosis prompt is delivered to Coder [[pr-40](#pr-40)] on the current head [[pr-38](#pr-38)] while preserving local work [[pr-19](#pr-19)].
-- Actionable diagnosis: The complete new diagnosis and remedy are retained [[pr-26](#pr-26)] and the CODE request is delivered [[pr-3](#pr-3)].
+- Actionable diagnosis: The complete new diagnosis and remedy are retained [[pr-26](#pr-26)], with verbatim diagnosis retained without added output properties [[pr-75](#pr-75)], and the CODE request is delivered [[pr-3](#pr-3)].
 - Nonrequired failure alone with compatible acceptance: No CODE repair call [[pr-3](#pr-3)] is made under [[pr-69](#pr-69)].
 - Pending or transient diagnosis: The first wait is repeated once per head; a repeated request for another wait or a blocker retains the complete failure diagnosis for confirmation [[pr-27](#pr-27)].
 - Merged diagnosis: Read-only confirmation is delivered [[pr-27](#pr-27)] [[pr-6](#pr-6)].
@@ -1316,11 +1401,13 @@ While an open delivery has entered a check wait, when that wait completes, the r
 
 While diagnosis has identified a supported repair, when the CODE call completes, the run shall show the following repair case matrix:
 
-- Canonical clean success: The child request was delivered [[pr-3](#pr-3)] and its verified reviewed strict-descendant final revision authorizes publication [[pr-28](#pr-28)] [[pr-48](#pr-48)]; the fix publication prompt is delivered [[pr-4](#pr-4)].
+- Canonical clean success: The child request was delivered [[pr-3](#pr-3)] and its verified reviewed strict-descendant final revision authorizes publication [[pr-28](#pr-28)] [[pr-48](#pr-48)] with all repair commits in CODE’s supplied revision [[pr-78](#pr-78)]; the fix publication prompt is delivered [[pr-4](#pr-4)].
+- Result validation: A valid evaluated revision paired with an invalid last commit does not authorize publication [[pr-28](#pr-28)]; insufficient JSON or absent output fails to prove success [[pr-29](#pr-29)], while non-JSON output such as a nonfinite score parks the run with a JSON-safe control-plane error [[pr-30](#pr-30)].
 - Authored unsuccessful result: The canonical child result is retained for read-only confirmation [[pr-29](#pr-29)] and returned if no merge is confirmed [[pr-12](#pr-12)].
 - Out-of-contract error: The run parks as failed and retains the control-plane error [[pr-30](#pr-30)].
 - Publication: Exact merged candidates succeed immediately, otherwise open pins and remote ref are required [[pr-49](#pr-49)]; a push checks the attached branch and exact revision [[pr-50](#pr-50)] with bounded remote confirmation [[pr-51](#pr-51)].
 - Publication success: The published head updates before the second wait [[pr-35](#pr-35)]; other pins and evidence survive [[pr-36](#pr-36)] and repair history is retained [[pr-37](#pr-37)] before the second wait prompt [[pr-5](#pr-5)].
+- Retry: Publication resumes from the pins and reviewed fix revision without requiring new evidence from a completed repair [[pr-74](#pr-74)].
 - Publication failure: The last confirmed head is retained for read-only confirmation [[pr-34](#pr-34)] and the failure is returned if confirmation fails [[pr-13](#pr-13)].
 
 ### pr-67
@@ -1332,7 +1419,7 @@ While either wait has succeeded or read-only confirmation is required, when merg
 - Read-only mode: Only the exact merge is checked [[pr-53](#pr-53)].
 - Submission mode: Current base, method, queue and OID are honored [[pr-54](#pr-54)]; acceptance is polled without resubmission [[pr-55](#pr-55)] and blockers or bounded unknown mergeability are handled [[pr-56](#pr-56)].
 - Zero exit: The exact merge independently supersedes any retained failure [[pr-42](#pr-42)] and the local update prompt is delivered [[pr-7](#pr-7)].
-- Nonzero exit: The standing request remains and a retained failure or an unconfirmed merge is selected [[pr-43](#pr-43)], returning the checks diagnosis [[pr-11](#pr-11)], canonical child result [[pr-12](#pr-12)], publication failure [[pr-13](#pr-13)] or unconfirmed merge [[pr-14](#pr-14)] as applicable.
+- Nonzero exit: The standing request remains and a retained failure or an unconfirmed merge is selected [[pr-43](#pr-43)], returning the checks diagnosis [[pr-11](#pr-11)], canonical child result [[pr-12](#pr-12)], publication failure [[pr-13](#pr-13)] or unconfirmed merge [[pr-14](#pr-14)] as applicable; historical check-diagnosis results without a report remain readable with the required description [[pr-77](#pr-77)].
 
 ### pr-68
 

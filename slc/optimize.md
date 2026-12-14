@@ -45,11 +45,10 @@ The pass shall rewrite an item only when **all** of the following hold:
   than success/failure, or whose outcomes require extracted output fields,
   is ineligible.
 
-In maintained PR, both waits (`pr-2`, `pr-5`) take `<merge-policy>` and
-merge (`pr-6`) takes `<merge-action>`. These select among fixed operations
-already encoded by the command. They require no judgment. Rewrite all
-five mechanical items (`pr-2`, `pr-4`, `pr-5`, `pr-6`, `pr-7`) when
-given those fixed commands and exit pairs. Copy the command bytes unchanged.
+Apply the pass to every eligible occurrence of a fixed command, including
+repeated waits. Choosing among operations already encoded by that command
+through a validated literal requires no judgment. Copy the command bytes
+unchanged and preserve both exit outcomes.
 
 The command shall preserve the exact environmental predicate and effect of
 the source behavior, including its location and scope; a weaker success

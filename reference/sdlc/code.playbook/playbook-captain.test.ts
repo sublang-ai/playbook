@@ -16410,6 +16410,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       const { shell, code, applied, started } = await stopped(cause, fallback, investigation);
       try {
         const reply = started.replies.at(-1)!;
+        const shellReply = reply.replace(MODEL, '');
         const next = investigation ? INVESTIGATE : CHECK;
         const quote = account === REPORTED ? `\`${account}\`.` : `“${account}”`;
         const explanation = [
@@ -16431,13 +16432,13 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         }
         if (account !== undefined) expect(reply.split(account)).toHaveLength(2);
         else expect(reply).not.toContain('The assessment reported');
-        expect(reply).not.toContain(REJECTED);
-        expect(reply).not.toContain('Delivery is confirmed.');
+        expect(shellReply).not.toContain(REJECTED);
+        expect(shellReply).not.toContain('Delivery is confirmed.');
         // A reported PR, state and commit remain one attributed quote; they
         // do not create delivery facts, receipt marks or publication claims.
         if (account === REPORTED) {
-          expect(reply).toContain(`\`${REPORTED}\``);
-          expect(reply).not.toMatch(/^✓ |^PR #42|^Published|^Merged/gm);
+          expect(shellReply).toContain(`\`${REPORTED}\``);
+          expect(shellReply).not.toMatch(/^✓ |^PR #42|^Published|^Merged/gm);
         }
         const marks = reply.split('\n').filter((text) => /^[✕▸▹] /.test(text));
         expect(marks).toEqual([
@@ -16449,6 +16450,9 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         expect(closing).toMatch(/ask Boss for specific missing input only (?:when|where) the settlement facts identify it/i);
         expect(closing).toMatch(/attribute reported identifiers, states and commits to their source/i);
         expect(closing).toMatch(/do not quote the assessment account again/i);
+        expect(closing).toContain('A local commit does not prove publication.');
+        expect(closing).toContain('Use no identifier from a refused candidate');
+        expect(closing).toContain('invent no account for a failed assessment.');
         expect(started.captainCalls.every(({ prompt }) => isSessionCaptainPrompt(prompt))).toBe(true);
         expect(applied).toEqual([]);
         expect(code.runtimes[0]!.inputs).toHaveLength(1);

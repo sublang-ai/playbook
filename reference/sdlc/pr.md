@@ -22,6 +22,9 @@ The check waits, the fix publication, the merge, and the local update are mechan
 Each wait and each fix publication queries the pinned repository and pull request directly. A fresh push also checks the attached branch and reviewed HEAD because the checkout can change while CODE is suspended. The merge uses the pinned GitHub pull request and the checked OID.
 Each command binds the identities it uses as inert single-quoted shell literals.
 
+On a necessary question, preserve the pending request and resume the same Coder call with the answer. Allow retry of publication from the pins and the reviewed fix revision without requiring new evidence from a completed repair.
+The five commands each have a zero and a nonzero exit guard, in that order. Accept only nonnegative integer exit statuses consistent with the guard. Use `checksPassed` and `checksFailed` on both waits, `fixPublished` and `fixNotPublished` on publication, `merged` and `mergeRefused` on confirmation, and `localDefaultUpdated` and `localDefaultNotUpdated` on local update. Each required literal selects only a retained target or a fixed operation already encoded in that command.
+
 When the caller gives its input, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
 
 > Original request: <caller-input>
@@ -54,8 +57,10 @@ Use the delivery facts regardless of phrasing or additional work performed. No f
 - `notPublished` ends with Coder's complete report including the refusal or failure reason.
 - `needsBossReply` asks one question. Resume this same governed call with Boss's answer.
 
+The following opening outcome fields are exhaustive. Every authored outcome carries `coderOutput: <verbatim final text>`. Both `opened` and `reportedMerged` also carry `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase`, `deliveryBranch` and receipt-owned `publishedHead`. Only `opened` adds `mergePolicy`. Declare the receipt ownership in both results. The separate question outcome carries the question alone.
 On both `opened` and `reportedMerged`, accept `pullRequest` as a JSON integer from 1 through 2,147,483,647 or an ASCII decimal digit string in that range. Keep the original Judge candidate in the ledger. Store the number as an unpadded decimal string for all further steps and outputs.
-Retain `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` exactly as confirmed. Take `publishedHead` solely from the unchanged receipt's observed HEAD. Keep the original evaluated revision from that receipt and the complete opening report for every diagnosis and repair. Neither opening arm proves delivery.
+Validate all fields before accepting either opening arm. Require nonblank strings for the URL, base, branch and verbatim `coderOutput`, exactly three nonempty slash-separated components without whitespace for `pullRequestRepository` (hostname/owner/name), and a full lowercase 40- or 64-hex receipt OID. Reject a two-component repository even if the URL supplies a host. A refusal binds nothing and starts no command. Retain no policy for a new exact merge report.
+Retain `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` exactly as confirmed. Take `publishedHead` solely from the unchanged receipt's observed HEAD. For every diagnosis and repair, keep the initial `publishedHead` as `originalEvaluatedRevision` and the complete `coderOutput` as `openingReport`. These two internal context names never appear as result fields. Neither opening arm proves delivery.
 
 When Coder reports an open pull request or a diagnosis permits another wait, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
 
@@ -168,7 +173,7 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 >       allowed = allowed.filter(method => permitted.includes(method));
 >     }
 >     if (rule.type === "MERGE_QUEUE") {
->       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       if (!pr.isMergeQueueEnabled) allowed = [];
 >       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
 >     }
 >     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
@@ -176,13 +181,13 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 >   }
 >   if (linear) allowed = allowed.filter(method => method !== "MERGE");
 >   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
->   if (!allowed.length) refuse("merge policy incompatible with current base");
 >   const entry = pr.mergeQueueEntry;
 >   const auto = pr.autoMergeRequest;
 >   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
 >       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
 >   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
 >   const pending = entry !== null || auto !== null;
+>   if (pending && !allowed.length) refuse("merge policy incompatible with current acceptance");
 >   const events = pr.timelineItems?.nodes;
 >   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
 >   const latest = events[0];
@@ -204,18 +209,21 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 >     return (app.slug === slug ? app.id : undefined);
 >   }
 >   let running = false;
+>   let registering = ["PENDING", "EXPECTED"].includes(rollup?.state);
 >   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
 >   for (const check of checks) {
+>     const status = check?.state ?? (check?.status === "COMPLETED" ? check.conclusion : check?.status);
+>     const active = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status);
+>     if (active) registering = true;
 >     if (check?.isRequired === false) continue;
 >     if (check?.isRequired !== true) refuse("required status unavailable");
->     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
 >     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
->     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     if (active) running = true;
 >     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running) return ("pending");
+>   if (running || (registering && (unknown || required.length))) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
 > const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
@@ -225,20 +233,31 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 > let accepted = false;
 > let empty = 0;
 > let uncertain = 0;
+> let unreadable = 0;
 > for (;;) {
->   const observation = observe();
->   const { repo, pr, method, pending, rollup } = observation;
->   if (accepted && !pending) refuse("merge acceptance lost");
->   accepted = pending;
->   if (first) {
->     first = false;
->     if (!pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
->       spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
->         "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
->       continue;
+>   let observation, required;
+>   try {
+>     observation = observe();
+>     const { repo, pr, method, pending } = observation;
+>     if (accepted && !pending) refuse("merge acceptance lost");
+>     accepted = pending;
+>     if (first) {
+>       first = false;
+>       if (method && !pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
+>         unreadable = 0;
+>         spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
+>           "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
+>         continue;
+>       }
 >     }
+>     required = requiredState(observation);
+>     unreadable = 0;
+>   } catch {
+>     if (++unreadable === 6) refuse("GitHub evidence unavailable");
+>     execFileSync("sleep", ["5"]);
+>     continue;
 >   }
->   const required = requiredState(observation);
+>   const { pending, rollup } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
@@ -254,7 +273,7 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 
 The wait has exactly two outcomes decided by exit status. Zero means `checksPassed` for passing checks, confirmed absence or the exact merge. Nonzero means `checksFailed` for diagnosis.
 On the first confirmed open observation, request auto-merge only for an eligible non-draft at the pinned OID with a permitted method and compatible queue. Observe again after any attempt. Never submit a direct merge during a wait or replace or withdraw a request. A refusal with no standing request keeps the normal check path.
-With compatible acceptance, use required checks alone. Otherwise require the full rollup. Six successful but inconclusive observations ten seconds apart lead to diagnosis. Without acceptance require six observations and no outstanding requirement to establish absence.
+With compatible acceptance, use required checks alone. Otherwise require the full rollup. When requirements are uncertain, running checks or a pending rollup reset the registration count. Six consecutive idle, inconclusive observations ten seconds apart lead to diagnosis. Retry an unreadable observation every five seconds without submitting. Reset the failure count on a readable observation and diagnose the sixth consecutive read failure. Without acceptance require six observations and no outstanding requirement to establish absence.
 
 When either check wait exits nonzero, Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
 
@@ -271,13 +290,13 @@ When either check wait exits nonzero, Captain shall relay the delivery and its r
 
 ```markdown
 Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.
-First check GitHub for an exact intervening merge of this delivery. If merged, report it immediately for independent confirmation without starting a repair. Otherwise check standing requests, queue entries and withdrawal history for this head. Report incompatible, lost or unverifiable acceptance as blocked. Never repair a nonrequired failure alone while compatible acceptance stands.
+First check GitHub for an exact intervening merge of this delivery. If merged, report it immediately for independent confirmation without starting a repair. Otherwise check standing requests, queue entries and withdrawal history for this head. Report incompatible or lost acceptance, or acceptance still unverifiable after six consecutive failed reads in the wait, as blocked. Never repair a nonrequired failure alone while compatible acceptance stands.
 Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.
 Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.
 Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.
 ```
 
-Diagnosis preserves HEAD, index and worktree. On `reportedMerged` go directly to read-only merge confirmation. On `actionable` retain the complete diagnosis and its new remedy for repair only on the matching open delivery. On `waitAgain` for pending checks or a cleared transient cause record `waitedHead` before repeating the first wait once per published OID. On another `waitAgain` for that OID even after restore, or on `blocked`, retain `checksFailed` with Coder's complete diagnosis for read-only confirmation. These four outcomes each carry only Coder's verbatim final text as `coderOutput`. A necessary unanswered question takes `needsBossReply` and resumes this same governed diagnosis with Boss's answer.
+Diagnosis preserves HEAD, index and worktree. On `reportedMerged` go directly to read-only merge confirmation. On `actionable` retain the complete diagnosis and its new remedy for repair only on the matching open delivery. On `waitAgain` for pending checks or a cleared transient cause record `waitedHead` before repeating the first wait once per published OID. On another `waitAgain` for that OID even after restore, or on `blocked`, retain `checksFailed` with Coder's complete diagnosis for read-only confirmation. These four outcomes each carry only Coder's verbatim final text as `coderOutput`. Copy it into the internal `diagnosis` context field for later inputs. Neither that field nor the remedy or repair history adds any output property. A necessary unanswered question takes `needsBossReply` and resumes this same governed diagnosis with Boss's answer.
 
 When the diagnosis identifies a supported repair, Captain shall call playbook `code` with the following input in quotes (`>`):
 
@@ -294,6 +313,7 @@ When the diagnosis identifies a supported repair, Captain shall call playbook `c
 > Diagnosis: <diagnosis>
 > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.
 
+A clean `code` result has exactly `status: "complete"`, `allReviewsPassed: true`, `lastCodeCommit` and `finalEvaluatedRevision`. Both OIDs must be full lowercase 40- or 64-hex strings. Test an invalid last commit with a valid evaluated revision. Distinguish clean success, insufficient JSON or absent output, and non-JSON output such as a nonfinite score. The last case is a control-plane failure with a JSON-safe error.
 Only a canonical clean `code` success authorizes fix publication at its verified and independently reviewed `finalEvaluatedRevision`, a strict descendant of the current published head.
 When `code` supplies an authored abort or failure, or a terminal result that does not prove its success, retain `fixFailed` with that canonical child result for read-only confirmation.
 When the nested `code` call fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.
@@ -545,7 +565,7 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >       allowed = allowed.filter(method => permitted.includes(method));
 >     }
 >     if (rule.type === "MERGE_QUEUE") {
->       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       if (!pr.isMergeQueueEnabled) allowed = [];
 >       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
 >     }
 >     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
@@ -553,13 +573,13 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >   }
 >   if (linear) allowed = allowed.filter(method => method !== "MERGE");
 >   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
->   if (!allowed.length) refuse("merge policy incompatible with current base");
 >   const entry = pr.mergeQueueEntry;
 >   const auto = pr.autoMergeRequest;
 >   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
 >       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
 >   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
 >   const pending = entry !== null || auto !== null;
+>   if (pending && !allowed.length) refuse("merge policy incompatible with current acceptance");
 >   const events = pr.timelineItems?.nodes;
 >   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
 >   const latest = events[0];
@@ -581,18 +601,21 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >     return (app.slug === slug ? app.id : undefined);
 >   }
 >   let running = false;
+>   let registering = ["PENDING", "EXPECTED"].includes(rollup?.state);
 >   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
 >   for (const check of checks) {
+>     const status = check?.state ?? (check?.status === "COMPLETED" ? check.conclusion : check?.status);
+>     const active = ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status);
+>     if (active) registering = true;
 >     if (check?.isRequired === false) continue;
 >     if (check?.isRequired !== true) refuse("required status unavailable");
->     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
 >     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
->     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     if (active) running = true;
 >     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running) return ("pending");
+>   if (running || (registering && (unknown || required.length))) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
 > const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
@@ -602,20 +625,31 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 > let accepted = false;
 > let empty = 0;
 > let uncertain = 0;
+> let unreadable = 0;
 > for (;;) {
->   const observation = observe();
->   const { repo, pr, method, pending, rollup } = observation;
->   if (accepted && !pending) refuse("merge acceptance lost");
->   accepted = pending;
->   if (first) {
->     first = false;
->     if (!pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
->       spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
->         "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
->       continue;
+>   let observation, required;
+>   try {
+>     observation = observe();
+>     const { repo, pr, method, pending } = observation;
+>     if (accepted && !pending) refuse("merge acceptance lost");
+>     accepted = pending;
+>     if (first) {
+>       first = false;
+>       if (method && !pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
+>         unreadable = 0;
+>         spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
+>           "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
+>         continue;
+>       }
 >     }
+>     required = requiredState(observation);
+>     unreadable = 0;
+>   } catch {
+>     if (++unreadable === 6) refuse("GitHub evidence unavailable");
+>     execFileSync("sleep", ["5"]);
+>     continue;
 >   }
->   const required = requiredState(observation);
+>   const { pending, rollup } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
@@ -629,10 +663,10 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 > }
 > ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
 
-The confirmed repair revision becomes the published head before this wait starts. Record the prior head, its diagnosis and remedy, and the confirmed revision for the next diagnosis.
+Only confirmed publication makes `reviewedFixHead` the published head before this wait starts. Preserve the ordered repair history across suspension. Append the prior `publishedHead`, its `diagnosis` including remedy, and `finalEvaluatedRevision`. Serialize the array to a compact JSON string for the diagnosis and nested CODE inputs, including `[]` before the first repair. Bind `<repair-history>` to that string identically on resumption.
 Both waits use the same outcomes. A nonzero exit routes to Coder for diagnosis on the current published head.
 
-For either wait succeeding, set `mergeAction` to the retained `mergePolicy`. For either `reportedMerged` or any retained failure set `mergeAction` to `confirm-only`. Preserve it and the retained failure and payload across interruption and retry. Never default an absent or invalid action to submission. Bind only the pins and this one action to the command.
+On every success of either wait, even after a Boss jump, clear any earlier `retainedFailure` and `childResult` and set `mergeAction` to the retained `mergePolicy`. For every new `reportedMerged` at opening or diagnosis, including after a Boss jump, also clear any earlier `retainedFailure` and `childResult` and set `mergeAction` to `confirm-only`. Only a newly retained failure sets `confirm-only` with that failure and its payload. Preserve the action and any retained failure and payload across interruption and retry of that confirmation. Never default an absent or invalid action to submission. Bind only the pins and this one action to the command.
 
 When either wait succeeds or read-only confirmation is required, Captain shall confirm the merge by running exactly the following command in the repository, with no other action and without reading its output:
 
@@ -845,6 +879,7 @@ When either wait succeeds or read-only confirmation is required, Captain shall c
 On every entry or retry observe the exact delivery first. In either mode retry unreadable evidence every five seconds up to six consecutive failures. In confirmation alone, do nothing but check for the exact merge. In submission mode honor the current default base, fixed method or first permitted repository method and required queue with the published OID as precondition. Poll compatible acceptance without resubmitting through pending checks, reviews, base updates and unknown mergeability. Stop on a blocker including a failed required check, withdrawn acceptance or changed identity. Without acceptance recheck unknown mergeability up to six observations before submission.
 Only exit zero independently confirms an exact merge, supersedes any retained failure and starts the local update. On nonzero exit take the retained failure if present, otherwise `mergeUnconfirmed`. Leave any standing request in place.
 
+Keep the historical `checksFailed` shape without `coderOutput` readable. Describe that outcome as “Check diagnosis stopped delivery and the exact merge was not confirmed.”
 Supply exactly the following terminal results to the caller, with `pullRequest` always the normalized string and no merge commit field.
 
 - `notPublished`: status `not-merged`, reason `not-published`, verbatim `coderOutput`.

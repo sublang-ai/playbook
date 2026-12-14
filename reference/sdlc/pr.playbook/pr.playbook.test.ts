@@ -1065,7 +1065,7 @@ function terminalOf(result: Awaited<ReturnType<PlaybookRuntime['handleBossInput'
   expect(result.stateDescription).toBe(prMachine.config.states[stateId].description);
   const meaning: Record<string, RegExp> = {
     notPublished: /publication.*refused|not published/i,
-    checksFailed: /checks.*(?:blocked|fail)/i,
+    checksFailed: /check(?:s| diagnosis).*(?:blocked|fail|stopped delivery)/i,
     fixFailed: /CODE.*(?:fail|did not).*repair/i,
     fixNotPublished: /repair.*not.*publish/i,
     mergeUnconfirmed: /merge.*not.*confirm/i,
@@ -1643,8 +1643,6 @@ describe('linked PR runtime', () => {
     ['PR number', { number: 13 }],
     ['PR URL', { url: `${REPOSITORY_URL}/pull/13` }],
     ['rollup commit', { rollupHead: 'a'.repeat(40) }],
-    ['network response', 'network failure'],
-    ['GraphQL response', 'query failure'],
   ])('refuses success when the check observation has an invalid %s', async (_label, observation) => {
     const host = await harness({
       ...diagnose(blocked),
@@ -2011,7 +2009,7 @@ describe('linked PR runtime', () => {
           firstCodeCommit = await simulateFix(host, { content: 'retry without the final sleep\n' });
           firstReviewedHead = await simulateFix(host, {
             content: 'retry with backoff, without the final sleep\n',
-            checksAfterFix: ['network failure', { rollup: 'FAILURE', checks: [{ name: 'retry-docs', isRequired: true }] }],
+            checksAfterFix: [...Array<CheckObservation>(6).fill('network failure'), { rollup: 'FAILURE', checks: [{ name: 'retry-docs', isRequired: true }] }],
           });
           expect(await remoteBranchHead(host)).toBe(originalHead);
           return settledCode(1, { ...codeComplete(firstCodeCommit), finalEvaluatedRevision: firstReviewedHead });
@@ -2040,7 +2038,7 @@ describe('linked PR runtime', () => {
       `> CODE commit: ${codeCommit}`,
       `> Evaluated revision: ${originalHead}`,
     ].join('\n');
-    await host.setChecks('network failure', { rollup: 'FAILURE', checks: [{ name: 'retry-integration', isRequired: true }] });
+    await host.setChecks(...Array<CheckObservation>(6).fill('network failure'), { rollup: 'FAILURE', checks: [{ name: 'retry-integration', isRequired: true }] });
 
     const runtime = linkedRuntime(host);
     const deliveryAtScriptStart: Array<[string, readonly PlaybookDeliveryMilestone[]]> = [];
@@ -2130,7 +2128,12 @@ describe('linked PR runtime', () => {
     ]);
     expect(firstReviewedHead).not.toBe(firstCodeCommit);
     expect(await host.waitLog()).toEqual(
-      [originalHead, originalHead, firstReviewedHead, firstReviewedHead, secondReviewedHead].map((head) => `poll ${head}`),
+      [
+        ...[originalHead, firstReviewedHead].flatMap((head) => [
+          `poll ${head}`, ...Array.from({ length: 5 }, () => ['sleep 5', `poll ${head}`]).flat(), `poll ${head}`,
+        ]),
+        `poll ${secondReviewedHead}`,
+      ],
     );
     expect(await mergeSubmissions(host)).toEqual([`mergePullRequest ${PULL_REQUEST_ID} ${secondReviewedHead} MERGE`]);
     expect(await git(host.repo, 'merge-base', '--is-ancestor', secondReviewedHead, 'HEAD')).toBe('');
@@ -2528,7 +2531,9 @@ describe('linked PR runtime', () => {
     const head = await git(host.repo, 'rev-parse', 'HEAD');
     const saved = await interruptScript(host, 'waitForChecks', { occurrence: 2 });
     expect(saved.recoveryCheckpoint?.machine).toMatchObject({ context: { publishedHead: head, waitedHead: head } });
-    expect(await host.waitLog()).toEqual([`poll ${head}`]);
+    const pushes = await host.pushLog();
+    const failedWait = [`poll ${head}`, ...Array.from({ length: 5 }, () => ['sleep 5', `poll ${head}`]).flat()];
+    expect(await host.waitLog()).toEqual(failedWait);
 
     const runtime = linkedRuntime(host);
     await runtime.restore!(rootSession(host.ports), saved);
@@ -2540,11 +2545,11 @@ describe('linked PR runtime', () => {
       expect(receipt.disposition).toBe('executed');
       if (receipt.disposition !== 'executed') throw new Error('expected a retried step');
       expect(terminalOf(receipt.run, host).output).toEqual(checksFailed(exhaustedReport));
-      expect(await host.waitLog()).toEqual([`poll ${head}`, `poll ${head}`]);
-      expect(host.playerCalls).toHaveLength(3);
+      expect(await host.waitLog()).toEqual([...failedWait, ...failedWait]);
+      expect(host.playerCalls.map(({ playerId }) => playerId)).toEqual(['coder', 'coder', 'coder']);
       expect(host.childRequests).toEqual([]);
-      expect(await ghCommands(host)).toEqual(['api graphql', 'api graphql', 'api graphql (merge observation)']);
-      expect(await host.pushLog()).toHaveLength(1);
+      expect(await mergeSubmissions(host)).toEqual([]);
+      expect(await host.pushLog()).toEqual(pushes);
       expect(acceptedOutcomes(host).at(-1)).toEqual({
         source: 'diagnoseChecks', target: 'mergePullRequest', acceptedOutcome: 'waitAgain',
       });
@@ -2875,11 +2880,99 @@ describe('linked PR runtime', () => {
   );
 
   describe.each(['initial', 'repaired'])('acceptance on the %s head', (stage) => {
+    it.each(['before observation', 'lost enable reply', 'readable reset', 'six network failures', 'six query failures'] as const)(
+      'retries unreadable check evidence five seconds apart (%s)', async (scenario) => {
+        const repair = stage === 'repaired';
+        const exhausted = scenario.startsWith('six');
+        const fault: CheckObservation = scenario === 'six query failures' || scenario === 'lost enable reply'
+          ? 'query failure' : 'network failure';
+        const outage = Array<CheckObservation>(exhausted ? 6 : 5).fill(fault);
+        const pending = { ...standing, ...running };
+        const observations: CheckObservation[] = scenario === 'before observation'
+          ? [...outage, standing]
+          : scenario === 'lost enable reply'
+            ? [{ ...enabled, ...running }, ...outage, standing]
+            : [pending, ...outage, ...(scenario === 'readable reset'
+              ? [pending, ...Array<CheckObservation>(5).fill('query failure')] : []), standing];
+        const host = await harness({
+          ...diagnose(...(repair ? [actionable, blocked] : [blocked])),
+          enableResponse: 'lost',
+          children: [async () => settledCode(1, codeComplete(await simulateFix(host, { checksAfterFix: observations })))],
+        });
+        const initial = await git(host.repo, 'rev-parse', 'HEAD');
+        const localMain = await git(host.repo, 'rev-parse', 'main');
+        await host.setChecks(...(repair ? [failed] : observations));
+        await host.setMergeObservations(standing, { complete: 'MERGE' });
+
+        expect((await (repair ? runThroughCaller : runDelivery)(host)).output).toEqual(
+          exhausted ? checksFailed(BLOCKED_REPORT) : merged(),
+        );
+        const head = await remoteBranchHead(host);
+        const polling: string[] = [
+          ...(repair ? [`poll ${initial}`] : []),
+          `poll ${head}`,
+          ...(scenario === 'lost enable reply' ? [`enable ${head} MERGE`, `poll ${head}`] : []),
+          ...(scenario === 'before observation' || scenario === 'lost enable reply' ? [] : ['sleep 10', `poll ${head}`]),
+          ...Array.from({ length: 5 }, () => ['sleep 5', `poll ${head}`]).flat(),
+          ...(scenario === 'readable reset' ? [
+            'sleep 10', `poll ${head}`, ...Array.from({ length: 5 }, () => ['sleep 5', `poll ${head}`]).flat(),
+          ] : []),
+          ...(exhausted ? [] : ['sleep 5']),
+        ];
+        expect(await host.waitLog()).toEqual(polling);
+        expect(await host.sleepLog()).toEqual([
+          ...(scenario === 'before observation' || scenario === 'lost enable reply' ? [] : ['10']),
+          ...Array<string>(5).fill('5'),
+          ...(scenario === 'readable reset' ? ['10', ...Array<string>(5).fill('5')] : []),
+          ...(exhausted ? [] : ['5']),
+        ]);
+        expect(await mergeSubmissions(host)).toEqual(scenario === 'lost enable reply' ? [enable(head)] : []);
+        expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
+        expect(scriptEvents(host)).toContainEqual({
+          stateId: repair ? 'waitForFixChecks' : 'waitForChecks', sourceItem: repair ? 'PR-5' : 'PR-2', exitStatus: exhausted ? 1 : 0,
+        });
+        expect(await git(host.repo, 'rev-parse', 'main')).toBe(exhausted ? localMain : await git(host.remote, 'rev-parse', 'main'));
+      },
+    );
+
+    it.each(['branch protection', 'ruleset'] as const)(
+      'keeps waiting for a check required by %s to register while another check runs', async (requiredCheck) => {
+        const repair = stage === 'repaired';
+        // An optional failure can mask a still-running check in the rollup.
+        const registering: CheckObservation = requiredCheck === 'branch protection'
+          ? { ...standing, requiredCheck, rollup: 'PENDING', checks: [{ name: 'other', isRequired: false }] }
+          : { ...standing, requiredCheck, rollup: 'FAILURE', checks: [
+              { name: 'optional', isRequired: false },
+              { name: 'other', isRequired: false, status: 'IN_PROGRESS', conclusion: null },
+            ] };
+        const observations: CheckObservation[] = [
+          ...Array<CheckObservation>(8).fill(registering),
+          { ...standing, requiredCheck, checks: [{ name: 'ci', isRequired: true }] },
+        ];
+        const host = await harness({
+          ...diagnose(...(repair ? [actionable, blocked] : [blocked])),
+          children: [async () => settledCode(1, codeComplete(await simulateFix(host, { checksAfterFix: observations })))],
+        });
+        const initial = await git(host.repo, 'rev-parse', 'HEAD');
+        await host.setChecks(...(repair ? [failed] : observations));
+        await host.setMergeObservations(standing, { complete: 'MERGE' });
+        expect((await runThroughCaller(host)).output).toEqual(merged());
+        const head = await remoteBranchHead(host);
+        expect(await host.waitLog()).toEqual([
+          ...(repair ? [`poll ${initial}`] : []),
+          `poll ${head}`, ...Array.from({ length: 8 }, () => ['sleep 10', `poll ${head}`]).flat(),
+          'sleep 5',
+        ]);
+        expect(await host.sleepLog()).toEqual([...Array<string>(8).fill('10'), '5']);
+        expect(await mergeSubmissions(host)).toEqual([]);
+        expect(host.childRequests.map(({ playbookId }) => playbookId)).toEqual(repair ? ['code'] : []);
+      },
+    );
+
     it.each<[string, CheckObservation]>([
       ['withdrawn', { ...enabled, autoDisabled: true }],
       ['disappeared', enabled],
       ['incompatible', { ...standing, allowed: ['REBASE'] }],
-      ['unverifiable', 'network failure'],
       ['replaced by a different head', { ...standing, head: 'f'.repeat(40) }],
     ])('confirms without submitting when acceptance is %s during the wait', async (_label, observation) => {
       const repair = stage === 'repaired';
@@ -2900,10 +2993,31 @@ describe('linked PR runtime', () => {
     });
   });
 
+  it.each<[string, string, Exclude<CheckObservation, string>]>([
+    ['fixed method', 'merge', { ...enabled, allowed: ['REBASE'] }],
+    ['repository method', 'repository', { ...enabled, allowed: [] }],
+    ['queue method', 'repository', { ...enabled, queueMethod: 'SQUASH', allowed: ['MERGE'] }],
+    ['required queue unavailable', 'repository', {
+      ...enabled, rules: [{ type: 'MERGE_QUEUE', parameters: { mergeMethod: 'MERGE' } }],
+    }],
+  ])('skips auto-merge for incompatible %s without standing acceptance and refuses the checked merge', async (_scenario, mergePolicy, observation) => {
+    const host = await harness({ ...diagnose(blocked), judges: [{ ...OPENED, mergePolicy }, { guard: 'blocked' }] });
+    await host.setChecks({ ...observation, ...running }, observation);
+    await host.setMergeObservations(observation);
+    expect((await runDelivery(host)).output).toEqual(mergeUnconfirmed);
+    expect(await mergeSubmissions(host)).toEqual([]);
+    expect(host.childRequests).toEqual([]);
+    expect(scriptEvents(host)).toEqual([
+      { stateId: 'waitForChecks', sourceItem: 'PR-2', exitStatus: 0 },
+      { stateId: 'mergePullRequest', sourceItem: 'PR-6', exitStatus: 1 },
+    ]);
+    expect(await host.sleepLog()).toEqual(['10']);
+    expect(await ghCommands(host)).not.toContain('api graphql (local update)');
+  });
+
   it.each<[string, CheckObservation, string[]]>([
     ['uncertain required checks', { ...standing, requiredCheck: 'ruleset' }, Array(5).fill('10')],
     ['failed required checks', { ...standing, ...failed }, []],
-    ['incompatible queue', { ...enabled, queueMethod: 'SQUASH', allowed: ['MERGE'] }, []],
     ['prior withdrawal', { ...enabled, autoDisabled: true }, []],
     ['queue for a different revision', { ...enabled, ...queue, queueEntry: { state: 'QUEUED', head: 'b'.repeat(40) } }, []],
   ])('diagnoses %s without a new request or repair', async (_scenario, observation, sleeps) => {

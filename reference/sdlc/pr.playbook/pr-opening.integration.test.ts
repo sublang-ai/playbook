@@ -933,6 +933,8 @@ describe('opening delivery states directly and through a caller (playbook-71)', 
     await host.send(input);
 
     expectOpening(host, 'repository');
+    expect(host.judgePrompts[0]).toMatch(/even with nothing to push, checks running, passed or failed/i);
+    expect(host.judgePrompts[0]).toMatch(/including one performed during this call/i);
     expect(host.waits[0]?.recoveryCheckpoint?.machine).toMatchObject({ context: { coderOutput: report } });
     for (const pin of [...Object.values(PR), host.head]) {
       expect(host.waits[0]?.recoveryCheckpoint?.prompt).toContain(`'${pin}'`);

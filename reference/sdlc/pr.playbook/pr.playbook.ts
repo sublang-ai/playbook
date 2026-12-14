@@ -8,10 +8,12 @@ import {
   createXStatePlaybookRuntime, snapshotJsonValue,
   composePlayerContinuation, type XStatePromptIdentity,
   type PlaybookPlayerInput,
+  type XStateRepositoryCapability,
   type XStatePlaybookRuntimeConstruction,
   type XStatePlaybookRuntimeFactory,
   type XStatePlaybookRuntimeSpecV3,
 } from '@sublang/playbook/xstate-runtime';
+import type { PlaybookEffectLedgerCapability } from '@sublang/playbook/runtime';
 export type {
   PlayerResult,
   PlayerCallOptions,
@@ -56,9 +58,15 @@ interface PrHostAuthority {
   readonly requiredRoleIds: readonly string[];
   readonly concurrentRoleSets: readonly (readonly string[])[];
 }
-export type PlaybookHostCapabilities = XStatePlaybookRuntimeConstruction<
-  PlaybookRuntimeOptions, { readonly authority: PrHostAuthority }
->['hostCapabilities'];
+export type PlaybookHostCapabilities = {
+  readonly authority: PrHostAuthority;
+  readonly repository: XStateRepositoryCapability;
+  readonly effectLedger: PlaybookEffectLedgerCapability;
+  readonly preparePlayerEntry?: (entry: {
+    readonly sourceStateId: string;
+    readonly signal: AbortSignal;
+  }) => Promise<void>;
+};
 
 const OPTION_SCHEMA = {
   "cwd": {

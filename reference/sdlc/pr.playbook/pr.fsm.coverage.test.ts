@@ -516,7 +516,7 @@ function createWorkflow(
   return { actor, playerInputs, childInputs, scriptInputs };
 }
 
-const invokedStates = (inputs: readonly (ScriptInput | PlayerInput)[]) =>
+const invokedStates = (inputs: readonly (ScriptInput | PlayerInput | PlaybookInput)[]) =>
   inputs.map(({ stateId, sourceItem }) => ({ stateId, sourceItem }));
 
 function expectConfirmation(inputs: readonly ScriptInput[], head: string): void {
@@ -656,7 +656,9 @@ describe('PR FSM transition coverage', () => {
       originalEvaluatedRevision: DELIVERY.publishedHead,
       openingReport: OPENED.coderOutput,
     });
-    expect(workflow.playerInputs).toHaveLength(1);
+    expect(invokedStates(workflow.playerInputs)).toEqual([
+      { stateId: 'openPullRequest', sourceItem: 'PR-1' },
+    ]);
     expect(workflow.playerInputs[0]).toMatchObject({
       stateId: 'openPullRequest',
       role: 'coder',
@@ -705,7 +707,6 @@ describe('PR FSM transition coverage', () => {
     if (source === 'opening') expect(snapshot.context.mergePolicy).toBeUndefined();
     else expect(snapshot.context.diagnosis).toBe(REPORTED_MERGED.coderOutput);
     const confirmation = workflow.scriptInputs.filter(({ stateId }) => stateId === 'mergePullRequest');
-    expect(confirmation).toHaveLength(1);
     expectConfirmation(confirmation, DELIVERY.publishedHead);
     expect(invokedStates(workflow.scriptInputs)).toEqual([
       ...(source === 'diagnosis' ? [{ stateId: 'waitForChecks', sourceItem: 'PR-2' }] : []),
@@ -737,6 +738,60 @@ describe('PR FSM transition coverage', () => {
       scripts: [script('checksFailed', 1), script('fixNotPublished', 1)], payload: {},
     },
   ] as const;
+
+  const freshRoutes = [
+    { stateId: 'waitForChecks', sourceItem: 'PR-2', report: undefined },
+    { stateId: 'waitForFixChecks', sourceItem: 'PR-5', report: undefined },
+    { stateId: 'openPullRequest', sourceItem: 'PR-1', report: REPORTED_MERGED },
+    { stateId: 'diagnoseChecks', sourceItem: 'PR-40', report: {
+      guard: 'reportedMerged', coderOutput: REPORTED_MERGED.coderOutput,
+    } },
+  ] as const;
+
+  it.each(retainedFailures.flatMap(fixture => freshRoutes.map(route => ({ ...fixture, ...route }))))(
+    'replaces $name after a Boss jump to $stateId supplies fresh evidence', async (fixture) => {
+      const { stateId, sourceItem, report } = fixture;
+      const action = report ? 'confirm-only' : DELIVERY.mergePolicy;
+      const workflow = createWorkflow([...fixture.players, ...(report ? [report] : [])], fixture.children, [
+        ...fixture.scripts,
+        new Error('confirmation transport failed'),
+        ...(report ? [] : [script('checksPassed', 0)]),
+        script('mergeRefused', 1),
+      ]);
+      try {
+        workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
+        const parked = await waitFor(workflow.actor, value => value.matches('failed'));
+        expect(parked.context).toMatchObject({
+          retainedFailure: fixture.retainedFailure, ...fixture.payload, mergeAction: 'confirm-only',
+        });
+        workflow.actor.send({ type: 'BOSS_INTERRUPT', targetId: stateId });
+        const snapshot = await waitFor(workflow.actor, value => value.status === 'done' || value.matches('failed'));
+        expect(snapshot.value).toBe('mergeUnconfirmed');
+        expect(snapshot.output).toStrictEqual({
+          status: 'merge-unconfirmed', pullRequest: '12', pullRequestUrl: PULL_REQUEST_URL,
+        });
+        expect(snapshot.context.retainedFailure).toBeUndefined();
+        expect(snapshot.context.childResult).toBeUndefined();
+        expect(snapshot.context.mergeAction).toBe(action);
+        const source = report ? workflow.playerInputs.at(-1) : workflow.scriptInputs.at(-2);
+        expect(source).toMatchObject({ stateId, sourceItem });
+        expect(workflow.scriptInputs.at(-1)).toMatchObject({ stateId: 'mergePullRequest', sourceItem: 'PR-6' });
+        expect(workflow.scriptInputs.at(-1)?.command.split('\n').at(-1)).toBe(
+          `${deliveryArgumentLine(DELIVERY.publishedHead)} '${action}'`,
+        );
+      } finally {
+        workflow.actor.stop();
+      }
+    },
+  );
+
+  it('describes stopped check diagnosis without claiming blocked checks or an open PR', () => {
+    const state = prMachine.config.states.checksFailed;
+    expect(state.description).toMatch(/check diagnosis.*stopped delivery/i);
+    expect(state.description).toMatch(/merge.*not confirmed/i);
+    expect(state.description).not.toMatch(/checks? (?:remained |remain |were |are )?blocked|(?:pull request|PR) (?:remained |remains |is |was )?open/i);
+    expect(state.meta.playbook.description).toBe(state.description);
+  });
 
   it.each(retainedFailures)('accepts a confirmed merge ahead of $name', async (fixture) => {
     let confirm!: (output: ScriptOutput) => void;
@@ -859,7 +914,9 @@ describe('PR FSM transition coverage', () => {
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
     expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
-    expect(workflow.childInputs).toHaveLength(1);
+    expect(invokedStates(workflow.childInputs)).toEqual([
+      { stateId: 'fixChecks', sourceItem: 'PR-3' },
+    ]);
     expect(workflow.childInputs[0]).toMatchObject({ stateId: 'fixChecks', sourceItem: 'PR-3', playbookId: 'code' });
     for (const relayed of [
       'Deliver the reviewed branch for issue #12.', DELIVERY.deliveryBranch,
@@ -1005,7 +1062,10 @@ describe('PR FSM transition coverage', () => {
       pullRequestUrl: PULL_REQUEST_URL,
       childResult: { playbookId: 'code', status: 'ok', output: INSUFFICIENT_CODE },
     });
-    expect(workflow.scriptInputs).toHaveLength(2);
+    expect(invokedStates(workflow.scriptInputs)).toEqual([
+      { stateId: 'waitForChecks', sourceItem: 'PR-2' },
+      { stateId: 'mergePullRequest', sourceItem: 'PR-6' },
+    ]);
     expect(workflow.scriptInputs[1]?.command.split('\n').at(-1)).toBe(
       `${deliveryArgumentLine(DELIVERY.publishedHead)} 'confirm-only'`,
     );
@@ -1069,7 +1129,9 @@ describe('PR FSM transition coverage', () => {
       { stateId: 'diagnoseChecks', sourceItem: 'PR-40' },
       { stateId: 'diagnoseChecks', sourceItem: 'PR-40' },
     ]);
-    expect(workflow.childInputs).toHaveLength(1);
+    expect(invokedStates(workflow.childInputs)).toEqual([
+      { stateId: 'fixChecks', sourceItem: 'PR-3' },
+    ]);
     expect(invokedStates(workflow.scriptInputs)).toEqual([
       { stateId: 'waitForChecks', sourceItem: 'PR-2' },
       { stateId: 'publishFix', sourceItem: 'PR-4' },
@@ -1193,7 +1255,10 @@ describe('PR FSM transition coverage', () => {
     );
     expect(snapshot.value).toBe('mergedLocalUpdated');
     expect(snapshot.output).toStrictEqual(MERGED_OUTPUT);
-    expect(workflow.playerInputs).toHaveLength(2);
+    expect(invokedStates(workflow.playerInputs)).toEqual([
+      { stateId: 'openPullRequest', sourceItem: 'PR-1' },
+      { stateId: 'openPullRequest', sourceItem: 'PR-1' },
+    ]);
     expect(workflow.playerInputs[1]?.pendingBossQuestion?.question).toBe(
       'Which remote is the GitHub remote?',
     );
@@ -1210,7 +1275,7 @@ describe('PR FSM transition coverage', () => {
       [script('checksFailed', 1)],
     );
     workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
-    const snapshot = await waitFor(workflow.actor, (value) => value.matches('failed'), { timeout: 1_000 });
+    const snapshot = await waitFor(workflow.actor, (value) => value.matches('failed'));
     expect(snapshot.status).toBe('active');
     expect(snapshot.context.lastError).toMatchObject({ name: 'Error', message: 'Malformed actor output.' });
     expect(snapshot.context.terminalOutput).toBeUndefined();

@@ -254,7 +254,7 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     params: undefined;
 } | {
     type: "mergeWithPolicy";
-    params: unknown;
+    params: undefined;
 } | {
     type: "rememberCleanCode";
     params: unknown;
@@ -266,7 +266,7 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     params: unknown;
 } | {
     type: "retainUnpublishedFix";
-    params: unknown;
+    params: undefined;
 } | {
     type: "confirmMerge";
     params: undefined;

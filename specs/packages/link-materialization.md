@@ -37,7 +37,7 @@ The descriptor shall carry the exact erased and authored metadata through these 
 | `placeholderFields` | Authored placeholder-token to input-field string map. |
 | `resumableStateIds` | Explicit duplicate-free delegated-player state ids allowed to suspend for and resume from a Boss reply, according to the FSM's resumption registry or `BOSS_REPLY` branches, independently of its interrupt targets. |
 | `transitionEventFields`, `verbatimPayloadFields`, `unfinishedFinalStateIds`, `controlContextFields` | Explicit duplicate-free string arrays, including empty arrays. |
-| `fsmSpecifier` | Optional relative runtime specifier ending in `.js` that names the emitted JavaScript sibling of the `--fsm` file — same directory, same basename — for a module inside a package that ships JavaScript beside its sources [[playbook-runtime-5](playbook-runtime.md#playbook-runtime-5)]; when absent, the helper derives the specifier from the `--fsm` path. |
+| `fsmSpecifier` | Optional relative runtime specifier ending in `.js` that names the emitted JavaScript sibling of the `--fsm` file — same directory, same basename — for a module inside a package that ships JavaScript beside its sources without `rewriteRelativeImportExtensions` [[playbook-runtime-5](playbook-runtime.md#playbook-runtime-5)]; when absent, the helper derives the specifier from the `--fsm` path. |
 
 ### link-materialization-5
 

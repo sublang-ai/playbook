@@ -3,6 +3,26 @@
 
 # GEARS-to-Finite-State-Machine Transformation
 
+Preserve the workflow's declared public TypeScript interface, state and
+event names, ordered outcomes, context lifetimes and wire formats on a
+clean rebuild. When a prior target is present, inspect it before writing.
+Preserve compatible exported types, sourceItem spelling, optional fields,
+actor input representations, saved question and retry data, and state
+descriptions. In particular, keep the case of released actor sourceItem
+values on inputs and questions even when GEARS headings are lowercase.
+Preserve omitted optional fields on saved and resumed calls. Clearing
+a field must remove it from the JSON-safe context. Apply the current
+GEARS throughout, including every changed
+command and transition. Verify that existing saved contexts still select
+their intended arms. Use no prior behavior contrary to the current GEARS.
+Carry conditional input lines only under the condition
+the GEARS specifies. Validate every field and closed result shape before
+selecting an accepting arm, including on resumption. Test malformed
+fields independently. A refused candidate binds nothing and starts no
+action. Where several terminals share a confirmation step, distinguish
+its nonzero routes by mutually exclusive guards. Clear obsolete payloads
+on a new route as specified, using immutable context replacements.
+
 ## Compiler-owned checking environment
 
 When SLC supplies a verification operation, use that exact operation after writing the target.
@@ -104,12 +124,18 @@ Before finishing, check that no generated line ends in spaces or tabs.
   included — with the value encoded as its own single-quoted literal, each
   embedded `'` written `'\''`. Interpolating a value into double-quoted or
   unquoted command text is malformed, because a retained value is reported
-  text that would otherwise expand or run as shell syntax;
+  text that would otherwise expand or run as shell syntax.
+  Bind once over the template, never over inserted values. Preserve the
+  exact quoted placeholder for an absent value, so an unbound command
+  matches its GEARS template. For a required nonempty word containing
+  NUL, bind the empty shell word `''` so the command refuses it before
+  acting. Exercise absent, NUL-containing and quoted values;
 - `result`: a record whose keys are the item's two declared guard names, first
   the zero-exit guard, then the nonzero-exit guard.
 
 `ScriptOutput` shall be a discriminated union with one literal `guard` member
 per declared result key and a required `exitStatus: number` property.
+Accept only a nonnegative integer exit status consistent with the guard.
 The script contract carries no prose output: downstream prompts shall not
 depend on text a script produces.
 
@@ -758,62 +784,7 @@ after assignment. Never perform reporting in an action implementation.
 
 Use `openPullRequest`, `waitForChecks`, `diagnoseChecks`, `fixChecks`,
 `publishFix`, `waitForFixChecks`, `mergePullRequest` and `updateLocalDefault`
-for the eight maintained actions in order. Preserve the maintained PR
-interface on a clean rebuild. Export the machine as `prMachine` and default,
-with types `PrContext`, `PrEvent`, `PlayerInput`, `PlaybookInput` and
-`ScriptInput`. Start in `ready`. Export and use the empty machine input
-`PrInput = Readonly<Record<string, never>>`. Only the `START_PR` event
-supplies the required `callerInput` string. It is never a machine input
-or construction option.
-Keep all seven Source terminal names and the nonterminal `failed` park.
-Keep the established sourceItem spelling on all eight inputs: `PR-1`,
-`PR-2`, `PR-40`, `PR-3`, `PR-4`, `PR-5`, `PR-6`, `PR-7`.
-Use the same wait exit guards on both waits. Preserve `openingReport`,
-`originalEvaluatedRevision`, `waitedHead`, `diagnosis`, `reviewedFixHead`
-and `mergeAction` across suspension. Retain each failed result until the
-single merge script determines the next state. Map the one nonzero
-result to the different retained terminals with mutually exclusive
-guards. Only a confirmed repair changes the published revision.
-On both opening arms validate a positive signed-32-bit number (integer
-or ASCII decimal string), then normalize to its unpadded string only for
-context and output. Never alter the reconciled event. Set `mergeAction`
-on every route into `mergePullRequest`. The two waits take `mergePolicy`
-and merge takes `mergeAction`, even if confirmation has no policy.
-For all five script inputs, keep an absent value's quoted placeholder
-literal so the initial command equals the GEARS template byte for byte.
-For a supplied value containing NUL, bind the empty shell word `''`
-so process creation cannot fail before the command refuses it.
-Bind once over the template, never over previously inserted values.
-Exercise each binder with absent, NUL-containing and quoted values.
-Validate every opening pin **before** selecting an accepting arm. Require
-nonblank strings for the URL, base, branch and verbatim report, the full
-receipt OID, and exactly three nonempty slash-separated components with
-no whitespace for `pullRequestRepository` (hostname/owner/name). In
-particular, `acme/widgets` must select neither opening arm, even if the
-URL supplies a host. Only `opened` requires the four-way policy.
-Test those guard cases on the emitted machine. A refused result must
-bind no pin and start no script.
-
-Keep the three ordered `fixChecks.invoke.onDone` arms exhaustive.
-Only an exact clean CODE result (`status: 'complete'`, `allReviewsPassed:
-true`, full lowercase 40- or 64-hex OIDs for **both** `lastCodeCommit`
-and `finalEvaluatedRevision`, no other fields) can start publication.
-Use the evaluated revision as the candidate. Any other JSON result or
-absent output retains the insufficient child result for confirmation only.
-The unguarded fallback must park at `failed` with a JSON-safe error.
-Exercise a bad `lastCodeCommit` with an otherwise valid success and a
-non-JSON result such as `{ score: NaN }` against these arms.
-
-Preserve the public output type `PrPlaybookOutput` (including historical
-`checksFailed` without a report) and the repair history entry fields
-`publishedHead`, `diagnosis` (including the remedy), `finalEvaluatedRevision`.
-Retain no merge policy on a new opening report of an exact merge.
-Use immutable context replacements, including for question cleanup.
-Preserve `BOSS_REPLY` with `answer` and optional `questionId` for the
-two resumable states. Use `coder` as the role on both. Keep repair history
-as the Source-owned ordered array. Bind `<repair-history>` to its compact JSON
-serialization at both the player and nested CODE input boundaries, including
-`[]` before the first repair. Use the same binding after resumption.
+for the eight maintained actions in order.
 
 ```ts
 function prDelivery(outcome: 'opened' | 'reportedMerged' | 'fixPublished' | 'merged') {
@@ -853,8 +824,6 @@ submission, queue acceptance or a local update.
 
 Use `planAnalysis`, `callCode`, `callDecide`, `callCodeAfterDecide`,
 `createBranch` and `openPullRequest` for `dev-1` through `dev-6`.
-On `callCodeAfterDecide` include the whole design corrections line only for
-validated `ready-with-findings`, omitting it for a clean design.
 
 ```ts
 function devDelivery(result: 'branch' | 'plainCode' | 'codeForPR') {

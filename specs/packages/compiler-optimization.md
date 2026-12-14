@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
 
-# compiler-optimization: Environmental Predicate Preservation
+# compiler-optimization: Environmental Predicates and Literal Command Bindings
 
 ## Intent
 
-This package governs exact environmental predicates in the mechanical GEARS optimization defined by [DR-016](../decisions/016-script-actors-and-optimize-pass.md).
+This package governs preservation of environmental predicates, effects and literal command bindings in the mechanical GEARS optimization defined by [DR-016](../decisions/016-script-actors-and-optimize-pass.md).
 
 ## External Behavior
 
