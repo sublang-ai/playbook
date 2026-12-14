@@ -736,6 +736,102 @@ publishes the outcome's accepted trace and `→ <acceptedOutcome>` status; an ar
 without the marker accepts its outcome silently, and the host counts none of the
 work it saved.
 
+### Delivery annotations on maintained PR and DEV
+
+When compiling the maintained PR or DEV workflow, attach the following
+schema-3 declarations to the existing guarded `invoke.onDone` arms.
+Match the workflow, actor, validated result and destination together.
+A name match alone supplies no evidence. Never add a transition, relax a
+guard, change an output or inspect a caller to implement these declarations.
+Report a missing required boundary instead of attaching proof elsewhere.
+Other workflows need no annotations.
+
+Register `'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined`
+in `setup.actions`. Copy the applicable factory below into the FSM. Append
+its action after the arm's assignments, keeping `playbook.acceptedOutcome`
+first for a governed player. Use a fresh action object for each arm. The
+runtime reads the selected arm's data and resolves its ordered identifiers
+after assignment. Never perform reporting in an action implementation.
+
+#### PR
+
+Use `openPullRequest`, `waitForChecks`, `diagnoseChecks`, `fixChecks`,
+`publishFix`, `waitForFixChecks`, `mergePullRequest` and `updateLocalDefault`
+for the eight maintained actions in order. Keep repair history as the
+Source-owned ordered array. Bind `<repair-history>` to its compact JSON
+serialization at both the player and nested CODE input boundaries, including
+`[]` before the first repair. Use the same binding after resumption.
+
+```ts
+function prDelivery(outcome: 'opened' | 'reportedMerged' | 'fixPublished' | 'merged') {
+  const meaning = {
+    opened: 'PR opening reported and accepted',
+    reportedMerged: 'Merge reported, awaiting confirmation',
+    fixPublished: 'Repaired PR head confirmed',
+    merged: 'Pull request merged',
+  }[outcome];
+  return {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: 'pr', meaning, complete: outcome === 'merged',
+      identifiers: ['pullRequest', 'pullRequestUrl', 'pullRequestRepository',
+        'pullRequestBase', 'deliveryBranch', 'publishedHead'].map(name =>
+          ({ name, from: 'context', path: [name] })),
+      ...(outcome === 'fixPublished' || outcome === 'merged' ? { scriptExit: 0 } : {}),
+    },
+  } as const;
+}
+```
+
+| Invocation | Accepted result | Target | Last action |
+| --- | --- | --- | --- |
+| `openPullRequest` player | `opened` | `waitForChecks` | `prDelivery('opened')` |
+| `openPullRequest` player | `reportedMerged` | `mergePullRequest` for confirmation only | `prDelivery('reportedMerged')` |
+| `publishFix` script | `fixPublished` on zero exit | `waitForFixChecks` | `prDelivery('fixPublished')` |
+| `mergePullRequest` script | `merged` on zero exit | `updateLocalDefault` | `prDelivery('merged')` |
+
+Both opening arms pin the normalized number, URL, repository, base, branch
+and receipt-owned published head. Update the head on confirmed repair
+publication before capturing the replacement. Only exact merge confirmation
+completes delivery. Never derive it from the opening report, checks,
+submission, queue acceptance or a local update.
+
+#### DEV
+
+Use `planAnalysis`, `callCode`, `callDecide`, `callCodeAfterDecide`,
+`createBranch` and `openPullRequest` for `dev-1` through `dev-6`.
+On `callCodeAfterDecide` include the whole design corrections line only for
+validated `ready-with-findings`, omitting it for a clean design.
+
+```ts
+function devDelivery(result: 'branch' | 'plainCode' | 'codeForPR') {
+  const branch = result === 'branch';
+  return {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: branch ? 'branch' : 'code',
+      meaning: branch ? 'Local branch prepared' : 'Reviewed local work',
+      complete: result === 'plainCode',
+      identifiers: (branch ? ['branch', 'baseRevision'] : ['finalEvaluatedRevision'])
+        .map(name => ({ name, from: 'result', path: [name] })),
+    },
+  } as const;
+}
+```
+
+On both validated `createBranch` success arms, to `callCode` and
+`callDecide`, append `devDelivery('branch')`. On both `callCode` and
+`callCodeAfterDecide`, append `devDelivery('plainCode')` to
+`codeSucceededOnPlainPath` going straight to success and
+`devDelivery('codeForPR')` to `codeSucceededOnPullRequestPath` going to
+`openPullRequest`. Require validated clean CODE success in each case.
+Conditional success establishes nothing.
+
+Only DEV's `openPullRequest` invocation of `pr` shall include
+`delivery: { relay: true }` inside its state `meta.playbook`. Preserve
+the child's evidence independently of the later routing of its result.
+No PR invocation relays child milestones.
+
 ### Auto-advance on approval
 
 A review/approval state's success outcome shall **target the next workflow step**, not idle back to a hub.

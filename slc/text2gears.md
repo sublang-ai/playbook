@@ -69,6 +69,21 @@ Where the phase host supplies a prior Target, an item that keeps its concern sha
 An item whose prior ID has another prefix, or whose number another kept item already holds, takes the lowest unused number, in the prior Target's order; no prior ID is carried over in another form, so two items never share a heading.
 A machine built over the prior package still resolves an ID that changed only in letter case; any other change to an ID a state cites leaves that citation unresolved, which conformance reports, so the machine is rebuilt from the recompiled package before the two are used together.
 
+For the maintained PR and DEV workflows, reserve the released action IDs
+before numbering requirements and tests, even on a clean rebuild.
+Keep the following order in Internal Behavior. Match by the Source behavior,
+never by a filename alone. Do not introduce an action to fill a slot.
+
+| Workflow | Ordered actions |
+| --- | --- |
+| PR | `pr-1` opening, `pr-2` first wait, `pr-40` diagnosis, `pr-3` CODE repair, `pr-4` fix publication, `pr-5` second wait, `pr-6` merge or confirmation, `pr-7` local update |
+| DEV | `dev-1` planning, `dev-2` direct CODE, `dev-3` DECIDE, `dev-4` CODE after DECIDE, `dev-5` BRANCH, `dev-6` PR |
+
+In DEV the optional design corrections line belongs to the single
+`dev-4` input template. Preserve its whole authored line there and state
+the condition for including it as a requirement citing `dev-4`. A clean
+design and a design with findings enter that same call.
+
 Each item shall be exactly one GEARS statement, `[Where <static precondition>] [While <run state>] [When <one event>] <subject> shall <behavior>`, standing first in the item, followed only by the attachments its closing colon introduces.
 The one line that may precede the statement is an action item's `Parallel group:` label ([Parallel behaviors](#parallel-behaviors)).
 
@@ -85,6 +100,14 @@ The one line that may precede the statement is an action item's `Parallel group:
 - Where one action is entered from several paths, its one `When` clause lists the entry paths.
 
 ### Requirement items
+
+Reserve `return <field>` and `returns <field>` in maintained Sources for
+actual caller outputs with an explicit condition. SLC checks these spans
+even inside quoted commands. Authors can say “resumes diagnosis” for a
+control transfer and write `return (expression);` inside JavaScript.
+If the supplied Source check mistakes prose or code for a terminal field,
+report the affected Source line. Never invent a result or change an authored
+fragment to satisfy the check.
 
 Every requirement Source states that is not itself an action or the content of a prompt shall become one requirement item, stated once:
 
@@ -149,6 +172,12 @@ Adding control-oriented prompt lines merely to restate them changes the
 Boss-visible contract and is nonconformant.
 
 ### Authored prompt fragments
+
+For long commands, copy the original line ranges mechanically, including
+every occurrence of a repeated command. Keep their contents out of summaries
+and correction requests. Preserve the caller's placeholders and let the
+optimization pass select the script actors. Delivery annotations belong to
+the FSM alone and introduce no reporting action, result or terminal field.
 
 Source may compose one acting prompt from authored Markdown instruction blocks and runtime context that it explicitly marks as relayed in quotes.
 The relay marker is a backticked `>` in ASCII or full-width parentheses, `` (`>`) `` or `` （`>`） ``, in the prose introducing the blockquote; the words around it, such as "in quotes" or "以引用形式", are prose in the Source's language.

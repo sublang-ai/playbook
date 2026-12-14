@@ -147,6 +147,36 @@ it("activates the measured guidance exactly once and preserves the nested-call e
 describe.runIf(compiler !== undefined)(
   "the supplied SLC parser checks the existing Results boundary",
   () => {
+    it("keeps script expressions and control transfers separate from conditional caller outputs", async () => {
+      const { checkSourceGearsContract, checkSourceReturnContracts } = await import(
+        pathToFileURL(join(compiler!, "dist/verify-source.js")).href
+      );
+      const command = "> node -e 'function passed() { return (false); } process.exit(passed() ? 0 : 1)'";
+      const source = [
+        "# Check", "When a check fails, the workflow resumes diagnosis.", command,
+        "On success return message to the caller.", "On failure return reason to the caller.",
+      ].join("\n\n");
+      const action = [
+        "### check-1", "When a check starts, Captain shall check the work:", command,
+        "Results:\n- `passed`: Success. Output shall include `message`.\n- `failed`: Failure. Output shall include `reason`.",
+      ].join("\n\n");
+      const success = "### check-2\n\nOn success the workflow shall return message to the caller [[check-1](#check-1)].";
+      const failure = "### check-3\n\nOn failure the workflow shall return reason to the caller [[check-1](#check-1)].";
+      const gears = ["# Check", action, success, failure].join("\n\n");
+      expect(checkSourceGearsContract(source, gears)).toEqual([]);
+      expect(checkSourceReturnContracts(source, gears)).toEqual([]);
+      for (const [field, obligation] of [["message", success], ["reason", failure]]) {
+        for (const omitted of [obligation, " Output shall include `" + field + "`."]) {
+          expect(checkSourceReturnContracts(source, gears.replace(omitted, "")))
+            .toEqual([expect.stringContaining("terminal return " + field)]);
+        }
+      }
+      expect(checkSourceReturnContracts(source, gears.replace("On failure", "On success")))
+        .toEqual([expect.stringContaining("terminal return reason")]);
+      expect(checkSourceGearsContract(source, gears.replace("return (false)", "return (true)")))
+        .not.toEqual([]);
+    });
+
     it("reserves output-clause backticks for declarations without reinterpreting ambiguous guidance", async () => {
       const { checkGearsResultContract, parseGearsItems } = await import(
         pathToFileURL(join(compiler!, "dist/verify.js")).href

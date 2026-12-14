@@ -77,6 +77,7 @@ When the integration suite checks candidate GEARS through the supplied SLC insta
 
 When the integration suite parses terminal-return fixtures through the supplied SLC installation, it shall verify that a terminal-return requirement item beside a delegated action item or a nested-call item leaves the authored prompt, action-item count, and acting result contract unchanged [[compiler-results-3](#compiler-results-3)].
 The suite shall additionally drive the supplied compiler's actual producer boundary with complete and deliberately omitted success-message/failure-reason obligations, producer fields and return conditions, verifying producer correction or failure before downstream phases, rather than treating parser representation or prompt inspection alone as evidence that the omission is caught [[compiler-results-3](#compiler-results-3)].
+With a control transfer in prose and a parenthesized JavaScript return in a quoted command, the suite shall verify that the same boundary requires only the declared caller outputs and their conditions [[compiler-results-3](#compiler-results-3)].
 The suite shall claim this explicit regression coverage, not complete semantic detection of arbitrary natural-language omissions.
 
 ### compiler-results-6
