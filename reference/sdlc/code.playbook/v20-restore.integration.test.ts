@@ -1,59 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { runPlaybookCli } from './bin/playbook.js';
 import { attachSessionHints, validateSessionHints } from './bin/portable-codec.js';
 import * as captain from './playbook-captain.js';
-import { readFixtureManifest } from './test-support/session-persistence.js';
-import { turn } from './test-support/upgrade-cli.mjs';
+import { createFixture, interceptExport } from './test-support/v20.js';
 
-const require = createRequire(import.meta.url);
-const published = resolve(dirname(require.resolve('playbook-v20/runtime')), '..');
-const current = fileURLToPath(new URL('../../../', import.meta.url));
-const driver = fileURLToPath(new URL('./test-support/upgrade-cli.mjs', import.meta.url));
+type Snapshot = captain.PlaybookCaptainShellSnapshot;
 
 async function upgrade(root: string, command: 'code' | 'decide') {
-  expect(JSON.parse(await readFile(join(published, 'package.json'), 'utf8'))).toMatchObject({
-    name: '@sublang/playbook', version: '20.0.0',
-  });
-  const cwd = join(root, 'repo');
-  await mkdir(cwd);
-  execFileSync('git', ['init', '-q'], { cwd });
-  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-    'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'baseline'], { cwd });
-  const engine = join(root, 'node_modules/@sublang/playbook');
-  await mkdir(dirname(engine), { recursive: true });
-  await symlink(published, engine, 'junction');
-  await symlink(await realpath(join(current, 'node_modules/xstate')), join(root, 'node_modules/xstate'), 'junction');
-  await writeFile(join(root, 'package.json'), '{"type":"module"}');
-  // The saved catalog binds the definition and path. Keep both unchanged.
-  for (const suffix of ['fsm', 'playbook', 'registry']) {
-    const name = command + '.' + suffix + '.js';
-    await copyFile(join(published, 'reference/sdlc', command + '.playbook', name), join(root, name));
-  }
-  const roles = command === 'decide' ? { coder: 'coder', reviewer: 'reviewer' } : { coder: 'coder' };
-  await writeFile(join(root, 'config.yaml'), JSON.stringify({
-    captain: { adapter: 'claude', model: 'captain-model' },
-    players: {
-      coder: { adapter: 'claude', model: 'coder-model' },
-      reviewer: { adapter: 'claude', model: 'reviewer-model' },
-    },
-    playbooks: { [command]: { from: join(root, command + '.registry.js'), roles } },
-  }));
-  const started = JSON.parse(execFileSync(process.execPath, [driver, published, root, command], {
-    cwd, env: { ...process.env, SPEX_HOME: root, HOME: root }, encoding: 'utf8', maxBuffer: 2 ** 22,
-  }));
+  const fixture = await createFixture(root, command);
+  const started = fixture.write();
   expect(started.code, started.stderr).toBe(0);
   const { sessionId } = JSON.parse(started.stdout);
   const file = join(root, 'sessions', sessionId);
-  const read = () => readFixtureManifest(file + '.json');
+  const read = () => fixture.read(sessionId);
   const before = await read();
   const runtime = before.snapshot.frames[0].runtime;
   expect(runtime.state.stateId).toBe('awaitBossReply');
@@ -63,40 +27,20 @@ async function upgrade(root: string, command: 'code' | 'decide') {
   const source = captain.assertPlaybookCaptainShellSnapshot(attachSessionHints(
     before.snapshot, validateSessionHints(hints, await readFile(file + '.json'), before),
   ));
-  // Only after the writer exits, let the very same modules load the new engine.
-  await rm(engine);
-  await symlink(current, engine, 'junction');
+  await fixture.upgrade();
   const expected = structuredClone(source);
   if (expected.mode !== 'engaged.parked') throw new Error('expected a parked job');
   const [operation] = before.effectLedger.logicalOperations;
   expect(operation.boundaryIds).toHaveLength(1);
   const { operationId } = operation;
   Object.assign(expected.frames[0]!.runtime.recoveryCheckpoint!, { call: { operationId, exchanges: 1 } });
-  return { sessionId, read, source, expected, operationId, operation, prompt: runtime.recoveryCheckpoint.prompt };
-}
-
-// Intercept only the boundary between the real shell and the host. In
-// particular a rejected export must have already passed shell verification.
-type Snapshot = captain.PlaybookCaptainShellSnapshot;
-function interceptExport(change: (snapshot: Snapshot) => Snapshot | undefined, directSource?: Snapshot) {
-  const create = captain.createPlaybookCaptainShell;
-  return vi.spyOn(captain, 'createPlaybookCaptainShell').mockImplementation((...args) => {
-    const shell = create(...args);
-    return {
-      ...shell,
-      restore: (session, saved) => shell.restore(session, directSource ?? saved),
-      exportSnapshot() {
-        const snapshot = shell.exportSnapshot();
-        return snapshot && change(snapshot);
-      },
-    };
-  });
+  return { run: fixture.run, sessionId, read, source, expected, operationId, operation, prompt: runtime.recoveryCheckpoint.prompt };
 }
 
 it.each(['code', 'decide'] as const)('answers a published 20.0.0 /%s job', async command => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'v20-wait-')));
   try {
-    const { sessionId, read, expected, operationId, operation, prompt } = await upgrade(root, command);
+    const { run, sessionId, read, expected, operationId, operation, prompt } = await upgrade(root, command);
     const task = prompt.slice(prompt.indexOf('\n\n') + 2);
     expect(task).toContain('Design the copper bridge.');
     const exports: Snapshot[] = [];
@@ -106,7 +50,7 @@ it.each(['code', 'decide'] as const)('answers a published 20.0.0 /%s job', async
     });
     for (const number of [2, 3]) {
       exports.length = 0;
-      const reply = await turn(runPlaybookCli, root, command, sessionId, number);
+      const reply = await run(sessionId, { number });
       expect(reply.code, reply.stderr).toBe(0);
       expect(JSON.parse(reply.stdout).sessionId).toBe(sessionId);
       expect(spy).toHaveBeenCalled();
@@ -142,7 +86,7 @@ it.each(['code', 'decide'] as const)('answers a published 20.0.0 /%s job', async
 it('restores the published frame directly twice and rejects drift after shell verification (playbook-captain-43, playbook-cli-120)', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'v20-guard-')));
   try {
-    const { sessionId, read, source, expected, operationId } = await upgrade(root, 'code');
+    const { run, sessionId, read, source, expected, operationId } = await upgrade(root, 'code');
     const original = structuredClone(source);
 
     async function refuse(fault: 'call' | 'history' | 'missing', directSource?: Snapshot) {
@@ -161,7 +105,7 @@ it('restores the published frame directly twice and rejects drift after shell ve
         return changed;
       }, directSource);
       const saved = await read();
-      const reply = await turn(runPlaybookCli, root, 'code', sessionId, 2);
+      const reply = await run(sessionId);
       spy.mockRestore();
       expect(verified).toBeDefined();
       expect(reply.code).toBe(1);
@@ -180,7 +124,7 @@ it('restores the published frame directly twice and rejects drift after shell ve
     }
     expect(await refuse('history')).toEqual(expected);
     expect(await refuse('call')).toEqual(expected);
-    const continued = await turn(runPlaybookCli, root, 'code', sessionId, 2);
+    const continued = await run(sessionId);
     expect(continued.code, continued.stderr).toBe(0);
     expect(await refuse('call')).toMatchObject({
       frames: [{ runtime: { recoveryCheckpoint: { call: { operationId, exchanges: 2 } } } }],

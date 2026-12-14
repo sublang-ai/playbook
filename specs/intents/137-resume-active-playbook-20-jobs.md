@@ -7,8 +7,8 @@
 
 Planned on `fix-v20-job-resume` from `b864450c` (2026-12-13).
 DECIDE amended [DR-114](../decisions/114-a-call-continues-until-its-step-has-an-outcome.md) in `e8eaadb7`, reviewed through `5d191dd4` and `b864450c`.
-Task 1 is implemented.
-Tasks 2 and 3 remain pending.
+Tasks 1 and 2 are implemented.
+Task 3 remains pending.
 Independent REVIEW, Boss acceptance, delivery and release qualification are later steps.
 
 ## Intent
@@ -19,7 +19,7 @@ The downstream “Forward migration blocker” report and `legacy.json` show bot
 ## Deliverables
 
 - [x] One reading of earlier player checkpoints across runtime, shell and host, with the full pre-turn comparison intact.
-- [ ] Integration coverage from published 20.0.0 sessions for every migration case, including actionable recovery when a call cannot resume.
+- [x] Integration coverage from published 20.0.0 sessions for every migration case, including actionable recovery when a call cannot resume.
 - [ ] Corrected 21.0.0 changelog and preparation record, with results for the corrected candidate distinguished from outstanding qualification.
 
 ## Tasks
@@ -33,7 +33,7 @@ Exclude `.gitattributes`, `spex.yaml`, `spex.lock`, `spex-packages/` and ignored
    Share the runtime's checkpoint reading across restore and adoption [[recovery-2](../packages/recovery.md#recovery-2)], shell verification [[playbook-captain-42](../packages/playbook-captain.md#playbook-captain-42)] and host initialization [[playbook-cli-119](../packages/playbook-cli.md#playbook-cli-119)].
    Keep the expected value independent of the export and the public package surface unchanged.
    Build the published-writer fixture, reproduce both waiting-job failures before the fix, then cover their continuation, a second reopen, direct restore and adoption, and shell and host rejection of drift.
-2. [ ] **Complete the recovery matrix.**
+2. [x] **Complete the recovery matrix.**
    Extend the fixture to parked failures, interrupted first calls and answers, nested waits, parallel DECIDE proposals, dismissed work and changed definitions.
    Correct any remaining continuation failures and implement the ledger-based interrupted-answer report [[recovery-27](../packages/recovery.md#recovery-27)].
    Verify the offered actions and what happens when Boss selects them.
