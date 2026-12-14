@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-14).
+Accepted (2026-12-14), revised (2026-12-14).
 Amends [DR-050](050-pull-request-delivery.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
@@ -30,13 +30,16 @@ Waiting for green before asking for auto-merge also left a published change depe
   Supply the expected head and honor the same method and queue rules as for a checked merge [[2]].
   GitHub gates an accepted request on its required reviews and checks, including the full gate for this repository under [DR-095](095-merge-on-green.md).
   Without acceptance, keep the existing check and merge path.
-- Recognize the exact merge throughout the wait and before reporting a failed repair.
+- Observe a compatible pending request through outstanding checks, reviews and base updates.
+  Recognize the exact merge during waits and diagnosis and before reporting any failure of checks, repair or repair publication.
   Only the existing merge confirmation establishes delivery under [DR-117](117-close-a-delivered-run.md).
   The caller receives the same result on direct and nested use under [DR-118](118-review-at-the-round-bound.md).
 
 ## Consequences
 
-- A request can remain active after interruption.
+- PR leaves a standing request in place on interruption, cancellation and every ending without merge confirmation.
+  GitHub can merge it after PR has reported that the work was not merged.
+  The next PR entry checks GitHub again and confirms an exact intervening merge before attempting further publication.
   Its expected head guards submission and gives no assurance about a later push.
   Recheck identity on every observation and never credit another head, override a withdrawal or cancel someone else's request.
 - A green rollup, a queue entry and an accepted request each leave delivery outstanding.

@@ -85,7 +85,7 @@ PR honors a merge method required by Boss or the repository, including this proj
 PR uses the queue where the base requires one.
 Outside a queue, when the method is open, PR chooses the first permitted method in the order merge commit, squash, rebase so repositories that restrict merge commits can still accept delivery.
 A base rule that changes after publication and prevents the pinned method is a delivery blocker.
-A queued merge remains in progress until GitHub confirms the intended PR merged or reports an obstacle.
+A queued merge remains in progress until GitHub confirms the intended PR merged or PR observes a merge blocker [[playbook-47](../packages/playbook.md#playbook-47)].
 On re-entry after an interrupted fix push or merge, PR checks GitHub first and acts only on work still outstanding for the pinned head.
 GitHub's confirmation establishes delivery.
 Safe local checkout, fast-forward and cleanup have a separate outcome so a blocked checkout cannot obscure a completed merge.
