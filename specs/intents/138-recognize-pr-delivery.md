@@ -9,7 +9,8 @@ Planned on `recognize-pr-delivery` at `bcc0619e` (2026-12-14).
 The design comprises `7ad034aa`, `d2f2dcff` and `bcc0619e` over `7807f4a9`.
 The request reports three nonblocking findings from round three.
 The available review text ends at round two, so task 1 records three corrections reconstructed from the reviewed contracts.
-All implementation tasks remain open.
+Task 1 applied the three reconstructed corrections to the specs.
+Tasks 2–8 remain open, including verification against the final implementation.
 
 ## Intent
 
@@ -19,10 +20,10 @@ Boss should be able to see what stands, act on a genuine stop and close proved d
 
 ## Deliverables
 
-- [ ] Three spec corrections with evidence at the first task and final revision.
+- [x] Three spec corrections with evidence in the task 1 commit.
 - [ ] Guarded live and recovered outcomes, actionable stop reports and preserved delivery closure.
 - [ ] Pipeline-generated PR workflow with early auto-merge, exact confirmation and scripted integration coverage of every opening state.
-- [ ] Verified 21.0.0 candidate, changelog and corrected-pack checklist.
+- [ ] Verified 21.0.0 candidate, final evidence for all three corrections, changelog and corrected-pack checklist.
 
 ## Tasks
 
@@ -33,7 +34,7 @@ For each rebuild, record `slc --version` and copy this checkout's `slc/` content
 From a scratch directory containing the Source, run `SLC_PIPELINE_PATH="$scratch" slc playbook "$id.md" --rebuild --link "$checkout/src/runtime.ts"` with normal optimization, where `$checkout` is the absolute repository root and `$id` is the workflow name.
 Record the selected inputs, command, stages and SHA-256 hashes of the inputs and generated files.
 
-1. [ ] **Settle the three review corrections in the specs.** Record each disposition and its item locations in the commit.
+1. [x] **Settle the three review corrections in the specs.** Record each disposition and its item locations in the commit.
    - Extend the opening identifier cases in [[playbook-51](../packages/playbook.md#playbook-51)] to both arms of [[playbook-49](../packages/playbook.md#playbook-49)], including normalization, correction and routing to read-only confirmation for `reportedMerged`.
    - Make the fixed English explanation explicit in [[playbook-captain-102](../packages/playbook-captain.md#playbook-captain-102)] and verify it alongside a reply in Boss's language in [[playbook-captain-103](../packages/playbook-captain.md#playbook-captain-103)], with the fallback reason stated once.
    - Clarify the distinction between the `no-action` reconciliation result and the parked invocation's published `judge-failed` cause in [[playbook-runtime-79](../packages/playbook-runtime.md#playbook-runtime-79)]. Align the saved-result assertions in [[recovery-11](../packages/recovery.md#recovery-11)] with the refusal reason `saved semantic candidate is invalid` in [[playbook-runtime-77](../packages/playbook-runtime.md#playbook-runtime-77)].
