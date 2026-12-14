@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import PQueue from 'p-queue';
-import { createActor, fromPromise, getNextSnapshot, initialTransition } from 'xstate';
+import { createActor, fromPromise, getNextSnapshot, getStateNodes, initialTransition, isMachineSnapshot } from 'xstate';
 import { ACCEPTED_OUTCOME_ACTION_TYPE, createAcceptedOutcomeConsumer, } from './accepted-outcome.js';
 import { closeScriptOutputPipe, createScriptOutputTail, openScriptOutputPipe, readSystemCodePage, } from './script-output.js';
 import { compileDeliveryMilestones, mergeDeliveryMilestones, mergeDeliveryRecords, } from './delivery-milestone.js';
@@ -1323,6 +1323,8 @@ function buildGovernedJudgePrompt(input, finalText, outcomes, correction, shapes
         'If the player output is no declared outcome, never force a match or invent a guard; reply instead with exactly one of the two shapes below.',
         'Where it is not yet an outcome — unfinished or promised work, a malformed reply, work left uncommitted — reply {"reading":"not-yet","account":"what the reply lacks to be an outcome","followUp":"your message to the player"}, leaving out followUp where no message within the instruction for a follow-up below would move the step.',
         'Where no declared outcome can fit it, whatever more the player does, reply {"reading":"none-can-fit","account":"why no declared outcome can fit"}. Neither reading is completion; the account is what Boss is told when the call stops.',
+        'For either reading, explain in the account what was done, what remains uncertain and what verification or input would allow progress.',
+        'Distinguish verified facts from what the player reports about external work. Attribute reported identifiers, state, branch and carried commits to the player where given.',
         'A field listed as runtime-supplied is owned by presentation, effect, or runtime evidence; the runtime fills it itself, and a reply that includes one is structurally invalid.',
         '',
     ];
@@ -1333,7 +1335,7 @@ function buildGovernedJudgePrompt(input, finalText, outcomes, correction, shapes
         lines.push(...readingEvidenceLines(evidence));
     }
     if (correction !== undefined) {
-        lines.push('', 'Your first reply was structurally invalid:', '', '```', correction.reply, '```', '', `Validation error: ${correction.error}`, 'Correct only that structure using the same player output and outcome schema.');
+        lines.push('', 'Your first reply was structurally invalid:', '', '```', correction.reply, '```', '', `Validation error: ${correction.error}`, 'Use the same evidence and outcome schema to correct the reply. If no outcome fits, give the appropriate reading instead.');
     }
     return lines.join('\n');
 }
@@ -2582,6 +2584,26 @@ function isAcceptedOutcomeMarker(action, stateId, guard) {
     return (isPlainObject(params) &&
         params.source === stateId &&
         params.acceptedOutcome === guard);
+}
+// DR-123: use the live actor's invocation, including its parallel region.
+// getTransitionData selects guards without executing any transition actions.
+function admitsPlayerOutcome(snapshot, input, output) {
+    if (!isMachineSnapshot(snapshot)) {
+        throw new Error('No live machine snapshot for player outcome admission');
+    }
+    const { machine } = snapshot;
+    const source = getStateNodes(machine.root, snapshot.value).find((node) => playbookStateIdOf(node.config) === input.stateId);
+    const invocation = source?.invoke.find(({ id, src }) => src === 'player' && snapshot.children[id]?.getSnapshot().input === input);
+    if (!source || !invocation) {
+        throw new Error(`No active player invocation for ${input.stateId}`);
+    }
+    const actorId = invocation.id;
+    const type = `xstate.done.actor.${actorId}`;
+    const marksOutcome = (action) => isAcceptedOutcomeMarker(action, input.stateId, output.guard);
+    const arms = source.transitions.get(type);
+    if (!arms?.some((arm) => arm.actions.some(marksOutcome)))
+        return true;
+    return machine.getTransitionData(snapshot, { type, actorId, output }).some((arm) => arm.source === source && arm.actions.some(marksOutcome));
 }
 function shapeCombinations(fieldCount) {
     const combinations = [[]];
@@ -4972,7 +4994,6 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 governedSettlementsByBoundaryId.set(completion.boundary.boundaryId, unresolvedGovernedSettlement('judge transport failed', error, signal));
                 return { finalText, unresolved: true };
             }
-            let candidate;
             let retainedSemanticCandidate;
             const retainSemanticCandidate = (value) => {
                 try {
@@ -4990,12 +5011,10 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     : { semanticCandidate: retainedSemanticCandidate }),
                 unresolved: true,
             });
-            let reconciliation;
-            let structuralError;
-            try {
-                candidate = parseGovernedSemanticCandidate(raw);
+            const reconcileReply = (reply) => {
+                const candidate = parseGovernedSemanticCandidate(reply);
                 retainSemanticCandidate(candidate);
-                reconciliation = reconcilePlaybookSemanticEvidence({
+                const decision = reconcilePlaybookSemanticEvidence({
                     outcomes,
                     semanticCandidate: candidate,
                     finalText,
@@ -5003,14 +5022,33 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     ...(completion.check === undefined ? {} : { check: completion.check }),
                     semanticValueShapes: semanticValueShapes.get(input.stateId),
                 });
-            }
-            catch (error) {
-                if (!(error instanceof PlaybookSemanticCandidateStructureError)) {
-                    throw error;
+                if (decision.status === 'reading' || decision.status === 'unresolved') {
+                    return decision;
                 }
-                structuralError = error;
+                let admitted;
+                try {
+                    admitted = admitsPlayerOutcome(actor?.getSnapshot(), input, decision.output);
+                }
+                catch (error) {
+                    // A broken guard is a runtime fault. Preserve the evidence and
+                    // settle through the normal failure path without asking the judge.
+                    const reason = normalizeError(error).message;
+                    governedSettlementsByBoundaryId.set(completion.boundary.boundaryId, unresolvedGovernedSettlement(reason, error, signal, runtimeDefectCause(reason)));
+                    return undefined;
+                }
+                if (!admitted) {
+                    throw new PlaybookSemanticCandidateStructureError(`does not satisfy the guard for ${input.stateId}.${decision.output.guard}`);
+                }
+                return decision;
+            };
+            let reconciliation;
+            try {
+                reconciliation = reconcileReply(raw);
             }
-            if (structuralError !== undefined) {
+            catch (structuralError) {
+                if (!(structuralError instanceof PlaybookSemanticCandidateStructureError)) {
+                    throw structuralError;
+                }
                 let spent;
                 try {
                     spent = await spendSemanticCorrectionBudget(completion, finalText, retainedSemanticCandidate);
@@ -5041,16 +5079,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     return unresolvedEvidence();
                 }
                 try {
-                    candidate = parseGovernedSemanticCandidate(correctiveRaw);
-                    retainSemanticCandidate(candidate);
-                    reconciliation = reconcilePlaybookSemanticEvidence({
-                        outcomes,
-                        semanticCandidate: candidate,
-                        finalText,
-                        receipt: completion.outcomeReceipt,
-                        ...(completion.check === undefined ? {} : { check: completion.check }),
-                        semanticValueShapes: semanticValueShapes.get(input.stateId),
-                    });
+                    reconciliation = reconcileReply(correctiveRaw);
                 }
                 catch (error) {
                     if (!(error instanceof PlaybookSemanticCandidateStructureError)) {
@@ -5060,9 +5089,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     return unresolvedEvidence();
                 }
             }
-            if (reconciliation === undefined) {
-                throw new Error(`${label} semantic reconciliation produced no decision`);
-            }
+            if (reconciliation === undefined)
+                return unresolvedEvidence();
             const semanticCandidate = snapshotJsonValue(reconciliation.evidence.semanticCandidate, `${label} governed semantic candidate`);
             if (reconciliation.status === 'reading') {
                 // call-continuation-6: a valid reading is retained as the candidate

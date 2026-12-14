@@ -1471,6 +1471,10 @@ outcome, and the runtime settles the exchange by it — a follow-up as the
 call's next exchange, or a `no-outcome` cause carrying the reading's account.
 Both shared and bespoke judge prompts shall state this alternative explicitly
 instead of forcing a match when the declared results are incomplete.
+For either reading, ask for an account of what was done, what remains
+uncertain and what verification or input would allow progress.
+Distinguish verified facts from the player's reports of external work,
+attributing identifiers, state, branch and carried commits where given.
 
 For a non-deferred candidate, reconciliation shall require a complete durable
 physical receipt, or the complete cumulative logical receipt of a deferred
@@ -1501,10 +1505,21 @@ defined above; a missing checkpoint, a failed check, or, without a check, a
 changed HEAD, multiple or rewritten history, detected concurrent or foreign
 change, or ambiguous observation shall leave it unresolved.
 
+For a live player exchange, after field and disposition checks and before
+binding a question or accepting a result, check the exact invocation's
+declared done arms. If any action declares `playbook.acceptedOutcome` for
+this source and outcome, select guards on the complete reconciled done event
+and current machine snapshot without running actions. The selected arm must
+declare that same source and outcome, regardless of target. A missing or
+different selection is a structural error. A guard fault is a runtime failure
+and spends no correction. Only the executed transition can establish
+acceptance ([DR-123](../specs/decisions/123-check-the-outcome-before-delivery.md)).
+
 The first structurally invalid schema-3 semantic reply shall make at most one
 corrective hidden adjudication eligible over the identical retained
 presentation evidence and declared outcome schema, with the validation error
 restated.
+The correction may give a reading when no outcome fits.
 Before starting that corrective judge, the runtime shall compare-and-swap the
 boundary's `correctionBudget` from `{ limit: 1, spent: false }` to
 `{ limit: 1, spent: true }` while atomically retaining its receipt, opaque

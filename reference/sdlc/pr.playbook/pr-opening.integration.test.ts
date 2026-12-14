@@ -339,16 +339,40 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expect(saved.recoveryCheckpoint?.prompt).toContain(` -- '${canonical}' '${delivery.pullRequestUrl}' `);
   });
 
+  it('corrects a refused PR number on the original publication without calling Coder again', async () => {
+    const delivery = pullRequestPins('108');
+    const host = await fixture({ delivery });
+    const initial = { ...opened('repository', delivery), pullRequest: '#108' };
+    const corrected = { ...initial, pullRequest: '00108' };
+    host.coder.push(() => host.deliver('repository'));
+    host.judge.push(initial, corrected);
+
+    await host.send(REQUEST);
+
+    expectOpening(host, 'repository', corrected);
+    expect(host.waits[0]!.effectLedger.boundaries).toMatchObject([{
+      initialSemanticCandidate: initial, semanticCandidate: corrected, correctionBudget: { spent: true },
+    }]);
+    expect(host.judgePrompts[1]).toContain(host.judgePrompts[0]);
+    expect(host.calls).toHaveLength(1);
+    expect(host.github.creations).toHaveLength(1);
+  });
+
   it.each([0, -1, 108.5, 2147483648, true, '#108', '0', '2147483648', ' 108', '1e2'])(
-    'starts no check wait with invalid Judge pullRequest %j', async (pullRequest) => {
+    'starts no check wait when invalid Judge pullRequest %j stays invalid after correction', async (pullRequest) => {
       const delivery = pullRequestPins('108');
       const host = await fixture({ delivery });
       host.coder.push(() => host.deliver('repository'));
-      host.judge.push({ ...opened('repository', delivery), pullRequest });
+      const invalid = { ...opened('repository', delivery), pullRequest };
+      host.judge.push(invalid, invalid);
 
-      expect(await host.send(REQUEST)).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(await host.send(REQUEST)).toMatchObject({
+        outcome: 'failed', state: { stateId: 'failed' },
+        error: { cause: { code: 'judge-failed', evidence: { reason: 'corrective semantic candidate is invalid' } } },
+      });
 
-      expect(host.judgePrompts).toHaveLength(1);
+      expect(host.judgePrompts[1]).toContain(host.judgePrompts[0]);
+      expect(host.judgePrompts[1]).toContain('Validation error:');
       expect(host.waits).toEqual([]);
       expect(host.accepted).toEqual([]);
     },

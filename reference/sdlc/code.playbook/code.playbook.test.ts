@@ -763,23 +763,27 @@ describe('linked CODE runtime', () => {
     { label: 'zero ordinal', candidate: { guard: 'moreTasks', irNumber: 48, irTask: 0 } },
     { label: 'fractional ordinal', candidate: { guard: 'finalTask', irNumber: 48, irTask: 1.5 } },
     { label: 'unsafe ordinal', candidate: { guard: 'finalTask', irNumber: 48, irTask: Number.MAX_SAFE_INTEGER + 1 } },
-  ])('rejects invalid CODE references for $label', async ({ candidate }) => {
+  ])('parks an invalid CODE reference after one correction for $label', async ({ candidate }) => {
     const host = await harness({
       players: [{ status: 'ok', finalText: 'Completed the coding phase and committed it.' }],
-      judges: [candidate],
+      judges: [candidate, candidate],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
     try {
       const result = await runtime.handleBossInput({ text: 'Implement the CLI change.', signal: new AbortController().signal });
-      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(result).toMatchObject({
+        outcome: 'failed', state: { stateId: 'failed' },
+        error: { cause: { code: 'judge-failed', evidence: { reason: 'corrective semantic candidate is invalid' } } },
+      });
       expect(host.playerCalls).toHaveLength(1);
-      expect(host.judgePrompts).toHaveLength(1);
+      expect(host.judgePrompts[1]).toContain(host.judgePrompts[0]);
+      expect(host.judgePrompts[1]).toContain('Validation error:');
       expect(host.childRequests).toEqual([]);
       expect(acceptedOutcomes(host)).toEqual([]);
       expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({
         semanticCandidate: candidate,
-        correctionBudget: { limit: 1, spent: false },
+        correctionBudget: { limit: 1, spent: true },
         physicalReceipt: { classification: 'one-descendant-commit', commitOid: host.commitOids[0] },
       });
     } finally {
