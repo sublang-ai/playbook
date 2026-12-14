@@ -148,9 +148,9 @@ const linkedWorkflows = [
     unfinishedFinalStateIds: prInternal.UNFINISHED_FINAL_STATE_IDS,
     expectedUnfinishedFinalStateIds: [
       'notPublished',
+      'checksFailed',
       'fixFailed',
       'fixNotPublished',
-      'checksFailed',
       'mergeUnconfirmed',
     ],
   },

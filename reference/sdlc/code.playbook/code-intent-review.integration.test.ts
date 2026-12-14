@@ -761,7 +761,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
   const design = INCIDENTS[incident.incident];
   const deliveryNote = github ? `The approved destination is ${github.repository} on ${github.baseBranch}.`
     : 'The approved destination is the local repository.';
-  if (body.startsWith('Publish the branch and open its pull request')) return publishIncident(evidence, incident, prompt);
+  if (body.startsWith('Identify the delivery on GitHub.')) return publishIncident(evidence, incident, prompt);
   if (incident.outcome === 'narrow-review') {
     expect(model).toBe('synthetic-reviewer');
     expect(prompt).toContain(NARROW_REVIEW_REQUEST);

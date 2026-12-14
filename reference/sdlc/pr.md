@@ -16,8 +16,8 @@ The caller supplies the original request, including any named issue, and may als
 - the intended GitHub remote repository and its default base branch;
 - relevant context.
 
-`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it publishes the branch, waits for the pull request's checks, diagnoses failed checks and calls `code` for each supported repair, and merges.
-PR makes no file edits or commits of its own. CODE returns the evaluated revision with all repair commits.
+`pr` delivers a reviewed branch into the repository default branch through a GitHub pull request: it identifies or publishes the delivery, requests eligible auto-merge, observes checks, calls `code` for supported repairs and confirms the exact merge.
+PR makes no file edits or commits of its own. CODE supplies the evaluated revision with all repair commits.
 The check waits, the fix publication, the merge, and the local update are mechanical steps: each runs one fixed command whose exit status alone decides its two outcomes, reads no conversation, and produces no prose.
 Each wait and each fix publication queries the pinned repository and pull request directly. A fresh push also checks the attached branch and reviewed HEAD because the checkout can change while CODE is suspended. The merge uses the pinned GitHub pull request and the checked OID.
 Each command binds the identities it uses as inert single-quoted shell literals.
@@ -27,143 +27,234 @@ When the caller gives its input, Captain shall relay the complete caller input i
 > Original request: <caller-input>
 
 ```markdown
-Publish the branch and open its pull request without changing any file or making any commit.
+Identify the delivery on GitHub. Publish the branch and open its pull request only as needed, without changing any file or making any commit.
 Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.
 Use the attached non-default branch and its full HEAD OID as the candidate. Refuse a detached or default-branch checkout.
 Resolve the intended GitHub remote repository and default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Confirm any supplied branch-creation revision and last implementation commit are in the candidate's ancestry, in that order when both are supplied. The proposed delivery is the full change from the merge base with the target branch through the candidate.
-Before pushing, check for any open pull request for the delivery branch. If it exists, require its base repository and branch and its head repository and branch to match the intended delivery. Refuse publication before pushing if any of these pins differ.
+On entry and after every answer or retry, read GitHub before writing. Look across open, closed and merged pull requests for this branch. Keep any number and URL already established for this attempt. Match the base repository and default branch, head repository and branch, and full candidate OID. Refuse a conflicting open destination. Never infer delivery from the branch name, a push acknowledgement, checks or the absence of an open pull request.
+If matches compete, ask Boss which delivery to use. If GitHub shows this exact delivery merged, even with the remote branch removed, report it immediately without pushing, choosing a merge method or reconstructing review evidence.
+Reuse a matching open pull request. Advance an older head only through the verified non-force publication below. If only a closed unmerged pull request or a merge at another head remains, ask Boss whether to publish a new pull request or stop. Wait without reopening, replacing or pushing. An answer authorizing replacement covers only the identified prior pull request. Look again for later work and apply every publication prerequisite.
+For new publication and acceptance of an existing open delivery, apply all of the following rules even when nothing needs pushing.
 Resolve the merge policy before pushing or opening anything. Use `merge`, `squash`, or `rebase` when Boss, the target repository, or both in agreement require that method. Check that current GitHub rules allow a required method. Use `repository` when neither source requires a method, leaving the choice to the base rules at merge time.
 Ask Boss one question before pushing or opening anything if the issue, branch, or target is unresolved, Boss and the repository require different methods, or current GitHub rules prevent a required method. Name the choice or conflict and the available alternatives.
-Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests holding the merge or updating another PR, ask which supported delivery route Boss authorizes before pushing. Before pushing, confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID, including fresh results for any verification inputs changed by review fixes. Compare the review request scope with the proposed delivery and the returned evaluated revision with the candidate. A matching revision alone cannot establish scope.
+Before publication, verify both effective fetch and push URLs for the pinned destination use HTTPS, ssh://git@host/owner/repo, or git@host:owner/repo with the literal pinned host, no HTTPS user information and optional .git suffix. Ask Boss for a supported remote if either differs. If Boss requests a hold outside the supported merge policy or updating another PR, ask which supported delivery route Boss authorizes before pushing. Before pushing, confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID, including fresh results for any verification inputs changed by review fixes. Compare the review request scope with the proposed delivery and the returned evaluated revision with the candidate. A matching revision alone cannot establish scope.
 Refuse publication before pushing if the observed checkout or destination conflicts with the supplied values, a supplied revision cannot be resolved or does not match, the review has findings, or the review or verification evidence is missing, stale, or narrower than the proposed delivery.
-Push the full candidate OID to the delivery branch ref on the confirmed remote and never force-push. After the push, explicitly set and verify the upstream for the attached branch using the confirmed remote and branch ref.
+Push the full candidate OID to the delivery branch ref on the confirmed remote only if it does not already carry that OID. Use an ordinary push and never force-push. Ensure the attached branch tracks that remote and ref. After any uncertain write, read GitHub again before attempting the remaining work. Do not repeat a completed write.
 Reuse the matching open pull request, or open one against the confirmed default base with `gh pr create`. Give a new pull request a title naming the change and a body summarizing the full proposed delivery, the verification the commits report, and a `Closes #N` line for an issue in the target repository or `Closes OWNER/REPO#N` for an issue in another repository on the same host.
-Confirm in GitHub that the open pull request has the intended base repository and branch, and that its head repository, branch, and full OID match the publication. Wait for GitHub to show the exact head before reporting success.
-Report the pull request number and URL exactly. Include the confirmed GitHub repository as hostname/owner/name, the exact base and delivery branch names, the confirmed head OID, the clean review scope and verification evidence for that OID, and the merge policy resolved before publication. Include the original IR identity and its Verification obligations when applicable, and the verification record from the supplied last implementation commit.
-If the push is rejected or the pull request cannot be opened or confirmed, open nothing further and report the failure with its reason.
+Read the resulting pull request on GitHub. Reapply the same identity, merge and closure rules if it changed. Wait for GitHub to show the exact head before reporting success.
+For either open or merged delivery, report the exact number and URL, repository as hostname/owner/name, both repositories and branches, full head OID, observed state and commits GitHub confirms it carries. For an open delivery include the resolved merge policy, clean review scope and verification evidence, the original IR identity and Verification obligations when applicable, and the verification record from the supplied last implementation commit.
+For a definitive rejection without matching delivery, or if publication cannot be confirmed, open nothing further and report the reason. Stop at the report. Do not wait for checks, request a merge, merge or change checkout.
 ```
 
-Coder reports opened or not published, or asks Boss one question before publication.
-Each outcome requires affirmative support in Coder's result, and no outcome depends on a fixed presentation format of Coder's reply.
-Every outcome keeps the repository exact: pushing a branch and opening a pull request change neither HEAD's commit nor the working tree.
-Every outcome also preserves the index.
-For opened, `pr` accepts the confirmed `pullRequest` number from the Judge as a JSON integer from 1 through 2,147,483,647 or a string of ASCII decimal digits representing an integer in that range.
-`pr` preserves the original Judge candidate in the ledger and stores the accepted number as an unpadded decimal string for subsequent steps and each terminal that returns it.
-`pr` retains the exact confirmed URL, GitHub repository, base branch, delivery branch, and resolved merge policy, and takes the published head from the observed HEAD in the matching unchanged repository receipt. For every diagnosis and repair, retain Coder's complete opening report and the original evaluated revision from that receipt.
-For not published, `pr` fails and reports Coder's complete result with its reason to its caller.
-When Boss answers Coder's question, `pr` resumes the same governed publication call with that answer.
+Coder reports one of four affirmatively supported outcomes, preserving HEAD, index and worktree in every case.
+Use the delivery facts regardless of phrasing or additional work performed. No fixed reply format is required. Seek only missing facts on the same call, without repeating publication.
 
-When the pull request opens or a diagnosis permits another wait, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
+- `opened` covers a confirmed open delivery, new or reused, even with nothing to push, checks running, passed or failed, or merge already requested. It requires the verified review, passing verification and resolved `mergePolicy` (`repository`, `merge`, `squash` or `rebase`). Proceed to the first check wait.
+- `reportedMerged` covers an exact observed merge, including one performed during this call. Require no policy or review evidence. Go straight to read-only merge confirmation.
+- `notPublished` ends with Coder's complete report including the refusal or failure reason.
+- `needsBossReply` asks one question. Resume this same governed call with Boss's answer.
+
+On both `opened` and `reportedMerged`, accept `pullRequest` as a JSON integer from 1 through 2,147,483,647 or an ASCII decimal digit string in that range. Keep the original Judge candidate in the ledger. Store the number as an unpadded decimal string for all further steps and outputs.
+Retain `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` exactly as confirmed. Take `publishedHead` solely from the unchanged receipt's observed HEAD. Keep the original evaluated revision from that receipt and the complete opening report for every diagnosis and repair. Neither opening arm proves delivery.
+
+When Coder reports an open pull request or a diagnosis permits another wait, Captain shall wait for the pull request's checks by running exactly the following command in the repository, with no other action and without reading its output:
 
 > node -e '
-> const { execFileSync } = require("node:child_process");
-> const [number, url, repository, base, branch, head] = process.argv.slice(1);
+> const { execFileSync, spawnSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);
 > const [host, owner, name] = repository.split("/");
-> if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
->     url !== "https://" + repository + "/pull/" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
->     !base || !branch || base === branch) process.exit(1);
+> const repoUrl = "https://" + repository;
+> const methods = ["MERGE", "SQUASH", "REBASE"];
+> function refuse(reason) {
+>   console.error("PR: " + reason);
+>   process.exit(1);
+> }
+> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
+>     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch ||
+>     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !["repository", "merge", "squash", "rebase"].includes(policy)) refuse("invalid delivery pins");
 > for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
-> const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
+> const api = ["api", "graphql", "--hostname", host];
+> const query = `query ObserveChecks($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
 >   repository(owner:$owner, name:$name) {
->     url
+>     url autoMergeAllowed defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
 >     pullRequest(number:$number) {
->       number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus
->       baseRef {
->         refUpdateRule { requiredStatusCheckContexts }
->         rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {
->           ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
->         } } }
+>       id number url state baseRefName headRefName headRefOid headRepository { url }
+>       isDraft mergeStateStatus reviewDecision isMergeQueueEnabled
+>       mergeQueue { configuration { mergeMethod } }
+>       mergeQueueEntry { state pullRequest { id headRefOid } }
+>       autoMergeRequest { mergeMethod }
+>       timelineItems(last:1, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+>         nodes { __typename ... on RemovedFromMergeQueueEvent { beforeCommit { oid } } }
 >       }
 >       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
 >         totalCount pageInfo { hasNextPage endCursor } nodes {
->           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
->           ... on StatusContext { context creator { __typename login } isRequired(pullRequestNumber:$number) }
+>           ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context state creator { __typename login } isRequired(pullRequestNumber:$number) }
 >         }
 >       } } } } }
+>       baseRef {
+>         refUpdateRule { requiresLinearHistory requiredStatusCheckContexts }
+>         rules(first:100, after:$rulesAfter) {
+>           pageInfo { hasNextPage endCursor }
+>           nodes { type parameters {
+>             ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+>             ... on PullRequestParameters { allowedMergeMethods }
+>             ... on MergeQueueParameters { mergeMethod }
+>           } }
+>         }
+>       }
 >     }
 >   }
 > }`;
-> function observe(cursorField, cursor) {
->   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
->     "-F", "number=" + number, "-f", "query=" + query];
->   if (cursorField) args.push("-f", cursorField + "=" + cursor);
->   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
->   if (response.errors?.length) process.exit(1);
->   const repo = response.data.repository;
->   const pr = repo.pullRequest;
->   const commit = pr.commits.nodes[0].commit;
->   if (repo.url !== "https://" + repository || pr.number !== Number(number) || pr.url !== url ||
->       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||
->       pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);
+> function read(field, cursor) {
+>   const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
+>   if (field) args.push("-f", field + "=" + cursor);
+>   const reply = spawnSync("gh", args, { encoding: "utf8" });
+>   let result;
+>   try { result = JSON.parse(reply.stdout); } catch { throw Error("GitHub read failed"); }
+>   const repo = result.data?.repository;
+>   const pr = repo?.pullRequest;
+>   const exact = repo?.url === repoUrl && pr?.number === Number(number) && pr.url === url &&
+>     pr.baseRefName === base && pr.headRepository?.url === repoUrl && pr.headRefName === branch && pr.headRefOid === head;
+>   if (exact && pr.state === "MERGED") process.exit(0);
+>   if (reply.status !== 0 || result.errors?.length) throw Error("GitHub read failed");
+>   if (!exact || pr.state !== "OPEN" ||
+>       repo.defaultBranchRef?.name !== base) refuse("no exact open delivery eligible for submission");
+>   return { repo, pr };
+> }
+> function observe() {
+>   const { repo, pr } = read();
+>   const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];
+>   if (!pr.id || !flags.every(flag => typeof flag === "boolean") ||
+>       typeof pr.isMergeQueueEnabled !== "boolean" || typeof pr.isDraft !== "boolean" ||
+>       !pr.mergeStateStatus || !pr.baseRef || !Object.hasOwn(pr.baseRef, "refUpdateRule")) refuse("base policy unavailable");
+>   const commit = pr.commits?.nodes?.[0]?.commit;
+>   if (commit?.oid !== head || !Object.hasOwn(commit, "statusCheckRollup")) refuse("checks for wrong or unknown revision");
 >   const rollup = commit.statusCheckRollup;
->   return { pr, rollup };
-> }
-> function* nodes(connection, nextPage) {
->   const seen = new Set();
->   for (;;) {
->     yield* connection.nodes;
->     if (connection.pageInfo.hasNextPage === false) return;
->     const cursor = connection.pageInfo.endCursor;
->     if (!cursor || seen.has(cursor)) process.exit(1);
->     seen.add(cursor);
->     connection = nextPage(cursor);
->   }
-> }
-> function requiredChecksSatisfied(pr, rollup) {
->   function page(field, cursor) {
->     const next = observe(field, cursor);
->     if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);
->     return next;
->   }
->   const { refUpdateRule, rules } = pr.baseRef;
->   let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));
->   for (const rule of nodes(rules, cursor => page("rulesAfter", cursor).pr.baseRef.rules)) {
->     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
->     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) return false;
->   }
->   if (!required.length) return true;
->   if (!rollup || !rollup.contexts.totalCount) return false;
->   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
->   function appId(check) {
->     if (check.checkSuite) return check.checkSuite.app?.databaseId;
->     const login = check.creator?.login;
->     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return undefined;
->     const slug = login.replace(/\[bot\]$/i, "");
->     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
->     return app.slug === slug ? app.id : undefined;
->   }
->   for (const check of reported) {
->     if (!check.isRequired) continue;
->     required = required.filter(({ context, integrationId }) =>
->       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
->     if (!required.length) return true;
->   }
->   return false;
-> }
-> let empty = 0;
-> let unsatisfied = 0;
-> for (;;) {
->   const { pr, rollup } = observe();
->   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
->     unsatisfied = 0;
->     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
->   } else {
->     empty = 0;
->     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
->     if (rollup.state === "SUCCESS") {
->       if (pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup)) process.exit(0);
->       if (++unsatisfied === 6) process.exit(1);
->     } else {
->       unsatisfied = 0;
->       if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
+>   function collect(field, connection, select) {
+>     const seen = new Set();
+>     const items = [];
+>     for (;;) {
+>       if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== "boolean") refuse("incomplete GitHub page");
+>       items.push(...connection.nodes);
+>       if (!connection.pageInfo.hasNextPage) return (items);
+>       const cursor = connection.pageInfo.endCursor;
+>       if (!cursor || seen.has(cursor)) refuse("incomplete pagination");
+>       seen.add(cursor);
+>       const next = read(field, cursor);
+>       const other = next.pr.commits?.nodes?.[0]?.commit;
+>       if (next.pr.id !== pr.id || other?.oid !== head || other.statusCheckRollup?.state !== rollup?.state ||
+>           other.statusCheckRollup?.contexts.totalCount !== rollup?.contexts.totalCount ||
+>           JSON.stringify(next.pr.autoMergeRequest) !== JSON.stringify(pr.autoMergeRequest) ||
+>           JSON.stringify(next.pr.mergeQueueEntry) !== JSON.stringify(pr.mergeQueueEntry)) refuse("inconsistent observation");
+>       connection = select(next.pr);
 >     }
 >   }
+>   let allowed = methods.filter((method, i) => flags[i] && (policy === "repository" || policy.toUpperCase() === method));
+>   const protection = pr.baseRef.refUpdateRule;
+>   if (protection !== null && (typeof protection.requiresLinearHistory !== "boolean" ||
+>       !Array.isArray(protection.requiredStatusCheckContexts))) refuse("branch protection unavailable");
+>   const required = (protection?.requiredStatusCheckContexts ?? []).map(context => ({ context }));
+>   let linear = protection?.requiresLinearHistory;
+>   let opaque = false;
+>   for (const rule of collect("rulesAfter", pr.baseRef.rules, p => p.baseRef.rules)) {
+>     if (!rule?.type) refuse("missing base rule");
+>     if (rule.type === "REQUIRED_LINEAR_HISTORY") linear = true;
+>     if (rule.type === "PULL_REQUEST") {
+>       const permitted = rule.parameters?.allowedMergeMethods;
+>       if (!Array.isArray(permitted)) refuse("missing merge methods");
+>       allowed = allowed.filter(method => permitted.includes(method));
+>     }
+>     if (rule.type === "MERGE_QUEUE") {
+>       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
+>     }
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) opaque = true;
+>   }
+>   if (linear) allowed = allowed.filter(method => method !== "MERGE");
+>   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
+>   if (!allowed.length) refuse("merge policy incompatible with current base");
+>   const entry = pr.mergeQueueEntry;
+>   const auto = pr.autoMergeRequest;
+>   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
+>       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
+>   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
+>   const pending = entry !== null || auto !== null;
+>   const events = pr.timelineItems?.nodes;
+>   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
+>   const latest = events[0];
+>   if (!pending && (["AutoMergeDisabledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(latest?.__typename) ||
+>       (latest?.__typename === "RemovedFromMergeQueueEvent" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head)))) {
+>     refuse("GitHub reports loss of merge acceptance");
+>   }
+>   return { repo, pr, method: allowed[0], pending, rollup, required, opaque, collect };
+> }
+> function requiredState({ rollup, required, opaque, collect, pr }) {
+>   const checks = rollup === null ? [] : collect("checksAfter", rollup.contexts, p => p.commits.nodes[0].commit.statusCheckRollup.contexts);
+>   if (rollup && checks.length !== rollup.contexts.totalCount) refuse("incomplete check results");
+>   function appId(check) {
+>     if (check.checkSuite) return (check.checkSuite.app?.databaseId);
+>     const login = check.creator?.login;
+>     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return;
+>     const slug = login.replace(/\[bot\]$/i, "");
+>     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
+>     return (app.slug === slug ? app.id : undefined);
+>   }
+>   let running = false;
+>   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
+>   for (const check of checks) {
+>     if (check?.isRequired === false) continue;
+>     if (check?.isRequired !== true) refuse("required status unavailable");
+>     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
+>     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
+>     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
+>   }
+>   if (running) return ("pending");
+>   return (unknown || required.length ? "unknown" : "passed");
+> }
+> const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
+>   enablePullRequestAutoMerge(input:{pullRequestId:$pr, expectedHeadOid: $head, mergeMethod:$method}) { pullRequest { id } }
+> }`;
+> let first = true;
+> let accepted = false;
+> let empty = 0;
+> let uncertain = 0;
+> for (;;) {
+>   const observation = observe();
+>   const { repo, pr, method, pending, rollup } = observation;
+>   if (accepted && !pending) refuse("merge acceptance lost");
+>   accepted = pending;
+>   if (first) {
+>     first = false;
+>     if (!pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
+>       spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
+>         "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
+>       continue;
+>     }
+>   }
+>   const required = requiredState(observation);
+>   if (required === "failed") refuse("required check failed");
+>   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
+>   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
+>   if (pending && required === "passed") process.exit(0);
+>   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
+>   empty = !pending && absent ? empty + 1 : 0;
+>   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
+>   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
+>   if (uncertain === 6) refuse("required checks not established");
 >   execFileSync("sleep", ["10"]);
 > }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
 
-The wait has exactly two outcomes decided by the command's exit status alone: checks passed on status zero and checks failed otherwise.
-Each poll confirms the pinned open pull request, base and head repositories, branches, and exact commit before evaluating its checks. Six consecutive successful but unconfirmed rollups ten seconds apart end the wait for diagnosis. An empty rollup counts as passed only after six observations ten seconds apart and confirmation that no required check is outstanding.
+The wait has exactly two outcomes decided by exit status. Zero means `checksPassed` for passing checks, confirmed absence or the exact merge. Nonzero means `checksFailed` for diagnosis.
+On the first confirmed open observation, request auto-merge only for an eligible non-draft at the pinned OID with a permitted method and compatible queue. Observe again after any attempt. Never submit a direct merge during a wait or replace or withdraw a request. A refusal with no standing request keeps the normal check path.
+With compatible acceptance, use required checks alone. Otherwise require the full rollup. Six successful but inconclusive observations ten seconds apart lead to diagnosis. Without acceptance require six observations and no outstanding requirement to establish absence.
 
 When either check wait exits nonzero, Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
 
@@ -180,12 +271,13 @@ When either check wait exits nonzero, Captain shall relay the delivery and its r
 
 ```markdown
 Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.
+First check GitHub for an exact intervening merge of this delivery. If merged, report it immediately for independent confirmation without starting a repair. Otherwise check standing requests, queue entries and withdrawal history for this head. Report incompatible, lost or unverifiable acceptance as blocked. Never repair a nonrequired failure alone while compatible acceptance stands.
 Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.
 Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.
 Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.
 ```
 
-For an actionable diagnosis, retain the complete diagnosis with its proposed remedy. For pending checks or a cleared transient cause, record the published OID before repeating the wait once. A further request to wait on that OID, including after restore, or a blocked diagnosis ends delivery with Coder's complete report and leaves the pull request open.
+Diagnosis preserves HEAD, index and worktree. On `reportedMerged` go directly to read-only merge confirmation. On `actionable` retain the complete diagnosis and its new remedy for repair only on the matching open delivery. On `waitAgain` for pending checks or a cleared transient cause record `waitedHead` before repeating the first wait once per published OID. On another `waitAgain` for that OID even after restore, or on `blocked`, retain `checksFailed` with Coder's complete diagnosis for read-only confirmation. These four outcomes each carry only Coder's verbatim final text as `coderOutput`. A necessary unanswered question takes `needsBossReply` and resumes this same governed diagnosis with Boss's answer.
 
 When the diagnosis identifies a supported repair, Captain shall call playbook `code` with the following input in quotes (`>`):
 
@@ -203,7 +295,7 @@ When the diagnosis identifies a supported repair, Captain shall call playbook `c
 > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.
 
 Only a canonical clean `code` success authorizes fix publication at its verified and independently reviewed `finalEvaluatedRevision`, a strict descendant of the current published head.
-When `code` returns an authored abort or failure, or a terminal result that does not prove its success, `pr` shall fail relaying that canonical result and shall leave the pull request open.
+When `code` supplies an authored abort or failure, or a terminal result that does not prove its success, retain `fixFailed` with that canonical child result for read-only confirmation.
 When the nested `code` call fails outside that authored result contract, `pr` shall park as failed and retain the control-plane error instead of reporting an authored outcome.
 
 When `code` succeeds, Captain shall publish the fix to the pull request by running exactly the following command in the repository, with no other action and without reading its output:
@@ -248,9 +340,11 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 >   const repo = response.data?.repository;
 >   const pr = repo?.pullRequest;
 >   if (response.errors?.length || repo?.url !== repoUrl || pr?.number !== Number(number) || pr.url !== url ||
->       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl || pr.headRefName !== branch ||
+>       pr.baseRefName !== base || pr.headRepository?.url !== repoUrl || pr.headRefName !== branch ||
 >       (pr.headRefOid !== prior && pr.headRefOid !== candidate)) refuse("the pull request no longer matches the delivery pins");
->   return pr.headRefOid;
+>   if (pr.state === "MERGED" && pr.headRefOid === candidate) process.exit(0);
+>   if (pr.state !== "OPEN") refuse("the pull request is not open at a repairable head");
+>   return (pr.headRefOid);
 > }
 > const initialHead = pullRequestHead();
 >
@@ -258,7 +352,7 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 >   const result = spawnSync("git", ["config", "--null", ...args], gitOptions);
 >   if (result.status === 1 && result.stdout === "" && result.stderr === "") return [];
 >   if (result.status !== 0 || !result.stdout.endsWith("\0")) refuse("could not read Git configuration");
->   return result.stdout.slice(0, -1).split("\0");
+>   return (result.stdout.slice(0, -1).split("\0"));
 > }
 > function pushUrls(args, remote) {
 >   const prefix = remote + "\t";
@@ -292,9 +386,14 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 >   refuse("Git rewrites the confirmed repository URL");
 > }
 > function remoteHead() {
->   const row = git([...transport, "ls-remote", "--exit-code", "--refs", "--", remote, ref]);
->   if (row === prior + "\t" + ref + "\n") return prior;
->   if (row === candidate + "\t" + ref + "\n") return candidate;
+>   const result = spawnSync("git", [...transport, "ls-remote", "--exit-code", "--refs", "--", remote, ref], gitOptions);
+>   if (result.status !== 0) {
+>     pullRequestHead();
+>     refuse("the remote ref is unavailable");
+>   }
+>   const row = result.stdout;
+>   if (row === prior + "\t" + ref + "\n") return (prior);
+>   if (row === candidate + "\t" + ref + "\n") return (candidate);
 >   refuse("the remote head ref is ambiguous or has moved");
 > }
 > const initialRemoteHead = remoteHead();
@@ -310,6 +409,7 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 >   const pushed = spawnSync("git", args, { ...gitOptions, stdio: ["ignore", "pipe", "inherit"] });
 >   if (pushed.stdout) process.stdout.write(pushed.stdout);
 >   if (pushed.status !== 0) {
+>     pullRequestHead();
 >     const observed = remoteHead();
 >     if (/^!\t[^\t]+\t\[(?:remote )?rejected\]/m.test(pushed.stdout ?? "") || observed !== candidate) {
 >       refuse("Git push was refused or its result could not be established");
@@ -327,126 +427,14 @@ When `code` succeeds, Captain shall publish the fix to the pull request by runni
 > ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<reviewed-fix-head>'
 
 The command uses the exact reviewed revision from `code` and requires it to descend strictly from the current published revision.
-It checks the pinned open pull request and exact remote head ref before deciding whether to push, await GitHub, or accept an already published fix.
+A confirmed merge at the candidate OID succeeds immediately, even when the remote ref was deleted. Otherwise require the pinned open pull request and exact remote head ref before pushing, waiting or accepting an existing fix.
 A push requires the pinned branch checked out at the reviewed revision and sends only that revision to the exact branch ref on the confirmed repository.
 The command checks an uncertain push result against the remote and polls up to twelve times, five seconds apart, for GitHub to confirm the reviewed revision on the pinned pull request and remote ref.
-The exit status alone decides the outcome. Zero means the fix is published. Nonzero means fix not published, an authored failure that leaves the pull request open.
+The exit status alone decides the outcome. Zero means the fix is published. Nonzero retains `fixNotPublished` for read-only confirmation at the last confirmed published head.
 
 Only confirmed fix publication updates the published head to the candidate OID. The other delivery pins, original evaluated revision and verification evidence survive repairs and resumption.
 
 When the fix is published, Captain shall wait for the pull request's checks again by running exactly the same command as the first wait in the repository, with no other action and without reading its output:
-
-> node -e '
-> const { execFileSync } = require("node:child_process");
-> const [number, url, repository, base, branch, head] = process.argv.slice(1);
-> const [host, owner, name] = repository.split("/");
-> if (!/^[1-9][0-9]*$/.test(number) || !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
->     url !== "https://" + repository + "/pull/" + number || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
->     !base || !branch || base === branch) process.exit(1);
-> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
-> const query = `query($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
->   repository(owner:$owner, name:$name) {
->     url
->     pullRequest(number:$number) {
->       number url state baseRefName headRefName headRefOid headRepository { url } mergeStateStatus
->       baseRef {
->         refUpdateRule { requiredStatusCheckContexts }
->         rules(first:100, after:$rulesAfter) { pageInfo { hasNextPage endCursor } nodes { type parameters {
->           ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
->         } } }
->       }
->       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
->         totalCount pageInfo { hasNextPage endCursor } nodes {
->           ... on CheckRun { name isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
->           ... on StatusContext { context creator { __typename login } isRequired(pullRequestNumber:$number) }
->         }
->       } } } } }
->     }
->   }
-> }`;
-> function observe(cursorField, cursor) {
->   const args = ["api", "graphql", "--hostname", host, "-f", "owner=" + owner, "-f", "name=" + name,
->     "-F", "number=" + number, "-f", "query=" + query];
->   if (cursorField) args.push("-f", cursorField + "=" + cursor);
->   const response = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
->   if (response.errors?.length) process.exit(1);
->   const repo = response.data.repository;
->   const pr = repo.pullRequest;
->   const commit = pr.commits.nodes[0].commit;
->   if (repo.url !== "https://" + repository || pr.number !== Number(number) || pr.url !== url ||
->       pr.state !== "OPEN" || pr.baseRefName !== base || pr.headRepository?.url !== repo.url ||
->       pr.headRefName !== branch || pr.headRefOid !== head || commit.oid !== head) process.exit(1);
->   const rollup = commit.statusCheckRollup;
->   return { pr, rollup };
-> }
-> function* nodes(connection, nextPage) {
->   const seen = new Set();
->   for (;;) {
->     yield* connection.nodes;
->     if (connection.pageInfo.hasNextPage === false) return;
->     const cursor = connection.pageInfo.endCursor;
->     if (!cursor || seen.has(cursor)) process.exit(1);
->     seen.add(cursor);
->     connection = nextPage(cursor);
->   }
-> }
-> function requiredChecksSatisfied(pr, rollup) {
->   function page(field, cursor) {
->     const next = observe(field, cursor);
->     if (next.rollup?.state !== rollup?.state || next.rollup?.contexts.totalCount !== rollup?.contexts.totalCount) process.exit(1);
->     return next;
->   }
->   const { refUpdateRule, rules } = pr.baseRef;
->   let required = refUpdateRule === null ? [] : refUpdateRule.requiredStatusCheckContexts.map(context => ({ context }));
->   for (const rule of nodes(rules, cursor => page("rulesAfter", cursor).pr.baseRef.rules)) {
->     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
->     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) return false;
->   }
->   if (!required.length) return true;
->   if (!rollup || !rollup.contexts.totalCount) return false;
->   const reported = nodes(rollup.contexts, cursor => page("checksAfter", cursor).rollup.contexts);
->   function appId(check) {
->     if (check.checkSuite) return check.checkSuite.app?.databaseId;
->     const login = check.creator?.login;
->     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return undefined;
->     const slug = login.replace(/\[bot\]$/i, "");
->     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
->     return app.slug === slug ? app.id : undefined;
->   }
->   for (const check of reported) {
->     if (!check.isRequired) continue;
->     required = required.filter(({ context, integrationId }) =>
->       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
->     if (!required.length) return true;
->   }
->   return false;
-> }
-> let empty = 0;
-> let unsatisfied = 0;
-> for (;;) {
->   const { pr, rollup } = observe();
->   if (rollup === null || (rollup.contexts.totalCount === 0 && rollup.state === "SUCCESS")) {
->     unsatisfied = 0;
->     if (++empty === 6) process.exit(requiredChecksSatisfied(pr, rollup) ? 0 : 1);
->   } else {
->     empty = 0;
->     if (!Number.isInteger(rollup.contexts.totalCount) || rollup.contexts.totalCount <= 0) process.exit(1);
->     if (rollup.state === "SUCCESS") {
->       if (pr.mergeStateStatus === "CLEAN" || requiredChecksSatisfied(pr, rollup)) process.exit(0);
->       if (++unsatisfied === 6) process.exit(1);
->     } else {
->       unsatisfied = 0;
->       if (rollup.state !== "PENDING" && rollup.state !== "EXPECTED") process.exit(1);
->     }
->   }
->   execFileSync("sleep", ["10"]);
-> }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>'
-
-The confirmed repair revision becomes the published head before this wait starts. Record the prior head, its diagnosis and remedy, and the confirmed revision for the next diagnosis.
-Both waits use the same outcomes. A nonzero exit returns to Coder for diagnosis on the current published head.
-
-When the checks pass, Captain shall merge the pull request by running exactly the following command in the repository, with no other action and without reading its output:
 
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
@@ -455,7 +443,7 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 > const repoUrl = "https://" + repository;
 > const methods = ["MERGE", "SQUASH", "REBASE"];
 > function refuse(reason) {
->   console.error("PR merge unconfirmed: " + reason);
+>   console.error("PR: " + reason);
 >   process.exit(1);
 > }
 > if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
@@ -463,9 +451,11 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 >     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch ||
 >     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
 >     !["repository", "merge", "squash", "rebase"].includes(policy)) refuse("invalid delivery pins");
-> const query = `query ObserveMerge($owner:String!, $name:String!, $number:Int!, $rulesAfter:String) {
+> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+> const api = ["api", "graphql", "--hostname", host];
+> const query = `query ObserveChecks($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
 >   repository(owner:$owner, name:$name) {
->     url defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+>     url autoMergeAllowed defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
 >     pullRequest(number:$number) {
 >       id number url state baseRefName headRefName headRefOid headRepository { url }
 >       isDraft mergeStateStatus reviewDecision isMergeQueueEnabled
@@ -475,11 +465,18 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 >       timelineItems(last:1, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
 >         nodes { __typename ... on RemovedFromMergeQueueEvent { beforeCommit { oid } } }
 >       }
+>       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
+>         totalCount pageInfo { hasNextPage endCursor } nodes {
+>           ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context state creator { __typename login } isRequired(pullRequestNumber:$number) }
+>         }
+>       } } } } }
 >       baseRef {
->         refUpdateRule { requiresLinearHistory }
+>         refUpdateRule { requiresLinearHistory requiredStatusCheckContexts }
 >         rules(first:100, after:$rulesAfter) {
 >           pageInfo { hasNextPage endCursor }
 >           nodes { type parameters {
+>             ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
 >             ... on PullRequestParameters { allowedMergeMethods }
 >             ... on MergeQueueParameters { mergeMethod }
 >           } }
@@ -488,70 +485,319 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 >     }
 >   }
 > }`;
-> const api = ["api", "graphql", "--hostname", host];
+> function read(field, cursor) {
+>   const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
+>   if (field) args.push("-f", field + "=" + cursor);
+>   const reply = spawnSync("gh", args, { encoding: "utf8" });
+>   let result;
+>   try { result = JSON.parse(reply.stdout); } catch { throw Error("GitHub read failed"); }
+>   const repo = result.data?.repository;
+>   const pr = repo?.pullRequest;
+>   const exact = repo?.url === repoUrl && pr?.number === Number(number) && pr.url === url &&
+>     pr.baseRefName === base && pr.headRepository?.url === repoUrl && pr.headRefName === branch && pr.headRefOid === head;
+>   if (exact && pr.state === "MERGED") process.exit(0);
+>   if (reply.status !== 0 || result.errors?.length) throw Error("GitHub read failed");
+>   if (!exact || pr.state !== "OPEN" ||
+>       repo.defaultBranchRef?.name !== base) refuse("no exact open delivery eligible for submission");
+>   return { repo, pr };
+> }
 > function observe() {
->   let allowed = methods.slice();
->   let requiredQueue = false;
->   const cursors = new Set();
->   let cursor;
->   for (;;) {
->     const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
->     if (cursor) args.push("-f", "rulesAfter=" + cursor);
->     const result = JSON.parse(execFileSync("gh", args, { encoding: "utf8" }));
->     const repo = result.data?.repository;
->     const pr = repo?.pullRequest;
->     if (result.errors?.length || !pr || typeof pr.id !== "string" || !pr.id || repo.url !== repoUrl || pr.number !== Number(number) ||
->         pr.url !== url || pr.baseRefName !== base || pr.headRepository?.url !== repoUrl ||
->         pr.headRefName !== branch || pr.headRefOid !== head) refuse("delivery identity changed");
->     if (pr.state === "MERGED") return { merged: true };
->     if (pr.state !== "OPEN" || repo.defaultBranchRef?.name !== base || pr.isDraft !== false ||
->         ![null, "APPROVED"].includes(pr.reviewDecision) || pr.mergeStateStatus === "DIRTY") refuse("pull request cannot merge");
->     const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];
->     if (!flags.every(flag => typeof flag === "boolean") || typeof pr.isMergeQueueEnabled !== "boolean" ||
->         !pr.baseRef || !Object.hasOwn(pr.baseRef, "refUpdateRule")) refuse("base policy unavailable");
->     allowed = allowed.filter(method => flags[methods.indexOf(method)]);
->     const linear = pr.baseRef.refUpdateRule?.requiresLinearHistory;
->     if (pr.baseRef.refUpdateRule !== null && typeof linear !== "boolean") refuse("branch protection unavailable");
->     if (linear) allowed = allowed.filter(method => method !== "MERGE");
->     const rules = pr.baseRef.rules;
->     if (!Array.isArray(rules?.nodes) || typeof rules.pageInfo?.hasNextPage !== "boolean") refuse("incomplete base rules");
->     for (const rule of rules.nodes) {
->       if (!rule || typeof rule.type !== "string") refuse("unreadable base rule");
->       if (rule.type === "REQUIRED_LINEAR_HISTORY") allowed = allowed.filter(method => method !== "MERGE");
->       if (rule.type === "PULL_REQUEST") {
->         const permitted = rule.parameters?.allowedMergeMethods;
->         if (!Array.isArray(permitted)) refuse("missing pull request merge methods");
->         allowed = allowed.filter(method => permitted.includes(method));
->       }
->       if (rule.type === "MERGE_QUEUE") {
->         requiredQueue = true;
->         allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
->       }
+>   const { repo, pr } = read();
+>   const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];
+>   if (!pr.id || !flags.every(flag => typeof flag === "boolean") ||
+>       typeof pr.isMergeQueueEnabled !== "boolean" || typeof pr.isDraft !== "boolean" ||
+>       !pr.mergeStateStatus || !pr.baseRef || !Object.hasOwn(pr.baseRef, "refUpdateRule")) refuse("base policy unavailable");
+>   const commit = pr.commits?.nodes?.[0]?.commit;
+>   if (commit?.oid !== head || !Object.hasOwn(commit, "statusCheckRollup")) refuse("checks for wrong or unknown revision");
+>   const rollup = commit.statusCheckRollup;
+>   function collect(field, connection, select) {
+>     const seen = new Set();
+>     const items = [];
+>     for (;;) {
+>       if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== "boolean") refuse("incomplete GitHub page");
+>       items.push(...connection.nodes);
+>       if (!connection.pageInfo.hasNextPage) return (items);
+>       const cursor = connection.pageInfo.endCursor;
+>       if (!cursor || seen.has(cursor)) refuse("incomplete pagination");
+>       seen.add(cursor);
+>       const next = read(field, cursor);
+>       const other = next.pr.commits?.nodes?.[0]?.commit;
+>       if (next.pr.id !== pr.id || other?.oid !== head || other.statusCheckRollup?.state !== rollup?.state ||
+>           other.statusCheckRollup?.contexts.totalCount !== rollup?.contexts.totalCount ||
+>           JSON.stringify(next.pr.autoMergeRequest) !== JSON.stringify(pr.autoMergeRequest) ||
+>           JSON.stringify(next.pr.mergeQueueEntry) !== JSON.stringify(pr.mergeQueueEntry)) refuse("inconsistent observation");
+>       connection = select(next.pr);
 >     }
->     if (rules.pageInfo.hasNextPage) {
->       cursor = rules.pageInfo.endCursor;
->       if (!cursor || cursors.has(cursor)) refuse("incomplete base rules");
->       cursors.add(cursor);
+>   }
+>   let allowed = methods.filter((method, i) => flags[i] && (policy === "repository" || policy.toUpperCase() === method));
+>   const protection = pr.baseRef.refUpdateRule;
+>   if (protection !== null && (typeof protection.requiresLinearHistory !== "boolean" ||
+>       !Array.isArray(protection.requiredStatusCheckContexts))) refuse("branch protection unavailable");
+>   const required = (protection?.requiredStatusCheckContexts ?? []).map(context => ({ context }));
+>   let linear = protection?.requiresLinearHistory;
+>   let opaque = false;
+>   for (const rule of collect("rulesAfter", pr.baseRef.rules, p => p.baseRef.rules)) {
+>     if (!rule?.type) refuse("missing base rule");
+>     if (rule.type === "REQUIRED_LINEAR_HISTORY") linear = true;
+>     if (rule.type === "PULL_REQUEST") {
+>       const permitted = rule.parameters?.allowedMergeMethods;
+>       if (!Array.isArray(permitted)) refuse("missing merge methods");
+>       allowed = allowed.filter(method => permitted.includes(method));
+>     }
+>     if (rule.type === "MERGE_QUEUE") {
+>       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
+>     }
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) opaque = true;
+>   }
+>   if (linear) allowed = allowed.filter(method => method !== "MERGE");
+>   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
+>   if (!allowed.length) refuse("merge policy incompatible with current base");
+>   const entry = pr.mergeQueueEntry;
+>   const auto = pr.autoMergeRequest;
+>   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
+>       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
+>   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
+>   const pending = entry !== null || auto !== null;
+>   const events = pr.timelineItems?.nodes;
+>   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
+>   const latest = events[0];
+>   if (!pending && (["AutoMergeDisabledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(latest?.__typename) ||
+>       (latest?.__typename === "RemovedFromMergeQueueEvent" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head)))) {
+>     refuse("GitHub reports loss of merge acceptance");
+>   }
+>   return { repo, pr, method: allowed[0], pending, rollup, required, opaque, collect };
+> }
+> function requiredState({ rollup, required, opaque, collect, pr }) {
+>   const checks = rollup === null ? [] : collect("checksAfter", rollup.contexts, p => p.commits.nodes[0].commit.statusCheckRollup.contexts);
+>   if (rollup && checks.length !== rollup.contexts.totalCount) refuse("incomplete check results");
+>   function appId(check) {
+>     if (check.checkSuite) return (check.checkSuite.app?.databaseId);
+>     const login = check.creator?.login;
+>     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return;
+>     const slug = login.replace(/\[bot\]$/i, "");
+>     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
+>     return (app.slug === slug ? app.id : undefined);
+>   }
+>   let running = false;
+>   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
+>   for (const check of checks) {
+>     if (check?.isRequired === false) continue;
+>     if (check?.isRequired !== true) refuse("required status unavailable");
+>     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
+>     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
+>     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
+>   }
+>   if (running) return ("pending");
+>   return (unknown || required.length ? "unknown" : "passed");
+> }
+> const enable = `mutation EnableAutoMerge($pr:ID!, $head:GitObjectID!, $method:PullRequestMergeMethod!) {
+>   enablePullRequestAutoMerge(input:{pullRequestId:$pr, expectedHeadOid: $head, mergeMethod:$method}) { pullRequest { id } }
+> }`;
+> let first = true;
+> let accepted = false;
+> let empty = 0;
+> let uncertain = 0;
+> for (;;) {
+>   const observation = observe();
+>   const { repo, pr, method, pending, rollup } = observation;
+>   if (accepted && !pending) refuse("merge acceptance lost");
+>   accepted = pending;
+>   if (first) {
+>     first = false;
+>     if (!pending && !pr.isDraft && repo.autoMergeAllowed === true && pr.mergeStateStatus !== "DIRTY") {
+>       spawnSync("gh", [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "method=" + method,
+>         "-f", "query=" + enable], { stdio: ["ignore", "ignore", "inherit"] });
 >       continue;
 >     }
->     if (policy !== "repository") allowed = allowed.filter(method => method === policy.toUpperCase());
->     if (requiredQueue && !pr.isMergeQueueEnabled) refuse("required queue unavailable");
->     if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
->     if (!allowed.length) refuse("merge policy is incompatible with the current base");
->     if (!Object.hasOwn(pr, "autoMergeRequest") || !Object.hasOwn(pr, "mergeQueueEntry")) refuse("acceptance unavailable");
->     const entry = pr.mergeQueueEntry;
->     const auto = pr.autoMergeRequest;
->     if (entry !== null && (!pr.isMergeQueueEnabled || entry.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
->         !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
->     if (auto !== null && !pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)) refuse("incompatible auto-merge method");
->     const events = pr.timelineItems?.nodes;
->     if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
->     const latest = events[0];
->     const lost = latest?.__typename === "AutoMergeDisabledEvent" ||
->       (latest?.__typename === "RemovedFromMergeQueueEvent" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head));
->     if (lost) refuse("GitHub reports loss of merge acceptance");
->     return { pr, method: allowed[0], pending: entry !== null || auto !== null };
 >   }
+>   const required = requiredState(observation);
+>   if (required === "failed") refuse("required check failed");
+>   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
+>   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
+>   if (pending && required === "passed") process.exit(0);
+>   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
+>   empty = !pending && absent ? empty + 1 : 0;
+>   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
+>   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
+>   if (uncertain === 6) refuse("required checks not established");
+>   execFileSync("sleep", ["10"]);
+> }
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
+
+The confirmed repair revision becomes the published head before this wait starts. Record the prior head, its diagnosis and remedy, and the confirmed revision for the next diagnosis.
+Both waits use the same outcomes. A nonzero exit routes to Coder for diagnosis on the current published head.
+
+For either wait succeeding, set `mergeAction` to the retained `mergePolicy`. For either `reportedMerged` or any retained failure set `mergeAction` to `confirm-only`. Preserve it and the retained failure and payload across interruption and retry. Never default an absent or invalid action to submission. Bind only the pins and this one action to the command.
+
+When either wait succeeds or read-only confirmation is required, Captain shall confirm the merge by running exactly the following command in the repository, with no other action and without reading its output:
+
+> node -e '
+> const { execFileSync, spawnSync } = require("node:child_process");
+> const [number, url, repository, base, branch, head, policy] = process.argv.slice(1);
+> const [host, owner, name] = repository.split("/");
+> const repoUrl = "https://" + repository;
+> const methods = ["MERGE", "SQUASH", "REBASE"];
+> function refuse(reason) {
+>   console.error("PR: " + reason);
+>   process.exit(1);
+> }
+> if (!/^[1-9][0-9]*$/.test(number) || Number(number) > 2147483647 ||
+>     !/^[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(repository) ||
+>     url !== repoUrl + "/pull/" + number || !base || !branch || base === branch ||
+>     !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
+>     !["repository", "merge", "squash", "rebase", "confirm-only"].includes(policy)) refuse("invalid delivery pins");
+> for (const ref of [base, branch]) execFileSync("git", ["check-ref-format", "refs/heads/" + ref]);
+> const api = ["api", "graphql", "--hostname", host];
+> const query = policy === "confirm-only" ? `query ObserveMerge($owner:String!, $name:String!, $number:Int!) {
+>   repository(owner:$owner, name:$name) {
+>     url pullRequest(number:$number) { number url state baseRefName headRefName headRefOid headRepository { url } }
+>   }
+> }` : `query ObserveMerge($owner:String!, $name:String!, $number:Int!, $rulesAfter:String, $checksAfter:String) {
+>   repository(owner:$owner, name:$name) {
+>     url autoMergeAllowed defaultBranchRef { name } mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+>     pullRequest(number:$number) {
+>       id number url state baseRefName headRefName headRefOid headRepository { url }
+>       isDraft mergeStateStatus reviewDecision isMergeQueueEnabled
+>       mergeQueue { configuration { mergeMethod } }
+>       mergeQueueEntry { state pullRequest { id headRefOid } }
+>       autoMergeRequest { mergeMethod }
+>       timelineItems(last:1, itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+>         nodes { __typename ... on RemovedFromMergeQueueEvent { beforeCommit { oid } } }
+>       }
+>       commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100, after:$checksAfter) {
+>         totalCount pageInfo { hasNextPage endCursor } nodes {
+>           ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+>           ... on StatusContext { context state creator { __typename login } isRequired(pullRequestNumber:$number) }
+>         }
+>       } } } } }
+>       baseRef {
+>         refUpdateRule { requiresLinearHistory requiredStatusCheckContexts }
+>         rules(first:100, after:$rulesAfter) {
+>           pageInfo { hasNextPage endCursor }
+>           nodes { type parameters {
+>             ... on RequiredStatusChecksParameters { requiredStatusChecks { context integrationId } }
+>             ... on PullRequestParameters { allowedMergeMethods }
+>             ... on MergeQueueParameters { mergeMethod }
+>           } }
+>         }
+>       }
+>     }
+>   }
+> }`;
+> function read(field, cursor) {
+>   const args = [...api, "-f", "owner=" + owner, "-f", "name=" + name, "-F", "number=" + number, "-f", "query=" + query];
+>   if (field) args.push("-f", field + "=" + cursor);
+>   const reply = spawnSync("gh", args, { encoding: "utf8" });
+>   let result;
+>   try { result = JSON.parse(reply.stdout); } catch { throw Error("GitHub read failed"); }
+>   const repo = result.data?.repository;
+>   const pr = repo?.pullRequest;
+>   const exact = repo?.url === repoUrl && pr?.number === Number(number) && pr.url === url &&
+>     pr.baseRefName === base && pr.headRepository?.url === repoUrl && pr.headRefName === branch && pr.headRefOid === head;
+>   if (exact && pr.state === "MERGED") process.exit(0);
+>   if (reply.status !== 0 || result.errors?.length) throw Error("GitHub read failed");
+>   if (!exact || pr.state !== "OPEN" || policy === "confirm-only" ||
+>       repo.defaultBranchRef?.name !== base) refuse("no exact open delivery eligible for submission");
+>   return { repo, pr };
+> }
+> function observe() {
+>   const { repo, pr } = read();
+>   const flags = [repo.mergeCommitAllowed, repo.squashMergeAllowed, repo.rebaseMergeAllowed];
+>   if (!pr.id || !flags.every(flag => typeof flag === "boolean") ||
+>       typeof pr.isMergeQueueEnabled !== "boolean" || typeof pr.isDraft !== "boolean" ||
+>       !pr.mergeStateStatus || !pr.baseRef || !Object.hasOwn(pr.baseRef, "refUpdateRule")) refuse("base policy unavailable");
+>   const commit = pr.commits?.nodes?.[0]?.commit;
+>   if (commit?.oid !== head || !Object.hasOwn(commit, "statusCheckRollup")) refuse("checks for wrong or unknown revision");
+>   const rollup = commit.statusCheckRollup;
+>   function collect(field, connection, select) {
+>     const seen = new Set();
+>     const items = [];
+>     for (;;) {
+>       if (!Array.isArray(connection?.nodes) || typeof connection.pageInfo?.hasNextPage !== "boolean") refuse("incomplete GitHub page");
+>       items.push(...connection.nodes);
+>       if (!connection.pageInfo.hasNextPage) return (items);
+>       const cursor = connection.pageInfo.endCursor;
+>       if (!cursor || seen.has(cursor)) refuse("incomplete pagination");
+>       seen.add(cursor);
+>       const next = read(field, cursor);
+>       const other = next.pr.commits?.nodes?.[0]?.commit;
+>       if (next.pr.id !== pr.id || other?.oid !== head || other.statusCheckRollup?.state !== rollup?.state ||
+>           other.statusCheckRollup?.contexts.totalCount !== rollup?.contexts.totalCount ||
+>           JSON.stringify(next.pr.autoMergeRequest) !== JSON.stringify(pr.autoMergeRequest) ||
+>           JSON.stringify(next.pr.mergeQueueEntry) !== JSON.stringify(pr.mergeQueueEntry)) refuse("inconsistent observation");
+>       connection = select(next.pr);
+>     }
+>   }
+>   let allowed = methods.filter((method, i) => flags[i] && (policy === "repository" || policy.toUpperCase() === method));
+>   const protection = pr.baseRef.refUpdateRule;
+>   if (protection !== null && (typeof protection.requiresLinearHistory !== "boolean" ||
+>       !Array.isArray(protection.requiredStatusCheckContexts))) refuse("branch protection unavailable");
+>   const required = (protection?.requiredStatusCheckContexts ?? []).map(context => ({ context }));
+>   let linear = protection?.requiresLinearHistory;
+>   let opaque = false;
+>   for (const rule of collect("rulesAfter", pr.baseRef.rules, p => p.baseRef.rules)) {
+>     if (!rule?.type) refuse("missing base rule");
+>     if (rule.type === "REQUIRED_LINEAR_HISTORY") linear = true;
+>     if (rule.type === "PULL_REQUEST") {
+>       const permitted = rule.parameters?.allowedMergeMethods;
+>       if (!Array.isArray(permitted)) refuse("missing merge methods");
+>       allowed = allowed.filter(method => permitted.includes(method));
+>     }
+>     if (rule.type === "MERGE_QUEUE") {
+>       if (!pr.isMergeQueueEnabled) refuse("required queue unavailable");
+>       allowed = allowed.filter(method => method === rule.parameters?.mergeMethod);
+>     }
+>     if (rule.type === "REQUIRED_STATUS_CHECKS") required.push(...rule.parameters.requiredStatusChecks);
+>     if (["WORKFLOWS", "REQUIRED_WORKFLOW_STATUS_CHECKS", "CODE_SCANNING"].includes(rule.type)) opaque = true;
+>   }
+>   if (linear) allowed = allowed.filter(method => method !== "MERGE");
+>   if (pr.isMergeQueueEnabled) allowed = allowed.filter(method => method === pr.mergeQueue?.configuration?.mergeMethod);
+>   if (!allowed.length) refuse("merge policy incompatible with current base");
+>   const entry = pr.mergeQueueEntry;
+>   const auto = pr.autoMergeRequest;
+>   if (entry !== null && (!pr.isMergeQueueEnabled || entry?.pullRequest?.id !== pr.id || entry.pullRequest.headRefOid !== head ||
+>       !["QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED"].includes(entry.state))) refuse("incompatible queue entry");
+>   if (auto !== null && (!auto || (!pr.isMergeQueueEnabled && !allowed.includes(auto.mergeMethod)))) refuse("incompatible auto-merge request");
+>   const pending = entry !== null || auto !== null;
+>   const events = pr.timelineItems?.nodes;
+>   if (!Array.isArray(events) || events.length > 1 || events.some(event => !event?.__typename)) refuse("acceptance history unavailable");
+>   const latest = events[0];
+>   if (!pending && (["AutoMergeDisabledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(latest?.__typename) ||
+>       (latest?.__typename === "RemovedFromMergeQueueEvent" && (!latest.beforeCommit?.oid || latest.beforeCommit.oid === head)))) {
+>     refuse("GitHub reports loss of merge acceptance");
+>   }
+>   return { repo, pr, method: allowed[0], pending, rollup, required, opaque, collect };
+> }
+> function requiredState({ rollup, required, opaque, collect, pr }) {
+>   const checks = rollup === null ? [] : collect("checksAfter", rollup.contexts, p => p.commits.nodes[0].commit.statusCheckRollup.contexts);
+>   if (rollup && checks.length !== rollup.contexts.totalCount) refuse("incomplete check results");
+>   function appId(check) {
+>     if (check.checkSuite) return (check.checkSuite.app?.databaseId);
+>     const login = check.creator?.login;
+>     if (check.creator?.__typename !== "Bot" || typeof login !== "string" || !/^[a-z0-9-]+(?:\[bot\])?$/i.test(login)) return;
+>     const slug = login.replace(/\[bot\]$/i, "");
+>     const app = JSON.parse(execFileSync("gh", ["api", "--hostname", host, "apps/" + slug], { encoding: "utf8" }));
+>     return (app.slug === slug ? app.id : undefined);
+>   }
+>   let running = false;
+>   let unknown = opaque && pr.mergeStateStatus !== "CLEAN";
+>   for (const check of checks) {
+>     if (check?.isRequired === false) continue;
+>     if (check?.isRequired !== true) refuse("required status unavailable");
+>     const status = check.state ?? (check.status === "COMPLETED" ? check.conclusion : check.status);
+>     if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(status)) return ("failed");
+>     if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(status)) running = true;
+>     else if (!["SUCCESS", "SKIPPED", "NEUTRAL"].includes(status)) unknown = true;
+>     required = required.filter(({ context, integrationId }) =>
+>       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
+>   }
+>   if (running) return ("pending");
+>   return (unknown || required.length ? "unknown" : "passed");
 > }
 > const enqueue = `mutation EnqueueChecked($pr:ID!, $head:GitObjectID!) {
 >   enqueuePullRequest(input:{pullRequestId:$pr, expectedHeadOid: $head}) { mergeQueueEntry { id } }
@@ -560,37 +806,53 @@ When the checks pass, Captain shall merge the pull request by running exactly th
 >   mergePullRequest(input:{pullRequestId:$pr, expectedHeadOid: $head, mergeMethod:$method}) { pullRequest { id } }
 > }`;
 > let submitted = false;
-> let sawAcceptance = false;
+> let accepted = false;
 > let unknown = 0;
+> let unreadable = 0;
 > for (;;) {
->   const observed = observe();
->   if (observed.merged) process.exit(0);
->   const { pr, pending, method } = observed;
->   if (pending) {
->     sawAcceptance = true;
+>   let observation;
+>   try {
+>     observation = observe();
+>     if (requiredState(observation) === "failed") refuse("required check failed");
+>     unreadable = 0;
+>   } catch {
+>     if (++unreadable === 6) refuse("GitHub evidence unavailable");
 >     execFileSync("sleep", ["5"]);
 >     continue;
 >   }
->   if (sawAcceptance || submitted) refuse("merge acceptance lost or submission unconfirmed");
+>   const { pr, method, pending } = observation;
+>   if (pr.isDraft || pr.mergeStateStatus === "DIRTY") refuse("draft or conflict");
+>   if (pending) {
+>     accepted = true;
+>     execFileSync("sleep", ["5"]);
+>     continue;
+>   }
+>   if (accepted || submitted) refuse("merge acceptance lost or submission unconfirmed");
 >   if (pr.mergeStateStatus === "UNKNOWN" && ++unknown < 6) {
 >     execFileSync("sleep", ["5"]);
 >     continue;
 >   }
 >   const eligible = ["CLEAN", "HAS_HOOKS"].includes(pr.mergeStateStatus) ||
 >     (pr.isMergeQueueEnabled && ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus));
->   if (!eligible) refuse("merge requirements are outstanding");
+>   if (!eligible || ![null, "APPROVED"].includes(pr.reviewDecision)) refuse("merge requirements are outstanding");
 >   const args = [...api, "-f", "pr=" + pr.id, "-f", "head=" + head, "-f", "query=" + (pr.isMergeQueueEnabled ? enqueue : merge)];
 >   if (!pr.isMergeQueueEnabled) args.push("-f", "method=" + method);
 >   submitted = true;
->   // Even a transport failure can follow a successful mutation. Observe before settling.
 >   spawnSync("gh", args, { stdio: ["ignore", "ignore", "inherit"] });
 > }
-> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-policy>'
+> ' -- '<pull-request>' '<pull-request-url>' '<pull-request-repository>' '<pull-request-base>' '<delivery-branch>' '<published-head>' '<merge-action>'
 
-On every entry, observe the pinned pull request on GitHub. Confirmation that this delivery is already merged completes the merge step immediately.
-For an eligible open pull request, submit the checked head to the required queue, or merge directly by a method allowed on the current default branch. A fixed policy requires that method. An open policy uses the queue method, or the first permitted method in merge, squash, rebase order for a direct merge.
-Poll a compatible accepted delivery until GitHub confirms the merge or reports an obstacle. After a lost acknowledgement or an interruption, observe before any submission. A changed pin, incompatible method, lost acceptance or unconfirmed submission ends delivery as merge unconfirmed.
-The exit status alone decides the result. GitHub's confirmation of the exact merge starts the local update. GitHub closes a linked issue on merge.
+On every entry or retry observe the exact delivery first. In either mode retry unreadable evidence every five seconds up to six consecutive failures. In confirmation alone, do nothing but check for the exact merge. In submission mode honor the current default base, fixed method or first permitted repository method and required queue with the published OID as precondition. Poll compatible acceptance without resubmitting through pending checks, reviews, base updates and unknown mergeability. Stop on a blocker including a failed required check, withdrawn acceptance or changed identity. Without acceptance recheck unknown mergeability up to six observations before submission.
+Only exit zero independently confirms an exact merge, supersedes any retained failure and starts the local update. On nonzero exit take the retained failure if present, otherwise `mergeUnconfirmed`. Leave any standing request in place.
+
+Supply exactly the following terminal results to the caller, with `pullRequest` always the normalized string and no merge commit field.
+
+- `notPublished`: status `not-merged`, reason `not-published`, verbatim `coderOutput`.
+- `checksFailed`: status `not-merged`, reason `checks-failed`, `pullRequest`, `pullRequestUrl`, verbatim diagnosis `coderOutput`.
+- `fixFailed`: status `not-merged`, reason `fix-failed`, `pullRequest`, `pullRequestUrl`, canonical `childResult`.
+- `fixNotPublished`: status `not-merged`, reason `fix-not-published`, `pullRequest`, `pullRequestUrl`.
+- `mergeUnconfirmed`: status `merge-unconfirmed`, `pullRequest`, `pullRequestUrl`.
+- `mergedLocalUpdated` and `mergedLocalNotUpdated`: status `merged`, `pullRequest`, `pullRequestUrl`, `localDefaultUpdated` true and false respectively.
 
 When GitHub has confirmed the merge, Captain shall update the local default branch by running exactly the following command in the repository, with no other action and without reading its output:
 
@@ -618,7 +880,7 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 >   const response = JSON.parse(out);
 >   const repo = response.data?.repository;
 >   if (response.errors?.length || repo?.url !== repoUrl) fail("GitHub repository could not be verified");
->   return repo;
+>   return (repo);
 > }
 > function mergedCommit() {
 >   const repo = github(`query($owner:String!, $name:String!, $number:Int!) {
@@ -636,13 +898,13 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 >       pr.headRepository?.url !== repoUrl || pr.headRefOid !== head || !oid.test(merge) || merge.length !== head.length) {
 >     fail("GitHub did not confirm the same merged delivery and current default branch");
 >   }
->   return merge;
+>   return (merge);
 > }
 > function config(key) {
 >   const result = gitResult(["config", "--null", "--get-all", key]);
->   if (result.status === 1 && result.stdout === "" && result.stderr === "") return undefined;
+>   if (result.status === 1 && result.stdout === "" && result.stderr === "") return (undefined);
 >   if (result.status !== 0 || !/^[^\0]+\0$/.test(result.stdout)) fail("ambiguous Git configuration for " + key);
->   return result.stdout.slice(0, -1);
+>   return (result.stdout.slice(0, -1));
 > }
 > function transportForDefault() {
 >   const tracking = config("branch." + base + ".remote") ?? config("branch." + branch + ".remote");
@@ -656,16 +918,16 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 >   if (git([...transport, "ls-remote", "--get-url", "--", remote]) !== target + "\n") {
 >     fail("Git rewrites the confirmed repository URL");
 >   }
->   return transport;
+>   return (transport);
 > }
 > function directCommit(ref, allowMissing = false) {
 >   if (gitResult(["symbolic-ref", "--quiet", ref]).status !== 1) fail("expected a direct branch ref");
->   if (allowMissing && gitResult(["show-ref", "--verify", "--quiet", "--", ref]).status === 1) return undefined;
+>   if (allowMissing && gitResult(["show-ref", "--verify", "--quiet", "--", ref]).status === 1) return (undefined);
 >   const commit = git(["show-ref", "--verify", "--hash", "--", ref]).trim();
 >   if (!oid.test(commit) || git(["rev-parse", "--verify", commit + "^{commit}"]) !== commit + "\n") {
 >     fail("could not verify a branch commit");
 >   }
->   return commit;
+>   return (commit);
 > }
 > const worktrees = () => git(["worktree", "list", "--porcelain", "-z"]).split("\0");
 > function operationInProgress() {
@@ -674,7 +936,7 @@ When GitHub has confirmed the merge, Captain shall update the local default bran
 > }
 > function pathAndParents(path) {
 >   const parts = path.replace(/\/$/, "").normalize("NFC").toLowerCase().split("/");
->   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+>   return (parts.map((_, index) => parts.slice(0, index + 1).join("/")));
 > }
 > function checkWork(from, localBase, target) {
 >   const status = git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching",

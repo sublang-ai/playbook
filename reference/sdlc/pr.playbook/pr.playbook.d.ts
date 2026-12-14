@@ -3,8 +3,21 @@ export type { PlayerResult, PlayerCallOptions, PlayerSessionStore, CaptainResult
 export interface PlaybookRuntimeOptions {
     readonly "cwd"?: string;
 }
+interface PrHostAuthority {
+    readonly playbookId: string;
+    readonly artifactSchema: 3;
+    readonly cwd: string;
+    readonly sessionId: string;
+    readonly leaseOwnerToken: string;
+    readonly canonicalWorktree: {
+        readonly worktree: string;
+        readonly gitDir: string;
+    };
+    readonly requiredRoleIds: readonly string[];
+    readonly concurrentRoleSets: readonly (readonly string[])[];
+}
 export type PlaybookHostCapabilities = XStatePlaybookRuntimeConstruction<PlaybookRuntimeOptions, {
-    readonly authority: object;
+    readonly authority: PrHostAuthority;
 }>['hostCapabilities'];
 export declare function validateOptions(value: unknown): PlaybookRuntimeOptions;
 export declare const _internal: {

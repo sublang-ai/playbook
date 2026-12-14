@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
+    if (typeof path === "string" && /^\.\.?\//.test(path)) {
+        return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
+            return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
+        });
+    }
+    return path;
+};
 import { ArtifactEnvironmentError } from './artifact-environment.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -135,7 +143,7 @@ export function freshArtifactUrl(path, root = dirname(resolve(path))) {
 }
 /** Import one registry revision with the same scoped dependency identity. */
 export async function importFreshArtifact(path, root) {
-    return import(freshArtifactUrl(path, root));
+    return import(__rewriteRelativeImportExtension(freshArtifactUrl(path, root)));
 }
 /** Registry preparation preserves the host's canonical locator contract. */
 export function canonicalFreshArtifactUrl(path, root) {

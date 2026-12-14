@@ -117,11 +117,13 @@ contracts to an unconstrained primitive.
 The tool adds optional string `cwd` for script-bearing machines; it does not
 put `cwd` in FSM input unless the descriptor explicitly maps it.
 When the linked module is part of a package that compiles and ships
-JavaScript siblings, supply the optional `fsmSpecifier` — the `.js` sibling
+JavaScript siblings without rewriting relative import extensions, supply
+the optional `fsmSpecifier` — the `.js` sibling
 the build emits for the source FSM, such as `./code.fsm.js`, in the same
 directory and with the same basename — so the emitted import satisfies the
-NodeNext rule under Output; omit it for a source-only host, where the tool
-derives the specifier from the `--fsm` path.
+NodeNext rule under Output. Omit it for a source-only host or a build
+with `rewriteRelativeImportExtensions`, including this repository. Import
+the checked TypeScript FSM directly in that case.
 An explicit `entryEvent: null` selects the shared classifier only where this
 definition permits no deterministic entry; it does not relax entry rules.
 `bossEvents` retains the exact additional erased event fields, source ownership,
@@ -698,6 +700,7 @@ The linker shall derive each disposition from the source-derived operation and t
 A completion that requires committing the result to Git shall declare `one-descendant-commit` even when its outcome is simply `done` with `fields: {}`; its eligible `needsBossReply` arm shall declare `deferred` under the rule above.
 The absence of `latestCommit` or any other effect-owned field shall never justify defaulting that completion to `unchanged`.
 For the maintained PR workflow, link both `openPullRequest` success outcomes with `unchanged` disposition.
+Keep its construction options limited to optional `cwd`. Supply `callerInput` only through the `START_PR` event.
 Declare `publishedHead` as `effect`, `coderOutput` as `presentation` and `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` as `semantic` on `opened` and `reportedMerged`.
 Only `opened` adds semantic `mergePolicy`.
 Preserve the [PR and DEV annotations](gears2fsm.md#delivery-annotations-on-maintained-pr-and-dev) on the selected machine through linking.
@@ -2791,11 +2794,11 @@ The thin emitted module:
 
 - Imports the FSM artifact by relative path with an extension-bearing
   runtime specifier. When the linked TypeScript is part of a package that
-  compiles and ships JavaScript siblings, the source shall use the
-  NodeNext-compatible `.js` specifier (for example `./code.fsm.js`), never a
-  `.ts` specifier that the package's supported Node versions cannot load.
-  An explicitly source-only host may instead retain `.ts` only when that
-  host supports direct TypeScript loading and no JavaScript build is shipped.
+  compiles and ships JavaScript siblings, the emitted JavaScript shall use
+  the NodeNext-compatible `.js` specifier (for example `./code.fsm.js`).
+  Use that specifier in source unless TypeScript rewrites the checked
+  `.ts` import at build time. A source-only host may retain `.ts` when
+  it supports direct TypeScript loading.
 - Restricts itself to erasable TypeScript syntax — type annotations
   that strip cleanly, no constructor parameter properties, `enum`s, or
   namespaces — so a host running under type stripping loads it

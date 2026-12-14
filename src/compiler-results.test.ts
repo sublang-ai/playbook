@@ -114,13 +114,17 @@ it("keeps both complete check waits separate when their outcomes are shared", ()
   const triggers = authoredWaits.map(({ start }) =>
     sourceLines.slice(0, start).findLast((line) => line.trim() !== ""),
   );
-  expect(triggers[0]).toMatch(/pull request opens/i);
+  expect(triggers[0]).toMatch(/reports an open pull request or a diagnosis permits another wait/i);
   expect(triggers[1]).toMatch(/fix is published|fix publication/i);
   for (const { results } of waits) {
     expect(results.map(({ guard }) => guard)).toEqual(["checksPassed", "checksFailed"]);
+    // Zero still routes through merge confirmation. An exact merge observed
+    // during either wait is also a success; green alone establishes no proof.
+    const passed = results.find(({ guard }) => guard === "checksPassed")!;
+    expect(passed.description).toMatch(/exact.*merg|merg.*exact/i);
   }
   const diagnosis = gearsItemBodies(gears).find(({ id }) => id === "pr-40");
-  expect(diagnosis?.statement).toMatch(/either check wait exits nonzero/);
+  expect(diagnosis?.statement).toMatch(/either .*check wait.* exits nonzero/i);
   for (const { id } of waits) expect(diagnosis?.statement).toContain(`[[${id}](#${id})]`);
 });
 

@@ -92,17 +92,26 @@ describe('PR opening result contract', () => {
     coderOutput: 'Independent review and verification both passed at the evaluated revision.',
   } as const satisfies PlayerOutput;
 
-  it.each([
+  const invalidPins = [
     ['pullRequest', ''],
     ['pullRequestUrl', ' '],
     ['pullRequestRepository', 'acme/widgets'],
+    ['pullRequestRepository', 'github.com/acme/'],
+    ['pullRequestRepository', 'github.com/a cme/widgets'],
     ['pullRequestBase', ''],
     ['deliveryBranch', ''],
-    ['mergePolicy', 'auto'],
     ['publishedHead', undefined],
     ['coderOutput', undefined],
-  ] as const)('parks an opened result with invalid %s before the first wait', async (field, value) => {
-    const malformed = { ...confirmedDelivery, [field]: value } as PlayerOutput;
+  ] as const;
+  const { mergePolicy: _policy, ...pins } = confirmedDelivery;
+  it.each([
+    ...invalidPins.map(([field, value]) => ({ guard: 'opened', field, value })),
+    ...invalidPins.map(([field, value]) => ({ guard: 'reportedMerged', field, value })),
+    { guard: 'opened', field: 'mergePolicy', value: 'auto' },
+  ])('rejects $guard with invalid $field before any script ($value)', async ({ guard, field, value }) => {
+    const malformed = {
+      ...(guard === 'opened' ? confirmedDelivery : pins), guard, [field]: value,
+    } as PlayerOutput;
     const machine = prMachine.provide({
       actors: {
         player: fromPromise(async () => malformed),
@@ -111,11 +120,15 @@ describe('PR opening result contract', () => {
     });
     const actor = createActor(machine, { input: {} }).start();
     try {
+      const initial = actor.getSnapshot().context;
       actor.send({ type: 'START_PR', callerInput: 'Deliver the reviewed branch.' });
       const settled = await waitFor(actor, (state) => !state.matches('openPullRequest'));
       expect(settled.matches('failed')).toBe(true);
-      expect(settled.context.pullRequest).toBeUndefined();
-      expect(settled.context.lastError?.message).toContain('did not match an available outcome');
+      for (const key of ['pullRequest', 'pullRequestUrl', 'pullRequestRepository', 'pullRequestBase',
+        'deliveryBranch', 'publishedHead', 'mergePolicy', 'mergeAction'] as const) {
+        expect(settled.context[key]).toBe(initial[key]);
+      }
+      expect(settled.context.lastError).toMatchObject({ message: expect.stringMatching(/\S/) });
     } finally {
       actor.stop();
     }

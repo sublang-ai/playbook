@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
+    if (typeof path === "string" && /^\.\.?\//.test(path)) {
+        return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
+            return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
+        });
+    }
+    return path;
+};
 import { randomUUID } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -3170,7 +3178,7 @@ export const projectUnresolvedEffects = (ledger, references) => {
         .map(({ effect }) => effect));
 };
 export function createPlaybookCaptainShell(options, deps = {}) {
-    const loadModule = deps.loadModule ?? ((specifier) => import(specifier));
+    const loadModule = deps.loadModule ?? ((specifier) => import(__rewriteRelativeImportExtension(specifier)));
     const discoverModels = deps.discoverModels;
     const createSessionId = deps.createSessionId ?? randomUUID;
     const createCaptainRuntime = deps.createCaptainRuntime ?? createDefaultCaptainRuntime;

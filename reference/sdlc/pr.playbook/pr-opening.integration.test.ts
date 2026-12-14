@@ -34,7 +34,7 @@ const pullRequestPins = (pullRequest: string) => ({
 const PR = pullRequestPins('12');
 type MergeMethod = 'merge' | 'squash' | 'rebase';
 type MergePolicy = MergeMethod | 'repository';
-type PullRequest = typeof PR & { headRepository: string; head: string };
+type PullRequest = typeof PR & { headRepository: string; head: string; state?: 'OPEN' | 'CLOSED' | 'MERGED' };
 type ReviewEvidence = {
   evaluatedRevision: string;
   scopeBase: string;
@@ -68,13 +68,22 @@ function gate() {
 function controlledGitHub(delivery: typeof PR) {
   const observations: string[] = [];
   const creations: { title: string; body: string; base: string; branch: string }[] = [];
+  const previous: PullRequest[] = [];
+  const lookups: PullRequest[][] = [];
   let open: PullRequest | undefined;
   return {
     observations,
     creations,
+    lookups,
     target: { repository: REPOSITORY, base: BASE },
     rules: { required: undefined as MergeMethod | undefined, allowed: ['merge', 'squash', 'rebase'] as MergeMethod[] },
     setOpen(pr: PullRequest) { open = pr; },
+    addPrior(pr: PullRequest) { previous.push(pr); },
+    findDeliveries() {
+      const found = [...previous, ...(open ? [open] : [])];
+      lookups.push(found.map((pr) => ({ ...pr })));
+      return found;
+    },
     findOpen() { return open; },
     create(title: string, body: string, head: string) {
       if (open) throw new Error('there is already an open pull request');
@@ -156,6 +165,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
   const judgePrompts: string[] = [];
   const coder: (() => Promise<string> | string)[] = [];
   const judge: unknown[] = [];
+  const pushes: string[] = [];
   const ports: PlaybookPorts = {
     async callPlayer(role, prompt, _signal, options) {
       expect(role).toBe('coder');
@@ -204,10 +214,11 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
   const send = (text: string) => runtime.handleBossInput({ text, signal: controller.signal });
   const branchHeads = () => git(remote, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads');
   const addExisting = async (pins: Partial<PullRequest> = {}) => {
-    await git(repo, 'push', '-q', 'origin', `${lastCodeCommit}:refs/heads/${BRANCH}`);
+    await git(repo, 'push', '-q', 'origin', `${pins.head ?? lastCodeCommit}:refs/heads/${BRANCH}`);
     github.setOpen({ ...delivery, headRepository: REPOSITORY, head: lastCodeCommit, ...pins });
   };
   const push = async () => {
+    pushes.push(head);
     await git(repo, 'push', '-q', 'origin', `${head}:refs/heads/${BRANCH}`);
     await git(repo, 'branch', `--set-upstream-to=origin/${BRANCH}`, BRANCH);
   };
@@ -222,6 +233,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     return undefined;
   };
   const deliver = async (policy: MergePolicy, afterPush?: () => Promise<void>) => {
+    github.findDeliveries();
     const prior = github.findOpen();
     if (prior && !sameTarget(prior)) return 'The existing pull request targets a different branch or repository.';
     const obstacle = await requireExactEvidence(cleanReview, head);
@@ -231,7 +243,9 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     expect(await git(repo, 'config', 'remote.origin.url')).toBe(`https://${github.target.repository}.git`);
     if (github.rules.required) expect(policy).toBe(github.rules.required);
     if (policy !== 'repository') expect(github.rules.allowed).toContain(policy);
-    await push();
+    const publishedHead = await git(remote, 'for-each-ref', '--format=%(objectname)', `refs/heads/${BRANCH}`);
+    if (publishedHead !== head) await push();
+    else await git(repo, 'branch', `--set-upstream-to=origin/${BRANCH}`, BRANCH);
     if (!prior) {
       const record = await git(repo, 'log', '--format=%B', `${baseRevision}..${head}`);
       github.create('Retry with backoff', `${record}\n\nCloses #12`, head);
@@ -244,12 +258,12 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     return [
       `The old observation was #9 on stable at ${lastCodeCommit}.`,
       `Independent review and the retry-with-backoff verification passed at ${head} for the changes since ${baseRevision}.`,
-      `Resolved merge policy to ${policy} before pushing.`,
+      `Resolved merge policy to ${policy} before publication; the remote carries the exact candidate.`,
       `Confirmed #${observed.pullRequest} ${observed.pullRequestUrl} on ${observed.headRepository}:${observed.deliveryBranch} into ${observed.pullRequestRepository}:${observed.pullRequestBase} at ${observed.head}.`,
     ].join('\n');
   };
 
-  return { repo, remote, baseRevision, designRevision, lastCodeCommit, head, cleanReview, delivery, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, send, branchHeads, addExisting, requireExactEvidence, deliver };
+  return { repo, remote, baseRevision, designRevision, lastCodeCommit, head, cleanReview, delivery, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, pushes, send, branchHeads, addExisting, requireExactEvidence, deliver };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -408,6 +422,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     const prompt = host.calls[0]!.prompt;
     expect(prompt).toContain(`> Original request: ${request}`);
     expect(prompt).toContain('Use the attached non-default branch and its full HEAD OID as the candidate.');
+    expect(prompt).toContain('On entry and after every answer or retry, read GitHub before writing. Look across open, closed and merged pull requests for this branch.');
     expect(prompt).toContain('Ask Boss for a supported remote if either differs');
     expect(prompt).toContain('Before pushing, confirm clean independent review and recorded passing verification for the full proposed delivery at the exact candidate OID');
     expect(prompt).toContain('Resolve the merge policy before pushing or opening anything.');
@@ -425,6 +440,145 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expect(await git(host.repo, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe(`origin/${BRANCH}`);
     expect(await local()).toEqual([host.head, 'MM workspace.txt\n?? ide.txt', index, 'unstaged content\n', 'untracked work\n']);
     expectOpening(host, scenario.policy);
+  });
+
+  it('reuses an already current open delivery without another push or pull request', async () => {
+    const host = await fixture({ dirty: true });
+    await host.addExisting({ head: host.head, state: 'OPEN' });
+    const before = await host.branchHeads();
+    const index = await readFile(join(host.repo, '.git', 'index'));
+    host.coder.push(() => host.deliver('repository'));
+    host.judge.push(opened('repository'));
+
+    await host.send(deliveryInput(host));
+
+    expect(host.github.lookups).toEqual([[{ ...PR, headRepository: REPOSITORY, head: host.head, state: 'OPEN' }]]);
+    expect(host.github.observations).toEqual([host.head]);
+    expect(host.github.creations).toEqual([]);
+    expect(host.pushes).toEqual([]);
+    expect(await host.branchHeads()).toBe(before);
+    expect(await readFile(join(host.repo, '.git', 'index'))).toEqual(index);
+    expect(await git(host.repo, 'status', '--porcelain=v1')).toBe('MM workspace.txt\n?? ide.txt');
+    expect(await git(host.repo, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe(`origin/${BRANCH}`);
+    const prompt = host.calls[0]!.prompt;
+    expect(prompt).toContain('For new publication and acceptance of an existing open delivery, apply all of the following rules even when nothing needs pushing.');
+    expect(prompt).toContain('Push the full candidate OID to the delivery branch ref on the confirmed remote only if it does not already carry that OID.');
+    expectOpening(host, 'repository');
+  });
+
+  it('asks about a requested hold before publication, then follows the supported route Boss authorizes', async () => {
+    const host = await fixture();
+    const request = `${REQUEST} Hold the merge until I explicitly approve it later.`;
+    const question = 'A separate approval hold is outside the supported merge policy. May I deliver under the repository policy, or should I stop without publishing?';
+    const answer = 'Deliver under the repository policy.';
+    host.coder.push(() => {
+      expect(host.github.findDeliveries()).toEqual([]);
+      return question;
+    }, () => host.deliver('repository'));
+    host.judge.push({ guard: 'needsBossReply' }, { type: 'BOSS_REPLY' }, opened('repository'));
+    const before = await host.branchHeads();
+
+    expect(await host.send(request)).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+
+    expect(host.calls[0]!.prompt).toContain('If Boss requests a hold outside the supported merge policy or updating another PR, ask which supported delivery route Boss authorizes before pushing.');
+    expect(host.runtime.exportSnapshot!()?.pendingBossQuestions).toMatchObject([{ question }]);
+    expect(host.calls).toHaveLength(1);
+    expect(host.statuses.filter((status) => status.includes(question))).toEqual([`coder asks: ${question}`]);
+    expect(host.pushes).toEqual([]);
+    expect(host.github.creations).toEqual([]);
+    expect(host.waits).toEqual([]);
+    expect(await host.branchHeads()).toBe(before);
+
+    await host.send(answer);
+
+    expect(host.calls).toHaveLength(2);
+    expect(host.calls[1]!.options.resume).toBe('publication');
+    expect(host.calls[1]!.prompt).toContain(`Boss ⟶\n${answer}`);
+    expect(host.github.lookups).toEqual([[], []]);
+    expect(host.pushes).toEqual([host.head]);
+    expect(host.github.creations).toHaveLength(1);
+    expect(host.capabilities.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification))
+      .toEqual(['unchanged', 'unchanged']);
+    expectOpening(host, 'repository');
+  });
+
+  it.each([
+    { prior: 'closed unmerged', choice: 'stop' },
+    { prior: 'closed unmerged', choice: 'replace' },
+    { prior: 'closed unmerged', choice: 'later work' },
+    { prior: 'merged at another head', choice: 'stop' },
+    { prior: 'merged at another head', choice: 'replace' },
+    { prior: 'merged at another head', choice: 'later work' },
+  ] as const)('asks before replacing a delivery $prior and respects $choice on continuation', async ({ prior, choice }) => {
+    const host = await fixture({ delivery: pullRequestPins('18') });
+    const previous: PullRequest = {
+      ...PR, headRepository: REPOSITORY,
+      head: prior === 'closed unmerged' ? host.head : host.lastCodeCommit,
+      state: prior === 'closed unmerged' ? 'CLOSED' : 'MERGED',
+    };
+    host.github.addPrior(previous);
+    const question = `Pull request #12 (${PR.pullRequestUrl}) is ${prior} at ${previous.head}. Should I publish a new pull request for ${host.head}, or stop?`;
+    const stopped = 'Boss chose to stop. The prior pull request and delivery branch remain unchanged; no replacement was published.';
+    const later = { ...pullRequestPins('19'), headRepository: REPOSITORY, head: host.head, state: 'CLOSED' as const };
+    const laterQuestion = `GitHub now also shows closed pull request #19 (${later.pullRequestUrl}). Your replacement authorization covered only #12. Which delivery should I replace, or should I stop?`;
+    host.coder.push(() => {
+      expect(host.github.findDeliveries()).toEqual([previous]);
+      return question;
+    }, async () => {
+      if (choice === 'replace') return host.deliver('repository');
+      const observed = host.github.findDeliveries();
+      expect(observed).toEqual(choice === 'later work' ? [previous, later] : [previous]);
+      return choice === 'stop' ? stopped : laterQuestion;
+    });
+    host.judge.push({ guard: 'needsBossReply' }, { type: 'BOSS_REPLY' }, choice === 'replace'
+      ? opened('repository', host.delivery)
+      : { guard: choice === 'stop' ? 'notPublished' : 'needsBossReply' });
+    const before = await host.branchHeads();
+
+    expect(await host.send(deliveryInput(host))).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+
+    const prompt = host.calls[0]!.prompt;
+    expect(prompt).toContain('If only a closed unmerged pull request or a merge at another head remains, ask Boss whether to publish a new pull request or stop. Wait without reopening, replacing or pushing.');
+    expect(prompt).toContain('An answer authorizing replacement covers only the identified prior pull request. Look again for later work and apply every publication prerequisite.');
+    expect(host.runtime.exportSnapshot!()?.pendingBossQuestions).toMatchObject([{ question }]);
+    expect(host.calls).toHaveLength(1);
+    expect(host.pushes).toEqual([]);
+    expect(host.github.creations).toEqual([]);
+    expect(host.waits).toEqual([]);
+    expect(host.accepted).toEqual([accepted('awaitBossReply', 'needsBossReply')]);
+    expect(await host.branchHeads()).toBe(before);
+
+    if (choice === 'later work') host.github.addPrior(later);
+    const answer = choice === 'stop' ? 'Stop without publishing.' : 'Publish a new pull request replacing only #12.';
+    const result = await host.send(answer);
+
+    expect(host.calls).toHaveLength(2);
+    expect(host.calls[1]!.options.resume).toBe('publication');
+    expect(host.calls[1]!.prompt).toContain(`Boss ⟶\n${answer}`);
+    expect(host.statuses.filter((status) => status.includes(question))).toEqual([`coder asks: ${question}`]);
+    expect(host.github.lookups).toEqual([[previous], choice === 'later work' ? [previous, later] : [previous]]);
+    expect(host.capabilities.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification))
+      .toEqual(['unchanged', 'unchanged']);
+    if (choice === 'replace') {
+      expect(host.pushes).toEqual([host.head]);
+      expect(host.github.creations).toHaveLength(1);
+      expect(host.github.findOpen()).toMatchObject({ ...host.delivery, head: host.head });
+      expectOpening(host, 'repository');
+    } else {
+      expect(host.pushes).toEqual([]);
+      expect(host.github.creations).toEqual([]);
+      expect(host.waits).toEqual([]);
+      expect(await host.branchHeads()).toBe(before);
+      if (choice === 'stop') {
+        expect(result).toMatchObject({ outcome: 'terminal', terminal: { stateId: 'notPublished', kind: 'failure' } });
+        if (result.outcome !== 'terminal') throw new Error('Boss stop did not finish the opening');
+        expect(result.output).toEqual({ status: 'not-merged', reason: 'not-published', coderOutput: stopped });
+      } else {
+        expect(result).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+        expect(host.runtime.exportSnapshot!()?.pendingBossQuestions).toMatchObject([{ question: laterQuestion }]);
+        expect(host.statuses.filter((status) => status.includes(laterQuestion))).toEqual([`coder asks: ${laterQuestion}`]);
+      }
+    }
   });
 
   it.each([false, true])('reuses the pinned target after GitHub advances from the old CODE head with nested entry = %s', async (nested) => {
@@ -614,9 +768,12 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
 
     const prompt = host.calls[0]!.prompt;
     for (const line of input.split('\n')) expect(prompt).toContain(line);
-    expect(prompt).toContain(existing
-      ? 'require its base repository and branch and its head repository and branch to match'
-      : 'Require each supplied branch, evaluated revision, repository, and default base branch to match.');
+    if (existing) {
+      expect(prompt).toContain('Match the base repository and default branch, head repository and branch, and full candidate OID.');
+      expect(prompt).toContain('Refuse a conflicting open destination.');
+    } else {
+      expect(prompt).toContain('Require each supplied branch, evaluated revision, repository, and default base branch to match.');
+    }
     expect(await host.branchHeads()).toBe(before);
   });
 
@@ -651,7 +808,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
 
     await expectRefusal(host, REQUEST, report);
 
-    expect(host.calls[0]!.prompt).toContain('If the push is rejected or the pull request cannot be opened or confirmed, open nothing further');
+    expect(host.calls[0]!.prompt).toContain('For a definitive rejection without matching delivery, or if publication cannot be confirmed, open nothing further and report the reason.');
     expect(await host.branchHeads()).toBe(before);
   });
 

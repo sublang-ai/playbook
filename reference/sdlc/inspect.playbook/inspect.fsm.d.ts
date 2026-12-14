@@ -101,6 +101,9 @@ export declare const inspectMachine: import("xstate").StateMachine<InspectContex
     type: "setPendingBossQuestion";
     params: unknown;
 } | {
+    type: "rememberError";
+    params: unknown;
+} | {
     type: "applyEntry";
     params: unknown;
 } | {
@@ -111,9 +114,6 @@ export declare const inspectMachine: import("xstate").StateMachine<InspectContex
     params: unknown;
 } | {
     type: "storeBossReply";
-    params: unknown;
-} | {
-    type: "rememberError";
     params: unknown;
 } | {
     type: "rememberMalformedOutput";

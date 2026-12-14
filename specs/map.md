@@ -147,7 +147,7 @@ meta.md       The spec of specs
 | [artifact-environment.md](packages/artifact-environment.md) | Shared environment inspection/preparation, runtime identity, managed entry loading and compatible repair |
 | [captain-playbook.md](packages/captain-playbook.md) | Compiled session Captain behavior, controller contract, compilation, and verification |
 | [cross-references.md](packages/cross-references.md) | Relative Markdown link and GitHub-anchor resolution plus repository checks |
-| [compiler-optimization.md](packages/compiler-optimization.md) | Exact environmental predicate and resource-location preservation in mechanical optimization |
+| [compiler-optimization.md](packages/compiler-optimization.md) | Preserving environmental predicates, resource locations and literal command bindings in mechanical optimization |
 | [compiler-prompt-prefix.md](packages/compiler-prompt-prefix.md) | Prefix-first prompt layout: relayed values after instructions, the deterministic tool, legacy-section removal, and layout-based fidelity acceptance |
 | [compiler-prompt-relays.md](packages/compiler-prompt-relays.md) | Source-authored runtime relays through prompt placeholders and typed actor inputs, including placeholders derived from a labelled section of a relayed text |
 | [compiler-results.md](packages/compiler-results.md) | GEARS acting-result boundaries, terminal return obligations, authored Boss-question fields, unambiguous output guidance, and separately stated behaviors kept as separate action items |

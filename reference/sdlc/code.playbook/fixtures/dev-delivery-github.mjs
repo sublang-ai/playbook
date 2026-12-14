@@ -224,22 +224,12 @@ function graphQl(args) {
 
   requireFixture(fields.number === pullRequest && query.includes('pullRequest(number:$number)'), 'Unexpected GraphQL pull request');
   const mergeCommit = pr.mergeCommit?.oid ?? null;
-  if (query.includes('statusCheckRollup')) {
-    const conclusion = conclusionAt(head);
-    record('check', { head, conclusion });
-    const pageInfo = { hasNextPage: false, endCursor: null };
-    pr.mergeStateStatus = conclusion === 'SUCCESS' ? 'CLEAN' : 'BLOCKED';
-    pr.baseRef = {
-      refUpdateRule: { requiredStatusCheckContexts: [checkName] },
-      rules: { nodes: [], pageInfo },
-    };
-    pr.commits = { nodes: [{ commit: { oid: head, statusCheckRollup: {
-      state: conclusion,
-      contexts: { totalCount: 1, pageInfo, nodes: [{ name: checkName, isRequired: true }] },
-    } } }] };
-  } else if (query.startsWith('query ObserveMerge(')) {
-    record('observe-merge', { head, state: pr.state, mergeCommit });
-    Object.assign(repo, { mergeCommitAllowed: true, squashMergeAllowed: false, rebaseMergeAllowed: false });
+  const observesMerge = query.startsWith('query ObserveMerge(');
+  if (query.includes('statusCheckRollup') || observesMerge) {
+    Object.assign(repo, {
+      autoMergeAllowed: false,
+      mergeCommitAllowed: true, squashMergeAllowed: false, rebaseMergeAllowed: false,
+    });
     Object.assign(pr, {
       isDraft: false,
       mergeStateStatus: conclusionAt(head) === 'SUCCESS' ? 'CLEAN' : 'BLOCKED',
@@ -248,8 +238,25 @@ function graphQl(args) {
       mergeQueueEntry: null,
       autoMergeRequest: null,
       timelineItems: { nodes: [{ __typename: 'PullRequestCommit' }] },
-      baseRef: { refUpdateRule: null, rules: { nodes: [], pageInfo: { hasNextPage: false } } },
     });
+  }
+  if (observesMerge) record('observe-merge', { head, state: pr.state, mergeCommit });
+  if (query.includes('statusCheckRollup')) {
+    const conclusion = conclusionAt(head);
+    if (!observesMerge) record('check', { head, conclusion });
+    const pageInfo = { hasNextPage: false, endCursor: null };
+    pr.mergeStateStatus = conclusion === 'SUCCESS' ? 'CLEAN' : 'BLOCKED';
+    pr.baseRef = {
+      refUpdateRule: { requiresLinearHistory: false, requiredStatusCheckContexts: [checkName] },
+      rules: { nodes: [], pageInfo },
+    };
+    pr.commits = { nodes: [{ commit: { oid: head, statusCheckRollup: {
+      state: conclusion,
+      contexts: { totalCount: 1, pageInfo, nodes: [{ name: checkName, isRequired: true,
+        status: 'COMPLETED', conclusion }] },
+    } } }] };
+  } else if (observesMerge) {
+    pr.baseRef = { refUpdateRule: null, rules: { nodes: [], pageInfo: { hasNextPage: false } } };
   } else if (query.includes('mergeCommit { oid }')) {
     requireFixture(pr.state === 'MERGED', 'Local update requires the merged pull request');
     record('local-update', { head, state: pr.state, mergeCommit });

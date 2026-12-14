@@ -3,12 +3,16 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    // SLC verifies the linked module against the TypeScript FSM itself.
+    // The shipped JavaScript must load the corresponding emitted sibling.
+    "rewriteRelativeImportExtensions": true,
     // Build-only redirect: when this package's own sources self-import
     // this package's runtime subpaths, resolve them to source files already
     // in the program rather than emitted declarations (which would be emit
     // targets — TS5055). This is compile-time only; emitted specifiers and
     // the published `exports` map downstream consumers resolve are unchanged.
     "paths": {
+      "@sublang/playbook/pr/playbook": ["./reference/sdlc/pr.playbook/pr.playbook.ts"],
       "@sublang/playbook/runtime": ["./src/runtime.ts"],
       "@sublang/playbook/xstate-runtime": ["./src/xstate-runtime.ts"]
     },

@@ -59,7 +59,7 @@ const markers = {
   review: 'Begin the review.',
   reviewDisposition: 'Accept or rebut each finding against the request.',
   reviewAgain: 'Review the same committed scope',
-  pr: 'Publish the branch and open its pull request',
+  pr: 'Identify the delivery on GitHub',
 } as const;
 type Step = keyof typeof markers;
 type PlayerReply = { text: string; outcome: object };

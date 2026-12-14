@@ -14,7 +14,8 @@ Task 2 added live guard admission and the reading instructions.
 Task 3 applied guard admission to recovered outcomes and preserved the invocation, evidence and fences on refusal.
 Task 4 added the stopping-turn explanation and grounded later diagnosis in the run's delivery evidence and available controls.
 Task 5 reproduced the PR compiler limit and verified generation of the action IDs, delivery milestones and relay on a scratch DEV build.
-Tasks 6–8 remain open, including verification against the final implementation.
+Task 6 rebuilt the linked PR workflow with both opening routes, early auto-merge, independent confirmation and updated opening and conformance tests.
+Tasks 7–8 remain open for the composed delivery cases and final verification.
 
 ## Intent
 
@@ -46,7 +47,7 @@ Record the selected inputs, command, stages and SHA-256 hashes of the inputs and
 3. [x] **Apply admission on recovery.** Cover fresh and retained assessments, saved player output, reconciliation and checkpoint return at the reconstructed invocation [[recovery-11](../packages/recovery.md#recovery-11)] [[playbook-runtime-80](../packages/playbook-runtime.md#playbook-runtime-80)]. Preserve receipts, fences and the correction budget across rejection and restart.
 4. [x] **Explain genuine stops.** Implement the result-phase instructions, deterministic shell report and later diagnosis [[playbook-captain-103](../packages/playbook-captain.md#playbook-captain-103)] [[troubleshooting-13](../packages/troubleshooting.md#troubleshooting-13)]. Test direct and nested causes, model and fallback replies, evidence attribution and available actions. Reuse [DR-117](../decisions/117-close-a-delivered-run.md) for delivery reporting and closure.
 5. [x] **Make regeneration preserve delivery evidence.** Reproduce the documented PR compilation limits in scratch. Resolve generation gaps in the repository's maintained inputs and pipeline, including the declarations required by [[playbook-1](../packages/playbook.md#playbook-1)] and [[delivered-runs-6](../packages/delivered-runs.md#delivered-runs-6)]. Exercise the generation path with the candidate definitions, catalog and runtime. Preserve compiler checks and the public workflow contracts.
-6. [ ] **Compile the corrected PR workflow.** Update `reference/sdlc/pr.md` and regenerate the complete linked workflow. Implement entry, continuation, publication and diagnosis [[playbook-44](../packages/playbook.md#playbook-44)] [[playbook-46](../packages/playbook.md#playbook-46)], both waits, repair publication, merge and confirmation-only routing [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-70](../packages/playbook.md#playbook-70)] [[playbook-47](../packages/playbook.md#playbook-47)]. Update artifact conformance and opening tests together. Preserve caller independence under [DR-118](../decisions/118-review-at-the-round-bound.md).
+6. [x] **Compile the corrected PR workflow.** Update `reference/sdlc/pr.md` and regenerate the complete linked workflow. Implement entry, continuation, publication and diagnosis [[playbook-44](../packages/playbook.md#playbook-44)] [[playbook-46](../packages/playbook.md#playbook-46)], both waits, repair publication, merge and confirmation-only routing [[playbook-45](../packages/playbook.md#playbook-45)] [[playbook-70](../packages/playbook.md#playbook-70)] [[playbook-47](../packages/playbook.md#playbook-47)]. Update artifact conformance and opening tests together. Preserve caller independence under [DR-118](../decisions/118-review-at-the-round-bound.md).
 7. [ ] **Prove the composed paths.** Complete the direct and nested scripted matrix [[playbook-71](../packages/playbook.md#playbook-71)]. Exercise repair races, interrupted waits, loss of acknowledgement, delivery relay, restored reports and successful closure after a later fault [[delivered-runs-7](../packages/delivered-runs.md#delivered-runs-7)] [[delivered-runs-8](../packages/delivered-runs.md#delivered-runs-8)].
 8. [ ] **Verify the corrected 21.0.0 pack.** Keep the version unchanged. Update `CHANGELOG.md` and `docs/releases/21.0.0-preparation.md`, distinguishing earlier artifacts, fresh evidence and checks still to repeat. Run all Verification on the intended tree and record results and the pack digest in the commit.
 
@@ -128,3 +129,93 @@ The tables record SLC's selected inputs and the files each stage left behind.
 | D2 | `dev.gears.opt1.md`, `dev.gears.raw.md` | `3dce4fb1aec21d3768ad86dc8b6d7a84748e374a89bf6da7a8dabbe569672ba6` |
 | D2 | `dev.playbook.ts` | `27c855c785d09d78a047a803cd52395cd2d165a6f180d8f748f2734667f02573` |
 | D2 | `dev.prompt-contract.test.ts` | `ada2e6c6c684780f7d6561b95ca0623250efc47394736892cf700fc959daa736` |
+
+## Task 6 compiler evidence
+
+All runs used the PR Source, SLC 0.24.0 at `73bda504`, the pipeline copy and the normal rebuild command under Tasks.
+The runtime and XState package roots resolved to this checkout and its lockfile installation.
+The compiler and reviewer used Codex `gpt-6.1-sol` at medium effort.
+The tables include the selected SLC inputs, intermediate artifacts and the files emitted for this workflow.
+Only run G supplies the shipping GEARS, machine and link.
+
+- **A** reached `gears2fsm`. I stopped it after optimization left three mechanical commands with Captain. The pass now treats a validated operation selector as data.
+- **B** preserved all five commands as scripts. I stopped it during machine review when an actor probe admitted a repository without a hostname.
+- **C** passed the machine gate and all 16 opening probes. The SLC link gate rejected the JavaScript sibling emitted by a scratch TypeScript build because it checks the TypeScript machine directly. Tests on the provisional artifacts also exposed a malformed repair commit accepted for publication, an uncovered non-JSON child result, a NUL passed to process creation and an extra constructor option.
+- **D** and **E** stopped during `text2gears` as the remaining binding, constructor and license requirements from those probes were incorporated. Neither supplied an accepted stage.
+- **F** failed the machine gate. SLC compares each initial command to its GEARS template, and the new empty-string rule for absent pins contradicted that contract. The corrected definition preserves unbound placeholders, substitutes only once and passes an empty argument for a supplied value containing NUL.
+- **G** completed `text2gears`, `optimize`, `prefix`, `gears2fsm`, `link` and the lifecycle check. The linked module imports the verified TypeScript machine. The package build rewrites that import to the emitted JavaScript sibling. The authored test suites remain in the repository and the compiler's temporary verification files stay in scratch.
+The final Source comparison, FSM, link and entry checks passed with zero findings.
+The FSM checker listed 61 informational proof gaps. The authored suites exercise the actual transitions and command bindings.
+
+| Run | Input | SHA-256 |
+| --- | --- | --- |
+| A | `gears2fsm.md` | `aae7274a6cbdf9a8720c7f606747792e14233e958793f73b880e4e0471f5b3e5` |
+| B | `gears2fsm.md` | `fdfd931cc03493e14c8fa91907e803c6d3a3133caa6910922814aad07a147a17` |
+| C | `gears2fsm.md` | `c184ebd0046adc3847a27281b0ff950edb13861ff3173221418ca8c2559075aa` |
+| D | `gears2fsm.md` | `5030f456d8748ccf2f8f372a2806f1f6a29b33dbb6dafb334d12fe7e45696cf9` |
+| E | `gears2fsm.md` | `8b10ab2e389df1b0a4de61ee4db98798994a3856a48d4c527491992e266ef722` |
+| F | `gears2fsm.md` | `0b7dc134f1077ac79c15a8139b822c72e561edfbe8644f2b256815492cd509f6` |
+| G | `gears2fsm.md` | `59d79334c2ecf38062e90b786dfc77647215fecca23f71e2f1625a3a230ddfb4` |
+| A, B, C, D, E | `link.md` | `c9a1b7a341b6071c2e04bdeed27b31209b2eb01f22a7a610a70b9e03c5ee9a7b` |
+| F, G | `link.md` | `e2e8b9b3f9f513142ac118c3924bb989a10c5c46a11d9277ba4d38e7fafe9ddd` |
+| A–G | `materialize-link.mjs` | `60d4254c37d64454da9160fbb0d8f63911ca73a78fe927be94ee2073646c12d1` |
+| A–G | `meta.md (Chinese)` | `78e528aee1d8f5b4946c53e119a81c7548df53bd09f8458152c2c2aaa386cd82` |
+| A–G | `meta.md (English)` | `ed90e3e82e18d3893e52d18e80d795406bc9a0b5915416ee73295a4d7c7ff52a` |
+| A | `optimize.md` | `3c1d305691bcf6a776916d99fccf3921fda018bedef33c9be51edb3e8f2d6576` |
+| B, C, D, E, F, G | `optimize.md` | `62b153f4d4f58c75edfc648ae28f65db2152d2d027cfbb9db618f261b63376b8` |
+| A–G | `pr.md` | `7b0aaa82b7a3ec98a5af52c318d69a6cea87391dcca5be09697d11b2f29a684e` |
+| A–G | `prefix-prompts.mjs` | `a79f8de13ce25185b908fbc0ef5f848db35f100c25086d9033ddcaf9f3f96470` |
+| A–G | `prefix.md` | `e693100fe59af46d63d6a2e1bb3aaa1ff841d2396a9f0cfb384aa4a0e2152abe` |
+| A–G | `slc.pin-inputs.json` | `1c6715399f7951d423aabbd48a9b7f3a97e580c43a866d233892687888fc7ee3` |
+| A–G | `src/runtime.ts` | `52929a9d89d0d20a8617581e55ed4f2e46ef02c361eb011b221bcc5067ea2287` |
+| A | `text2gears.md` | `dfbc59e2b80848ba670565e5c5b7dff6d828bb9107b84b055ab2e8f762f65083` |
+| B, C, D, E | `text2gears.md` | `d1de019aac10f833145277badebdd7d8481161c7cc4764b253b4f58ea16a929c` |
+| F, G | `text2gears.md` | `c6549cc3a115f50ad9f3cb6cf12615275629353d6837725c08cc874cc603f5db` |
+| build | `tsconfig.json` | `cea3e916e0360565351a78c682118c1f89432ac30aad8da1f135e64b191cb514` |
+| A–G | `workflow-contracts.json` | `21ed0590a4e04e0308fdb2fedca73fcd6291386937db824b0ed3531fb46bca05` |
+
+| Run | Output | SHA-256 |
+| --- | --- | --- |
+| G | `../pr.mjs` | `353e5ba96d4a80a9f19a2ccad9074eee6de6df3077c7ea349914a0251b7c12fe` |
+| G | `.slc-verify/controller-contract-value.d.ts` | `fde12064556496889a540f469d724519eb4249f80b86ea5eb7602685a00f1175` |
+| G | `.slc-verify/controller-contract-value.js` | `dbb6f2dc042fbf76901d4fd3d0705b7deb8a50ac6418e95a87d9263bfbfcbd0d` |
+| G | `.slc-verify/hash.d.ts` | `bc0a8ba0f9f256c2e19b84a6814e68a7322691d0b9acc001259d021be654de0f` |
+| G | `.slc-verify/hash.js` | `9546165b310e9863bd029747ba99dbd94006f8cd8c97e9d40e50531ca05273d3` |
+| G | `.slc-verify/verify-coverage.d.ts` | `8fee51274776a72319ca7bed81cfa4b0c0a47160fa1c8c12169a345f875a7302` |
+| G | `.slc-verify/verify-coverage.js` | `8c32cfc97bc93ac43e2fff56ebfeb69cb9846ea84acee5926caf9d5729f33285` |
+| G | `.slc-verify/verify-literal-child.d.ts` | `3a8d43a9d0270f78fbb168b3e77cf80072f7e8aa1ed766060bf8e19c844ccd75` |
+| G | `.slc-verify/verify-literal-child.js` | `bc7c977b61e2f3049711e96dc968029786196f55402aca39b4af9d03c8193388` |
+| G | `.slc-verify/verify.d.ts` | `0efd526bfcd25965cf5ef668bead7e907d08470024e4ab0c9c84790a21860e7e` |
+| G | `.slc-verify/verify.js` | `e07a4e05ca15fdef677ae8e957990fb51b492cdbd116a676b7a3f02baefded1b` |
+| G | `build-manifest.json` | `a65d201c5ab754f26be0874bc387b94659bfa0e74313b090647ac6346df16db3` |
+| G | `pr.fsm.coverage.test.ts` | `8035f8cc8e3029bde1d82a1264eeade010ed9f1ae4816d5cb70fabb9ebe89e86` |
+| build | `pr.fsm.d.ts` | `7baee031dcd74edd8a4ed7c6b31f8bc464b12b615f55d80e48fded84a56b83a3` |
+| G | `pr.fsm.introspect.test.ts` | `0b5e769515462251ea6b519170c28a17a3ed407c2aa0afa28607677023658f7e` |
+| C | `pr.fsm.js` | `f1c10352e064bdcac7974fad7d32096230aca6b9445c6c0fd76a12a51397f11f` |
+| build | `pr.fsm.js` | `8127afc0dd091f1e90a018bd196920ba185fb8efb31c87d7a1fd7599c0ace163` |
+| B | `pr.fsm.ts` | `7283f29e9c5e649ca8ee7b08b83f272aba06422143efb3ac78d4e9b5a1f221a3` |
+| C | `pr.fsm.ts` | `a214d4bb7d3e436b33845f96ea2e1ea61ba9674db5966ae9a99818afc979bf0c` |
+| F | `pr.fsm.ts` | `a2f8afd1045ceab1623dbf5a51675f592e0f78bb0db6d88552059aa7660ca2ad` |
+| G | `pr.fsm.ts` | `e3cad5833d4c93d40983d61a458cb1a35a0a6ec45e6082b6c0358800f3f13f9c` |
+| G | `pr.gears-fsm.test.ts` | `e65101808f2c936fb2870f15153a765be754fc21175c28787a5efb0b00f9cd4a` |
+| A | `pr.gears.md` | `49cb62f641a58262d12e68e518bcab00439b96fb71162e00fd2571fd3c74bc84` |
+| B | `pr.gears.md` | `b338ed7042312e0a2be0f1816d87873842d9ce2699a99bc4fa5425402753d30f` |
+| C | `pr.gears.md` | `e7efb1e96484f55236c4481ad59456ecee623fbb400c5795346baa795859f839` |
+| F | `pr.gears.md` | `da8890b707a6672e3e0a47c4a70c560eed7fda6582f36824f4773d317dec89ae` |
+| G | `pr.gears.md` | `847d5d15a803e8abba0d571b69aede039a5dd8e7f14cf20fca4e903910620aaf` |
+| A | `pr.gears.opt1.md` | `3c7dbec45304e75d68ef180fd9158b6767e92c4a11d421508c241b0b34bde355` |
+| B | `pr.gears.opt1.md` | `7dd5b9a6e66ab13e1abe0891b18e656f2d429f3628b4e9078b12a98b7a3c79a3` |
+| C | `pr.gears.opt1.md` | `e6a87d32cffd6ca83a7dfa988a1536b3f550803d64e168b2e41d540968159787` |
+| F | `pr.gears.opt1.md` | `ae9a51fc7a9a5f2758323c7d86840743d8f461f09becf7f27ac825a629f59f19` |
+| G | `pr.gears.opt1.md` | `c5d9f8bd6898a43e87c30bc3143aeb2ca8a354cf63393b86c3fc7069013182bd` |
+| A | `pr.gears.raw.md` | `9dbcee7feee7ca6fb54c166bd73e815810d19dca276c923f6dd00c67e520a6e8` |
+| B | `pr.gears.raw.md` | `725e5ddf8a002b3fb17b00fba475d8914e79aae41912f5121bb7e352377dba86` |
+| C | `pr.gears.raw.md` | `d9659c8cf1798b907da5be3a013d70278dbbb5c4eb4253fd0644855a65450f67` |
+| D | `pr.gears.raw.md` | `1978423fa9777977a41a4dbd9dd0843178c254e574e7bae8f3e91221a3f19030` |
+| F | `pr.gears.raw.md` | `096dd389b4c76754852489556f7f93e0729248de2f738443b48dc17538fe8f6e` |
+| G | `pr.gears.raw.md` | `72db9645101fbe15ed707c0b9415ac5628838518bfa6d4ebb88029d0a25a059f` |
+| build | `pr.playbook.d.ts` | `893b5fb92849b1eb2f7f14130614e34e77b748979907be9b8ecd87fe9a07ce18` |
+| build | `pr.playbook.js` | `aa5229188fd59ce11eb54839558ad3223470f953c0ed3572008e2e865d01e4cb` |
+| C | `pr.playbook.ts` | `4ce1ef0317ad9a3a604e73b0a6a3ff3251decfb8b1de762554b4825db19116a7` |
+| G | `pr.playbook.ts` | `246993559efb80e83651c96c14f35b9856172483cccffb600c98afcdc754525b` |
+| G | `pr.prompt-contract.test.ts` | `f31e194901d7a93c2013f1bb00da97e70ba1044777bb4529ae197aeef2bdc3e6` |

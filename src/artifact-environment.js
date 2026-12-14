@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
+    if (typeof path === "string" && /^\.\.?\//.test(path)) {
+        return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
+            return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
+        });
+    }
+    return path;
+};
 /** Shared, compiler/host-owned environment for filesystem workflow bundles. */
 import { inspectArtifactFiles } from './artifact-files.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -136,7 +144,7 @@ export async function inspectArtifactEnvironment(options = {}) {
     const runtimeEntry = req.resolve('@sublang/playbook/runtime');
     const xstateEntry = req.resolve('xstate');
     const xstateRoot = await packageRoot(xstateEntry, 'xstate');
-    const engine = await import(pathToFileURL(engineEntry).href);
+    const engine = await import(__rewriteRelativeImportExtension(pathToFileURL(engineEntry).href));
     const supported = engine.SUPPORTED_ARTIFACT_SCHEMAS;
     if (!Number.isSafeInteger(engine.RUNTIME_ABI) || !Array.isArray(supported) || !supported.every(Number.isSafeInteger)) {
         throw new ArtifactEnvironmentError(`runtime compatibility exports unavailable at ${engineEntry}`);

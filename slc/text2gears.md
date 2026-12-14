@@ -11,6 +11,10 @@ Transforms a user's procedure description into normative GEARS [[1]] spec items.
 
 The second phase (spec items → state machine) is out of scope.
 
+Where the Source starts with SPDX license and copyright comments, copy
+those two comments verbatim before the target heading. Preserve them
+through optimization and prefix placement for the downstream artifacts.
+
 ## Formats
 
 | Role   | Format | Extension |
@@ -78,6 +82,26 @@ never by a filename alone. Do not introduce an action to fill a slot.
 | --- | --- |
 | PR | `pr-1` opening, `pr-2` first wait, `pr-40` diagnosis, `pr-3` CODE repair, `pr-4` fix publication, `pr-5` second wait, `pr-6` merge or confirmation, `pr-7` local update |
 | DEV | `dev-1` planning, `dev-2` direct CODE, `dev-3` DECIDE, `dev-4` CODE after DECIDE, `dev-5` BRANCH, `dev-6` PR |
+
+Use these stable guard names for the maintained PR actions. Keep the
+complete quoted command as the only prompt on each mechanical action.
+State zero exit first and nonzero second in Results, with no output fields.
+
+| Action | Results in order |
+| --- | --- |
+| `pr-1` | `opened`, `reportedMerged`, `notPublished` |
+| `pr-2`, `pr-5` | `checksPassed` (including an exact merge), `checksFailed` |
+| `pr-40` | `reportedMerged`, `actionable`, `waitAgain`, `blocked` |
+| `pr-4` | `fixPublished`, `fixNotPublished` |
+| `pr-6` | `merged`, `mergeRefused` |
+| `pr-7` | `localDefaultUpdated`, `localDefaultNotUpdated` |
+
+The framework adds `needsBossReply` to both Coder calls at compilation.
+Each authored Coder outcome includes `coderOutput: <verbatim final text>`.
+Both opening success rows additionally declare `pullRequest`,
+`pullRequestUrl`, `pullRequestRepository`, `pullRequestBase`,
+`deliveryBranch` and receipt-owned `publishedHead`. Only `opened`
+adds `mergePolicy`. Cite both waits on the diagnosis trigger.
 
 In DEV the optional design corrections line belongs to the single
 `dev-4` input template. Preserve its whole authored line there and state
@@ -517,8 +541,9 @@ A script item's blockquote is static shell text apart from the
 the machine already retains; Markdown escapes resolve exactly as in acting
 prompts.
 A script reads no conversation and produces no prose, so a placeholder is
-sound there only to bind the command to a target the script cannot otherwise
-name — never to carry a value the script would have to interpret.
+sound there only to identify a retained target or select a fixed operation
+from an already validated closed set such as PR's merge methods or
+`confirm-only`. It cannot supply program text or require judgment.
 It shall occupy a single-quoted shell word, so the authored command is valid
 shell as written and the compiled one binds a literal
 ([gears2fsm "Setup"](gears2fsm.md#setup)).

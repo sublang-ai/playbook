@@ -2,195 +2,190 @@ import type { PlaybookCallResult } from '@sublang/playbook/runtime';
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | {
     readonly [key: string]: JsonValue;
 };
-export type PrStateId = 'openPullRequest' | 'waitForChecks' | 'diagnoseChecks' | 'fixChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
-export type PrSourceItem = 'PR-1' | 'PR-2' | 'PR-40' | 'PR-3' | 'PR-4' | 'PR-5' | 'PR-6' | 'PR-7';
-/** Working leaves a Boss reply may resume (scalar Boss-reply form). */
-export type ResumableStateId = 'openPullRequest' | 'diagnoseChecks';
-/** No parallel group: the playbook runs one delegated role at a time. */
-export declare const concurrentRoleSets: readonly (readonly string[])[];
-export type PendingBossQuestion = {
-    readonly questionId: ResumableStateId;
-    readonly resumeStateId: ResumableStateId;
-    readonly sourceItem: 'PR-1' | 'PR-40';
-    readonly asker: {
-        readonly kind: 'role';
-        readonly roleId: 'coder';
-    };
-    readonly question: string;
-};
-export type PlayerInput = {
-    readonly stateId: ResumableStateId;
-    readonly role: 'coder';
-    readonly sourceItem: 'PR-1' | 'PR-40';
-    readonly prompt: string;
-    readonly result: Readonly<Record<string, string>>;
-    /** `<caller-input>`: the complete caller input, relayed in quotes. */
-    readonly callerInput: string;
-    readonly openingReport?: string;
-    readonly originalEvaluatedRevision?: string;
-    readonly pullRequest?: string;
-    readonly pullRequestUrl?: string;
-    readonly pullRequestRepository?: string;
-    readonly pullRequestBase?: string;
-    readonly deliveryBranch?: string;
-    readonly publishedHead?: string;
-    readonly repairHistory?: string;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
-};
-export type PrMergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
-type PrDeliveryPins<PullRequest extends string | number = string> = {
-    readonly pullRequest: PullRequest;
-    readonly pullRequestUrl: string;
-    readonly pullRequestRepository: string;
-    readonly pullRequestBase: string;
-    readonly deliveryBranch: string;
-    readonly mergePolicy: PrMergePolicy;
-    readonly publishedHead: string;
-};
-export type PlayerOutput = ({
-    readonly guard: 'opened';
-    readonly coderOutput: string;
-} & PrDeliveryPins<string | number>) | {
-    readonly guard: 'notPublished' | 'actionable' | 'blocked' | 'waitAgain';
-    readonly coderOutput: string;
-} | {
-    readonly guard: 'needsBossReply';
-    readonly question: string;
-};
-export type ScriptStateId = 'waitForChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
-export type ScriptInput = {
-    readonly stateId: ScriptStateId;
-    readonly sourceItem: 'PR-2' | 'PR-4' | 'PR-5' | 'PR-6' | 'PR-7';
-    /** The script blockquote, with its runtime values bound as shell literals. */
-    readonly command: string;
-    /** Zero-exit guard first, then the nonzero-exit guard. */
-    readonly result: Readonly<Record<string, string>>;
-};
-export type ScriptOutput = {
-    readonly guard: 'checksPassed';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'checksFailed';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'fixPublished';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'fixNotPublished';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'merged';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'mergeRefused';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'localDefaultUpdated';
-    readonly exitStatus: number;
-} | {
-    readonly guard: 'localDefaultNotUpdated';
-    readonly exitStatus: number;
-};
-export type PrChildPlaybookId = 'code';
-export type PlaybookInput = {
-    readonly stateId: 'fixChecks';
-    readonly sourceItem?: 'PR-3';
-    readonly playbookId: PrChildPlaybookId;
-    readonly text: string;
-};
-/** The playbook actor resolves with the child's own machine output. */
-export type PlaybookOutput = JsonValue | undefined;
-export type CompactError = {
-    readonly name: string;
-    readonly message: string;
-};
-export type ErrorRecord = {
-    readonly name: string;
-    readonly message: string;
-    readonly stack?: string;
-};
-/** Sanitized canonical `code` result relayed by the `fix-failed` outcome. */
-export type CompletedCodeResult = {
-    readonly playbookId: 'code';
-    readonly status: 'ok';
-    readonly output?: JsonValue;
-} | {
-    readonly playbookId: 'code';
-    readonly status: 'aborted' | 'error';
-    readonly error: CompactError;
-};
-/** Public `pr` output interface (workflow-contracts catalog). */
-export type PrPlaybookOutput = {
-    readonly status: 'merged';
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-    readonly localDefaultUpdated: boolean;
-} | {
-    readonly status: 'not-merged';
-    readonly reason: 'not-published';
-    readonly coderOutput: string;
-} | {
-    readonly status: 'not-merged';
-    readonly reason: 'fix-failed';
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-    readonly childResult: CompletedCodeResult;
-} | {
-    readonly status: 'not-merged';
-    readonly reason: 'fix-not-published';
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-} | {
-    readonly status: 'not-merged';
-    readonly reason: 'checks-failed';
-    /** Historical results can predate governed diagnosis. */
-    readonly coderOutput?: string;
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-} | {
-    readonly status: 'merge-unconfirmed';
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-};
 export type PrInput = Readonly<Record<string, never>>;
-export type PrCompletion = 'merged' | 'not-published' | 'fix-failed' | 'fix-not-published' | 'checks-failed' | 'merge-unconfirmed';
-export type PrContext = Partial<PrDeliveryPins> & {
-    readonly callerInput?: string;
-    readonly openingReport?: string;
-    readonly originalEvaluatedRevision?: string;
-    readonly diagnosis?: string;
-    readonly waitedHead?: string;
-    readonly repairHistory?: readonly {
-        readonly publishedHead: string;
-        readonly diagnosis: string;
-        readonly finalEvaluatedRevision: string;
-    }[];
-    readonly reviewedFixHead?: string;
-    readonly coderOutput?: string;
-    readonly childResult?: CompletedCodeResult;
-    readonly localDefaultUpdated?: boolean;
-    readonly completion?: PrCompletion;
-    readonly lastError?: ErrorRecord;
-    readonly pendingBossQuestion?: PendingBossQuestion;
-    readonly bossReply?: string;
+export type MergePolicy = 'repository' | 'merge' | 'squash' | 'rebase';
+export type MergeAction = MergePolicy | 'confirm-only';
+type CompactError = {
+    name: string;
+    message: string;
+};
+export type CompletedCodeResult = {
+    playbookId: 'code';
+    status: 'ok';
+    output?: JsonValue;
+} | {
+    playbookId: 'code';
+    status: 'aborted' | 'error';
+    error: CompactError;
+};
+export type PrPlaybookOutput = {
+    status: 'merged';
+    pullRequest: string;
+    pullRequestUrl: string;
+    localDefaultUpdated: boolean;
+} | {
+    status: 'not-merged';
+    reason: 'not-published';
+    coderOutput: string;
+} | {
+    status: 'not-merged';
+    reason: 'checks-failed';
+    pullRequest: string;
+    pullRequestUrl: string;
+    coderOutput?: string;
+} | {
+    status: 'not-merged';
+    reason: 'fix-failed';
+    pullRequest: string;
+    pullRequestUrl: string;
+    childResult: CompletedCodeResult;
+} | {
+    status: 'not-merged';
+    reason: 'fix-not-published';
+    pullRequest: string;
+    pullRequestUrl: string;
+} | {
+    status: 'merge-unconfirmed';
+    pullRequest: string;
+    pullRequestUrl: string;
+};
+export type ResumableStateId = 'openPullRequest' | 'diagnoseChecks';
+export type PendingBossQuestion = {
+    questionId: ResumableStateId;
+    resumeStateId: ResumableStateId;
+    sourceItem: 'PR-1' | 'PR-40';
+    asker: {
+        kind: 'role';
+        roleId: 'coder';
+    };
+    question: string;
 };
 export type PrEvent = {
-    readonly type: 'START_PR';
-    readonly callerInput: string;
+    type: 'START_PR';
+    callerInput: string;
 } | {
-    readonly type: 'BOSS_REPLY';
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    type: 'BOSS_REPLY';
+    answer: string;
+    questionId?: string;
+} | {
+    type: 'BOSS_INTERRUPT';
+    targetId: JumpableStateId;
 };
+type Pins = {
+    pullRequest: number | string;
+    pullRequestUrl: string;
+    pullRequestRepository: string;
+    pullRequestBase: string;
+    deliveryBranch: string;
+    publishedHead: string;
+};
+type QuestionOutput = {
+    guard: 'needsBossReply';
+    question: string;
+};
+type OpeningOutput = (Pins & {
+    guard: 'opened';
+    coderOutput: string;
+    mergePolicy: MergePolicy;
+}) | (Pins & {
+    guard: 'reportedMerged';
+    coderOutput: string;
+}) | {
+    guard: 'notPublished';
+    coderOutput: string;
+};
+type DiagnosisOutput = {
+    [Guard in 'reportedMerged' | 'actionable' | 'waitAgain' | 'blocked']: {
+        guard: Guard;
+        coderOutput: string;
+    };
+}['reportedMerged' | 'actionable' | 'waitAgain' | 'blocked'];
+export type PlayerOutput = OpeningOutput | DiagnosisOutput | QuestionOutput;
+export type PlayerInput = {
+    stateId: ResumableStateId;
+    sourceItem: 'PR-1' | 'PR-40';
+    role: 'coder';
+    prompt: string;
+    result: Readonly<Record<string, string>>;
+    callerInput: string;
+    openingReport?: string;
+    originalEvaluatedRevision?: string;
+    pullRequest?: string;
+    pullRequestUrl?: string;
+    pullRequestRepository?: string;
+    pullRequestBase?: string;
+    deliveryBranch?: string;
+    publishedHead?: string;
+    repairHistory?: string;
+    pendingBossQuestion?: PendingBossQuestion;
+    bossReply?: string;
+};
+export type PlaybookInput = {
+    stateId: 'fixChecks';
+    sourceItem?: string;
+    playbookId: 'code';
+    text: string;
+};
+export type PlaybookOutput = JsonValue | undefined;
+export type ScriptInput = {
+    stateId: ScriptStateId;
+    sourceItem: string;
+    command: string;
+    result: Readonly<Record<string, string>>;
+};
+export type ScriptOutput = {
+    [Guard in 'checksPassed' | 'fixPublished' | 'merged' | 'localDefaultUpdated' | 'checksFailed' | 'fixNotPublished' | 'mergeRefused' | 'localDefaultNotUpdated']: {
+        guard: Guard;
+        exitStatus: number;
+    };
+}['checksPassed' | 'fixPublished' | 'merged' | 'localDefaultUpdated' | 'checksFailed' | 'fixNotPublished' | 'mergeRefused' | 'localDefaultNotUpdated'];
+type RepairHistoryEntry = {
+    publishedHead: string;
+    diagnosis: string;
+    finalEvaluatedRevision: string;
+};
+export type PrContext = {
+    callerInput?: string;
+    openingReport?: string;
+    originalEvaluatedRevision?: string;
+    pullRequest?: string;
+    pullRequestUrl?: string;
+    pullRequestRepository?: string;
+    pullRequestBase?: string;
+    deliveryBranch?: string;
+    publishedHead?: string;
+    mergePolicy?: MergePolicy;
+    waitedHead?: string;
+    diagnosis?: string;
+    reviewedFixHead?: string;
+    mergeAction?: MergeAction;
+    repairHistory: readonly RepairHistoryEntry[];
+    mergeConfirmed?: boolean;
+    retainedFailure?: 'checksFailed' | 'fixFailed' | 'fixNotPublished';
+    childResult?: CompletedCodeResult;
+    coderOutput?: string;
+    pendingBossQuestion?: PendingBossQuestion;
+    bossReply?: string;
+    lastResult?: JsonValue;
+    lastError?: JsonValue;
+    terminalOutput?: PrPlaybookOutput;
+};
+type ScriptStateId = 'waitForChecks' | 'publishFix' | 'waitForFixChecks' | 'mergePullRequest' | 'updateLocalDefault';
+type JumpableStateId = ResumableStateId | ScriptStateId | 'ready' | 'failed';
+export declare const concurrentRoleSets: readonly (readonly string[])[];
+export declare function isJsonValue(value: unknown, path?: Set<object>): value is JsonValue;
 export declare function authoredChildResult(error: unknown, expectedPlaybookId: string): PlaybookCallResult | undefined;
+export declare function bindScript(template: string, values: Readonly<Record<string, string | undefined>>): string;
 export declare const prMachine: import("xstate").StateMachine<PrContext, {
-    readonly type: "START_PR";
-    readonly callerInput: string;
+    type: "START_PR";
+    callerInput: string;
 } | {
-    readonly type: "BOSS_REPLY";
-    readonly answer: string;
-    readonly questionId?: ResumableStateId;
+    type: "BOSS_REPLY";
+    answer: string;
+    questionId?: string;
+} | {
+    type: "BOSS_INTERRUPT";
+    targetId: JumpableStateId;
 }, {
     [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlaybookOutput, PlaybookInput, import("xstate").EventObject>> | undefined;
 }, {
@@ -208,172 +203,121 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
 }, {
     type: "playbook.acceptedOutcome";
     params: {
-        readonly source: string;
-        readonly target: string;
-        readonly acceptedOutcome: string;
+        source: string;
+        target: string;
+        acceptedOutcome: string;
     };
 } | {
     type: "playbook.deliveryMilestone";
     params: JsonValue;
 } | {
-    type: "rememberActorError";
-    params: import("xstate").NonReducibleUnknown;
-} | {
     type: "rememberBossReply";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberMalformedPlayerOutput";
-    params: import("xstate").NonReducibleUnknown;
+    params: undefined;
 } | {
     type: "clearBossReplyContext";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "setPendingBossQuestion";
-    params: {
-        state: ResumableStateId;
-    };
-} | {
-    type: "startPr";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberOpened";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberDiagnosis";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberWait";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeNotPublished";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberEmptyBossReplyError";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeWithCodeFailure";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeWithInsufficientCodeResult";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberReviewedFix";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberPublishedFix";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeFixNotPublished";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeChecksFailed";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeMergeUnconfirmed";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeMergedLocalUpdated";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "completeMergedLocalNotUpdated";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberMalformedScriptOutput";
-    params: import("xstate").NonReducibleUnknown;
-} | {
-    type: "rememberMalformedChildOutput";
-    params: import("xstate").NonReducibleUnknown;
-}, {
-    type: "needsBossReply";
-    params: unknown;
-} | {
-    type: "emptyBossReply";
-    params: unknown;
-} | {
-    type: "merged";
-    params: unknown;
-} | {
-    type: "localDefaultUpdated";
-    params: unknown;
+    params: undefined;
 } | {
     type: "fixPublished";
     params: unknown;
 } | {
-    type: "fixNotPublished";
+    type: "startPr";
+    params: undefined;
+} | {
+    type: "askOpeningQuestion";
+    params: undefined;
+} | {
+    type: "askDiagnosisQuestion";
+    params: undefined;
+} | {
+    type: "rememberError";
+    params: undefined;
+} | {
+    type: "rememberMalformedReply";
+    params: undefined;
+} | {
+    type: "rememberOpening";
+    params: undefined;
+} | {
+    type: "rememberNotPublished";
+    params: undefined;
+} | {
+    type: "rememberDiagnosis";
+    params: undefined;
+} | {
+    type: "recordWait";
+    params: undefined;
+} | {
+    type: "retainChecksFailed";
+    params: undefined;
+} | {
+    type: "confirmationOnly";
+    params: undefined;
+} | {
+    type: "mergeWithPolicy";
     params: unknown;
 } | {
-    type: "mergeRefused";
+    type: "rememberCleanCode";
     params: unknown;
 } | {
-    type: "localDefaultNotUpdated";
+    type: "retainInsufficientCode";
     params: unknown;
 } | {
-    type: "isNotPublished";
+    type: "retainRejectedCode";
     params: unknown;
 } | {
-    type: "isCodeSuccess";
+    type: "retainUnpublishedFix";
     params: unknown;
 } | {
-    type: "isInsufficientCodeResult";
+    type: "confirmMerge";
+    params: undefined;
+} | {
+    type: "finishChecksFailed";
     params: unknown;
 } | {
-    type: "isAuthoredCodeFailure";
+    type: "finishFixFailed";
     params: unknown;
 } | {
-    type: "validStartPr";
+    type: "finishFixNotPublished";
     params: unknown;
 } | {
-    type: "isOpened";
+    type: "finishMergeUnconfirmed";
     params: unknown;
 } | {
-    type: "isActionable";
+    type: "finishMergedUpdated";
     params: unknown;
 } | {
-    type: "isBlocked";
+    type: "finishMergedNotUpdated";
     params: unknown;
+}, never, never, "failed" | "ready" | "awaitBossReply" | "openPullRequest" | "diagnoseChecks" | "waitForChecks" | "publishFix" | "waitForFixChecks" | "mergePullRequest" | "updateLocalDefault" | "notPublished" | "fixChecks" | "checksFailed" | "fixNotPublished" | "fixFailed" | "mergeUnconfirmed" | "mergedLocalUpdated" | "mergedLocalNotUpdated", string, Readonly<Record<string, never>>, {
+    status: "merged";
+    pullRequest: string;
+    pullRequestUrl: string;
+    localDefaultUpdated: boolean;
 } | {
-    type: "canWaitAgain";
-    params: unknown;
+    status: "not-merged";
+    reason: "not-published";
+    coderOutput: string;
 } | {
-    type: "isWaitAgain";
-    params: unknown;
+    status: "not-merged";
+    reason: "checks-failed";
+    pullRequest: string;
+    pullRequestUrl: string;
+    coderOutput?: string;
 } | {
-    type: "waitForChecksPassed";
-    params: unknown;
+    status: "not-merged";
+    reason: "fix-failed";
+    pullRequest: string;
+    pullRequestUrl: string;
+    childResult: CompletedCodeResult;
 } | {
-    type: "waitForChecksFailed";
-    params: unknown;
-}, never, "failed" | "ready" | "awaitBossReply" | "openPullRequest" | "waitForChecks" | "diagnoseChecks" | "fixChecks" | "publishFix" | "waitForFixChecks" | "mergePullRequest" | "updateLocalDefault" | "notPublished" | "checksFailed" | "fixNotPublished" | "mergedLocalUpdated" | "mergedLocalNotUpdated" | "fixFailed" | "mergeUnconfirmed", string, Readonly<Record<string, never>>, {
-    readonly status: "merged";
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-    readonly localDefaultUpdated: boolean;
+    status: "not-merged";
+    reason: "fix-not-published";
+    pullRequest: string;
+    pullRequestUrl: string;
 } | {
-    readonly status: "not-merged";
-    readonly reason: "not-published";
-    readonly coderOutput: string;
-} | {
-    readonly status: "not-merged";
-    readonly reason: "fix-failed";
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-    readonly childResult: CompletedCodeResult;
-} | {
-    readonly status: "not-merged";
-    readonly reason: "fix-not-published";
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-} | {
-    readonly status: "not-merged";
-    readonly reason: "checks-failed";
-    /** Historical results can predate governed diagnosis. */
-    readonly coderOutput?: string;
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
-} | {
-    readonly status: "merge-unconfirmed";
-    readonly pullRequest: string;
-    readonly pullRequestUrl: string;
+    status: "merge-unconfirmed";
+    pullRequest: string;
+    pullRequestUrl: string;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "pr";
     states: {
@@ -382,9 +326,6 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         };
         readonly openPullRequest: {
             id: "openPullRequest";
-        };
-        readonly awaitBossReply: {
-            id: "awaitBossReply";
         };
         readonly waitForChecks: {
             id: "waitForChecks";
@@ -407,17 +348,17 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         readonly updateLocalDefault: {
             id: "updateLocalDefault";
         };
+        readonly awaitBossReply: {
+            id: "awaitBossReply";
+        };
         readonly failed: {
             id: "failed";
         };
-        readonly mergedLocalUpdated: {
-            id: "mergedLocalUpdated";
-        };
-        readonly mergedLocalNotUpdated: {
-            id: "mergedLocalNotUpdated";
-        };
         readonly notPublished: {
             id: "notPublished";
+        };
+        readonly checksFailed: {
+            id: "checksFailed";
         };
         readonly fixFailed: {
             id: "fixFailed";
@@ -425,11 +366,14 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
         readonly fixNotPublished: {
             id: "fixNotPublished";
         };
-        readonly checksFailed: {
-            id: "checksFailed";
-        };
         readonly mergeUnconfirmed: {
             id: "mergeUnconfirmed";
+        };
+        readonly mergedLocalUpdated: {
+            id: "mergedLocalUpdated";
+        };
+        readonly mergedLocalNotUpdated: {
+            id: "mergedLocalNotUpdated";
         };
     };
 }>;
