@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { attachSessionHints, validateSessionHints } from './bin/portable-codec.js';
 import * as captain from './playbook-captain.js';
 import { createFixture, interceptExport } from './test-support/v20.js';
 
@@ -16,17 +15,13 @@ async function upgrade(root: string, command: 'code' | 'decide') {
   const started = fixture.write();
   expect(started.code, started.stderr).toBe(0);
   const { sessionId } = JSON.parse(started.stdout);
-  const file = join(root, 'sessions', sessionId);
   const read = () => fixture.read(sessionId);
   const before = await read();
   const runtime = before.snapshot.frames[0].runtime;
   expect(runtime.state.stateId).toBe('awaitBossReply');
   expect(runtime.recoveryCheckpoint).not.toHaveProperty('call');
-  const hints = JSON.parse(await readFile(file + '.hints.json', 'utf8'));
+  const { hints, source } = await fixture.source(before);
   expect(hints).toMatchObject({ v: 1, players: { coder: 'coder-model-token-1' } });
-  const source = captain.assertPlaybookCaptainShellSnapshot(attachSessionHints(
-    before.snapshot, validateSessionHints(hints, await readFile(file + '.json'), before),
-  ));
   await fixture.upgrade();
   const expected = structuredClone(source);
   if (expected.mode !== 'engaged.parked') throw new Error('expected a parked job');

@@ -15,7 +15,7 @@ type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
 // Kill the writer inside the coder adapter, after admission but before a
 // result. A first call has not even returned the session id to its caller.
-async function recover(fixture: Fixture, root: string, answering: boolean) {
+async function recover(fixture: Fixture, root: string, answering: boolean, loseReport = false) {
   let sessionId: string;
   if (answering) {
     const started = fixture.write();
@@ -46,6 +46,12 @@ async function recover(fixture: Fixture, root: string, answering: boolean) {
   // Both processes must use the same scratch account to recover its
   // repository claim. The first reopen must only restore and report.
   await fixture.upgrade();
+  if (loseReport) {
+    fixture.reopen(sessionId, { recover: true, scenario: 'interrupt' });
+    const marked = await fixture.read(sessionId);
+    expect(marked.uncertain.attemptId).not.toBe(before.uncertain.attemptId);
+    expect(marked.effectLedger.boundaries.at(-1).attemptId).toBe(before.uncertain.attemptId);
+  }
   const recovery = fixture.reopen(sessionId, { recover: true });
   expect(recovery.code, recovery.stderr).toBe(0);
   expect(recovery.calls).toEqual([]);
@@ -124,11 +130,11 @@ it('reports an interrupted 20.0.0 first call and waits for explicit retry (playb
   }
 });
 
-it('explains a consumed 20.0.0 answer and preserves the files on abandonment (playbook-cli-120, recovery-24)', async () => {
+it.each(['first', 'second'])('explains a consumed 20.0.0 answer on the %s recovery and keeps files on abandonment (playbook-cli-120, recovery-24)', async round => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'v20-answer-')));
   try {
     const fixture = await createFixture(root, 'code');
-    const { sessionId, before, restored, recovered, reply } = await recover(fixture, root, true);
+    const { sessionId, before, restored, recovered, reply } = await recover(fixture, root, true, round === 'second');
     expect(before.snapshot.effectLedger.logicalOperations[0].pendingQuestion.question).toBe('Approve checkpoint 1?');
     const [operation] = restored.effectLedger.logicalOperations;
     expect(operation.boundaryIds).toHaveLength(2);

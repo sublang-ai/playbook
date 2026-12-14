@@ -71,29 +71,41 @@ it('adopts a dismissed published 20.0.0 waiting job and answers its retained cal
   }
 });
 
-it('refuses a changed current catalog intent before reopening a published 20.0.0 job (playbook-cli-120)', async () => {
+it.each(['file', 'bundled'])('refuses a changed %s intent before reopening a published 20.0.0 job (playbook-cli-120)', async kind => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'v20-intent-')));
   try {
-    const fixture = await createFixture(root, 'code');
+    const fixture = await createFixture(root, 'code', { bundled: kind === 'bundled' });
     const started = fixture.write();
     expect(started.code, started.stderr).toBe(0);
     const { sessionId } = JSON.parse(started.stdout);
     const before = await fixture.read(sessionId);
+    expect(before.snapshot.frames[0].runtime.state.stateId).toBe('awaitBossReply');
+    expect(before.snapshot.frames[0].runtime.recoveryCheckpoint).not.toHaveProperty('call');
     const manifest = join(root, 'sessions', sessionId + '.json');
     const bytes = await readFile(manifest);
-    const registry = join(root, 'code.registry.js');
-    const original = await readFile(registry, 'utf8');
-    const changed = original.replace(/intent: '[^']*'/, "intent: 'a different coding intent'");
-    expect(changed).not.toBe(original);
-    await writeFile(registry, changed);
+    if (kind === 'bundled') {
+      expect(Object.keys(before.structuralProjection.catalog).sort()).toEqual([
+        'branch', 'code', 'decide', 'dev', 'inspect', 'pr', 'review',
+      ]);
+      for (const [id, entry] of Object.entries(before.structuralProjection.catalog)) {
+        expect(entry).toMatchObject({ from: '@sublang/playbook/' + id + '/registry' });
+      }
+    } else {
+      const registry = join(root, 'code.registry.js');
+      const original = await readFile(registry, 'utf8');
+      const changed = original.replace(/intent: '[^']*'/, "intent: 'a different coding intent'");
+      expect(changed).not.toBe(original);
+      await writeFile(registry, changed);
+    }
     await fixture.upgrade();
 
-    const refused = await fixture.run(sessionId, { number: 2 });
+    const refused = await fixture.run(sessionId);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain('stored playbook "code" no longer matches its recorded manifest identity');
     expect(refused.calls).toEqual([]);
     expect(await readFile(manifest)).toEqual(bytes);
     expect((await fixture.read(sessionId)).snapshot).toEqual(before.snapshot);
+    expect(refused.stderr).toContain('Finish this job with the original version and definitions before upgrading, or start a new job.');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

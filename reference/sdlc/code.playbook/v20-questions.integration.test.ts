@@ -6,6 +6,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { expectedLegacyCallId } from '../../../src/test-support/legacy-call.js';
 import { createFixture, interceptExport } from './test-support/v20.js';
 import { createSessionStore } from './session-store.js';
 import { CODER_QUESTION, PROPOSAL_QUESTION, REVIEW_QUESTION } from './test-support/upgrade-questions.mjs';
@@ -26,18 +27,27 @@ it('answers only the saved nested REVIEW and returns once through its CODE edge 
     expect(child.runtime.pendingBossQuestions).toMatchObject([{ question: REVIEW_QUESTION }]);
     expect(child.runtime.recoveryCheckpoint).not.toHaveProperty('call');
     const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: join(root, 'repo'), encoding: 'utf8' });
+    const { source } = await f.source(before);
+    const original = structuredClone(source);
+    expect(child.sessionId).not.toBe(parent.sessionId);
+    const { stateId, boundaryPrefix, id } = child.runtime.recoveryCheckpoint;
+    const call = { operationId: expectedLegacyCallId(child.sessionId, stateId, boundaryPrefix, id), exchanges: 1 };
+    const expected = structuredClone(source);
+    if (expected.mode !== 'engaged.parked') throw new Error('expected a parked job');
+    Object.assign(expected.frames[1]!.runtime.recoveryCheckpoint!, { call });
     await f.upgrade();
     const restoredCopies = [];
     for (let attempt = 0; attempt < 2; attempt++) {
-      const probe = interceptExport(snapshot => { restoredCopies.push(structuredClone(snapshot)); return undefined; });
+      const probe = interceptExport(snapshot => { restoredCopies.push(structuredClone(snapshot)); return undefined; }, source);
       const refused = await f.run(sessionId, { scenario: 'nested', number: 2 });
       probe.mockRestore();
       expect(refused.code).toBe(1);
       expect(refused.stderr).toContain('Captain shell initialized without an exportable session snapshot');
       expect(refused.calls).toEqual([]);
+      expect(restoredCopies[attempt]).toEqual(expected);
+      expect(source).toEqual(original);
       expect((await f.read(sessionId)).snapshot).toEqual(before.snapshot);
     }
-    expect(restoredCopies[0]).toEqual(restoredCopies[1]);
     let restored;
     const spy = interceptExport(snapshot => { restored ??= structuredClone(snapshot); return snapshot; });
     const reply = await f.run(sessionId, { scenario: 'nested', number: 2, text: 'Accept the copper bridge.' });
@@ -46,9 +56,7 @@ it('answers only the saved nested REVIEW and returns once through its CODE edge 
     expect(JSON.parse(reply.stdout).sessionId).toBe(sessionId);
     expect(restored.frames[0]).toEqual(parent);
     const restoredChild = restored.frames[1];
-    expect(restoredChild.runtime.recoveryCheckpoint.call).toEqual({
-      operationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/), exchanges: 1,
-    });
+    expect(restoredChild.runtime.recoveryCheckpoint.call).toEqual(call);
     expect(restored).toEqual(restoredCopies[0]);
     const normalizedChild = structuredClone(restoredChild);
     delete normalizedChild.runtime.recoveryCheckpoint.call;

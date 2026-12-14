@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, vi } from 'vitest';
+import { parse } from 'yaml';
+import { attachSessionHints, validateSessionHints } from '../bin/portable-codec.js';
 import { runPlaybookCli } from '../bin/playbook.js';
 import * as captain from '../playbook-captain.js';
 import { readFixtureManifest } from './session-persistence.js';
@@ -17,7 +19,7 @@ const published = resolve(dirname(require.resolve('playbook-v20/runtime')), '..'
 const current = fileURLToPath(new URL('../../../../', import.meta.url));
 const driver = fileURLToPath(new URL('./upgrade-cli.mjs', import.meta.url));
 
-export async function createFixture(root: string, command: string, { review = false } = {}) {
+export async function createFixture(root: string, command: string, { review = false, bundled = false } = {}) {
   expect(JSON.parse(await readFile(join(published, 'package.json'), 'utf8'))).toMatchObject({
     name: '@sublang/playbook', version: '20.0.0',
   });
@@ -35,7 +37,8 @@ export async function createFixture(root: string, command: string, { review = fa
   await writeFile(join(root, 'package.json'), '{"type":"module"}');
   // The saved catalog binds the definition and path. Keep both unchanged.
   const playbooks: Record<string, unknown> = {};
-  for (const name of review ? [command, 'review'] : [command]) {
+  const names = bundled ? [] : review ? [command, 'review'] : [command];
+  for (const name of names) {
     if (name !== 'custom') {
       for (const suffix of ['fsm', 'playbook', 'registry']) {
         const file = name + '.' + suffix + '.js';
@@ -46,14 +49,23 @@ export async function createFixture(root: string, command: string, { review = fa
       ? { coder: 'coder' } : { coder: 'coder', reviewer: 'reviewer' };
     playbooks[name] = { from: join(root, name + '.registry.js'), roles };
   }
-  await writeFile(join(root, 'config.yaml'), JSON.stringify({
+  const config = bundled ? parse(await readFile(join(published,
+    'reference/sdlc/code.playbook/playbook.config.template.yaml'), 'utf8')) : {
     captain: { adapter: 'claude', model: 'captain-model' },
     players: {
       coder: { adapter: 'claude', model: 'coder-model' },
       reviewer: { adapter: 'claude', model: 'reviewer-model' },
     },
     playbooks,
-  }));
+  };
+  if (bundled) {
+    // Preserve the shipped catalog, package specifiers and bindings. Only the
+    // provider model names change so the scripted transport can identify calls.
+    config.captain.model = 'captain-model';
+    config.players['dev.coder'].model = 'coder-model';
+    config.players['dev.reviewer'].model = 'reviewer-model';
+  }
+  await writeFile(join(root, 'config.yaml'), JSON.stringify(config));
 
   type Options = {
     sessionId?: string;
@@ -81,6 +93,16 @@ export async function createFixture(root: string, command: string, { review = fa
     // Recover a killed writer under the same scratch machine identity.
     reopen: (sessionId: string, options: Options) => installed(current, { ...options, sessionId }),
     read: (id: string) => readFixtureManifest(join(root, 'sessions', id + '.json')),
+    async source(record: Awaited<ReturnType<typeof readFixtureManifest>>) {
+      const file = join(root, 'sessions', record.sessionId);
+      const hints = JSON.parse(await readFile(file + '.hints.json', 'utf8'));
+      const source = captain.assertPlaybookCaptainShellSnapshot(attachSessionHints(
+        record.snapshot, validateSessionHints(hints, await readFile(file + '.json'), record),
+      ));
+      if (source.mode !== 'engaged.parked') throw new Error('expected a parked job');
+      expect(source.frames.at(-1)!.runtime.recoveryCheckpoint).not.toHaveProperty('call');
+      return { hints, source };
+    },
     // The child has exited. Keep the saved files, paths and definitions in place.
     async upgrade() {
       await rm(engine);

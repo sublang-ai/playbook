@@ -1033,7 +1033,9 @@ function interruptedAnswer(operation, ledger, record) {
   const [questionId, answerId] = operation.boundaryIds.slice(-2);
   const before = record.snapshot.effectLedger;
   const answer = ledger.boundaries.find(boundary => boundary.boundaryId === answerId);
-  if (answer.attemptId !== record.uncertain.attemptId || answer.sequence <= before.boundaries.length) return false;
+  // A recovery can itself be interrupted. Its retry marker gets a new
+  // attempt id, but the pre-turn ledger still delimits the same work.
+  if (answer.sequence <= before.boundaries.length) return false;
   const prior = before.logicalOperations.find(entry => entry.operationId === operation.operationId);
   if (prior?.boundaryIds.at(-1) === questionId) return prior.pendingQuestion !== undefined;
   // Captain can also answer a question asked in this very turn. In that
@@ -1683,7 +1685,8 @@ export async function validateFrozenExecutionConfig(
       !isDeepStrictEqual(entry.concurrentRoleSets, item.concurrentRoleSets)
     ) {
       throw new Error(
-        `stored playbook ${JSON.stringify(id)} no longer matches its recorded manifest identity`,
+        `stored playbook ${JSON.stringify(id)} no longer matches its recorded manifest identity. ` +
+        'Finish this job with the original version and definitions before upgrading, or start a new job.',
       );
     }
   }

@@ -43,7 +43,7 @@ export async function turn(runPlaybookCli, root, command, sessionId, number, { s
     async isAvailable() { return true; }
     async *run(prompt, { model, resume }) {
       calls.push({ prompt, model, resume });
-      if (scenario === 'interrupt' && model === 'coder-model') {
+      if (scenario === 'interrupt' && !recover && model === 'coder-model') {
         if (process.argv[1] !== fileURLToPath(import.meta.url)) throw new Error('Expected a separate writer');
         if (sessionId) writeFileSync(join(root, 'repo', 'work.txt'), 'work before interruption');
         process.kill(process.pid, 'SIGKILL');
@@ -66,8 +66,29 @@ export async function turn(runPlaybookCli, root, command, sessionId, number, { s
   const args = sessionId
     ? ['--session', sessionId, recover ? '--retry-uncertain' : text ?? answer]
     : [text ?? '/' + command + ' ' + task];
+  // Lose the recovering host after it publishes the new attempt but
+  // before it can settle the report. Leave the real store for the next CLI.
+  let sessionStore;
+  if (recover && scenario === 'interrupt') {
+    const { createCaptainSessionStore } = await import('../bin/session-store.js');
+    const store = createCaptainSessionStore({ sessionsDir: join(root, 'sessions') });
+    sessionStore = {
+      ...store,
+      async acquire(id) {
+        const lease = await store.acquire(id);
+        return {
+          ...lease,
+          async beginRetry(marker) {
+            await lease.beginRetry(marker);
+            process.kill(process.pid, 'SIGKILL');
+          },
+        };
+      },
+    };
+  }
   let stdout = '', stderr = '';
   const { code } = await runPlaybookCli({
+    sessionStore,
     argv: ['run', '--json', ...args],
     userConfigPath: join(root, 'config.yaml'),
     cwd: join(root, 'repo'),

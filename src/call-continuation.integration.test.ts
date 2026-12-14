@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assign, createMachine } from 'xstate';
 import { describe, expect, it } from 'vitest';
+import { expectedLegacyCallId } from './test-support/legacy-call.js';
 import {
   CAPTAIN_FOLLOW_UP_MARK,
   createXStatePlaybookRuntime,
@@ -3956,6 +3957,9 @@ describe('a player step call continued across exchanges (call-continuation)', ()
             // UUIDv5(namespace, '["11111111-1111-4111-8111-111111111111","work",0,null]').
             expect(call.operationId).toBe('5648eaf6-8f02-547d-ae5c-38a0587dfe4e');
           } else {
+            const stepId = legacy.recoveryCheckpoint!.id;
+            expect(stepId).toBeDefined();
+            expect(call.operationId).toBe(expectedLegacyCallId(SOURCE_SESSION, 'work', 0, stepId));
             const noStep = JSON.parse(JSON.stringify(legacy));
             delete noStep.recoveryCheckpoint.id;
             const read = await h.readSnapshot(noStep, 'restore');
