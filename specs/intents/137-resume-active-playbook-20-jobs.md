@@ -7,7 +7,8 @@
 
 Planned on `fix-v20-job-resume` from `b864450c` (2026-12-13).
 DECIDE amended [DR-114](../decisions/114-a-call-continues-until-its-step-has-an-outcome.md) in `e8eaadb7`, reviewed through `5d191dd4` and `b864450c`.
-All three implementation tasks are pending.
+Task 1 is implemented.
+Tasks 2 and 3 remain pending.
 Independent REVIEW, Boss acceptance, delivery and release qualification are later steps.
 
 ## Intent
@@ -17,7 +18,7 @@ The downstream “Forward migration blocker” report and `legacy.json` show bot
 
 ## Deliverables
 
-- [ ] One reading of earlier player checkpoints across runtime, shell and host, with the full pre-turn comparison intact.
+- [x] One reading of earlier player checkpoints across runtime, shell and host, with the full pre-turn comparison intact.
 - [ ] Integration coverage from published 20.0.0 sessions for every migration case, including actionable recovery when a call cannot resume.
 - [ ] Corrected 21.0.0 changelog and preparation record, with results for the corrected candidate distinguished from outstanding qualification.
 
@@ -28,7 +29,7 @@ Resolve any discrepancy in the affected specs first, record the resolution, and 
 Use disposable absolute `SPEX_HOME` directories for all checks and child processes, never use `~/.spex`, and remove scratch directories afterwards.
 Exclude `.gitattributes`, `spex.yaml`, `spex.lock`, `spex-packages/` and ignored workspace files from every commit.
 
-1. [ ] **Restore waiting jobs under the full comparison.**
+1. [x] **Restore waiting jobs under the full comparison.**
    Share the runtime's checkpoint reading across restore and adoption [[recovery-2](../packages/recovery.md#recovery-2)], shell verification [[playbook-captain-42](../packages/playbook-captain.md#playbook-captain-42)] and host initialization [[playbook-cli-119](../packages/playbook-cli.md#playbook-cli-119)].
    Keep the expected value independent of the export and the public package surface unchanged.
    Build the published-writer fixture, reproduce both waiting-job failures before the fix, then cover their continuation, a second reopen, direct restore and adoption, and shell and host rejection of drift.

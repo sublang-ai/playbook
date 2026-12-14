@@ -37,6 +37,9 @@
     "src/script-output.ts",
     "src/script-output.js",
     "src/script-output.d.ts",
+    "src/recovery-checkpoint.ts",
+    "src/recovery-checkpoint.js",
+    "src/recovery-checkpoint.d.ts",
     "src/preparation-change.ts",
     "src/preparation-change.js",
     "src/preparation-change.d.ts",
@@ -335,6 +338,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "playbook-v20": "npm:@sublang/playbook@20.0.0",
     "typescript": "^5.8.0",
     "vitest": "^3.0.0"
   },

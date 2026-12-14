@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
+import { restoredCheckpoint } from "../../../../src/recovery-checkpoint.js";
 import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
 import { createSessionMediaProjector } from "./session-media.js";
@@ -1143,6 +1144,22 @@ export async function settleInterruptedRecovery(shell, lease) {
   return { attemptId: record.uncertain.attemptId, record: await lease.settle({ attemptId: record.uncertain.attemptId, ...settlement }) };
 }
 
+// playbook-cli-119: fix the comparison value before any runtime sees it.
+// Only a missing player call can change the validated source.
+function snapshotForRestore(source) {
+  const snapshot = assertPlaybookCaptainShellSnapshot(source);
+  if (snapshot.mode !== "engaged.parked") return snapshot;
+  const frames = snapshot.frames.map((frame) => {
+    const checkpoint = restoredCheckpoint(frame.runtime, frame.sessionId);
+    if (checkpoint === frame.runtime.recoveryCheckpoint) return frame;
+    return Object.freeze({
+      ...frame,
+      runtime: Object.freeze({ ...frame.runtime, recoveryCheckpoint: checkpoint }),
+    });
+  });
+  return Object.freeze({ ...snapshot, frames: Object.freeze(frames) });
+}
+
 export async function createCaptainSessionHost({
   config,
   sessionId,
@@ -1208,6 +1225,7 @@ export async function createCaptainSessionHost({
   if (sourceSnapshot !== undefined && typeof sessionLease.readHints === "function") {
     sourceSnapshot = attachSessionHints(sourceSnapshot, await sessionLease.readHints());
   }
+  if (sourceSnapshot !== undefined) sourceSnapshot = snapshotForRestore(sourceSnapshot);
   let presentationAttachments = [];
   const mediaProjector = createSessionMediaProjector({ lease: sessionLease, onEvidence: (asset, origin) => shell.recordMediaEvidence(asset, origin.runtimeSessionId) });
   const bufferedRecords = [];
@@ -1291,7 +1309,7 @@ export async function createCaptainSessionHost({
     }
     if (
       sourceSnapshot !== undefined &&
-      !isDeepStrictEqual(snapshot, assertPlaybookCaptainShellSnapshot(sourceSnapshot))
+      !isDeepStrictEqual(snapshot, sourceSnapshot)
     ) {
       throw new Error("restored Captain snapshot changed before the Boss turn");
     }

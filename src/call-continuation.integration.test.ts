@@ -222,6 +222,8 @@ interface Harness {
   readonly positions: Array<{ position: PlaybookRuntimeSnapshot; boundaries: number; steps: number }>;
   /** Disposes the runtime and restores a fresh one from `snapshot`, else its own export. */
   restart(snapshot?: PlaybookRuntimeSnapshot): Promise<void>;
+  /** Reads an independent copy without replacing this harness's runtime. */
+  readSnapshot(snapshot: PlaybookRuntimeSnapshot, mode: 'restore' | 'adopt'): Promise<PlaybookRuntimeSnapshot>;
   readonly hostCapabilities: Awaited<
     ReturnType<typeof createWorktreeHostCapabilities>
   >;
@@ -255,6 +257,7 @@ async function withHarness(
   recordPositions = false,
   /** Builds the host's capabilities in place of the lease-free worktree host. */
   createHost?: (cwd: string) => Promise<Harness['hostCapabilities']>,
+  id: string = randomUUID(),
 ): Promise<void> {
   const cwd = await mkdtemp(join(tmpdir(), 'playbook-call-continuation-'));
   const git = (...args: string[]) =>
@@ -338,7 +341,6 @@ async function withHarness(
         }
       },
     };
-    const id = randomUUID();
     const session: PlaybookSession = {
       sessionId: id,
       rootSessionId: id,
@@ -364,6 +366,24 @@ async function withHarness(
       git,
       turn: (text) =>
         harness!.runtime.handleBossInput({ text, signal: new AbortController().signal }),
+      readSnapshot: async (snapshot, mode) => {
+        const next = factory({ configuredOptions: {}, hostCapabilities: runtimeCapabilities });
+        try {
+          const saved = structuredClone(snapshot);
+          if (mode === 'restore') {
+            await next.restore!(session, saved);
+          } else {
+            const targetId = randomUUID();
+            await next.adopt!({ ...session, sessionId: targetId, rootSessionId: targetId }, saved, {
+              sourceSessionId: session.sessionId,
+              sourceGenerationId: session.rootSessionId,
+            });
+          }
+          return next.exportSnapshot!()!;
+        } finally {
+          await next.dispose();
+        }
+      },
       restart: async (snapshot) => {
         const saved =
           snapshot ?? JSON.parse(JSON.stringify(harness!.runtime.exportSnapshot!()));
@@ -3869,7 +3889,7 @@ describe('a player step call continued across exchanges (call-continuation)', ()
   // before `call` wrote it, and the assessment of a saved result after a
   // real commit, through live and JSON-round-tripped restored runtimes.
   describe('legacy checkpoints and the saved-result assessment (recovery-2, recovery-10)', () => {
-    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const SOURCE_SESSION = '11111111-1111-4111-8111-111111111111';
     const failedExchange: PlayerScript = () => ({ status: 'error', error: 'The player process exited.' });
     const withoutCall = (h: Harness): PlaybookRuntimeSnapshot => {
       const legacy = JSON.parse(JSON.stringify(h.runtime.exportSnapshot!()));
@@ -3891,44 +3911,77 @@ describe('a player step call continued across exchanges (call-continuation)', ()
           const [operation] = h.hostCapabilities.effectLedger.snapshot().logicalOperations;
           expect(operation!.boundaryIds).toHaveLength(2);
           expect(operation!.logicalReceipt).toBeUndefined();
-          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
-            operationId: operation!.operationId,
-            exchanges: 2,
-          });
-          await h.restart(withoutCall(h));
-          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
-            operationId: operation!.operationId,
-            exchanges: 2,
-          });
+          const expectedCall = { operationId: operation!.operationId, exchanges: 2 };
+          const original = h.runtime.exportSnapshot!()!;
+          expect(original.recoveryCheckpoint?.call).toEqual(expectedCall);
+          const legacy = withoutCall(h);
+          // This operation wins over the fallback identity, including on
+          // adoption where its boundaries still name the source session.
+          for (const mode of ['restore', 'adopt'] as const) {
+            const read = await h.readSnapshot(legacy, mode);
+            expect(read.recoveryCheckpoint).toEqual({
+              ...legacy.recoveryCheckpoint,
+              call: expectedCall,
+            });
+            expect(read.effectLedger).toEqual(legacy.effectLedger);
+            const existing = await h.readSnapshot(original, mode);
+            expect(existing.recoveryCheckpoint).toEqual(original.recoveryCheckpoint);
+          }
+          expect(legacy.recoveryCheckpoint).not.toHaveProperty('call');
+          await h.restart(legacy);
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual(expectedCall);
           // The reading is retained through a further export and restore.
           await h.restart();
-          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual({
-            operationId: operation!.operationId,
-            exchanges: 2,
-          });
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual(expectedCall);
           expect(h.playerCalls).toHaveLength(2);
+          expect(h.judgePrompts).toHaveLength(1);
         },
         createDeferredRuntime,
       );
     });
 
-    it('reads a legacy checkpoint with no open operation as one exchange under one UUID that a further export and restore keeps (recovery-2)', async () => {
-      await withHarness([failedExchange], [], async (h) => {
-        expect((await h.turn('change the file')).outcome).toBe('failed');
-        expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual([]);
-        const legacy = withoutCall(h);
-        await h.restart(legacy);
-        const read = h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call;
-        expect(read?.exchanges).toBe(1);
-        expect(read?.operationId).toMatch(UUID);
-        await h.restart();
-        expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual(read);
-        await h.restart(JSON.parse(JSON.stringify(h.runtime.exportSnapshot!())));
-        expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint?.call).toEqual(read);
-        expect(h.runtime.describe!().actions.map(({ id }) => id)).toContain('retry:START');
-        expect(h.playerCalls).toHaveLength(1);
+    for (const withStepId of [true, false]) {
+      it(`reads a legacy checkpoint with no open operation ${withStepId ? 'with' : 'without'} a step id independently on restore and adoption (recovery-2, recovery-4)`, async () => {
+        await withHarness([failedExchange], [], async (h) => {
+          expect((await h.turn('change the file')).outcome).toBe('failed');
+          expect(h.hostCapabilities.effectLedger.snapshot().logicalOperations).toEqual([]);
+          const original = h.runtime.exportSnapshot!()!;
+          const legacy = withoutCall(h);
+          if (!withStepId) Reflect.deleteProperty(legacy.recoveryCheckpoint!, 'id');
+          expect(legacy.recoveryCheckpoint).toMatchObject({ stateId: 'work', boundaryPrefix: 0 });
+          const first = await h.readSnapshot(legacy, 'restore');
+          const call = first.recoveryCheckpoint!.call!;
+          expect(call.exchanges).toBe(1);
+          if (!withStepId) {
+            // UUIDv5(namespace, '["11111111-1111-4111-8111-111111111111","work",0,null]').
+            expect(call.operationId).toBe('5648eaf6-8f02-547d-ae5c-38a0587dfe4e');
+          } else {
+            const noStep = JSON.parse(JSON.stringify(legacy));
+            delete noStep.recoveryCheckpoint.id;
+            const read = await h.readSnapshot(noStep, 'restore');
+            expect(read.recoveryCheckpoint!.call!.operationId)
+              .toBe('5648eaf6-8f02-547d-ae5c-38a0587dfe4e');
+            expect(call.operationId).not.toBe(read.recoveryCheckpoint!.call!.operationId);
+          }
+          for (const mode of ['restore', 'adopt'] as const) {
+            const read = await h.readSnapshot(legacy, mode);
+            expect(read.recoveryCheckpoint).toEqual({ ...legacy.recoveryCheckpoint, call });
+            expect(read.effectLedger).toEqual(legacy.effectLedger);
+            const existing = await h.readSnapshot(original, mode);
+            expect(existing.recoveryCheckpoint).toEqual(original.recoveryCheckpoint);
+          }
+          expect(first.recoveryCheckpoint).toEqual({ ...legacy.recoveryCheckpoint, call });
+          expect(legacy.recoveryCheckpoint).not.toHaveProperty('call');
+          await h.restart(legacy);
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint).toEqual({ ...legacy.recoveryCheckpoint, call });
+          await h.restart();
+          expect(h.runtime.exportSnapshot!()!.recoveryCheckpoint).toEqual({ ...legacy.recoveryCheckpoint, call });
+          expect(h.runtime.describe!().actions.map(({ id }) => id)).toContain('retry:START');
+          expect(h.playerCalls).toHaveLength(1);
+          expect(h.judgePrompts).toEqual([]);
+        }, createRuntime, undefined, undefined, false, undefined, SOURCE_SESSION);
       });
-    });
+    }
 
     for (const restart of [false, true]) {
       it(`offers and completes the assessment of a bound boundary's saved result with one judge call and no further boundary (recovery-10, ${restart ? 'restored' : 'live'})`, async () => {

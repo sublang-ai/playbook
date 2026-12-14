@@ -861,9 +861,18 @@ describe('the retry of a failed script step after a completed commit (recovery-3
         if (restored) {
           const saved = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
           expect(saved.recoveryCheckpoint?.stateId).toBe('check');
+          expect(saved.recoveryCheckpoint).not.toHaveProperty('call');
+          await runtime.dispose();
+          const adoptedId = randomUUID();
+          runtime = createScriptRuntime({ configuredOptions: {}, hostCapabilities });
+          await runtime.adopt!({ ...session, sessionId: adoptedId, rootSessionId: adoptedId }, saved, {
+            sourceSessionId: id, sourceGenerationId: id,
+          });
+          expect(runtime.exportSnapshot!()?.recoveryCheckpoint).toEqual(saved.recoveryCheckpoint);
           await runtime.dispose();
           runtime = createScriptRuntime({ configuredOptions: {}, hostCapabilities });
           await runtime.restore!(session, saved);
+          expect(runtime.exportSnapshot!()?.recoveryCheckpoint).toEqual(saved.recoveryCheckpoint);
         }
         // The completed commit does not block the script step's retry.
         expect(runtime.describe!().actions).toEqual([

@@ -36,6 +36,9 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
+      playbook-v20:
+        specifier: npm:@sublang/playbook@20.0.0
+        version: '@sublang/playbook@20.0.0(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))'
       typescript:
         specifier: ^5.8.0
         version: 5.9.3
@@ -48,6 +51,11 @@ importers:
         version: 0.26.13
 
 packages:
+
+  '@agentclientprotocol/sdk@1.4.0':
+    resolution: {integrity: sha512-/eufudw+aFY1LKLolT6yFE6UMmYRl7fMJ/DEONSIyR6wI3slHWITBsANRGqXEY8FRzqUxwh7QEaGiZHcJPVThg==}
+    peerDependencies:
+      zod: ^3.25.0 || ^4.0.0
 
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.325':
     resolution: {integrity: sha512-0u8bTug2zH+zWE8CMiFrm/ldmH20uA9B/zhXpI7ATHFJnpPMdwTqE56CFM0m3LOwnNum0jpRn7XV1dn6Pf2pqA==, tarball: https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.325.tgz}
@@ -565,6 +573,16 @@ packages:
   '@stablelib/base64@1.0.1':
     resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==, tarball: https://registry.npmjs.org/@stablelib/base64/-/base64-1.0.1.tgz}
 
+  '@sublang/cligent@0.40.0':
+    resolution: {integrity: sha512-MCbCwCi3KrRmLc2P+Tlt7PjN89DE0b6UIPjnt12Hc9iMHgLv+5iNWdAVDsQ2rkANRlW5MVg2BUJHoPzKiIVQLg==}
+    engines: {node: '>=18.3.0'}
+    hasBin: true
+    peerDependencies:
+      '@opencode-ai/sdk': '>=1.18.29'
+    peerDependenciesMeta:
+      '@opencode-ai/sdk':
+        optional: true
+
   '@sublang/cligent@0.41.0':
     resolution: {integrity: sha512-PvSwTgDvNtn6tRs7yuZbUH1tQuSjxM53ADzZHuq4/0Fv1BWs5P7JrQ3peiROq8lUuIcIMgafhtAyayNe9BYsXQ==}
     engines: {node: '>=18.3.0'}
@@ -580,6 +598,11 @@ packages:
         optional: true
       '@opencode-ai/sdk':
         optional: true
+
+  '@sublang/playbook@20.0.0':
+    resolution: {integrity: sha512-uOMLTUgsahY1f7YtdadR45tN3DWfslvYn/949VwJzO/UYFDCLWwz9M5jEGW/qtZCl2bH7N43P2Te0IfW4L2thg==}
+    engines: {node: '>=20.6.0'}
+    hasBin: true
 
   '@sublang/spex@3.0.0':
     resolution: {integrity: sha512-ziX9BwhRzqUt4uLydL0fc+7TnOMVQK5eU2m/frnIdPtf50SidHLR69rsuk1/46p7q9ieeH7yPJD8F3dtW0rt6w==}
@@ -1492,6 +1515,10 @@ packages:
 
 snapshots:
 
+  '@agentclientprotocol/sdk@1.4.0(zod@4.6.6)':
+    dependencies:
+      zod: 4.6.6
+
   '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.325':
     optional: true
 
@@ -1817,6 +1844,19 @@ snapshots:
 
   '@stablelib/base64@1.0.1': {}
 
+  '@sublang/cligent@0.40.0(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))':
+    dependencies:
+      '@agentclientprotocol/sdk': 1.4.0(zod@4.6.6)
+      '@anthropic-ai/claude-agent-sdk': 0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6)
+      '@openai/codex-sdk': 0.159.3
+      '@playwright/mcp': 0.0.77
+      smol-toml: 1.9.1
+      yaml: 2.9.0
+      zod: 4.6.6
+    transitivePeerDependencies:
+      - '@anthropic-ai/sdk'
+      - '@modelcontextprotocol/sdk'
+
   '@sublang/cligent@0.41.0(@anthropic-ai/claude-agent-sdk@0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6))(@openai/codex-sdk@0.159.3)':
     dependencies:
       '@playwright/mcp': 0.0.77
@@ -1826,6 +1866,22 @@ snapshots:
     optionalDependencies:
       '@anthropic-ai/claude-agent-sdk': 0.3.325(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))(zod@4.6.6)
       '@openai/codex-sdk': 0.159.3
+
+  '@sublang/playbook@20.0.0(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))':
+    dependencies:
+      '@babel/parser': 7.29.14
+      '@sublang/cligent': 0.40.0(@anthropic-ai/sdk@0.96.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.6))
+      '@sublang/spex': 3.0.0
+      p-queue: 9.3.1
+      xstate: 5.31.1
+      yaml: 2.9.0
+    optionalDependencies:
+      '@openclaw/fs-safe': 0.26.13
+    transitivePeerDependencies:
+      - '@anthropic-ai/sdk'
+      - '@modelcontextprotocol/sdk'
+      - '@opencode-ai/sdk'
+      - supports-color
 
   '@sublang/spex@3.0.0':
     dependencies:

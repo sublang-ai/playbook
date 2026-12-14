@@ -34,6 +34,7 @@ import type {
   PlaybookState,
 } from '../../../src/runtime.js';
 import { PLAYBOOK_FAILURE_CODES } from '../../../src/runtime.js';
+import { restoredCheckpoint } from '../../../src/recovery-checkpoint.js';
 import {
   assertPlaybookEffectLedger,
   attachPlaybookFailureCause,
@@ -12888,6 +12889,73 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
       expect(code.runtimes[0]?.disposeCount).toBe(1);
       expect(review.runtimes[0]?.disposeCount).toBe(1);
       expect(captain.runtimes[0]?.disposeCount).toBe(1);
+    }
+  });
+
+  it('rejects changed recovery checkpoints and existing or reconstructed calls before opening the gate', async () => {
+    // Let packaged CODE capture its actual invocation before repository-entry
+    // admission fails. No provider or hand-written machine snapshot is needed.
+    const sourceCode = fakeCodeEntry();
+    sourceCode.entry = codePlaybookRegistryEntry;
+    const source = makeShell(sourceCode, { sessionIds: [ROOT_ID] });
+    const started = stubContext();
+    let snapshot: PlaybookCaptainShellSnapshot;
+    try {
+      await source.init!(stubSession(roster).session);
+      await source.handleBossTurn(turn('/code implement the change'), started.context);
+      snapshot = source.exportSnapshot()!;
+      expect(snapshot).toMatchObject({
+        mode: 'engaged.parked',
+        frames: [{ runtime: { recoveryCheckpoint: { call: { exchanges: 0 } } } }],
+      });
+      expect(started.playerCalls).toEqual([]);
+    } finally {
+      await source.dispose?.();
+    }
+
+    for (const drift of ['absent', 'prompt', 'operation', 'exchanges', 'reconstructed-operation', 'reconstructed-exchanges']) {
+      const saved = structuredClone(snapshot);
+      if (saved.mode !== 'engaged.parked') throw new Error('expected CODE checkpoint');
+      const checkpoint = saved.frames[0]!.runtime.recoveryCheckpoint!;
+      if (drift.startsWith('reconstructed-')) Reflect.deleteProperty(checkpoint, 'call');
+      const code = fakeCodeEntry(
+        undefined, undefined, undefined, undefined,
+        async (runtime, session, restored) => {
+          const { recoveryCheckpoint: _checkpoint, ...withoutCheckpoint } = restored;
+          if (drift === 'absent') {
+            runtime.snapshot = withoutCheckpoint;
+            return;
+          }
+          const changed = { ...restoredCheckpoint(restored, session.sessionId)! };
+          if (drift === 'prompt') changed.prompt += ' changed after restore';
+          if (drift.endsWith('operation')) {
+            changed.call = { ...changed.call!, operationId: '99000000-0000-4000-8000-000000000001' };
+          }
+          if (drift.endsWith('exchanges')) changed.call = { ...changed.call!, exchanges: 99 };
+          runtime.snapshot = { ...restored, recoveryCheckpoint: changed };
+        },
+      );
+      code.entry = { ...codePlaybookRegistryEntry, createRuntime: code.createRuntime };
+      const captain = fakeSessionCaptain();
+      const shell = makeShell(code, { createCaptainRuntime: captain.createCaptainRuntime });
+      const host = stubSession(roster);
+      try {
+        await expect(shell.restore(host.session, saved), drift).rejects.toThrow(/changed snapshot field recoveryCheckpoint/);
+        const blocked = stubContext();
+        await expect(shell.handleBossTurn(turn('must remain gated', 2), blocked.context)).rejects.toThrow(/init must be called first|restore must complete/);
+        expect(blocked.playerCalls).toEqual([]);
+        expect(blocked.captainCalls).toEqual([]);
+        expect(blocked.visiblePlayers).toEqual([]);
+        expect(blocked.replies).toEqual([]);
+        expect(host.statuses).toEqual([]);
+        expect(host.telemetry).toEqual([]);
+        expect(code.runtimes[0]?.inputs).toEqual([]);
+        expect(captain.runtimes[0]?.inputs).toEqual([]);
+        expect(code.runtimes[0]?.disposeCount).toBe(1);
+        expect(captain.runtimes[0]?.disposeCount).toBe(1);
+      } finally {
+        await shell.dispose?.();
+      }
     }
   });
 

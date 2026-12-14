@@ -44,6 +44,7 @@ import {
   mergeDeliveryRecords,
   type CompiledDeliveryMilestone,
 } from './delivery-milestone.js';
+import { restoredCheckpoint } from './recovery-checkpoint.js';
 import { assertPlaybookFailureCause } from './runtime.js';
 import {
   baselineWithAdmittedEntries,
@@ -9079,63 +9080,6 @@ export function createXStatePlaybookRuntime<
       return output;
     }
 
-    /**
-     * recovery-2: a player invocation's checkpoint written before `call`
-     * existed is read under the open logical operation a boundary of the
-     * invocation names, one exchange started for each boundary it lists, and
-     * otherwise as one exchange under a fresh UUID; the reading is retained
-     * as the checkpoint's `call`.
-     */
-    function legacyCheckpointCall(
-      checkpoint: PlaybookRuntimeSnapshot['recoveryCheckpoint'],
-      ledger: PlaybookEffectLedger,
-    ): PlaybookRuntimeSnapshot['recoveryCheckpoint'] {
-      if (
-        checkpoint === undefined ||
-        checkpoint.call !== undefined ||
-        machine.root.states[checkpoint.stateId]?.invoke[0]?.src !== 'player'
-      ) {
-        return checkpoint;
-      }
-      // A deferred answer's exchange starts its boundary before the step
-      // start captures the prefix, so the invocation also owns the boundary
-      // just before it where that boundary is still its open operation's last.
-      const before = ledger.boundaries[checkpoint.boundaryPrefix - 1];
-      const owned = before !== undefined &&
-        ledger.logicalOperations.some(
-          ({ boundaryIds, logicalReceipt }) =>
-            logicalReceipt === undefined && boundaryIds.at(-1) === before.boundaryId,
-        )
-        ? checkpoint.boundaryPrefix - 1
-        : checkpoint.boundaryPrefix;
-      const operation = ledger.boundaries
-        .slice(owned)
-        .filter(
-          (boundary) =>
-            runtimeBoundaryIsOwned(boundary) &&
-            boundary.sourceStateId === checkpoint.stateId &&
-            boundary.logicalOperationId !== undefined,
-        )
-        .map((boundary) =>
-          ledger.logicalOperations.find(
-            ({ operationId, logicalReceipt }) =>
-              operationId === boundary.logicalOperationId &&
-              logicalReceipt === undefined,
-          ),
-        )
-        .find((candidate) => candidate !== undefined);
-      return deepFreeze({
-        ...checkpoint,
-        call:
-          operation === undefined
-            ? { operationId: randomUUID(), exchanges: 1 }
-            : {
-                operationId: operation.operationId,
-                exchanges: operation.boundaryIds.length,
-              },
-      });
-    }
-
     function validateRecoveryCheckpoint(
       checkpoint: PlaybookRuntimeSnapshot['recoveryCheckpoint'],
     ): void {
@@ -13198,9 +13142,10 @@ export function createXStatePlaybookRuntime<
         const restoredDelivery = boundSnapshot.delivery;
         delivery = restoredDelivery && (restoredDelivery.milestones.length || restoredDelivery.boundaryIds.length)
           ? restoredDelivery : freshDelivery();
-        recoveryCheckpoint = legacyCheckpointCall(
-          boundSnapshot.recoveryCheckpoint,
-          effectLedgerMirror,
+        recoveryCheckpoint = restoredCheckpoint(
+          boundSnapshot,
+          boundSession.sessionId,
+          adoptionContext && { sourceSessionId: adoptionContext.sourceSessionId, ledger: effectLedgerMirror },
         );
         syncDeferredReconciliationOverlay();
         refreshUnresolvedSemanticReconciliation(effectLedgerMirror);

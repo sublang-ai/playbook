@@ -56,6 +56,7 @@ import type {
   PlayerSessionStore,
   PlaybookState,
 } from '@sublang/playbook/runtime';
+import { restoredCheckpoint } from '../../../src/recovery-checkpoint.js';
 import { mergeDeliveryRecords } from '../../../src/delivery-milestone.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
 import {
@@ -12763,7 +12764,7 @@ export function createPlaybookCaptainShell(
     runtime: PlaybookRuntime,
     expected: PlaybookRuntimeSnapshot,
     playbookId: string,
-    allowSuspendedCall: boolean,
+    frameSessionId?: string,
   ): void => {
     const actual = runtime.exportSnapshot?.();
     if (actual === undefined) {
@@ -12774,8 +12775,12 @@ export function createPlaybookCaptainShell(
     const normalized = assertPlaybookRuntimeSnapshot(
       actual,
       playbookId,
-      allowSuspendedCall ? { allowSuspendedCall: true } : {},
+      frameSessionId !== undefined ? { allowSuspendedCall: true } : {},
     );
+    if (frameSessionId !== undefined &&
+        !isDeepStrictEqual(normalized.recoveryCheckpoint, restoredCheckpoint(expected, frameSessionId))) {
+      throw new Error(`restored ${playbookId} runtime changed snapshot field recoveryCheckpoint`);
+    }
     const saved = expected.delivery;
     const expectedDelivery = saved && (saved.boundaryIds.length || saved.milestones.length) ? saved : undefined;
     if (!isDeepStrictEqual(normalized.delivery, expectedDelivery)) {
@@ -12971,7 +12976,6 @@ export function createPlaybookCaptainShell(
         captainRuntime,
         snapshot.captain.runtime,
         INTERNAL_CAPTAIN_ID,
-        false,
       );
       if (snapshot.mode === 'engaged.parked') {
         for (const [index, frame] of frames.entries()) {
@@ -12979,7 +12983,7 @@ export function createPlaybookCaptainShell(
             frame.runtime,
             snapshot.frames[index]!.runtime,
             frame.entry.id,
-            true,
+            snapshot.frames[index]!.sessionId,
           );
         }
         if (
