@@ -336,14 +336,6 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       context: CONTEXT,
       event: done(INSUFFICIENT_CODE),
     },
-    {
-      // A delivered output that is not JSON cannot be relayed as CODE's
-      // canonical result, so it parks instead of reaching fixFailed.
-      guard: '<fallback>',
-      target: 'failed',
-      context: CONTEXT,
-      event: done({ status: 'review-failed', score: Number.NaN }),
-    },
   ],
   'fixChecks.invoke.onError': [
     {
@@ -473,8 +465,8 @@ function armList(value: unknown): readonly RawTransition[] {
 }
 
 function createWorkflow(
-  playerOutputs: readonly PlayerOutput[],
-  childOutputs: readonly (JsonValue | Error | undefined)[],
+  playerOutputs: readonly (PlayerOutput | Promise<PlayerOutput>)[],
+  childOutputs: readonly (JsonValue | Error | undefined | Promise<JsonValue>)[],
   scriptOutputs: readonly (ScriptOutput | Error | Promise<ScriptOutput>)[],
 ) {
   const pendingPlayers = [...playerOutputs];
@@ -514,6 +506,12 @@ function createWorkflow(
   const actor = createActor(machine, { input: {} });
   actor.start();
   return { actor, playerInputs, childInputs, scriptInputs };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
 }
 
 const invokedStates = (inputs: readonly (ScriptInput | PlayerInput | PlaybookInput)[]) =>
@@ -752,10 +750,12 @@ describe('PR FSM transition coverage', () => {
     'replaces $name after a Boss jump to $stateId supplies fresh evidence', async (fixture) => {
       const { stateId, sourceItem, report } = fixture;
       const action = report ? 'confirm-only' : DELIVERY.mergePolicy;
-      const workflow = createWorkflow([...fixture.players, ...(report ? [report] : [])], fixture.children, [
+      const nextPlayer = deferred<PlayerOutput>();
+      const nextScript = deferred<ScriptOutput>();
+      const workflow = createWorkflow([...fixture.players, ...(report ? [nextPlayer.promise] : [])], fixture.children, [
         ...fixture.scripts,
         new Error('confirmation transport failed'),
-        ...(report ? [] : [script('checksPassed', 0)]),
+        ...(report ? [] : [nextScript.promise]),
         script('mergeRefused', 1),
       ]);
       try {
@@ -765,6 +765,20 @@ describe('PR FSM transition coverage', () => {
           retainedFailure: fixture.retainedFailure, ...fixture.payload, mergeAction: 'confirm-only',
         });
         workflow.actor.send({ type: 'BOSS_INTERRUPT', targetId: stateId });
+        const reentered = workflow.actor.getSnapshot();
+        expect(reentered.value).toBe(stateId);
+        expect(reentered.context.mergeAction).toBeUndefined();
+        expect(reentered.context.retainedFailure).toBeUndefined();
+        expect(reentered.context.childResult).toBeUndefined();
+        for (const key of ['diagnosis', 'reviewedFixHead', 'publishedHead', 'repairHistory'] as const) {
+          expect(reentered.context[key]).toEqual(parked.context[key]);
+        }
+        const jump = { type: 'BOSS_INTERRUPT', targetId: 'mergePullRequest' } as const;
+        expect(reentered.can(jump)).toBe(false);
+        workflow.actor.send(jump);
+        expect(workflow.actor.getSnapshot().value).toBe(stateId);
+        if (report) nextPlayer.resolve(report);
+        else nextScript.resolve(script('checksPassed', 0));
         const snapshot = await waitFor(workflow.actor, value => value.status === 'done' || value.matches('failed'));
         expect(snapshot.value).toBe('mergeUnconfirmed');
         expect(snapshot.output).toStrictEqual({
@@ -784,6 +798,71 @@ describe('PR FSM transition coverage', () => {
       }
     },
   );
+
+  it('cannot reuse a retained confirmation action during actionable diagnosis, clean CODE or fix publication', async () => {
+    const diagnosis = deferred<PlayerOutput>();
+    const repair = deferred<JsonValue>();
+    const publication = deferred<ScriptOutput>();
+    const checks = deferred<ScriptOutput>();
+    const workflow = createWorkflow([OPENED, ACTIONABLE, diagnosis.promise], [INSUFFICIENT_CODE, repair.promise], [
+      script('checksFailed', 1), new Error('confirmation transport failed'),
+      publication.promise, publication.promise, checks.promise, script('mergeRefused', 1),
+    ]);
+    try {
+      workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
+      const parked = await waitFor(workflow.actor, value => value.matches('failed'));
+      expect(parked.context).toMatchObject({
+        mergeAction: 'confirm-only', retainedFailure: 'fixFailed',
+        childResult: { playbookId: 'code', status: 'ok', output: INSUFFICIENT_CODE },
+      });
+      workflow.actor.send({ type: 'BOSS_INTERRUPT', targetId: 'diagnoseChecks' });
+      const expectNoOldConfirmation = () => {
+        const snapshot = workflow.actor.getSnapshot();
+        expect(snapshot.context.mergeAction).toBeUndefined();
+        expect(snapshot.context.retainedFailure).toBeUndefined();
+        const jump = { type: 'BOSS_INTERRUPT', targetId: 'mergePullRequest' } as const;
+        expect(snapshot.can(jump)).toBe(false);
+        workflow.actor.send(jump);
+        expect(workflow.actor.getSnapshot().value).toBe(snapshot.value);
+        return snapshot.context;
+      };
+      expect(expectNoOldConfirmation().childResult).toBeUndefined();
+      diagnosis.resolve(ACTIONABLE);
+      await waitFor(workflow.actor, value => value.matches('fixChecks'));
+      expect(expectNoOldConfirmation()).toMatchObject({ diagnosis: ACTIONABLE.coderOutput });
+      repair.resolve(CODE_COMPLETE);
+      await waitFor(workflow.actor, value => value.matches('publishFix'));
+      const cleanRepair = {
+        diagnosis: ACTIONABLE.coderOutput,
+        reviewedFixHead: CODE_COMPLETE.finalEvaluatedRevision,
+        childResult: { playbookId: 'code', status: 'ok', output: CODE_COMPLETE },
+      };
+      expect(expectNoOldConfirmation()).toMatchObject(cleanRepair);
+      workflow.actor.send({ type: 'BOSS_INTERRUPT', targetId: 'publishFix' });
+      expect(workflow.actor.getSnapshot().value).toBe('publishFix');
+      expect(expectNoOldConfirmation()).toMatchObject(cleanRepair);
+      publication.resolve(script('fixPublished', 0));
+      await waitFor(workflow.actor, value => value.matches('waitForFixChecks'));
+      expect(expectNoOldConfirmation()).toMatchObject({
+        ...cleanRepair,
+        publishedHead: CODE_COMPLETE.finalEvaluatedRevision,
+        repairHistory: [{
+          publishedHead: DELIVERY.publishedHead, diagnosis: ACTIONABLE.coderOutput,
+          finalEvaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
+        }],
+      });
+      checks.resolve(script('checksPassed', 0));
+      const snapshot = await waitFor(workflow.actor, value => value.status === 'done' || value.matches('failed'));
+      expect(snapshot.value).toBe('mergeUnconfirmed');
+      expect(snapshot.context.mergeAction).toBe(DELIVERY.mergePolicy);
+      expect(snapshot.context.retainedFailure).toBeUndefined();
+      expect(workflow.scriptInputs.at(-1)?.command.split('\n').at(-1)).toBe(
+        `${deliveryArgumentLine(CODE_COMPLETE.finalEvaluatedRevision)} '${DELIVERY.mergePolicy}'`,
+      );
+    } finally {
+      workflow.actor.stop();
+    }
+  });
 
   it('describes stopped check diagnosis without claiming blocked checks or an open PR', () => {
     const state = prMachine.config.states.checksFailed;
@@ -1266,20 +1345,6 @@ describe('PR FSM transition coverage', () => {
     // The consumed question and reply do not survive the accepted outcome.
     expect(snapshot.context.pendingBossQuestion).toBeUndefined();
     expect(snapshot.context.bossReply).toBeUndefined();
-  });
-
-  it('parks a malformed nested CODE result without publishing or confirming', async () => {
-    const workflow = createWorkflow(
-      [OPENED, ACTIONABLE],
-      [{ status: 'review-failed', score: Number.NaN }],
-      [script('checksFailed', 1)],
-    );
-    workflow.actor.send({ type: 'START_PR', callerInput: 'Deliver it.' });
-    const snapshot = await waitFor(workflow.actor, (value) => value.matches('failed'));
-    expect(snapshot.status).toBe('active');
-    expect(snapshot.context.lastError).toMatchObject({ name: 'Error', message: 'Malformed actor output.' });
-    expect(snapshot.context.terminalOutput).toBeUndefined();
-    expect(invokedStates(workflow.scriptInputs)).toEqual([{ stateId: 'waitForChecks', sourceItem: 'PR-2' }]);
   });
 
   it('parks recoverably on a nested-call control-plane failure', async () => {

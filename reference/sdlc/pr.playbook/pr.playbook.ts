@@ -43,8 +43,6 @@ export type {
 export interface PlaybookRuntimeOptions {
   readonly "cwd"?: string;
 }
-// Structural authority contract from the public PlaybookHostConstructionCapabilities
-// declaration; kept type-only here without importing its executable host module.
 interface PrHostAuthority {
   readonly playbookId: string;
   readonly artifactSchema: 3;

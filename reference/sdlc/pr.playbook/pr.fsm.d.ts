@@ -223,6 +223,9 @@ export declare const prMachine: import("xstate").StateMachine<PrContext, {
     type: "startPr";
     params: undefined;
 } | {
+    type: "clearPreConfirmationContext";
+    params: undefined;
+} | {
     type: "askOpeningQuestion";
     params: undefined;
 } | {

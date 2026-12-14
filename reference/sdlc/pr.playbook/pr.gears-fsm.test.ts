@@ -531,8 +531,8 @@ describe('PR Source, GEARS, and FSM agreement', () => {
     for (const id of ['pr-2', 'pr-5']) {
       const results = Object.fromEntries(byId.get(id)!.results.map(result => [result.guard, result.description]));
       expect(Object.keys(results).sort()).toEqual(['checksFailed', 'checksPassed']);
-      expect(results.checksPassed).toMatch(/exact.*merg|merg.*exact/i);
-      expectRequirement(id, /six.*(?:observations|readings).*ten seconds/i, /six.*observations.*absence/i);
+      expect(results.checksPassed).toMatch(/status zero/i);
+      expectRequirement(id, /\bzero\b.*exact merge/i, /six.*observation.*ten seconds/i, /six.*observations.*absence/i);
     }
     const merge = enumerateScriptStates(prMachine).find(({ stateId }) => stateId === 'mergePullRequest')!;
     const pending = settle('publishFix', { output: { guard: 'fixNotPublished', exitStatus: 1 } });

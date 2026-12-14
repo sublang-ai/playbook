@@ -247,7 +247,7 @@ Each invocation used `--rebuild` without cached phase history.
 - **J** stopped because the Source required GEARS to specify machine internals. The shared compiler now preserves existing interface conventions generically. PR owns its pin checks, repair eligibility and failure routing.
 - **K** regenerated the raw, optimized and prefixed GEARS, the machine and the linked module. The lifecycle check passed. The FSM, link and entry checks returned no findings. The FSM checker reported 61 informational proof gaps. The generated suites and the scripted opening and jump cases passed.
 
-Run K supplies the shipping GEARS, FSM and link. The build rows record their emitted JavaScript and declarations.
+Run K supplied the GEARS, FSM and link at the first review fix. The build rows record their emitted JavaScript and declarations.
 The generated test files were checked in scratch. The repository keeps its authored conformance suites.
 
 | Run | Input | SHA-256 |
@@ -304,3 +304,33 @@ The generated test files were checked in scratch. The repository keeps its autho
 | build | `pr.playbook.js` | `aa5229188fd59ce11eb54839558ad3223470f953c0ed3572008e2e865d01e4cb` |
 | K | `pr.playbook.ts` | `9e1dd43f1bba96b67ce7beba1c84e8785b78a315af7664ccf2be49fec2d44910` |
 | K | `pr.prompt-contract.test.ts` | `f31e194901d7a93c2013f1bb00da97e70ba1044777bb4529ae197aeef2bdc3e6` |
+
+## Second review rebuild
+
+The second review covered the nine commits above and `db23cf59`.
+Runs L and M used the task 6 compiler, model settings, runtime roots and full rebuild command, starting with run K's five targets and no phase history.
+Run L stopped during text2gears without replacing a target.
+A runtime identity mismatch in the adjacent installation stopped a preliminary invocation before compilation.
+Run M used the verified compiler build with the checkout's runtime, completed text2gears, optimize, prefix, gears2fsm, link and the lifecycle check, and supplies the shipping PR artifacts.
+The FSM, link and entry checks verified with no findings and 60 informational FSM proof gaps.
+All eight generated tests passed in scratch.
+
+The tables list every change from the run K and build hashes above.
+The other selected inputs and generated files retain their corresponding hashes from that run.
+
+| Run | Input | SHA-256 |
+| --- | --- | --- |
+| L, M | `link.md` | `abcfdf40a593eecc054ab8961024bc8d9376d7706ad1b57c74ccafe3e089d25d` |
+| L, M | `pr.md` | `2c851ab23dee03fe6f8b1a533e3c548b5569445a7636332263b81d75373eed01` |
+
+| Run | Output | SHA-256 |
+| --- | --- | --- |
+| M | `build-manifest.json` | `02c01cbdec79d0c74ef5a1955483b97afecc6c749c108fafdc4c7ab06c6d8fc6` |
+| build | `pr.fsm.d.ts` | `e2906e5aef7207026e6896586a1f5dee59475f87cc494635077facb1a27f0e87` |
+| M | `pr.fsm.introspect.test.ts` | `a49da12b3b89a024ba8cd935490473228ed48fa6b38611dfe31d9c84545eaf78` |
+| build | `pr.fsm.js` | `f46ca14834fd135ec14dc13e94b980055631fbd4bf520009fbe8bb41e08bfb75` |
+| M | `pr.fsm.ts` | `5f1b360264ca0e87bccb56acf64d0bcdf14c1d1b509d3d6923c150ab3c46bd0b` |
+| M | `pr.gears.md` | `66d074a828637da4a3e64432cdf2fa6dd30b639cbe15cecbe5a5ade59ee9abf8` |
+| M | `pr.gears.opt1.md` | `e715f168e41b1ca9fdb348be441f320eff6e1965275d84db858a50d71572a101` |
+| M | `pr.gears.raw.md` | `a71b94e2613b156723a6abb4c408cafe8d960e6ac2e989bc6134313f8bb00901` |
+| M | `pr.playbook.ts` | `b5675eb7c24a1794fa7d08837c6343ab32376e585c2fb5ab75b61deec7f20989` |

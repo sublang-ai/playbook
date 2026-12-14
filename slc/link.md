@@ -699,10 +699,6 @@ Each repository disposition shall be exactly `unchanged`, `one-descendant-commit
 The linker shall derive each disposition from the source-derived operation and the outcome's required repository effect, independently of whether its result description declares an effect-owned payload field.
 A completion that requires committing the result to Git shall declare `one-descendant-commit` even when its outcome is simply `done` with `fields: {}`; its eligible `needsBossReply` arm shall declare `deferred` under the rule above.
 The absence of `latestCommit` or any other effect-owned field shall never justify defaulting that completion to `unchanged`.
-For the maintained PR workflow, link both `openPullRequest` success outcomes with `unchanged` disposition.
-Keep its construction options limited to optional `cwd`. Supply `callerInput` only through the `START_PR` event.
-Declare `publishedHead` as `effect`, `coderOutput` as `presentation` and `pullRequest`, `pullRequestUrl`, `pullRequestRepository`, `pullRequestBase` and `deliveryBranch` as `semantic` on `opened` and `reportedMerged`.
-Only `opened` adds semantic `mergePolicy`.
 Preserve the [PR and DEV annotations](gears2fsm.md#delivery-annotations-on-maintained-pr-and-dev) on the selected machine through linking.
 Do not copy these declarations into the public workflow output, derive a milestone from a terminal status or replace the shared factory's delivery methods.
 The shared factory shall reject every legacy artifact schema and reject schema-3 missing, extra, unknown, wrongly owned, or inconsistent metadata before the affected player call.

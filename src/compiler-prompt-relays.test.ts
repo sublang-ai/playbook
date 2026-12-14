@@ -5,7 +5,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { parseGearsContract } from "../scripts/check-slc-source-gears.mjs";
+import {
+  gearsItemBodies,
+  parseGearsContract,
+  sourcePromptFragments,
+} from "../scripts/check-slc-source-gears.mjs";
 import { defaultComposePlayerPrompt } from "./xstate-runtime.js";
 
 const compiler = process.env.PLAYBOOK_EXPERIMENT_COMPILER;
@@ -32,6 +36,27 @@ it("clarifies that prose-authored relays govern every applicable complete acting
   expect(text2gearsDefinition).toContain(
     "Mentioning a value in a condition, result contract, or machine context does not deliver it to the acting role; its complete prompt blockquote shall carry the required quoted placeholder.",
   );
+});
+
+it("keeps a conditional delegated input line whole in one call template", () => {
+  expect(collapseWhitespace(text2gearsDefinition)).toContain(
+    "Where a condition controls one line of a delegated input, keep the whole authored line in a single template. State its inclusion condition as a requirement citing the call. Do not split the call by variant.",
+  );
+  const source = readFileSync(new URL("../reference/sdlc/dev.md", import.meta.url), "utf8");
+  const gears = readFileSync(new URL("../reference/sdlc/dev.playbook/dev.gears.md", import.meta.url), "utf8");
+  const authored = sourcePromptFragments(source).flatMap(({ lines }) => lines)
+    .filter(line => line.startsWith("> Design corrections:"));
+  expect(authored).toHaveLength(1);
+  expect(source).toContain("Include the design corrections line only for ready-with-findings, with the complete report:");
+  const calls = parseGearsContract(gears).filter(item => item.prompt.some(line => line.includes("<design-findings>")));
+  expect(calls.map(({ id }) => id)).toEqual(["dev-4"]);
+  expect(gearsItemBodies(gears).find(({ id }) => id === "dev-4")?.statement)
+    .toContain("Captain shall call playbook `code`:");
+  expect(calls[0].prompt.filter(line => line.includes("<design-findings>"))).toEqual(authored);
+  const condition = gearsItemBodies(gears).find(({ id }) => id === "dev-36")!;
+  expect(condition.statement).toContain("[[dev-4](#dev-4)]");
+  expect(condition.body).toContain("On ready-with-findings success include the complete Reviewer output as the design corrections in the ordinary request. Omit that line on clean success.");
+  expect(condition.body).not.toMatch(/^>/m);
 });
 
 it("distinguishes ordinary runtime placeholders from local-role prompt identity placeholders", () => {

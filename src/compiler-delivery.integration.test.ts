@@ -163,8 +163,6 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
       { state: 'mergePullRequest', actor: 'script', outcome: undefined, target: 'updateLocalDefault', marker: prDelivery('merged') },
     ]));
     expect(arms).toHaveLength(4);
-    expect(link).toContain('Declare `publishedHead` as `effect`, `coderOutput` as `presentation`');
-    expect(link).toContain('Only `opened` adds semantic `mergePolicy`.');
     expect(link).toContain('Do not copy these declarations into the public workflow output');
   });
 
