@@ -1469,9 +1469,10 @@ When the shell presents Boss-facing text it composed itself — the stop explana
 
 #### playbook-captain-102
 
-When the active leaf stops under `no-outcome` or `judge-failed` [[playbook-captain-67](#playbook-captain-67)], the shell shall emit the first matching line in each group below, in order, as one explanation on the stopping turn [[playbook-captain-69](#playbook-captain-69)], including on fallback [DR-123](../decisions/123-check-the-outcome-before-delivery.md):
+When the active leaf stops [[playbook-captain-67](#playbook-captain-67)] with `no-outcome` or `judge-failed` as its innermost recorded cause through any `child-failed` wrappers [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)], the shell shall present one explanation only on the stopping turn [[playbook-captain-69](#playbook-captain-69)] [DR-123](../decisions/123-check-the-outcome-before-delivery.md):
 
-- Use the innermost recorded cause through any `child-failed` wrappers [[playbook-runtime-96](playbook-runtime.md#playbook-runtime-96)], the affected root's stop projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and the shell controls for the engagement left by that turn [[playbook-captain-62](#playbook-captain-62)].
+- The shell shall select the first matching line in each applicable group, in order, using that cause, the affected root's stop projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] and the shell controls for the engagement left by that turn [[playbook-captain-62](#playbook-captain-62)].
+- On a model reply the shell shall include Cause, Delivery and Next. On fallback the shell shall include only Delivery and Next, leaving the cause and any account solely in the listed failure statement [[playbook-captain-71](#playbook-captain-71)].
 
 | Group | Condition | Line |
 | --- | --- | --- |
@@ -1487,9 +1488,10 @@ When the active leaf stops under `no-outcome` or `judge-failed` [[playbook-capta
 | Next | Investigation available for this root [[troubleshooting-6](troubleshooting.md#troubleshooting-6)] | Ask the Captain to investigate what finished before trying again. |
 | Next | Otherwise | Check what has already been done before trying again. |
 
-- Use the ready control's literal label for `<label>`. Start no investigation or action [[troubleshooting-15](troubleshooting.md#troubleshooting-15)].
-- Only for `no-outcome` with a recorded account [[call-continuation-7](call-continuation.md#call-continuation-7)] on a model reply, insert `The assessment reported <account>.` after the cause line. Use the bounded prose quote or code span of [[playbook-captain-74](#playbook-captain-74)] subject to the withholding and punctuation rules [[playbook-captain-69](#playbook-captain-69)]. On fallback keep the account solely in the listed failure statement [[playbook-captain-71](#playbook-captain-71)].
-- The closing prompt shall direct the Captain to ask Boss for specific missing input only where the settlement facts identify it and to avoid quoting the account again. Treat reported identifiers and state as attributed claims. Keep proved identities in the delivery prefix [[delivered-runs-3](delivered-runs.md#delivered-runs-3)]. Never extract an identity from a refused candidate, assert publication from a local commit or invent an account for `judge-failed`.
+- The shell shall use the ready control's literal label for `<label>` and start no investigation or action [[troubleshooting-15](troubleshooting.md#troubleshooting-15)].
+- On a model reply the shell shall insert `The assessment reported <account>.` after the Cause line only for `no-outcome` with a recorded account [[call-continuation-7](call-continuation.md#call-continuation-7)], using the bounded prose quote or code span of [[playbook-captain-74](#playbook-captain-74)] subject to the withholding and punctuation rules [[playbook-captain-69](#playbook-captain-69)].
+- In the result-phase prompt [[playbook-captain-20](#playbook-captain-20)] the shell shall instruct the Captain to ask Boss for specific missing input only where the settlement facts identify it, attribute reported identifiers and state to their source and avoid quoting the account again.
+- The shell shall keep proved identities in the delivery prefix [[delivered-runs-3](delivered-runs.md#delivered-runs-3)]. Neither the shell nor the Captain shall extract an identity from a refused candidate, assert publication from a local commit or invent an account for `judge-failed`.
 
 #### playbook-captain-71
 
@@ -2444,8 +2446,10 @@ The failure line shall name `repository-entry-failed` and the settlement fact sh
 
 When the shell integration suite stops a direct or nested step and presents both model and fallback replies, it shall verify the stop report matrix:
 
-- Exercise all three `no-outcome` replies, judge transport failure and exhausted invalid judgment, including a nested cause. Check the exact cause, delivery and next lines for complete delivery with and without ready close, partial and absent evidence with and without investigation, and no explanation for unrelated causes [[playbook-captain-102](#playbook-captain-102)].
-- With an account on a reading, check the one attributed, bounded rendering on model replies and its sole failure-statement rendering on fallback, including unsafe content. Without an account, check both replies omit the quotation. Check the prompt asks for supported missing input. Keep reported PR number, state and commits distinct from receipt facts [[playbook-captain-102](#playbook-captain-102)] [[playbook-captain-71](#playbook-captain-71)].
+- Exercise all three `no-outcome` replies, judge transport failure and exhausted invalid judgment, both directly and through `child-failed`. Check that model replies include the exact Cause line and fallback replies omit it and state that failure once [[playbook-captain-102](#playbook-captain-102)] [[playbook-captain-71](#playbook-captain-71)]. Check the exact Delivery and Next lines on both for complete delivery with and without ready close, partial and absent evidence with and without investigation [[playbook-captain-102](#playbook-captain-102)].
+- Check that the explanation appears only on the stopping turn, never on a later turn with the same leaf still parked or for unrelated causes [[playbook-captain-102](#playbook-captain-102)].
+- With an account on a reading, check the one attributed, bounded rendering on model replies and its sole failure-statement rendering on fallback, including unsafe content. Without an account, check both replies omit the quotation [[playbook-captain-102](#playbook-captain-102)] [[playbook-captain-71](#playbook-captain-71)].
+- Check that the result-phase prompt instructs the Captain to ask only for supported missing input, attribute reported facts and avoid quoting the account again [[playbook-captain-102](#playbook-captain-102)]. Check that both replies distinguish the reported PR number, state and commits from receipt facts and neither claims publication from a local commit alone [[playbook-captain-102](#playbook-captain-102)].
 - For `judge-failed` after exhausting correction or refusing a saved result, retain any earlier accepted PR milestone and its identifiers. Without a milestone, a rejected candidate alone supplies neither identifier nor proof. Neither case supplies an account [[playbook-captain-102](#playbook-captain-102)].
 - Check delivery prefix, explanation, then ordinary content, including owed facts, unresolved-effect entries and the surviving marks and controls, without losing or duplicating a reason or starting any action [[playbook-captain-69](#playbook-captain-69)] [[playbook-captain-67](#playbook-captain-67)] [[playbook-captain-102](#playbook-captain-102)].
 

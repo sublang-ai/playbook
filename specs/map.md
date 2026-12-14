@@ -133,8 +133,8 @@ meta.md       The spec of specs
 | [DR-119](decisions/119-player-conversations-belong-to-the-root-call.md) | 119-player-conversations-belong-to-the-root-call.md | Working players share conversations within a root call and its same-session continuations. The Captain keeps one session conversation across jobs. |
 | [DR-120](decisions/120-playbook-installs-the-agent-sdks.md) | 120-playbook-installs-the-agent-sdks.md | Playbook installs the Claude and Codex SDKs directly and uses Cligent `^0.41.0` for runtime readiness and repair guidance |
 | [DR-121](decisions/121-repository-entry-claims.md) | 121-repository-entry-claims.md | Both entry modes check only overlapping scopes, recover missing idle admission state, retire claims atomically and avoid temporary storage on macOS and Windows |
-| [DR-122](decisions/122-pr-follows-github.md) | 122-pr-follows-github.md | PR requests eligible auto-merge at publication, observes pending acceptance and checks for an intervening merge on re-entry and before returning check or repair failures |
-| [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Marked outcomes require guard admission on live and recovered delivery, with one correction in live adjudication. A stop explains established work, uncertainty and the next action |
+| [DR-122](decisions/122-pr-follows-github.md) | 122-pr-follows-github.md | PR checks open, closed and merged pull requests to identify and reuse prior work, then follows GitHub's observed state. It requests eligible auto-merge at publication, observes pending acceptance and checks for an intervening merge on re-entry and before returning check or repair failures |
+| [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Marked outcomes require guard admission on live and recovered delivery, with one correction in live adjudication. Stops for `no-outcome` and `judge-failed` explain established work, uncertainty and the next action |
 
 ## Packages
 

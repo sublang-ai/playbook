@@ -26,7 +26,7 @@ Boss then saw a generic error with no useful account of what remained.
 - Guard selection proves no effect or acceptance.
   Receipt checks, the executed transition's marker, the unresolved-effect fence and restoration retain their authority.
   Neither the player nor its external work is repeated to correct a judge reply.
-- At a genuine stop, tell Boss what stands, what could not be established and what to do next, including when the closing model is unavailable.
+- When the innermost cause of a stop is `no-outcome` or `judge-failed`, tell Boss what stands, what could not be established and what to do next, including when the closing model is unavailable.
   A fixed explanation precedes the prose, separate from the marks of [DR-090](090-every-role-hears-the-boss.md).
   Use the recorded cause, delivery evidence and available controls, leaving judgments about missing input to the reading and closing reply.
   Distinguish the player's report from the run's proof both immediately and in a later diagnosis.
@@ -39,3 +39,4 @@ Boss then saw a generic error with no useful account of what remained.
 The runtime needs no workflow vocabulary to check a result or explain a stop.
 An outcome with no marked arm keeps its existing routing.
 A real guard fault remains a runtime fault.
+The shell's fixed explanation stays in English even when it precedes a model reply in Boss's language.
