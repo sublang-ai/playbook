@@ -518,6 +518,229 @@ describe('interrupted-step recovery with real Git', () => {
     }
 });
 
+describe('guard admission of recovered player results (recovery-11)', () => {
+  for (const source of ['fresh assessment', 'standalone assessment', 'retained assessment', 'saved actor output'] as const)
+    for (const admitted of [false, true])
+      for (const restored of source === 'fresh assessment' ? [false, true] : [true]) {
+        it(`${admitted ? 'admits' : 'refuses'} ${source} at its invocation (${restored ? 'restored' : 'live'})`, async () => {
+          const cwd = await mkdtemp(join(tmpdir(), 'playbook-recovery-admission-'));
+          const deliveries: unknown[] = [];
+          const playerPrompts: string[] = [];
+          const judgePrompts: string[] = [];
+          const traces: PlaybookTraceEvent[] = [];
+          const statuses: string[] = [];
+          const savedOutput = source === 'saved actor output';
+          const standalone = source === 'standalone assessment';
+          const candidate = { guard: 'done', value: admitted || savedOutput ? 'original task' : 'another task' };
+          let judgingInterrupted = !savedOutput;
+          const recoveryMachine = createMachine({
+            id: 'guarded-recovery',
+            initial: 'ready',
+            context: { expected: '', lastError: undefined as unknown },
+            states: {
+              ready: {
+                tags: ['playbook.parked'],
+                meta: metadata('ready', 'Waiting'),
+                on: { START: { target: 'work', actions: assign({ expected: ({ event }) => event.text }) } },
+              },
+              work: {
+                tags: ['playbook.busy'],
+                meta: metadata('work', 'Commit the requested change', 'worker'),
+                invoke: {
+                  src: 'player',
+                  input: () => ({
+                    stateId: 'work', role: 'worker', sourceItem: 'FLOW-1', prompt: 'Commit the requested change.',
+                    result: { done: 'The work is complete. Output shall include `value: <requested task>`, `revision: <committed revision>`, and `report: <verbatim report>`.' },
+                  }),
+                  onDone: [
+                    {
+                      guard: ({ context, event }) => {
+                        const output = event.output as { guard: string; value: string; revision: string; report: string };
+                        return event.type.startsWith('xstate.done.actor.') && output.guard === 'done' &&
+                          output.value === context.expected && /^[a-f0-9]{40}$/.test(output.revision) &&
+                          output.report === 'The requested change is committed.';
+                      },
+                      target: 'done',
+                      actions: [
+                        ({ event }) => { deliveries.push(event.output); },
+                        { type: 'playbook.acceptedOutcome', params: { source: 'work', target: 'done', acceptedOutcome: 'done' } },
+                      ],
+                    },
+                    { target: 'unexpected', actions: ({ event }) => { deliveries.push(event.output); } },
+                  ],
+                  onError: {
+                    target: 'failed',
+                    // Recovery must use the original invocation's context, rather than this parked one.
+                    actions: assign({ expected: () => 'parked context', lastError: ({ event }) => event.error }),
+                  },
+                },
+              },
+              failed: {
+                tags: ['playbook.parked'], meta: metadata('failed', 'The step needs recovery'),
+                on: { START: 'work' },
+              },
+              done: { type: 'final', meta: metadata('done', 'Finished') },
+              unexpected: { type: 'final', meta: metadata('unexpected', 'An unmarked fallback ran') },
+            },
+          }, { actions: { 'playbook.acceptedOutcome': () => undefined } });
+          const createGuardedRuntime = createXStatePlaybookRuntime(recoveryMachine, {
+            label: 'guarded-recovery', compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+            snapshotOptions: () => ({}), entryEvent: { type: 'START', textField: 'text' },
+            roleStates: { work: { role: 'worker', label: 'Commit the requested change' } },
+            outcomeAuthority: { governedPlayerStates: { work: { done: {
+              fields: { value: 'semantic', revision: 'effect', report: 'presentation' },
+              repositoryDisposition: 'one-descendant-commit',
+            } } } },
+          });
+          let runtime: ReturnType<typeof createGuardedRuntime> | undefined;
+          try {
+            const git = await initializeWorktree(cwd);
+            const hostOptions = { cwd, playbookId: 'guarded-recovery', requiredRoleIds: ['worker'] };
+            let hostCapabilities = await createWorktreeHostCapabilities(hostOptions);
+            const id = randomUUID();
+            const session: PlaybookSession = {
+              sessionId: id, rootSessionId: id, playbookId: 'guarded-recovery', depth: 0,
+              ports: {
+                callPlayer: async (_role, prompt) => {
+                  playerPrompts.push(prompt);
+                  await writeFile(join(cwd, 'file.txt'), 'completed\n');
+                  git('add', 'file.txt');
+                  git('commit', '-qm', 'complete requested change');
+                  return { status: 'ok', finalText: 'The requested change is committed.' };
+                },
+                callJudge: async (prompt) => {
+                  judgePrompts.push(prompt);
+                  if (judgingInterrupted) throw new Error('Saved-result judgment was interrupted.');
+                  return JSON.stringify(candidate);
+                },
+                recordStep: async (step) => {
+                  if (savedOutput && step.result !== undefined) throw new Error('Saved result acknowledgement was lost.');
+                },
+                callCaptain: async () => { throw new Error('unexpected Captain call'); },
+                callPlaybook: async () => { throw new Error('unexpected child call'); },
+                emitStatus: async (message) => { statuses.push(message); },
+                emitTelemetry: async ({ topic, payload }) => {
+                  if (topic === 'playbook.trace') traces.push(payload as PlaybookTraceEvent);
+                },
+              },
+            };
+            runtime = createGuardedRuntime({ configuredOptions: {}, hostCapabilities });
+            await runtime.init(session);
+            expect(await runtime.handleBossInput({ text: 'original task', signal: new AbortController().signal }))
+              .toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+            const head = git('rev-parse', 'HEAD');
+            const initial = hostCapabilities.effectLedger.snapshot();
+            const boundary = initial.boundaries[0]!;
+            expect(boundary).toMatchObject({ sourceStateId: 'work', physicalReceipt: { classification: 'one-descendant-commit', commitOid: head }, correctionBudget: { spent: false } });
+            if (!savedOutput) {
+              expect(initial.logicalOperations).toEqual([
+                expect.objectContaining({ operationId: boundary.logicalOperationId, boundaryIds: [boundary.boundaryId] }),
+              ]);
+              expect(initial.logicalOperations[0]).not.toHaveProperty('logicalReceipt');
+            }
+            expect(deliveries).toEqual([]);
+            const initialPlayerPrompts = [...playerPrompts];
+            const initialJudgePrompts = [...judgePrompts];
+            if (source === 'retained assessment') {
+              // Model an acknowledged candidate whose delivery was interrupted, leaving its call open.
+              await hostCapabilities.effectLedger.writeAhead([{
+                kind: 'replace-boundaries', replacements: [{ expected: boundary, next: { ...boundary, semanticCandidate: candidate } }],
+              }]);
+            }
+            let snapshot = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
+            expect(snapshot.machine).toMatchObject({ context: { expected: 'parked context' } });
+            expect(snapshot.recoveryCheckpoint?.machine).toMatchObject({ context: { expected: 'original task' } });
+            if (savedOutput) {
+              expect(snapshot.recoveryCheckpoint?.result).toEqual({ ...candidate, revision: head, report: 'The requested change is committed.' });
+              if (!admitted) {
+                // The result is still structurally valid, but no longer fits the reconstructed invocation's pin.
+                (snapshot.recoveryCheckpoint!.machine as { context: { expected: string } }).context.expected = 'another task';
+              }
+            }
+            if (restored) {
+              await runtime.dispose();
+              if (standalone) {
+                // A standalone commit has no open operation. Its unresolved
+                // boundary is the only fence against repeating the work.
+                const { logicalOperationId: _operation, ...single } = boundary;
+                const effectLedger = assertPlaybookEffectLedger({
+                  ...initial, boundaries: [single], logicalOperations: [],
+                });
+                hostCapabilities = await createWorktreeHostCapabilities({ ...hostOptions, effectLedger });
+                snapshot = { ...snapshot, effectLedger };
+              }
+              runtime = createGuardedRuntime({ configuredOptions: {}, hostCapabilities });
+              await runtime.restore!(session, snapshot);
+              expect(playerPrompts).toEqual(initialPlayerPrompts);
+              expect(judgePrompts).toEqual(initialJudgePrompts);
+            }
+            judgingInterrupted = false;
+            const actionId = savedOutput ? 'retry:START' : 'retry:adjudication';
+            expect(runtime.describe!().actions.map(({ id }) => id)).toContain(actionId);
+            const fencedActions = ['retry:adjudication', 'reconcile:unresolved-effect', 'abandon:unresolved-effect'];
+            if (standalone) expect(runtime.describe!().actions.map(({ id }) => id)).toEqual(fencedActions);
+            const result = await runtime.apply!({ actionId, key: 'consume-saved-result', signal: new AbortController().signal });
+            expect(result).toMatchObject(admitted
+              ? { disposition: 'executed', run: { outcome: 'terminal', state: { stateId: 'done' } } }
+              : { disposition: 'failed' });
+            const after = hostCapabilities.effectLedger.snapshot();
+            expect(after.boundaries.map(({ boundaryId }) => boundaryId)).toEqual([boundary.boundaryId]);
+            expect(after.boundaries[0]).toMatchObject({ physicalReceipt: boundary.physicalReceipt, finalText: boundary.finalText, correctionBudget: boundary.correctionBudget, semanticCandidate: candidate });
+            expect(playerPrompts).toEqual(initialPlayerPrompts);
+            if (source === 'fresh assessment' || standalone) {
+              expect(judgePrompts.slice(initialJudgePrompts.length)).toEqual([
+                expect.stringContaining('The requested change is committed.'),
+              ]);
+            } else expect(judgePrompts).toEqual(initialJudgePrompts);
+            expect(git('rev-parse', 'HEAD')).toBe(head);
+            expect(git('status', '--porcelain')).toBe('');
+            if (admitted) {
+              expect(deliveries).toEqual([{ ...candidate, revision: head, report: 'The requested change is committed.' }]);
+              expect(traces.filter(({ type }) => type === 'outcome.accepted')).toEqual([
+                expect.objectContaining({ payload: expect.objectContaining({ source: 'work', target: 'done', acceptedOutcome: 'done' }) }),
+              ]);
+              if (!savedOutput && !standalone) expect(after.logicalOperations[0]?.logicalReceipt).toEqual(boundary.physicalReceipt);
+            } else {
+              const cause = { code: 'judge-failed', evidence: { reason: 'saved semantic candidate is invalid' } };
+              expect(runtime.describe!()).toMatchObject({ state: { stateId: 'failed' }, lastError: { cause } });
+              expect(deliveries).toEqual([]);
+              expect(traces.filter(({ type }) => type === 'outcome.accepted')).toEqual([]);
+              expect(statuses.filter((message) => message.startsWith('→ '))).toEqual([]);
+              if (!savedOutput) expect(after.logicalOperations).toEqual(snapshot.effectLedger.logicalOperations);
+              if (standalone) expect(runtime.describe!().actions.map(({ id }) => id)).toEqual(fencedActions);
+              const judged = [...judgePrompts];
+              snapshot = JSON.parse(JSON.stringify(runtime.exportSnapshot!())) as PlaybookRuntimeSnapshot;
+              expect(snapshot.recoveryCheckpoint).toBeDefined();
+              expect(snapshot.recoveryCheckpoint).not.toHaveProperty('delivered');
+              if (savedOutput) expect(snapshot.recoveryCheckpoint?.result).toEqual({
+                ...candidate, revision: head, report: 'The requested change is committed.',
+              });
+              await runtime.dispose();
+              runtime = createGuardedRuntime({ configuredOptions: {}, hostCapabilities });
+              await runtime.restore!(session, snapshot);
+              expect(runtime.describe!()).toMatchObject({ state: { stateId: 'failed' }, lastError: { cause } });
+              expect(hostCapabilities.effectLedger.snapshot()).toEqual(after);
+              expect(runtime.exportSnapshot!()?.recoveryCheckpoint).toEqual(snapshot.recoveryCheckpoint);
+              expect(runtime.describe!().actions.map(({ id }) => id)).toContain(actionId);
+              if (standalone) expect(runtime.describe!().actions.map(({ id }) => id)).toEqual(fencedActions);
+              expect(await runtime.apply!({ actionId, key: 'refuse-retained-result-again', signal: new AbortController().signal }))
+                .toMatchObject({ disposition: 'failed' });
+              expect(runtime.describe!()).toMatchObject({ state: { stateId: 'failed' }, lastError: { cause } });
+              expect(hostCapabilities.effectLedger.snapshot()).toEqual(after);
+              expect(runtime.exportSnapshot!()?.recoveryCheckpoint).toEqual(snapshot.recoveryCheckpoint);
+              expect(judgePrompts).toEqual(judged);
+              expect(playerPrompts).toEqual(initialPlayerPrompts);
+              expect(deliveries).toEqual([]);
+              expect(traces.filter(({ type }) => type === 'outcome.accepted')).toEqual([]);
+            }
+          } finally {
+            await runtime?.dispose();
+            await rm(cwd, { recursive: true, force: true });
+          }
+        });
+      }
+});
+
 // playbook-runtime-98 and recovery-4: bind entry preparation to the admitted
 // invocation, its durable position, and the first exchange of a fresh call.
 describe('repository entry at a player step', () => {

@@ -1549,9 +1549,15 @@ omit both candidates.
 An effect-possible envelope whose presentation, semantic, effect, or deferred
 checkpoint evidence is absent, invalid, incomplete, or inconsistent shall
 deliver no actor output and shall remain parked for later reconciliation;
-once its matching source state is restored, reconstruction from a durable
+once its matching source invocation is restored, reconstruction from a durable
 complete envelope may perform that same reconciliation once without another
-player or judge call.
+player or judge call. For a saved assessment, an undelivered actor output or
+a retained envelope, apply the same marked-arm check with the reconstructed
+invocation's context before completing the operation or delivering its result.
+On refusal keep the invocation parked with `judge-failed` and reason
+`saved semantic candidate is invalid`. Preserve its evidence, fences and
+correction budget. Returning to an existing checkpoint without delivering
+an outcome requires no guard check.
 The adjudicator shall use the same document-order tolerant JSON recovery as
 the Boss classifier. Unlike invalid classification, a reply from which no
 object can be recovered, an undeclared guard, or a missing required field is a

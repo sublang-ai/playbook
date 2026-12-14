@@ -2585,15 +2585,18 @@ function isAcceptedOutcomeMarker(action, stateId, guard) {
         params.source === stateId &&
         params.acceptedOutcome === guard);
 }
-// DR-123: use the live actor's invocation, including its parallel region.
+// DR-123: match the live child by input identity (including a parallel
+// region), or the single validated checkpoint child by its persisted id.
 // getTransitionData selects guards without executing any transition actions.
-function admitsPlayerOutcome(snapshot, input, output) {
+function admitsPlayerOutcome(snapshot, input, output, checkpointActorId) {
     if (!isMachineSnapshot(snapshot)) {
-        throw new Error('No live machine snapshot for player outcome admission');
+        throw new Error('No machine snapshot for player outcome admission');
     }
     const { machine } = snapshot;
     const source = getStateNodes(machine.root, snapshot.value).find((node) => playbookStateIdOf(node.config) === input.stateId);
-    const invocation = source?.invoke.find(({ id, src }) => src === 'player' && snapshot.children[id]?.getSnapshot().input === input);
+    const invocation = source?.invoke.find(({ id, src }) => src === 'player' && (checkpointActorId === undefined
+        ? snapshot.children[id]?.getSnapshot().input === input
+        : id === checkpointActorId));
     if (!source || !invocation) {
         throw new Error(`No active player invocation for ${input.stateId}`);
     }
@@ -2604,6 +2607,22 @@ function admitsPlayerOutcome(snapshot, input, output) {
     if (!arms?.some((arm) => arm.actions.some(marksOutcome)))
         return true;
     return machine.getTransitionData(snapshot, { type, actorId, output }).some((arm) => arm.source === source && arm.actions.some(marksOutcome));
+}
+// A saved candidate gets no new correction. Keep a refusal distinct from
+// a fault in guard selection, including when the actor is being restored.
+function savedAdmissionFailure(admits) {
+    try {
+        if (admits())
+            return undefined;
+    }
+    catch (error) {
+        const reason = normalizeError(error).message;
+        return attachPlaybookFailureCause(new Error(reason), runtimeDefectCause(reason));
+    }
+    const reason = 'saved semantic candidate is invalid';
+    return attachPlaybookFailureCause(new Error(reason), {
+        code: 'judge-failed', evidence: { reason },
+    });
 }
 function shapeCombinations(fieldCount) {
     const combinations = [[]];
@@ -3988,6 +4007,18 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 if (persisted.historicalDeferred) {
                     return persisted.reconciliation.status !== 'deferred';
                 }
+                // A standalone saved assessment has no open logical operation.
+                // Its commit stays fenced across ledger refresh and restart until
+                // the undelivered candidate also fits its original invocation.
+                const checkpoint = recoveryCheckpoint;
+                if (persisted.reconciliation.status === 'resolved' &&
+                    candidate.logicalOperationId === undefined &&
+                    checkpoint?.stateId === candidate.sourceStateId &&
+                    checkpoint.result === undefined && !checkpoint.delivered &&
+                    ledger.boundaries[checkpoint.boundaryPrefix] === candidate &&
+                    (!actor || currentState().stateId === 'failed')) {
+                    return checkpointAdmissionFailure(checkpoint, persisted.reconciliation.output) !== undefined;
+                }
                 if (persisted.reconciliation.status === 'deferred' &&
                     candidate.logicalOperationId === undefined) {
                     return true;
@@ -4089,6 +4120,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 throw markFsmResultFailure(new Error(`${label} retained governed semantic envelope is no longer exact`));
             }
             validateBossReplyOutput(input, reconstructed.settlement.output, resumableStateIds);
+            const failure = savedAdmissionFailure(() => admitsPlayerOutcome(actor?.getSnapshot(), input, reconstructed.settlement.output));
+            if (failure)
+                throw failure;
             const result = validatePlayerResult({
                 status: 'ok',
                 finalText: reconstructed.finalText,
@@ -5708,11 +5742,43 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 return undefined;
             }
         }
+        // A recovery checkpoint names one invocation (validateRecoveryCheckpoint).
+        function checkpointPlayer(checkpoint) {
+            const { value, context, children } = checkpoint.machine;
+            const [id, child] = Object.entries(children)[0];
+            return { value, context, id, input: child.snapshot.input };
+        }
+        // The parked actor holds the failure context, which may differ from the
+        // original invocation. Resolve the checkpoint without starting its child.
+        function checkpointAdmissionFailure(checkpoint, output) {
+            if (outcomeAuthority.governedPlayerStates[checkpoint.stateId] === undefined) {
+                return undefined;
+            }
+            return savedAdmissionFailure(() => {
+                const { value, context, id, input } = checkpointPlayer(checkpoint);
+                return admitsPlayerOutcome(machine.resolveState({ value, context }), input, output, id);
+            });
+        }
+        function parkRecoveryFailure(error) {
+            // Updating the explanation is not a new entry into 'failed'. A
+            // synthetic entry would lose the invocation and its attempt fence.
+            const paused = detachPersistedMachineSnapshot(actor.getPersistedSnapshot());
+            stopActor();
+            actor = buildActor(runtimePorts, {
+                ...paused,
+                context: {
+                    ...paused.context,
+                    lastError: snapshotJsonValue(normalizeErrorFull(error)),
+                },
+            });
+            actor.start();
+            priorState = currentState();
+            suppressInspectionEmissions = false;
+            throw error;
+        }
         async function recoverJudgment(saved, signal) {
             const checkpoint = recoveryCheckpoint;
-            const persisted = checkpoint.machine;
-            const input = Object.values(persisted.children)[0];
-            const actorInput = input.snapshot.input;
+            const { input: actorInput } = checkpointPlayer(checkpoint);
             const outcomes = governedOutcomesForBoundary(saved);
             const candidate = saved.semanticCandidate ??
                 parseGovernedSemanticCandidate(await boundary.callJudge('player-output-adjudication', saved.sourceStateId, buildGovernedJudgePrompt(actorInput, saved.finalText, outcomes, undefined, semanticValueShapes.get(saved.sourceStateId), governedReadingEvidence(outcomes, saved.physicalReceipt, [], 0, undefined, bossExchanges)), signal));
@@ -5728,6 +5794,13 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 ...saved,
                 semanticCandidate: snapshotJsonValue(result.evidence.semanticCandidate),
             };
+            // A refusal still owes the candidate write, but cannot complete the
+            // logical operation or authorize delivery from the saved invocation.
+            const failure = result.status === 'resolved'
+                ? checkpointAdmissionFailure(checkpoint, result.output)
+                : undefined;
+            if (failure && saved.semanticCandidate !== undefined)
+                parkRecoveryFailure(failure);
             // recovery-10: a resolved candidate for a boundary bound to the call's
             // logical operation completes that operation in the same update, with
             // its cumulative receipt — for the call's only exchange, its own — and
@@ -5737,6 +5810,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 : effectLedgerMirror.logicalOperations.find(({ operationId }) => operationId === saved.logicalOperationId);
             let completedOperation;
             if (result.status === 'resolved' &&
+                failure === undefined &&
                 operation !== undefined &&
                 operation.logicalReceipt === undefined) {
                 const { checkpoint: _checkpoint, pendingQuestion: _pendingQuestion, playerContinuation: _playerContinuation, ...unbound } = operation;
@@ -5770,6 +5844,8 @@ export function createXStatePlaybookRuntime(machine, spec) {
             effectLedgerMirror = acknowledged;
             syncDeferredReconciliationOverlay();
             refreshUnresolvedSemanticReconciliation(acknowledged);
+            if (failure)
+                parkRecoveryFailure(failure);
             if (result.status !== 'resolved') {
                 const error = attachPlaybookFailureCause(new Error(result.status === 'unresolved' && 'reason' in result.cause.evidence && result.cause.evidence.reason
                     ? String(result.cause.evidence.reason)
@@ -5783,14 +5859,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             evidence: { reply: result.reading.kind, account: result.reading.account },
                         })
                         : runtimeDefectCause('Saved result still needs a Boss answer'));
-                const paused = detachPersistedMachineSnapshot(actor.getPersistedSnapshot());
-                stopActor();
-                actor = buildActor(runtimePorts, {
-                    ...paused, context: { ...paused.context, lastError: snapshotJsonValue(normalizeErrorFull(error)) },
-                });
-                suppressInspectionEmissions = false;
-                actor.start();
-                throw error;
+                parkRecoveryFailure(error);
             }
             await resumeCheckpoint({ ...checkpoint, result: snapshotJsonValue(result.output) });
         }
@@ -8685,6 +8754,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
          * call parked open (call-continuation-11) both take this one path.
          */
         async function retryFromCheckpoint(checkpoint, continuation, signal, onAdmitted) {
+            if (checkpoint.result !== undefined) {
+                const failure = checkpointAdmissionFailure(checkpoint, checkpoint.result);
+                if (failure)
+                    parkRecoveryFailure(failure);
+            }
             // call-continuation-3: the check before an exchange that takes the
             // machine out of its failure state is made before it leaves that
             // state; a failure there starts no player, leaves it there and holds
