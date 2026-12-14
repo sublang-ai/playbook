@@ -200,6 +200,7 @@ Discovery shall skip history-only records and sessions in an earlier storage for
 Ordinary continuation shall restore the complete Captain shell through [[playbook-cli-20](#playbook-cli-20)], keep its stored normalized absolute working directory, enabled catalog, and structural projection authoritative, and resolve the current shared config plus any invocation overlays and supplied modules [[playbook-cli-94](#playbook-cli-94)] before the next call.
 After restoration and before retry marking, ordinary turn marking, or Boss work, the command shall install exactly once the selected record's `retainedGenerations` map through [[playbook-captain-46](playbook-captain.md#playbook-captain-46)], interpreting an absent member as an empty map.
 Before launcher validation, registry preparation or import, readiness, or host normalization, the command shall project that current config to the stored playbook ids, Captain, and players referenced by the stored catalog; take each stored playbook's module from its supplied module, else its current `from`, else its stored canonical module, where the module so taken — the supplied one, else a present `from` — must equal the stored module and a present `from` beside a supplied module is checked for form only ([DR-083](../decisions/083-module-locations-supplied-at-launch.md)); require every retained manifest, effective command, runtime option, required role, concurrent role set under [[playbook-captain-5](playbook-captain.md#playbook-captain-5)], exact role-to-player id, adapter, instruction, and permission to match; and perform no work for additional current playbooks or their additional players.
+When a retained playbook no longer matches its recorded manifest identity, the refusal shall name the playbook and tell Boss to finish the job with the original version and definitions before upgrading or start a new job.
 The command shall use current normalized model, effort, optional fast mode, optional Ultracode, optional subagent model, and optional subagent effort for the stored identities; settings rejection shall fail without fresh fallback, while missing or definitively rejected continuity follows the shared hint/reset contract [[session-storage-6](session-storage.md#session-storage-6)] [[session-storage-8](session-storage.md#session-storage-8)].
 `--json`, `--verbose`, the one-input grammar, output-channel rules, and readiness gate shall apply as on a new turn.
 An uncertain record shall never be continued automatically.
@@ -479,6 +480,14 @@ Where a restored snapshot is supplied by a continuation layer, the core host's o
 Host setup or initialization failure shall exit `1`; once the Boss turn starts, turn, reply, snapshot, persistence, safe failure-disposal, and output failures shall exit `2`.
 After a successful durable hand-off, the one-turn process shall not invoke semantic host or shell disposal, because the stored logical session remains continuable; process exit owns only ephemeral transport teardown.
 The normal CLI entry shall allow stdout and stderr to drain before process exit, and a backpressured buffered reply shall not report success before the stream's drain boundary.
+
+#### playbook-cli-119
+
+When restoring a Captain session, the shared CLI and SDK host shall check the complete shell snapshot before admitting a Boss turn or reporting an interruption ([DR-114](../decisions/114-a-call-continues-until-its-step-has-an-outcome.md)):
+
+1. Establish the authoritative ledger [[playbook-captain-50](playbook-captain.md#playbook-captain-50)], recover any interrupted position [[recovery-27](recovery.md#recovery-27)] and attach only eligible hints [[session-storage-6](session-storage.md#session-storage-6)].
+2. Take the detached, validated source [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] and fill an absent `recoveryCheckpoint.call` only where the sole child in the checkpoint's `machine.children` has `src: 'player'` [[recovery-2](recovery.md#recovery-2)]. Keep this in-memory value fixed as the expected snapshot and supply it to shell restore [[playbook-captain-42](playbook-captain.md#playbook-captain-42)].
+3. Require the immediate shell export [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] to equal that value by strict deep equality. A missing export or any difference, including in a reconstructed call, shall fail initialization before any provider call, with `playbook run` exiting `1` [[playbook-cli-20](#playbook-cli-20)].
 
 #### playbook-cli-23
 
@@ -1416,6 +1425,24 @@ When the CLI suite exercises help, listing, and managed grammar, it shall fail u
 #### playbook-cli-21
 
 When the integration suite exercises `playbook run` through the actual `createPlaybookCaptainShell` and actual no-presenter cligent runtime with deterministic adapters and synthetic configured registries, the suite shall fail unless one positional and verbatim stdin each enter one exact Captain Boss turn; `/code` completes nested REVIEW and resumes the same Coder token only because both role maps bind that role to one player id; statuses stay on stderr and telemetry appears only under `--verbose`; plain and JSON stdout carry only the one Captain reply in their exact formats; the public session id differs from internal UUIDs; no tmux process or presenter is created; and the settled record of a turn whose reply carried a commit's line names that evidence in its snapshot's `reportedEvidence` (verifying [[playbook-cli-18](#playbook-cli-18)], [[playbook-cli-19](#playbook-cli-19)], [[playbook-cli-20](#playbook-cli-20)]).
+
+#### playbook-cli-120
+
+When the integration suite upgrades sessions created with scripted providers by the published `@sublang/playbook@20.0.0` CLI in a temporary `SPEX_HOME`, it shall stop the old writer, retain the working directory, module locations and definitions, upgrade their runtime together with the host and verify by session id that only the expected call data changes on restore [[playbook-cli-119](#playbook-cli-119)]:
+
+| Saved position | Required observation |
+| --- | --- |
+| Coder waiting for Boss in each of `/code` and `/decide` | The coder receives the complete task and the marked question and answer once, as the second exchange of the same call, without the unscoped player token. No completed work repeats [[playbook-cli-22](#playbook-cli-22)]. |
+| Retryable failure | Explicit retry continues a failed player's call with its original input and earlier exchange accounted for, without rerunning a predecessor [[playbook-cli-22](#playbook-cli-22)]. The checkpoints of failed script and direct Captain invocations gain no `call` member [[playbook-cli-119](#playbook-cli-119)]. |
+| First coder exchange interrupted with a saved invocation, no result and its boundary recovered as `unchanged` | `--retry-uncertain` restores and reports without executing work and offers retry. Only Boss's later explicit retry starts the same call's next exchange. The coder receives the full saved step prompt and the fixed account beginning `This step's call already ran 1 exchange(s)`, without resubmitting the interrupted Boss turn [[playbook-cli-22](#playbook-cli-22)]. |
+| Interrupted exchange that consumed a deferred question and left an unresolved operation with no restorable checkpoint | Even without step `exchange` metadata, `--retry-uncertain` reports acceptance for delivery and possible player effects without replay. It explains why retry and reconciliation cannot resume the call and tells Boss to choose `Abandon unresolved workflow attempt` to end the run and keep the files [[playbook-cli-22](#playbook-cli-22)]. |
+| Nested CODE → REVIEW question | Only the waiting reviewer takes the answer, then returns through the saved edge once [[playbook-cli-22](#playbook-cli-22)]. |
+| Parallel DECIDE proposals with a pending question | No group checkpoint appears. Only the addressed member takes the answer, preserving other questions and completed proposals [[playbook-cli-22](#playbook-cli-22)]. |
+| Player waiting for an answer when Boss dismissed the job | After selection [[playbook-cli-55](#playbook-cli-55)], the adopted checkpoint has the call UUID and exchange count derived from the retained source frame. The player receives the answer once without repeating completed work [[playbook-cli-22](#playbook-cli-22)]. |
+| Reopen a continued call that asks another question | The next ordinary save keeps the call identity and updated exchange count and another restore leaves it unchanged [[playbook-cli-23](#playbook-cli-23)] [[playbook-cli-119](#playbook-cli-119)]. |
+| Changed intent at a recorded file path or in the upgraded package's default catalog | The host names the incompatible playbook and explains how to finish or restart before any provider call, leaving the saved session unchanged [[playbook-cli-22](#playbook-cli-22)]. |
+| After successful shell verification, change only the export the host receives | In separate cases substitute a different valid call for a reconstructed or existing one, or change only `bossExchanges` alongside a correct conversion. The host's full comparison rejects each difference before any provider call [[playbook-cli-119](#playbook-cli-119)]. |
+| After successful shell verification, withhold the export from the host | Initialization fails for the missing export before any provider call [[playbook-cli-119](#playbook-cli-119)], with exit `1` [[playbook-cli-20](#playbook-cli-20)]. |
 
 #### playbook-cli-24
 

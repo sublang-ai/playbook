@@ -86,6 +86,8 @@ jobs:
             'src/delivery-milestone.js' \
             'src/accepted-outcome.d.ts' \
             'src/delivery-milestone.d.ts' \
+            'src/recovery-checkpoint.js' \
+            'src/recovery-checkpoint.d.ts' \
             'src/script-output.js' \
             'src/script-output.d.ts' \
             'src/runtime.js' \
@@ -107,6 +109,8 @@ jobs:
             'src/delivery-milestone.js' \
             'src/accepted-outcome.d.ts' \
             'src/delivery-milestone.d.ts' \
+            'src/recovery-checkpoint.js' \
+            'src/recovery-checkpoint.d.ts' \
             'src/script-output.js' \
             'src/script-output.d.ts' \
             'src/runtime.js' \
@@ -128,6 +132,8 @@ jobs:
               'src/delivery-milestone.js' \
               'src/accepted-outcome.d.ts' \
               'src/delivery-milestone.d.ts' \
+              'src/recovery-checkpoint.js' \
+              'src/recovery-checkpoint.d.ts' \
               'src/script-output.js' \
               'src/script-output.d.ts' \
               'src/runtime.js' \

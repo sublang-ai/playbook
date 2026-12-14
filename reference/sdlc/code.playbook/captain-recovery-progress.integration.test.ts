@@ -1895,6 +1895,9 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(restored.snapshot.frames[0].runtime.state.stateId).toBe('failed');
       expect(h.order.filter((call) => call !== 'closing')).toEqual([]);
       expect(h.players).toHaveLength(1);
+      expect(replyOf(restored)).toContain('Your answer was accepted for delivery. The player may have acted.');
+      expect(replyOf(restored)).toContain('Reconciliation cannot restore the call.');
+      expect(replyOf(restored)).toContain('Choose “Abandon unresolved workflow attempt” to end the run and keep your files.');
       const report = JSON.stringify(restored.snapshot.journal);
       expect(report).toContain('Its saved position is restored');
       expect(report).not.toContain('The exact stopping point was not saved');
@@ -2174,6 +2177,7 @@ describe('the answer to a deferred question lost with the process', () => {
       expect(replyOf(restored).split('\n\n')).toContain(
         `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(question)}. Answer: ${JSON.stringify('original flow request')}. The answer did not reach the player, and the restored run no longer holds its question.`,
       );
+      expect(replyOf(restored)).not.toContain('accepted for delivery');
       // recovery-3: the question the ledger still binds was never answered to
       // the player, so no retry is offered; Boss can stop the run.
       expect(replyOf(restored)).not.toContain('▸ Retry');
@@ -2301,6 +2305,7 @@ describe('the answer to a deferred question lost with the process', () => {
       const answer = `Captain selected the original task as the answer for /flow. Questions: ${JSON.stringify(ASKED)}. Answer: ${JSON.stringify('original flow request')}.`;
       expect(replyOf(restored).split('\n\n')).toContain(answer);
       expect(replyOf(restored)).not.toContain('did not reach the player');
+      expect(replyOf(restored)).toContain('accepted for delivery');
     } finally { await h.dispose(); }
   }, 30_000);
 });

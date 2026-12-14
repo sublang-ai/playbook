@@ -3770,6 +3770,9 @@ describe('direct-Captain actor over the shared factory', () => {
 
     const restored = createCaptainRuntime({});
     await restored.restore?.(session, snapshot!);
+    expect(snapshot?.recoveryCheckpoint).toBeDefined();
+    expect(snapshot?.recoveryCheckpoint).not.toHaveProperty('call');
+    expect(restored.exportSnapshot!()?.recoveryCheckpoint).toEqual(snapshot!.recoveryCheckpoint);
     const result = await restored.handleBossInput(turn('Tuesday'));
     expect(result.outcome).toBe('terminal');
     // DR-090 §2 (PBRT-92): the runtime marks a direct-Captain continuation.
@@ -3823,6 +3826,9 @@ describe('direct-Captain actor over the shared factory', () => {
       snapshot,
       adoptionFrom(sourceSession),
     );
+    expect(snapshot.recoveryCheckpoint).toBeDefined();
+    expect(snapshot.recoveryCheckpoint).not.toHaveProperty('call');
+    expect(target.exportSnapshot!()?.recoveryCheckpoint).toEqual(snapshot.recoveryCheckpoint);
     expect(target.exportSnapshot?.()?.sequences).toMatchObject({
       trace: 1,
       turn: 0,

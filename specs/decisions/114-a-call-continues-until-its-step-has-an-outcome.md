@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-05); revised (2026-12-08).
+Accepted (2026-12-05); revised (2026-12-13).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
 Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 
@@ -42,6 +42,10 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
   - a new session opened on the Captain's judgment that the old one's content is at fault: the accepted records permit a fresh attempt only on a definite rejection ([DR-049](049-portable-session-contract.md)), a reading without tools cannot establish that fault, and a session that keeps failing stays Boss's to end;
   - holding a call that keeps no baseline because the checkout changed while it waited: nothing of the call is there to protect, and Boss would have to undo his own edit before he could answer;
   - parking a call with the machine still at its working step, or one region of a cohort alone: every rule that settles a turn, saves a position, or fences a return reads a machine that has left its working states, and a group has no checkpoint to return to.
+
+A 20.0.0 host can leave a player waiting for Boss with no call identity or exchange count in its checkpoint.
+Reconstructing those fields only in the runtime makes an unchanged job fail the host's comparison before Boss can answer.
+Assigning a fresh identity on each read would also make two readings of the same checkpoint disagree.
 
 ## Decision
 
@@ -128,6 +132,11 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
   - a message from Boss that the Captain routes to it is its next exchange, by that continuation.
 - Each exchange, with the allowance it spends, is recorded before it starts and again with its result ([DR-073](073-durable-step-progress.md)) [[call-continuation-16](../packages/call-continuation.md#call-continuation-16)].
   The journal ends with its turn, so the step's invocation checkpoint keeps the call's identity and the count of its exchanges for a later turn or a restarted host, whose reading is told how many earlier exchanges it is not shown.
+- On restore or adoption, the runtime and host read a missing call from the same evidence under one rule [[recovery-2](../packages/recovery.md#recovery-2)].
+  An operation named by the invocation's boundary supplies its identity and count while it lacks a final logical receipt.
+  Otherwise the saved invocation identifies one exchange under a stable UUID derived with the frame's session id, using the source session on adoption.
+  Once the ledger and any interrupted position are established, the host takes this reading on the validated source before restoring the shell and compares the whole export against it before work [[playbook-cli-119](../packages/playbook-cli.md#playbook-cli-119)].
+  The export supplies no part of the expected snapshot.
 
 ### 6. What retry becomes
 
@@ -196,6 +205,15 @@ Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
 - The change is in the runtime and the shell: the adjudication's instruction, evidence, and reply, the player prompt's blocks, the gate and continuation of a logical operation, the journal, the result contract, the linker definition, and the published cause.
 - A host sees each follow-up as another call of the same step by the same player, a parked call as the failed step it sees today, and one new cause; Spex's catalogue of causes gains it.
 - The saved logical operation and the journal gain members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
+- A waiting job can take Boss's answer across the upgrade under its recorded definitions.
+  Changing a recorded definition can still block continuation [[playbook-cli-22](../packages/playbook-cli.md#playbook-cli-22)].
+  The player continues from the full task and Boss's answer in a fresh conversation because an earlier unscoped player hint cannot identify the job [[session-storage-6](../packages/session-storage.md#session-storage-6)].
+- A retryable 20.0.0 player failure with no unfinished logical operation counts as one started exchange [[recovery-2](../packages/recovery.md#recovery-2)], so retry continues that call [[recovery-3](../packages/recovery.md#recovery-3)].
+  Each nested frame keeps its position and the leaf returns through the saved edges once [[playbook-captain-42](../packages/playbook-captain.md#playbook-captain-42)].
+  A parallel cohort keeps its pending questions [[playbook-runtime-88](../packages/playbook-runtime.md#playbook-runtime-88)] without gaining a group checkpoint [[recovery-1](../packages/recovery.md#recovery-1)].
+- Recovery reports the saved position before Boss chooses whether to continue [[recovery-27](../packages/recovery.md#recovery-27)].
+  If an exchange consumed a deferred question and left unresolved effects without a restorable checkpoint, reconciliation cannot reopen the call [[playbook-runtime-73](../packages/playbook-runtime.md#playbook-runtime-73)].
+  Boss can select `Abandon unresolved workflow attempt` [[playbook-runtime-79](../packages/playbook-runtime.md#playbook-runtime-79)] to end the run and keep the files.
 - An optional runtime observation of work left running can inform the reading, and neither that observation nor its absence shows what finished.
 
 ## References

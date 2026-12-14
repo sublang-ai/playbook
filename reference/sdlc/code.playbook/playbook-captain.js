@@ -10,6 +10,7 @@ import { ultracodeForCall } from './ultracode.js';
 import { parseRegisteredCommand } from './registered-command.js';
 import { captureRegistryRepositoryEntry, } from './registry-repository-entry.js';
 export { isUltracodeSupported } from './ultracode.js';
+import { restoredCheckpoint } from '../../../src/recovery-checkpoint.js';
 import { mergeDeliveryRecords } from '../../../src/delivery-milestone.js';
 import { assertPlaybookFailureCause } from '@sublang/playbook/runtime';
 import { assertPlaybookRuntimeSnapshot, assertPlaybookDeliveryRecord, assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger, hiddenControlEnvelope, isPlaybookEffectLedgerMonotonicExtension, normalizeError, parseJudgeJson, PLAYER_CALL_ALLOWANCE, PLAYER_FOLLOW_UP_INSTRUCTION, playbookObservedReceiptLabel, playbookRequiredDispositionLabel, registerPlaybookAbortCleanup, snapshotJsonValue, validatePlayerResult, } from '../../../src/xstate-runtime.js';
@@ -9464,12 +9465,16 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             unresolvedEffects,
         }, 'Captain settlement');
     };
-    const verifyRestoredRuntime = (runtime, expected, playbookId, allowSuspendedCall) => {
+    const verifyRestoredRuntime = (runtime, expected, playbookId, frameSessionId) => {
         const actual = runtime.exportSnapshot?.();
         if (actual === undefined) {
             throw new Error(`restored ${playbookId} runtime did not reach a safe snapshot boundary`);
         }
-        const normalized = assertPlaybookRuntimeSnapshot(actual, playbookId, allowSuspendedCall ? { allowSuspendedCall: true } : {});
+        const normalized = assertPlaybookRuntimeSnapshot(actual, playbookId, frameSessionId !== undefined ? { allowSuspendedCall: true } : {});
+        if (frameSessionId !== undefined &&
+            !isDeepStrictEqual(normalized.recoveryCheckpoint, restoredCheckpoint(expected, frameSessionId))) {
+            throw new Error(`restored ${playbookId} runtime changed snapshot field recoveryCheckpoint`);
+        }
         const saved = expected.delivery;
         const expectedDelivery = saved && (saved.boundaryIds.length || saved.milestones.length) ? saved : undefined;
         if (!isDeepStrictEqual(normalized.delivery, expectedDelivery)) {
@@ -9635,10 +9640,10 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             if (closedGateAttempted) {
                 throw new Error('a runtime attempted a host emission during restore');
             }
-            verifyRestoredRuntime(captainRuntime, snapshot.captain.runtime, INTERNAL_CAPTAIN_ID, false);
+            verifyRestoredRuntime(captainRuntime, snapshot.captain.runtime, INTERNAL_CAPTAIN_ID);
             if (snapshot.mode === 'engaged.parked') {
                 for (const [index, frame] of frames.entries()) {
-                    verifyRestoredRuntime(frame.runtime, snapshot.frames[index].runtime, frame.entry.id, true);
+                    verifyRestoredRuntime(frame.runtime, snapshot.frames[index].runtime, frame.entry.id, snapshot.frames[index].sessionId);
                 }
                 if (!isDeepStrictEqual(playerLedgerRecord(), snapshot.playerSessions)) {
                     throw new Error('active job player continuation changed during restore');

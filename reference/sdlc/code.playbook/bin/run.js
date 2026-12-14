@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import { mergeDeliveryRecords } from "../../../../src/delivery-milestone.js";
+import { restoredCheckpoint } from "../../../../src/recovery-checkpoint.js";
 import { projectDelivery } from "../ledger-facts.js";
 import { workerReportExcerpt, workerRecoveryReportBlock } from "../worker-evidence.js";
 import { createSessionMediaProjector } from "./session-media.js";
@@ -1021,6 +1022,29 @@ function lostDelivery(record, changedBoundaries, changedOperations) {
   return projectDelivery(root.sessionId, command, folded, record.snapshot.effectLedger);
 }
 
+// recovery-27: admitting the answer appends a boundary and consumes the
+// question before calling the player. A 20.0.0 step has no exchange number.
+// Inspect the adjacent boundaries of this operation, not the last two steps
+// of the run, which may include other work or an automatic answer.
+function interruptedAnswer(operation, ledger, record) {
+  if (operation.logicalReceipt !== undefined || operation.checkpoint !== undefined ||
+      operation.pendingQuestion !== undefined || operation.playerContinuation !== undefined ||
+      operation.checkpointRestorationEligible || operation.boundaryIds.length < 2) return false;
+  const [questionId, answerId] = operation.boundaryIds.slice(-2);
+  const before = record.snapshot.effectLedger;
+  const answer = ledger.boundaries.find(boundary => boundary.boundaryId === answerId);
+  // A recovery can itself be interrupted. Its retry marker gets a new
+  // attempt id, but the pre-turn ledger still delimits the same work.
+  if (answer.sequence <= before.boundaries.length) return false;
+  const prior = before.logicalOperations.find(entry => entry.operationId === operation.operationId);
+  if (prior?.boundaryIds.at(-1) === questionId) return prior.pendingQuestion !== undefined;
+  // Captain can also answer a question asked in this very turn. In that
+  // case the pre-turn snapshot cannot yet contain the pending question.
+  const question = ledger.boundaries.find(boundary => boundary.boundaryId === questionId);
+  return question.dispositions.includes('deferred') && question.check !== 'failed' &&
+    question.semanticCandidate?.guard === 'needsBossReply';
+}
+
 export function restoreInterruptedProgress(record, ledger) {
   const base = record.snapshot;
   const progress = record.uncertain.progress;
@@ -1072,6 +1096,11 @@ export function restoreInterruptedProgress(record, ledger) {
     }
     return `${name} ${step.kind} call: ${step.result === undefined ? 'started; no result was saved' : step.result?.status === undefined ? 'result saved' : `returned ${step.result.status}`}.`;
   });
+  if (changedOperations.some(operation => interruptedAnswer(operation, current, record))) {
+    facts.push('Your answer was accepted for delivery. The player may have acted. ' +
+      'The effects are unresolved, so this step cannot be retried. Reconciliation cannot restore the call. ' +
+      'Choose “Abandon unresolved workflow attempt” to end the run and keep your files.');
+  }
   const workerReports = changedBoundaries.flatMap((boundary) => {
     const completedStep = steps.find((step) => step.kind === 'player' &&
       step.workerEvidence?.boundaryId === boundary.boundaryId);
@@ -1143,6 +1172,22 @@ export async function settleInterruptedRecovery(shell, lease) {
   return { attemptId: record.uncertain.attemptId, record: await lease.settle({ attemptId: record.uncertain.attemptId, ...settlement }) };
 }
 
+// playbook-cli-119: fix the comparison value before any runtime sees it.
+// Only a missing player call can change the validated source.
+function snapshotForRestore(source) {
+  const snapshot = assertPlaybookCaptainShellSnapshot(source);
+  if (snapshot.mode !== "engaged.parked") return snapshot;
+  const frames = snapshot.frames.map((frame) => {
+    const checkpoint = restoredCheckpoint(frame.runtime, frame.sessionId);
+    if (checkpoint === frame.runtime.recoveryCheckpoint) return frame;
+    return Object.freeze({
+      ...frame,
+      runtime: Object.freeze({ ...frame.runtime, recoveryCheckpoint: checkpoint }),
+    });
+  });
+  return Object.freeze({ ...snapshot, frames: Object.freeze(frames) });
+}
+
 export async function createCaptainSessionHost({
   config,
   sessionId,
@@ -1208,6 +1253,7 @@ export async function createCaptainSessionHost({
   if (sourceSnapshot !== undefined && typeof sessionLease.readHints === "function") {
     sourceSnapshot = attachSessionHints(sourceSnapshot, await sessionLease.readHints());
   }
+  if (sourceSnapshot !== undefined) sourceSnapshot = snapshotForRestore(sourceSnapshot);
   let presentationAttachments = [];
   const mediaProjector = createSessionMediaProjector({ lease: sessionLease, onEvidence: (asset, origin) => shell.recordMediaEvidence(asset, origin.runtimeSessionId) });
   const bufferedRecords = [];
@@ -1291,7 +1337,7 @@ export async function createCaptainSessionHost({
     }
     if (
       sourceSnapshot !== undefined &&
-      !isDeepStrictEqual(snapshot, assertPlaybookCaptainShellSnapshot(sourceSnapshot))
+      !isDeepStrictEqual(snapshot, sourceSnapshot)
     ) {
       throw new Error("restored Captain snapshot changed before the Boss turn");
     }
@@ -1639,7 +1685,8 @@ export async function validateFrozenExecutionConfig(
       !isDeepStrictEqual(entry.concurrentRoleSets, item.concurrentRoleSets)
     ) {
       throw new Error(
-        `stored playbook ${JSON.stringify(id)} no longer matches its recorded manifest identity`,
+        `stored playbook ${JSON.stringify(id)} no longer matches its recorded manifest identity. ` +
+        'Finish this job with the original version and definitions before upgrading, or start a new job.',
       );
     }
   }
