@@ -208,11 +208,12 @@ Assigning a fresh identity on each read would also make two readings of the same
 - A waiting job can take Boss's answer across the upgrade under its recorded definitions.
   Changing a recorded definition can still block continuation [[playbook-cli-22](../packages/playbook-cli.md#playbook-cli-22)].
   The player continues from the full task and Boss's answer in a fresh conversation because an earlier unscoped player hint cannot identify the job [[session-storage-6](../packages/session-storage.md#session-storage-6)].
-- A retryable 20.0.0 player failure with no unfinished logical operation counts as one started exchange, so retry continues that call [[recovery-3](../packages/recovery.md#recovery-3)].
-  Each nested frame keeps its own position, and a parallel cohort keeps its pending questions without gaining a group checkpoint [[recovery-1](../packages/recovery.md#recovery-1)].
+- A retryable 20.0.0 player failure with no unfinished logical operation counts as one started exchange [[recovery-2](../packages/recovery.md#recovery-2)], so retry continues that call [[recovery-3](../packages/recovery.md#recovery-3)].
+  Each nested frame keeps its position and the leaf returns through the saved edges once [[playbook-captain-42](../packages/playbook-captain.md#playbook-captain-42)].
+  A parallel cohort keeps its pending questions [[playbook-runtime-88](../packages/playbook-runtime.md#playbook-runtime-88)] without gaining a group checkpoint [[recovery-1](../packages/recovery.md#recovery-1)].
 - Recovery reports the saved position before Boss chooses whether to continue [[recovery-27](../packages/recovery.md#recovery-27)].
-  If an exchange consumed a deferred question and left unresolved effects without a restorable checkpoint, reconciliation cannot reopen the call.
-  Boss can abandon the run and keep the files.
+  If an exchange consumed a deferred question and left unresolved effects without a restorable checkpoint, reconciliation cannot reopen the call [[playbook-runtime-73](../packages/playbook-runtime.md#playbook-runtime-73)].
+  Boss can select `Abandon unresolved workflow attempt` [[playbook-runtime-79](../packages/playbook-runtime.md#playbook-runtime-79)] to end the run and keep the files.
 - An optional runtime observation of work left running can inform the reading, and neither that observation nor its absence shows what finished.
 
 ## References
