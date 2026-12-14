@@ -273,7 +273,7 @@ When Coder reports an open pull request [[pr-1](#pr-1)] or diagnosis permits ano
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running || (registering && (unknown || required.length))) return ("pending");
+>   if (running || (registering && (unknown || required.length || (pending && opaque)))) return ("pending");
 >   if (pending && unknown && !required.length) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
@@ -308,13 +308,13 @@ When Coder reports an open pull request [[pr-1](#pr-1)] or diagnosis permits ano
 >     execFileSync("sleep", ["5"]);
 >     continue;
 >   }
->   const { pending, rollup } = observation;
+>   const { pending, rollup, opaque } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
->   if (pending && required === "passed") process.exit(0);
+>   if (pending && required === "passed" && !(opaque && absent)) process.exit(0);
 >   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
->   empty = !pending && absent ? empty + 1 : 0;
+>   empty = absent && (!pending || required === "passed") ? empty + 1 : 0;
 >   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
 >   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
 >   if (uncertain === 6) refuse("required checks not established");
@@ -372,7 +372,7 @@ When diagnosis identifies a supported repair [[pr-40](#pr-40)] [[pr-62](#pr-62)]
 
 ### pr-4
 
-When `code` succeeds [[pr-68](#pr-68)] following its call [[pr-3](#pr-3)], Captain shall run:
+When `code` succeeds [[pr-68](#pr-68)] following its call [[pr-3](#pr-3)], publication is retried from retained pins and the reviewed fix revision [[pr-26](#pr-26)], or Boss jumps to publication with an available pinned delivery and reviewed candidate whose `reviewedFixHead` differs from `publishedHead` [[pr-124](#pr-124)], Captain shall run:
 
 > node -e '
 > const { execFileSync, spawnSync } = require("node:child_process");
@@ -667,7 +667,7 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running || (registering && (unknown || required.length))) return ("pending");
+>   if (running || (registering && (unknown || required.length || (pending && opaque)))) return ("pending");
 >   if (pending && unknown && !required.length) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
@@ -702,13 +702,13 @@ When the fix is published [[pr-4](#pr-4)], Captain shall run:
 >     execFileSync("sleep", ["5"]);
 >     continue;
 >   }
->   const { pending, rollup } = observation;
+>   const { pending, rollup, opaque } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
->   if (pending && required === "passed") process.exit(0);
+>   if (pending && required === "passed" && !(opaque && absent)) process.exit(0);
 >   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
->   empty = !pending && absent ? empty + 1 : 0;
+>   empty = absent && (!pending || required === "passed") ? empty + 1 : 0;
 >   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
 >   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
 >   if (uncertain === 6) refuse("required checks not established");
@@ -1259,7 +1259,7 @@ When an auto-merge request is refused without a standing request in either check
 
 ### pr-50
 
-While compatible acceptance stands during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall use required checks alone.
+While compatible acceptance stands during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall diagnose a failed required check immediately and ignore a nonrequired failure alone.
 
 ### pr-51
 
@@ -1267,7 +1267,7 @@ While compatible acceptance stands during either check wait [[pr-2](#pr-2)] [[pr
 
 ### pr-52
 
-While compatible acceptance stands during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall leave workflow and code-scanning rules without a named check to GitHub during merge observation [[pr-6](#pr-6)], even when mergeability is blocked, behind or unstable.
+While a standing request or queue entry has a workflow or code-scanning rule without a named check during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], when required checks pass and activity stops or absence is established [[pr-127](#pr-127)], `pr` shall continue to merge observation [[pr-6](#pr-6)] even when mergeability is blocked, behind or unstable.
 
 ### pr-53
 
@@ -1275,11 +1275,11 @@ While acceptance is absent during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-
 
 ### pr-54
 
-While requirements are uncertain during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall reset the registration count on running checks or a pending rollup.
+While acceptance is absent and requirements are uncertain during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall reset the registration count on running checks or a pending rollup.
 
 ### pr-55
 
-When either check wait reaches the sixth consecutive idle, inconclusive observation ten seconds apart [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall proceed to diagnosis [[pr-40](#pr-40)].
+While acceptance is absent during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], when the wait reaches the sixth consecutive idle, inconclusive observation ten seconds apart, `pr` shall proceed to diagnosis [[pr-40](#pr-40)].
 
 ### pr-56
 
@@ -1498,6 +1498,26 @@ While the local default branch is already ahead of the fetched tip during local 
 
 `pr` shall require affirmatively supported opening outcomes [[pr-1](#pr-1)].
 
+### pr-124
+
+When Boss jumps to fix publication [[pr-4](#pr-4)], `pr` shall admit the jump only when the pinned delivery and reviewed candidate are available and `reviewedFixHead` differs from `publishedHead`.
+
+### pr-125
+
+While `reviewedFixHead` and `publishedHead` match, when Boss jumps to fix publication [[pr-4](#pr-4)], `pr` shall refuse that jump before entering publication and leave the current step unchanged.
+
+### pr-126
+
+While a standing request or queue entry has a workflow or code-scanning rule without a named check during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall wait while any check runs or the rollup is pending, even if all named requirements have passed.
+
+### pr-127
+
+While a standing request or queue entry has a workflow or code-scanning rule without a named check during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], when no checks appear, `pr` shall require six consecutive observations of absence ten seconds apart with no outstanding named requirement.
+
+### pr-128
+
+While compatible acceptance stands without a workflow or code-scanning rule without a named check during either check wait [[pr-2](#pr-2)] [[pr-5](#pr-5)], `pr` shall continue to merge observation [[pr-6](#pr-6)] as soon as the required checks pass.
+
 ## Verification
 
 ### pr-108
@@ -1539,15 +1559,17 @@ While a confirmed open delivery is being observed, when a check wait runs, the r
 - Entry and result: the first wait prompt is delivered after the opening or a permitted repeat [[pr-2](#pr-2)] and the second after confirmed publication [[pr-5](#pr-5)]; zero covers passing checks, confirmed absence or exact merge, while nonzero delivers the diagnosis prompt [[pr-45](#pr-45)] [[pr-40](#pr-40)].
 - Eligible request: only an eligible non-draft, pinned OID, permitted method and compatible queue authorize the first observed auto-merge request [[pr-46](#pr-46)]; each attempt is followed by observation [[pr-47](#pr-47)].
 - Write bounds: waits never directly merge, replace or withdraw a request [[pr-48](#pr-48)]; a refused request without standing acceptance preserves the normal check path [[pr-49](#pr-49)].
-- Accepted delivery: only required checks govern [[pr-50](#pr-50)], only a missing named check exhausts registration [[pr-51](#pr-51)], and unnamed workflow or code-scanning rules remain GitHub's responsibility through blocked, behind or unstable mergeability [[pr-52](#pr-52)].
+- Accepted delivery: a failed required check immediately delivers the diagnosis prompt and a nonrequired failure alone is ignored [[pr-50](#pr-50)] [[pr-40](#pr-40)]; only a missing named check exhausts registration [[pr-51](#pr-51)].
+- Accepted delivery with an unnamed workflow or code-scanning rule: running checks or a pending rollup keep the wait active even after named requirements pass [[pr-126](#pr-126)]; no checks require six consecutive absence observations ten seconds apart with no outstanding named requirement [[pr-127](#pr-127)]; passed required checks with stopped activity or established absence deliver the merge-observation prompt even through blocked, behind or unstable mergeability [[pr-52](#pr-52)] [[pr-6](#pr-6)].
+- Accepted delivery without such a rule: passed required checks immediately deliver the merge-observation prompt [[pr-128](#pr-128)] [[pr-6](#pr-6)].
 - Unaccepted delivery: the full rollup is required [[pr-53](#pr-53)] and absence needs six observations with no outstanding requirement [[pr-59](#pr-59)].
 
 ### pr-112
 
 While check observations are uncertain, pending or unreadable, when the next observation arrives, the run shall show the following bounded-wait cases:
 
-- Registration: running checks or a pending rollup reset the count while requirements are uncertain [[pr-54](#pr-54)].
-- Idle evidence: the sixth consecutive idle inconclusive observation ten seconds apart delivers the diagnosis prompt [[pr-55](#pr-55)] [[pr-40](#pr-40)].
+- Registration without acceptance: running checks or a pending rollup reset the count while requirements are uncertain [[pr-54](#pr-54)].
+- Idle evidence without acceptance: the sixth consecutive idle inconclusive observation ten seconds apart delivers the diagnosis prompt [[pr-55](#pr-55)] [[pr-40](#pr-40)].
 - Read failure: unreadable observations retry every five seconds without submission [[pr-56](#pr-56)]; a readable observation resets failures [[pr-57](#pr-57)]; the sixth consecutive failure delivers diagnosis [[pr-58](#pr-58)] [[pr-40](#pr-40)].
 
 ### pr-113
@@ -1594,6 +1616,7 @@ While repairs or diagnosis are suspended, when the run resumes, the run shall sh
 
 While work is interrupted or redirected before merge confirmation, when a step is re-entered, the run shall show the following merge-context cases:
 
+- Publication jump: available pinned delivery and reviewed candidate with differing reviewed and published OIDs permit the publication prompt [[pr-124](#pr-124)] [[pr-4](#pr-4)]; matching OIDs refuse the jump before publication and leave the current step unchanged [[pr-125](#pr-125)].
 - Fresh entry: previous merge action, retained failure and failed child result are discarded before the step starts [[pr-83](#pr-83)], including Boss jumps; a second jump during diagnosis, clean repair or publication cannot reuse the old action [[pr-84](#pr-84)].
 - Repair context: current repair evidence and history remain intact [[pr-85](#pr-85)].
 - Passing wait: the retained merge policy becomes the merge action [[pr-86](#pr-86)].

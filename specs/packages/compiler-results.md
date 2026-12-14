@@ -58,7 +58,10 @@ Where Source requires the complete received Boss input or reply retained for a l
 
 ### compiler-results-22
 
-Where Source retains a result under another name for a later input, text2gears shall state the assignment in a requirement citing the producer and declare each original property, including a receipt-owned one, exactly once per producing outcome, adding no field for a retained copy, selected value or history derived from the declared fields.
+When a later input uses a value derived from an acting result, text2gears shall honor the Source's declarations for retained copies and exhaustive field sets.
+
+- Where Source explicitly retains a copy under another name, declare each original property, including receipt-owned properties [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], exactly once per producing outcome and state the assignment in a requirement citing the producer without adding a field for the copy.
+- Where Source declares an exhaustive field set, preserve it even when later placeholders name copies, selected values or history derived from those fields.
 
 ## Verification
 

@@ -851,6 +851,12 @@ describe('PR FSM transition coverage', () => {
           finalEvaluatedRevision: CODE_COMPLETE.finalEvaluatedRevision,
         }],
       });
+      const publicationJump = { type: 'BOSS_INTERRUPT', targetId: 'publishFix' } as const;
+      const scriptsBeforeJump = [...workflow.scriptInputs];
+      expect(workflow.actor.getSnapshot().can(publicationJump)).toBe(false);
+      workflow.actor.send(publicationJump);
+      expect(workflow.actor.getSnapshot().value).toBe('waitForFixChecks');
+      expect(workflow.scriptInputs).toEqual(scriptsBeforeJump);
       checks.resolve(script('checksPassed', 0));
       const snapshot = await waitFor(workflow.actor, value => value.status === 'done' || value.matches('failed'));
       expect(snapshot.value).toBe('mergeUnconfirmed');

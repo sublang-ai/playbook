@@ -23,6 +23,7 @@ Each wait and each fix publication queries the pinned repository and pull reques
 Each command binds the identities it uses as inert single-quoted shell literals.
 
 On a necessary question, preserve the pending request and resume the same Coder call with the answer. Allow retry of publication from the pins and the reviewed fix revision without requiring new evidence from a completed repair.
+Admit a Boss jump to fix publication only when the pinned delivery and reviewed candidate are available and `reviewedFixHead` differs from `publishedHead`. Once those OIDs match, refuse that jump before entering publication and leave the current step unchanged.
 The five commands each have a zero and a nonzero exit guard, in that order. Accept only nonnegative integer exit statuses consistent with the guard. Use `checksPassed` and `checksFailed` on both waits, `fixPublished` and `fixNotPublished` on publication, `merged` and `mergeRefused` on confirmation, and `localDefaultUpdated` and `localDefaultNotUpdated` on local update. Each required literal selects only a retained target or a fixed operation already encoded in that command.
 
 When the caller gives its input, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
@@ -223,7 +224,7 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running || (registering && (unknown || required.length))) return ("pending");
+>   if (running || (registering && (unknown || required.length || (pending && opaque)))) return ("pending");
 >   if (pending && unknown && !required.length) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
@@ -258,13 +259,13 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 >     execFileSync("sleep", ["5"]);
 >     continue;
 >   }
->   const { pending, rollup } = observation;
+>   const { pending, rollup, opaque } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
->   if (pending && required === "passed") process.exit(0);
+>   if (pending && required === "passed" && !(opaque && absent)) process.exit(0);
 >   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
->   empty = !pending && absent ? empty + 1 : 0;
+>   empty = absent && (!pending || required === "passed") ? empty + 1 : 0;
 >   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
 >   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
 >   if (uncertain === 6) refuse("required checks not established");
@@ -274,7 +275,9 @@ When Coder reports an open pull request or a diagnosis permits another wait, Cap
 
 The wait has exactly two outcomes decided by exit status. Zero means `checksPassed` for passing checks, confirmed absence or the exact merge. Nonzero means `checksFailed` for diagnosis.
 On the first confirmed open observation, request auto-merge only for an eligible non-draft at the pinned OID with a permitted method and compatible queue. Observe again after any attempt. Never submit a direct merge during a wait or replace or withdraw a request. A refusal with no standing request keeps the normal check path.
-With compatible acceptance, use required checks alone. Only a missing named required check can exhaust the six-observation registration limit while acceptance stands. Leave workflow and code-scanning rules without a named check to GitHub during merge observation, even when mergeability is blocked, behind or unstable. Without acceptance require the full rollup. When requirements are uncertain, running checks or a pending rollup reset the registration count. Diagnose on the sixth consecutive idle, inconclusive observation ten seconds apart. Retry an unreadable observation every five seconds without submitting. Reset the failure count on a readable observation and diagnose the sixth consecutive read failure. Without acceptance require six observations and no outstanding requirement to establish absence.
+With compatible acceptance, diagnose a failed required check immediately and ignore a nonrequired failure alone. Only a missing named required check can exhaust the six-observation registration limit while acceptance stands.
+For a standing request or queue entry with a workflow or code-scanning rule without a named check, wait while any check runs or the rollup is pending, even if all named requirements have passed. If no checks appear, require six consecutive observations of absence ten seconds apart with no outstanding named requirement. After required checks pass and activity stops or absence is established, continue to merge observation even when mergeability is blocked, behind or unstable. Without such a rule, continue as soon as the required checks pass under compatible acceptance.
+Without acceptance require the full rollup. When requirements are uncertain, running checks or a pending rollup reset the registration count. Diagnose on the sixth consecutive idle, inconclusive observation ten seconds apart. Retry an unreadable observation every five seconds without submitting. Reset the failure count on a readable observation and diagnose the sixth consecutive read failure. Without acceptance require six observations and no outstanding requirement to establish absence.
 
 When either check wait exits nonzero, Captain shall relay the delivery and its repair history in quotes (`>`) to Coder, along with the following instruction:
 
@@ -616,7 +619,7 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >     required = required.filter(({ context, integrationId }) =>
 >       context !== (check.name ?? check.context) || (integrationId != null && appId(check) !== integrationId));
 >   }
->   if (running || (registering && (unknown || required.length))) return ("pending");
+>   if (running || (registering && (unknown || required.length || (pending && opaque)))) return ("pending");
 >   if (pending && unknown && !required.length) return ("pending");
 >   return (unknown || required.length ? "unknown" : "passed");
 > }
@@ -651,13 +654,13 @@ When the fix is published, Captain shall wait for the pull request's checks agai
 >     execFileSync("sleep", ["5"]);
 >     continue;
 >   }
->   const { pending, rollup } = observation;
+>   const { pending, rollup, opaque } = observation;
 >   if (required === "failed") refuse("required check failed");
 >   const absent = rollup === null || (rollup.state === "SUCCESS" && rollup.contexts.totalCount === 0);
 >   if (!pending && !absent && !["SUCCESS", "PENDING", "EXPECTED"].includes(rollup.state)) refuse("checks failed");
->   if (pending && required === "passed") process.exit(0);
+>   if (pending && required === "passed" && !(opaque && absent)) process.exit(0);
 >   if (!pending && !absent && rollup.state === "SUCCESS" && required === "passed") process.exit(0);
->   empty = !pending && absent ? empty + 1 : 0;
+>   empty = absent && (!pending || required === "passed") ? empty + 1 : 0;
 >   if (empty === 6) process.exit(required === "passed" ? 0 : 1);
 >   uncertain = (pending || (!absent && rollup.state === "SUCCESS")) && required === "unknown" ? uncertain + 1 : 0;
 >   if (uncertain === 6) refuse("required checks not established");
