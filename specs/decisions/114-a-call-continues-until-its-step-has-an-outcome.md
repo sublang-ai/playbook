@@ -132,9 +132,9 @@ Assigning a fresh identity on each read would also make two readings of the same
   - a message from Boss that the Captain routes to it is its next exchange, by that continuation.
 - Each exchange, with the allowance it spends, is recorded before it starts and again with its result ([DR-073](073-durable-step-progress.md)) [[call-continuation-16](../packages/call-continuation.md#call-continuation-16)].
   The journal ends with its turn, so the step's invocation checkpoint keeps the call's identity and the count of its exchanges for a later turn or a restarted host, whose reading is told how many earlier exchanges it is not shown.
-- On restore, the runtime and host read a missing call from the same evidence under one rule [[recovery-2](../packages/recovery.md#recovery-2)].
-  An open operation supplies the call's identity and count.
-  Otherwise the saved invocation determines a stable identity for one exchange.
+- On restore or adoption, the runtime and host read a missing call from the same evidence under one rule [[recovery-2](../packages/recovery.md#recovery-2)].
+  An operation named by the invocation's boundary supplies its identity and count while it lacks a final logical receipt.
+  Otherwise the saved invocation identifies one exchange under a stable UUID derived with the frame's session id, using the source session on adoption.
   Once the ledger and any interrupted position are established, the host takes this reading on the validated source before restoring the shell and compares the whole export against it before work [[playbook-cli-119](../packages/playbook-cli.md#playbook-cli-119)].
   The export supplies no part of the expected snapshot.
 
@@ -206,9 +206,13 @@ Assigning a fresh identity on each read would also make two readings of the same
 - A host sees each follow-up as another call of the same step by the same player, a parked call as the failed step it sees today, and one new cause; Spex's catalogue of causes gains it.
 - The saved logical operation and the journal gain members, so every host sharing a store upgrades together before any writes them ([DR-073](073-durable-step-progress.md)).
 - A waiting job can take Boss's answer across the upgrade under its recorded definitions.
-  Changing a recorded definition can still block continuation [[playbook-cli-23](../packages/playbook-cli.md#playbook-cli-23)].
+  Changing a recorded definition can still block continuation [[playbook-cli-22](../packages/playbook-cli.md#playbook-cli-22)].
   The player continues from the full task and Boss's answer in a fresh conversation because an earlier unscoped player hint cannot identify the job [[session-storage-6](../packages/session-storage.md#session-storage-6)].
-  Recovering an interrupted answer restores and reports the position, giving Boss only the choices the evidence permits [[recovery-27](../packages/recovery.md#recovery-27)].
+- A retryable 20.0.0 player failure with no unfinished logical operation counts as one started exchange, so retry continues that call [[recovery-3](../packages/recovery.md#recovery-3)].
+  Each nested frame keeps its own position, and a parallel cohort keeps its pending questions without gaining a group checkpoint [[recovery-1](../packages/recovery.md#recovery-1)].
+- Recovery reports the saved position before Boss chooses whether to continue [[recovery-27](../packages/recovery.md#recovery-27)].
+  If an exchange consumed a deferred question and left unresolved effects without a restorable checkpoint, reconciliation cannot reopen the call.
+  Boss can abandon the run and keep the files.
 - An optional runtime observation of work left running can inform the reading, and neither that observation nor its absence shows what finished.
 
 ## References
