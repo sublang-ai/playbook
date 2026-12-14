@@ -76,7 +76,8 @@ When an exchange ends, the runtime shall settle it by the first row that applies
 | Ended in error or returned no result | Nothing is read, and the call stops | The cause that failure has, such as `player-failed` |
 | Gave an empty reply | The runtime asks the player, in fixed words, to go on with the step and reply with its result; after a second one in the turn of Boss the call stops | `no-outcome` |
 | Holds text the adjudication could not read, by a failed call or a reply still invalid after its one correction | Nothing is accepted, and the call stops | The cause that failure has, `judge-failed` |
-| Is read as a declared outcome that the receipt bears out | The outcome is accepted | |
+| Is read as a declared outcome that the receipt bears out and that passes any required machine check [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)] | The outcome is accepted | |
+| Has a receipt-compatible candidate refused by the live guard check [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)] | Apply the existing correction and settle its reply by this table. A second invalid candidate stops the call | `judge-failed` |
 | Is read as a declared outcome whose effect the receipt contradicts | The runtime states its finding, in fixed words, and asks for the step's result; after a second one in the turn of Boss the call stops | The cause that contradiction has, such as `commit-missing` |
 | Is read as a question only Boss can answer | Boss is asked; the call waits open, whatever it has already committed or edited, and his answer is its next exchange | |
 | Is read as not yet an outcome: unfinished or promised work, a malformed reply, work left uncommitted | The Captain's follow-up is the next exchange [[call-continuation-9](#call-continuation-9)]; where the reading wrote none, the call stops with the reading's account | `no-outcome` |
@@ -101,7 +102,8 @@ When a reply that holds text passes the check, the runtime shall have it read by
 - the finding states the commits the call made, whether it left work uncommitted, and whether the step may change the repository;
 - where the call's earlier exchanges exceed the evidence's bound of 24,000 characters, or some belong to an earlier turn of Boss [[call-continuation-16](#call-continuation-16)], the evidence keeps the step's instruction and outcomes, the reply being read, Boss's latest words to the call in this turn, the finding, the account the call kept [[call-continuation-14](#call-continuation-14)], and the latest exchanges of this turn that fit, and states how many earlier exchanges it leaves out;
 - the reading decides no repository fact, and an outcome's effect is proved by the receipt alone;
-- a structurally invalid adjudication is corrected once.
+- a structurally invalid adjudication receives only the existing correction [[playbook-runtime-77](playbook-runtime.md#playbook-runtime-77)].
+- for `not-yet` and `none-can-fit`, instruct the reader to explain in the `account` what was done, what remains uncertain and what would allow progress. Attribute reports of external work with their identifiers, state, branch and carried commits where given. Distinguish them from verified facts [DR-123](../decisions/123-check-the-outcome-before-delivery.md).
 
 ### call-continuation-9
 
@@ -223,6 +225,8 @@ When integration tests give a writable step a player whose first reply promises 
 ### call-continuation-21
 
 When integration tests end an exchange in each row's condition, they shall observe that row's result and cause [[call-continuation-6](#call-continuation-6)]: an aborted exchange followed by none, an error stopping the call unread, one fixed request after an empty reply and a stop after the second, one stated finding after a contradicted outcome, a question admitted after the call's own commit with an edit left beside it and Boss's answer as the next exchange, an answer to a question that changed nothing continuing the call under its identity at its next exchange's place [[call-continuation-16](#call-continuation-16)], a `no-outcome` cause whose evidence names each of its three cases [[call-continuation-7](#call-continuation-7)], and a call parked under the row's cause where its allowance was already spent.
+For `not-yet` and `none-can-fit`, the tests shall verify the reading instruction requires an account distinguishing attributed reported state, branch and commits from verified work, naming missing verification or input and what permits progress, with no inferred success [[call-continuation-8](#call-continuation-8)].
+A receipt-compatible candidate refused by the live machine shall receive the structural correction and, after its exhaustion, stop that exchange without acceptance [[call-continuation-6](#call-continuation-6)].
 
 ### call-continuation-22
 

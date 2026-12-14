@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-009](009-generic-playbook-cli-and-registry.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-022](022-runtime-compatibility-contract.md), [DR-025](025-resilient-captain-control-adjudication.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-037](037-terminal-result-meaning.md), [DR-038](038-universal-run-resumption.md).
-Amended by [DR-045](045-unchanged-receipt-revision-authority.md), [DR-049](049-portable-session-contract.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Amended by [DR-045](045-unchanged-receipt-revision-authority.md), [DR-049](049-portable-session-contract.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md), [DR-123](123-check-the-outcome-before-delivery.md).
 
 ## Context
 
@@ -65,6 +65,7 @@ The lease does not prove the absence of writes by a human or another nonparticip
 ### 3. Semantic adjudication is exact and bounded
 
 The hidden adjudicator shall return exactly one declared semantic outcome in its closed schema, with every required semantic field and no undeclared field, or one of the readings that are no outcome ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); a semantic field's schema is the value shape the compiled machine admits ([DR-089](089-judge-replies-take-the-machines-shapes.md)).
+For a live marked outcome the structural check includes machine admission under [DR-123](123-check-the-outcome-before-delivery.md).
 A first structurally invalid adjudication reply shall make one corrective hidden judge call eligible with the schema and validation error restated over the same retained evidence.
 Before crossing the corrective judge boundary, the runtime shall await the host channel's idempotent durable spend of that boundary's correction budget; a failed or indeterminate spend shall start no judge call, and a successful spend shall permit the call only while the applicable abort signal remains live.
 A second structurally invalid reply, a previously spent correction budget, or abort before the corrective call begins shall fail closed.

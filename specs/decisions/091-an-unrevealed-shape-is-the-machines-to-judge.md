@@ -7,6 +7,7 @@
 
 Accepted (2026-10-12); revised (2026-12-09).
 Amends [DR-089](089-judge-replies-take-the-machines-shapes.md).
+Amended by [DR-123](123-check-the-outcome-before-delivery.md).
 
 ## Context
 
@@ -18,11 +19,10 @@ Amends [DR-089](089-judge-replies-take-the-machines-shapes.md).
 ## Decision
 
 - The probe records the shape it finds for every semantic field, a string included.
-- A field whose shape the probe does not reveal has no recorded shape: the reconciler admits any JSON value there, and the machine's own guard decides it after delivery.
+- A field whose shape the probe does not reveal has no recorded shape: any JSON value there passes the shape check, leaving admission to the machine's own guard under [DR-123](123-check-the-outcome-before-delivery.md).
 - A recorded shape, a string included, stays enforced with DR-089 §1's validation error and correction; the judge prompt names each recorded non-string shape and otherwise shows the authored placeholder, or `<value>` where none was authored and no shape is recorded, never `<string>` for a shape it does not know.
 
 ## Consequences
 
 - A reply the machine admits is delivered on the first judge reply even where the probe could not read the machine.
-- Where the probe reveals nothing, a reply the machine refuses reaches the machine's own malformed-output arm without a correction, as the forced string did before.
 - An artifact whose registry module bundles an earlier engine keeps that engine's rule until it is rebuilt.

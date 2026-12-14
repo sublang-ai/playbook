@@ -133,6 +133,8 @@ meta.md       The spec of specs
 | [DR-119](decisions/119-player-conversations-belong-to-the-root-call.md) | 119-player-conversations-belong-to-the-root-call.md | Working players share conversations within a root call and its same-session continuations. The Captain keeps one session conversation across jobs. |
 | [DR-120](decisions/120-playbook-installs-the-agent-sdks.md) | 120-playbook-installs-the-agent-sdks.md | Playbook installs the Claude and Codex SDKs directly and uses Cligent `^0.41.0` for runtime readiness and repair guidance |
 | [DR-121](decisions/121-repository-entry-claims.md) | 121-repository-entry-claims.md | Both entry modes check only overlapping scopes, recover missing idle admission state, retire claims atomically and avoid temporary storage on macOS and Windows |
+| [DR-122](decisions/122-pr-follows-github.md) | 122-pr-follows-github.md | PR follows the exact GitHub delivery across retries, requests eligible auto-merge at publication and confirms the merge independently of local cleanup |
+| [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Live governed outcomes must select their marked arm before delivery, sharing the judge correction budget. A stop explains established work, uncertainty and the next action |
 
 ## Packages
 
