@@ -7,8 +7,8 @@
 
 Planned on `fix-v20-job-resume` from `b864450c` (2026-12-13).
 DECIDE amended [DR-114](../decisions/114-a-call-continues-until-its-step-has-an-outcome.md) in `e8eaadb7`, reviewed through `5d191dd4` and `b864450c`.
-Tasks 1 and 2 are implemented.
-Task 3 remains pending.
+All three implementation tasks are complete.
+The task 3 commit records local verification and the installed tarball digest.
 Independent REVIEW, Boss acceptance, delivery and release qualification are later steps.
 
 ## Intent
@@ -20,7 +20,7 @@ The downstream “Forward migration blocker” report and `legacy.json` show bot
 
 - [x] One reading of earlier player checkpoints across runtime, shell and host, with the full pre-turn comparison intact.
 - [x] Integration coverage from published 20.0.0 sessions for every migration case, including actionable recovery when a call cannot resume.
-- [ ] Corrected 21.0.0 changelog and preparation record, with results for the corrected candidate distinguished from outstanding qualification.
+- [x] Corrected 21.0.0 changelog and preparation record, with results for the corrected candidate distinguished from outstanding qualification.
 
 ## Tasks
 
@@ -37,7 +37,7 @@ Exclude `.gitattributes`, `spex.yaml`, `spex.lock`, `spex-packages/` and ignored
    Extend the fixture to parked failures, interrupted first calls and answers, nested waits, parallel DECIDE proposals, dismissed work and changed definitions.
    Correct any remaining continuation failures and implement the ledger-based interrupted-answer report [[recovery-27](../packages/recovery.md#recovery-27)].
    Verify the offered actions and what happens when Boss selects them.
-3. [ ] **Record the fix in 21.0.0 and verify the candidate.**
+3. [x] **Record the fix in 21.0.0 and verify the candidate.**
    Update the 21.0.0 entry in `CHANGELOG.md` and `docs/releases/21.0.0-preparation.md`.
    In both, qualify compatibility by recorded definitions and coordinated writer upgrades, explain any nonresumable case and Boss's options, and list the evidence to repeat on the new head.
    Run Verification and record the commands, results and outstanding release gates without crediting evidence from `340b3d8b` or its merge to the corrected candidate.
