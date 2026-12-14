@@ -480,6 +480,14 @@ Host setup or initialization failure shall exit `1`; once the Boss turn starts, 
 After a successful durable hand-off, the one-turn process shall not invoke semantic host or shell disposal, because the stored logical session remains continuable; process exit owns only ephemeral transport teardown.
 The normal CLI entry shall allow stdout and stderr to drain before process exit, and a backpressured buffered reply shall not report success before the stream's drain boundary.
 
+#### playbook-cli-119
+
+When restoring a Captain session, the shared CLI and SDK host shall check the complete shell snapshot before admitting a Boss turn or reporting an interruption ([DR-114](../decisions/114-a-call-continues-until-its-step-has-an-outcome.md)):
+
+1. Establish the authoritative ledger [[playbook-captain-50](playbook-captain.md#playbook-captain-50)], recover any interrupted position [[recovery-27](recovery.md#recovery-27)] and attach only eligible hints [[session-storage-6](session-storage.md#session-storage-6)].
+2. Take the detached, validated source [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] and fill only an absent `recoveryCheckpoint.call` for each eligible player invocation [[recovery-2](recovery.md#recovery-2)]. Keep this in-memory value fixed as the expected snapshot and supply it to shell restore [[playbook-captain-42](playbook-captain.md#playbook-captain-42)].
+3. Require the immediate shell export [[playbook-captain-41](playbook-captain.md#playbook-captain-41)] to equal that value by strict deep equality. A missing export or any difference, including in a reconstructed call, shall fail initialization before any provider call.
+
 #### playbook-cli-23
 
 The lifecycle below uses the shared schema-7 envelope and token-free recovery projection [[session-storage-2](session-storage.md#session-storage-2)] [[session-storage-7](session-storage.md#session-storage-7)] ([DR-049](../decisions/049-portable-session-contract.md)).
@@ -1416,6 +1424,22 @@ When the CLI suite exercises help, listing, and managed grammar, it shall fail u
 #### playbook-cli-21
 
 When the integration suite exercises `playbook run` through the actual `createPlaybookCaptainShell` and actual no-presenter cligent runtime with deterministic adapters and synthetic configured registries, the suite shall fail unless one positional and verbatim stdin each enter one exact Captain Boss turn; `/code` completes nested REVIEW and resumes the same Coder token only because both role maps bind that role to one player id; statuses stay on stderr and telemetry appears only under `--verbose`; plain and JSON stdout carry only the one Captain reply in their exact formats; the public session id differs from internal UUIDs; no tmux process or presenter is created; and the settled record of a turn whose reply carried a commit's line names that evidence in its snapshot's `reportedEvidence` (verifying [[playbook-cli-18](#playbook-cli-18)], [[playbook-cli-19](#playbook-cli-19)], [[playbook-cli-20](#playbook-cli-20)]).
+
+#### playbook-cli-120
+
+When the integration suite upgrades sessions created with scripted providers by the published `@sublang/playbook@20.0.0` CLI in a temporary `SPEX_HOME`, it shall stop the old writer, retain the working directory, module locations and definitions, upgrade their runtime together with the host and verify by session id that only the expected call data changes on restore [[playbook-cli-119](#playbook-cli-119)]:
+
+| Saved position | Required observation |
+| --- | --- |
+| Coder waiting for Boss in each of `/code` and `/decide` | The coder receives the complete task and the marked question and answer once, as the second exchange of the same call, without the unscoped player token. No completed work repeats [[playbook-cli-20](#playbook-cli-20)]. |
+| Retryable failure | Explicit retry continues a failed player's call with its original input and earlier exchange accounted for, without rerunning a predecessor [[playbook-cli-20](#playbook-cli-20)]. Failed script and direct Captain invocations gain no player call [[playbook-cli-119](#playbook-cli-119)]. |
+| Interrupted call with saved input | `--retry-uncertain` restores the input and reports without execution. A safe retry uses that input only on Boss's choice. For an interrupted answer with unresolved effects, the report explains the blocked retry and names the available reconciliation or abandonment actions [[playbook-cli-22](#playbook-cli-22)]. |
+| Nested CODE → REVIEW question | Only the waiting reviewer takes the answer, then returns through the saved edge once [[playbook-cli-20](#playbook-cli-20)]. |
+| Parallel DECIDE proposals with a pending question | No group checkpoint appears. Only the addressed member takes the answer, preserving other questions and completed proposals [[playbook-cli-20](#playbook-cli-20)]. |
+| Dismissed job | Adoption still continues the retained job without repeating completed work [[playbook-cli-55](#playbook-cli-55)]. |
+| Reopen a continued call that asks another question | The next ordinary save keeps the call identity and updated exchange count and another restore leaves it unchanged [[playbook-cli-23](#playbook-cli-23)] [[playbook-cli-119](#playbook-cli-119)]. |
+| Changed intent in the stored catalog's current definitions | The host refuses the incompatible definition before the turn [[playbook-cli-23](#playbook-cli-23)]. |
+| Change only the restored export | The host refuses each change before provider execution, whether a different valid call replaces a reconstructed or existing one, or an unrelated member changes alongside a correct conversion [[playbook-cli-119](#playbook-cli-119)]. |
 
 #### playbook-cli-24
 
