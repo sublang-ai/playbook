@@ -10,6 +10,8 @@ import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createPrCaller } from './fixtures/pr-caller.js';
+
 import { createWorktreeHostCapabilities } from '../code.playbook/host-capabilities.js';
 import createRuntime, {
   type PlaybookPorts,
@@ -67,19 +69,24 @@ function gate() {
 
 function controlledGitHub(delivery: typeof PR) {
   const observations: string[] = [];
+  const events: string[] = [];
+  let loseCreationReply = false;
   const creations: { title: string; body: string; base: string; branch: string }[] = [];
   const previous: PullRequest[] = [];
   const lookups: PullRequest[][] = [];
   let open: PullRequest | undefined;
   return {
     observations,
+    events,
     creations,
+    loseNextCreationReply() { loseCreationReply = true; },
     lookups,
     target: { repository: REPOSITORY, base: BASE },
     rules: { required: undefined as MergeMethod | undefined, allowed: ['merge', 'squash', 'rebase'] as MergeMethod[] },
     setOpen(pr: PullRequest) { open = pr; },
     addPrior(pr: PullRequest) { previous.push(pr); },
     findDeliveries() {
+      events.push('read deliveries');
       const found = [...previous, ...(open ? [open] : [])];
       lookups.push(found.map((pr) => ({ ...pr })));
       return found;
@@ -88,10 +95,17 @@ function controlledGitHub(delivery: typeof PR) {
     create(title: string, body: string, head: string) {
       if (open) throw new Error('there is already an open pull request');
       creations.push({ title, body, base: BASE, branch: BRANCH });
+      events.push(`create ${delivery.pullRequestUrl}`);
       open = { ...delivery, headRepository: REPOSITORY, head };
+      if (loseCreationReply) {
+        loseCreationReply = false;
+        events.push('creation reply lost');
+        throw new Error('creation reply lost');
+      }
     },
     observe() {
       if (!open) throw new Error('there is no open pull request to confirm');
+      events.push(`observe ${open.pullRequestUrl}`);
       observations.push(open.head);
       return open;
     },
@@ -160,8 +174,10 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
   const controller = new AbortController();
   const calls: { prompt: string; options: PlayerCallOptions }[] = [];
   const accepted: unknown[] = [];
+  const traces: PlaybookTraceEvent[] = [];
   const statuses: string[] = [];
   const waits: (PlaybookRuntimeSnapshot | undefined)[] = [];
+  const confirmations: (PlaybookRuntimeSnapshot | undefined)[] = [];
   const judgePrompts: string[] = [];
   const coder: (() => Promise<string> | string)[] = [];
   const judge: unknown[] = [];
@@ -183,8 +199,8 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     async callPlaybook() { throw new Error('publication must finish before calling a child'); },
     async recordStep(step, position) {
       if (step.kind !== 'script') return;
-      expect(step.stateId).toBe('waitForChecks');
-      waits.push(position);
+      expect(['waitForChecks', 'mergePullRequest']).toContain(step.stateId);
+      (step.stateId === 'waitForChecks' ? waits : confirmations).push(position);
       controller.abort();
       controller.signal.throwIfAborted();
     },
@@ -192,6 +208,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     async emitTelemetry(event) {
       if (event.topic !== 'playbook.trace') return;
       const trace = event.payload as PlaybookTraceEvent;
+      traces.push(trace);
       if (trace.type === 'outcome.accepted') accepted.push(trace.payload);
     },
   };
@@ -206,21 +223,30 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     playbookId: 'pr',
     sessionId,
     rootSessionId,
-    ...(nested ? { parentSessionId: rootSessionId, parentCallId: 'unrelated-caller-pr', depth: 1 } : { depth: 0 }),
+    ...(nested ? { parentSessionId: rootSessionId, depth: 1 } : { depth: 0 }),
     ports,
   };
-  await runtime.init(session);
+  const caller = nested ? await createPrCaller(runtime, session, { ...capabilities, authority: { cwd: repo } }) : undefined;
+  if (caller) runtimes.push(caller.runtime);
+  else await runtime.init(session);
 
-  const send = (text: string) => runtime.handleBossInput({ text, signal: controller.signal });
+  const send = async (text: string) => caller
+    ? (await caller.send(text, controller.signal)).child
+    : runtime.handleBossInput({ text, signal: controller.signal });
   const branchHeads = () => git(remote, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads');
   const addExisting = async (pins: Partial<PullRequest> = {}) => {
     await git(repo, 'push', '-q', 'origin', `${pins.head ?? lastCodeCommit}:refs/heads/${BRANCH}`);
     github.setOpen({ ...delivery, headRepository: REPOSITORY, head: lastCodeCommit, ...pins });
   };
-  const push = async () => {
+  const push = async (loseReply = false) => {
+    github.events.push(`push ${head}:refs/heads/${BRANCH}`);
     pushes.push(head);
     await git(repo, 'push', '-q', 'origin', `${head}:refs/heads/${BRANCH}`);
     await git(repo, 'branch', `--set-upstream-to=origin/${BRANCH}`, BRANCH);
+    if (loseReply) {
+      github.events.push('push reply lost');
+      throw new Error('push reply lost');
+    }
   };
   const cleanReview: ReviewEvidence = { evaluatedRevision: head, scopeBase: baseRevision, verdict: 'clean' };
   const requireExactEvidence = async (review: ReviewEvidence | undefined, verified: string | undefined) => {
@@ -232,7 +258,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     expect(await git(repo, 'log', '-1', '--format=%B', head)).toContain('Verification: retry with backoff PASS');
     return undefined;
   };
-  const deliver = async (policy: MergePolicy, afterPush?: () => Promise<void>) => {
+  const deliver = async (policy: MergePolicy, afterPush?: () => Promise<void>, lostReply?: 'push' | 'create') => {
     github.findDeliveries();
     const prior = github.findOpen();
     if (prior && !sameTarget(prior)) return 'The existing pull request targets a different branch or repository.';
@@ -244,11 +270,20 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     if (github.rules.required) expect(policy).toBe(github.rules.required);
     if (policy !== 'repository') expect(github.rules.allowed).toContain(policy);
     const publishedHead = await git(remote, 'for-each-ref', '--format=%(objectname)', `refs/heads/${BRANCH}`);
-    if (publishedHead !== head) await push();
-    else await git(repo, 'branch', `--set-upstream-to=origin/${BRANCH}`, BRANCH);
+    if (publishedHead !== head) {
+      try { await push(lostReply === 'push'); } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'push reply lost') throw error;
+        github.findDeliveries();
+        expect(await git(remote, 'rev-parse', `refs/heads/${BRANCH}`)).toBe(head);
+      }
+    } else await git(repo, 'branch', `--set-upstream-to=origin/${BRANCH}`, BRANCH);
     if (!prior) {
       const record = await git(repo, 'log', '--format=%B', `${baseRevision}..${head}`);
-      github.create('Retry with backoff', `${record}\n\nCloses #12`, head);
+      if (lostReply === 'create') github.loseNextCreationReply();
+      try { github.create('Retry with backoff', `${record}\n\nCloses #12`, head); } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'creation reply lost') throw error;
+        expect(github.findDeliveries()).toMatchObject([{ ...delivery, head }]);
+      }
     }
     await afterPush?.();
     const observed = github.observe();
@@ -263,7 +298,7 @@ async function fixture({ nested = false, dirty = false, delivery = PR, withDesig
     ].join('\n');
   };
 
-  return { repo, remote, baseRevision, designRevision, lastCodeCommit, head, cleanReview, delivery, github, capabilities, session, runtime, calls, accepted, statuses, waits, judgePrompts, coder, judge, pushes, send, branchHeads, addExisting, requireExactEvidence, deliver };
+  return { repo, remote, baseRevision, designRevision, lastCodeCommit, head, cleanReview, delivery, github, capabilities, session, runtime, caller, calls, accepted, traces, statuses, waits, confirmations, judgePrompts, coder, judge, pushes, send, branchHeads, addExisting, requireExactEvidence, deliver };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -297,6 +332,13 @@ function expectOpening(host: Fixture, policy: MergePolicy, candidate: unknown = 
   expect(host.waits).toHaveLength(1);
   expect(host.accepted.at(-1)).toEqual(accepted('waitForChecks', 'opened'));
   expect(host.statuses).toContain('→ opened');
+  if (host.caller) {
+    expect(host.caller.requests).toMatchObject([{ playbookId: 'pr' }]);
+    expect(host.traces).toContainEqual(expect.objectContaining({
+      playbookId: 'pr', parentCallId: host.caller.requests[0]!.callId,
+      parentSessionId: host.session.rootSessionId, depth: 1,
+    }));
+  }
   expect(host.waits[0]).toMatchObject({
     recoveryCheckpoint: {
       stateId: 'waitForChecks',
@@ -502,32 +544,32 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expectOpening(host, 'repository');
   });
 
-  it.each([
-    { prior: 'closed unmerged', choice: 'stop' },
-    { prior: 'closed unmerged', choice: 'replace' },
-    { prior: 'closed unmerged', choice: 'later work' },
-    { prior: 'merged at another head', choice: 'stop' },
-    { prior: 'merged at another head', choice: 'replace' },
-    { prior: 'merged at another head', choice: 'later work' },
-  ] as const)('asks before replacing a delivery $prior and respects $choice on continuation', async ({ prior, choice }) => {
-    const host = await fixture({ delivery: pullRequestPins('18') });
+  it.each([false, true].flatMap((nested) =>
+    (['closed unmerged', 'merged at another head', 'ambiguous matches'] as const).flatMap((prior) =>
+      (['stop', 'replace', 'later work'] as const).map((choice) => ({ nested, prior, choice }))),
+  ))('asks before replacing $prior and respects $choice through caller = $nested', async ({ nested, prior, choice }) => {
+    const host = await fixture({ nested, delivery: pullRequestPins('18') });
     const previous: PullRequest = {
       ...PR, headRepository: REPOSITORY,
-      head: prior === 'closed unmerged' ? host.head : host.lastCodeCommit,
-      state: prior === 'closed unmerged' ? 'CLOSED' : 'MERGED',
+      head: prior === 'merged at another head' ? host.lastCodeCommit : host.head,
+      state: prior === 'merged at another head' ? 'MERGED' : 'CLOSED',
     };
-    host.github.addPrior(previous);
-    const question = `Pull request #12 (${PR.pullRequestUrl}) is ${prior} at ${previous.head}. Should I publish a new pull request for ${host.head}, or stop?`;
+    const priorDeliveries = prior === 'ambiguous matches'
+      ? [previous, { ...previous, ...pullRequestPins('17') }] : [previous];
+    for (const candidate of priorDeliveries) host.github.addPrior(candidate);
+    const question = prior === 'ambiguous matches'
+      ? `Both #12 and #17 match this delivery. Which should a new PR replace, or should I stop?`
+      : `Pull request #12 (${PR.pullRequestUrl}) is ${prior} at ${previous.head}. Should I publish a new pull request for ${host.head}, or stop?`;
     const stopped = 'Boss chose to stop. The prior pull request and delivery branch remain unchanged; no replacement was published.';
     const later = { ...pullRequestPins('19'), headRepository: REPOSITORY, head: host.head, state: 'CLOSED' as const };
     const laterQuestion = `GitHub now also shows closed pull request #19 (${later.pullRequestUrl}). Your replacement authorization covered only #12. Which delivery should I replace, or should I stop?`;
     host.coder.push(() => {
-      expect(host.github.findDeliveries()).toEqual([previous]);
+      expect(host.github.findDeliveries()).toEqual(priorDeliveries);
       return question;
     }, async () => {
       if (choice === 'replace') return host.deliver('repository');
       const observed = host.github.findDeliveries();
-      expect(observed).toEqual(choice === 'later work' ? [previous, later] : [previous]);
+      expect(observed).toEqual(choice === 'later work' ? [...priorDeliveries, later] : priorDeliveries);
       return choice === 'stop' ? stopped : laterQuestion;
     });
     host.judge.push({ guard: 'needsBossReply' }, { type: 'BOSS_REPLY' }, choice === 'replace'
@@ -556,7 +598,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     expect(host.calls[1]!.options.resume).toBe('publication');
     expect(host.calls[1]!.prompt).toContain(`Boss ⟶\n${answer}`);
     expect(host.statuses.filter((status) => status.includes(question))).toEqual([`coder asks: ${question}`]);
-    expect(host.github.lookups).toEqual([[previous], choice === 'later work' ? [previous, later] : [previous]]);
+    expect(host.github.lookups).toEqual([priorDeliveries, choice === 'later work' ? [...priorDeliveries, later] : priorDeliveries]);
     expect(host.capabilities.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification))
       .toEqual(['unchanged', 'unchanged']);
     if (choice === 'replace') {
@@ -863,5 +905,112 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
       .toEqual(['unchanged', 'unchanged']);
     expect(host.github.creations).toHaveLength(1);
     expectOpening(host, 'squash');
+  });
+});
+
+// These cases exercise the governed opening boundary. The script integration
+// suite owns subsequent polling, merge confirmation and local-update behavior.
+describe('opening delivery states directly and through a caller (playbook-71)', () => {
+  it.each([false, true].flatMap((nested) =>
+    (['new', 'up-to-date', 'lost push reply', 'lost creation reply'] as const).flatMap((publication) =>
+      (['brief', 'detailed'] as const).map((wording) => ({ nested, publication, wording }))),
+  ))('accepts $publication with $wording wording through caller = $nested', async ({ nested, publication, wording }) => {
+    const host = await fixture({ nested, dirty: true });
+    if (publication === 'up-to-date') await host.addExisting({ head: host.head, state: 'OPEN' });
+    const index = await readFile(join(host.repo, '.git', 'index'));
+    const localBefore = await git(host.repo, 'status', '--porcelain=v1');
+    const input = deliveryInput(host);
+    const lead = publication === 'up-to-date' ? 'Everything up-to-date.' : 'The branch is available.';
+    const report = wording === 'brief'
+      ? `${lead} Reused or created #12: ${PR.pullRequestUrl}, OPEN at ${host.head}.`
+      : `${lead}\nGitHub confirms ${REPOSITORY}:${BRANCH} into ${REPOSITORY}:${BASE} at ${host.head}; ${PR.pullRequestUrl} is OPEN. Review and verification cover ${host.baseRevision}..${host.head}.`;
+    host.coder.push(async () => {
+      await host.deliver('repository', undefined, publication === 'lost push reply' ? 'push' : publication === 'lost creation reply' ? 'create' : undefined);
+      return report;
+    });
+    host.judge.push(opened('repository'));
+
+    await host.send(input);
+
+    expectOpening(host, 'repository');
+    expect(host.waits[0]?.recoveryCheckpoint?.machine).toMatchObject({ context: { coderOutput: report } });
+    for (const pin of [...Object.values(PR), host.head]) {
+      expect(host.waits[0]?.recoveryCheckpoint?.prompt).toContain(`'${pin}'`);
+    }
+    if (host.caller) expect(host.caller.requests).toMatchObject([{ playbookId: 'pr', text: input }]);
+    expect(host.pushes).toEqual(publication === 'up-to-date' ? [] : [host.head]);
+    expect(host.github.creations.map(({ base, branch }) => ({ base, branch })))
+      .toEqual(publication === 'up-to-date' ? [] : [{ base: BASE, branch: BRANCH }]);
+    expect(await git(host.remote, 'rev-parse', `refs/heads/${BRANCH}`)).toBe(host.head);
+    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(host.head);
+    expect(await git(host.repo, 'status', '--porcelain=v1')).toBe(localBefore);
+    expect(await readFile(join(host.repo, '.git', 'index'))).toEqual(index);
+    if (publication.startsWith('lost')) {
+      const lost = publication === 'lost push reply' ? 'push reply lost' : 'creation reply lost';
+      const events = host.github.events;
+      const lostAt = events.indexOf(lost);
+      const reconciledAt = events.indexOf('read deliveries', lostAt + 1);
+      expect(lostAt).toBeGreaterThan(-1);
+      expect(reconciledAt).toBeGreaterThan(lostAt);
+      expect(events.lastIndexOf(`observe ${PR.pullRequestUrl}`)).toBeGreaterThan(reconciledAt);
+      if (publication === 'lost push reply') {
+        expect(events.indexOf(`create ${PR.pullRequestUrl}`)).toBeGreaterThan(reconciledAt);
+      }
+    }
+  });
+
+  it.each([false, true].flatMap((nested) =>
+    (['already merged', 'merged with deleted ref', 'Coder already waited and merged'] as const)
+      .map((state) => ({ nested, state })),
+  ))('routes $state to exact confirmation through caller = $nested', async ({ nested, state }) => {
+    const host = await fixture({ nested });
+    const coderActed = state === 'Coder already waited and merged';
+    const removeRef = state === 'merged with deleted ref';
+    const recordMerge = async () => {
+      await git(host.remote, 'update-ref', `refs/heads/${BASE}`, host.head);
+      if (removeRef) await git(host.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`);
+      host.github.setOpen({ ...PR, headRepository: REPOSITORY, head: host.head, state: 'MERGED' });
+    };
+    if (!coderActed) {
+      await host.addExisting({ head: host.head, state: 'OPEN' });
+      await recordMerge();
+    }
+    const report = coderActed
+      ? `I went further: waited for checks and merged ${PR.pullRequestUrl}. The full head was ${host.head}.`
+      : `Nothing to publish: GitHub records #12 MERGED at ${host.head}, ${PR.pullRequestUrl}.`;
+    host.coder.push(async () => {
+      if (coderActed) {
+        await host.deliver('repository');
+        await recordMerge();
+      }
+      expect(host.github.findDeliveries()).toMatchObject([{ ...PR, head: host.head, state: 'MERGED' }]);
+      expect(await git(host.remote, 'rev-parse', `refs/heads/${BASE}`)).toBe(host.head);
+      return report;
+    });
+    const candidate = { guard: 'reportedMerged', ...PR };
+    host.judge.push(candidate);
+
+    await host.send(REQUEST);
+
+    expect(host.waits).toEqual([]);
+    expect(host.accepted).toEqual([accepted('mergePullRequest', 'reportedMerged')]);
+    expect(host.confirmations).toHaveLength(1);
+    expect(host.confirmations[0]?.recoveryCheckpoint).toMatchObject({
+      stateId: 'mergePullRequest',
+      machine: { context: { ...PR, publishedHead: host.head, mergeAction: 'confirm-only', coderOutput: report } },
+    });
+    const command = host.confirmations[0]?.recoveryCheckpoint?.prompt;
+    for (const pin of [...Object.values(PR), host.head, 'confirm-only']) expect(command).toContain(`'${pin}'`);
+    expect(host.capabilities.effectLedger.snapshot().boundaries).toMatchObject([{
+      sourceStateId: 'openPullRequest', semanticCandidate: candidate,
+      physicalReceipt: { classification: 'unchanged', baseline: { head: host.head }, after: { head: host.head } },
+    }]);
+    expect(host.pushes).toEqual(coderActed ? [host.head] : []);
+    expect(host.github.creations.map(({ base, branch }) => ({ base, branch })))
+      .toEqual(coderActed ? [{ base: BASE, branch: BRANCH }] : []);
+    expect(await git(host.repo, 'branch', '--show-current')).toBe(BRANCH);
+    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(host.head);
+    if (removeRef) expect(await host.branchHeads()).not.toContain(`refs/heads/${BRANCH}`);
+    if (host.caller) expect(host.caller.requests).toMatchObject([{ playbookId: 'pr', text: REQUEST }]);
   });
 });

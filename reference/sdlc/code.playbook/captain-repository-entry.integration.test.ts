@@ -31,8 +31,8 @@ import { runPlaybookCli } from './bin/playbook.js';
 import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
 import code from './code.registry.js';
 import { setupDeliveryRemote } from './fixtures/dev-delivery-github.mjs';
-import { AFTER_PR_MARKER, wrapPrDeliveryRegistry } from './test-support/pr-delivery-faults.js';
-import { preparePrDeliveryScenario } from './test-support/pr-delivery-scenario.js';
+import { AFTER_PR_MARKER, wrapPrDeliveryRegistry, type PrDeliveryFaultScenario } from './test-support/pr-delivery-faults.js';
+import { preparePrDeliveryScenario, type PrDeliveryPath } from './test-support/pr-delivery-scenario.js';
 import { discardSessionUncertain, openSessionHost } from './session-host.js';
 import { createSessionStore } from './session-store.js';
 import type { PlaybookHostConstructionCapabilities } from './playbook-captain.js';
@@ -1019,17 +1019,23 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
     };
   }
 
-  it.each(['nested-stop', 'caller-stop', 'open-stop', 'caller-open', 'unrelayed-stop'] as const)(
-    'reports the attributable delivery through %s and reopen', async (scenario) => {
+  const stoppedPaths: { scenario: PrDeliveryFaultScenario; path: PrDeliveryPath }[] = [
+    ...(['nested-stop', 'caller-stop', 'open-stop', 'caller-open', 'unrelayed-stop'] as const)
+      .map(scenario => ({ scenario, path: 'opened' as const })),
+    ...(['reported-merged', 'wait-merged', 'repair-race'] as const).flatMap(path =>
+      (['confirmation-stop', 'nested-stop', 'caller-stop'] as const).map(scenario => ({ scenario, path }))),
+  ];
+  it.each(stoppedPaths)(
+    'reports the attributable delivery through $path / $scenario and reopen', async ({ scenario, path }) => {
       const f = await repositoryEntryFixture('embedded', 'committed', ids, {
         wrapRegistry: wrapPrDeliveryRegistry(scenario),
       });
-      const delivery = await preparePrDeliveryScenario(f, { refuseMerge: scenario === 'caller-open' });
+      const delivery = await preparePrDeliveryScenario(f, { refuseMerge: scenario === 'caller-open', path });
       const { github } = delivery;
       const { saved, records, replay, sessionId } = await f.turn(`/dev ${delivery.request}`);
       const head = delivery.evaluatedHead!;
       const callerStopped = ['caller-stop', 'caller-open', 'unrelayed-stop'].includes(scenario);
-      const merged = scenario !== 'open-stop' && scenario !== 'caller-open';
+      const merged = scenario !== 'open-stop' && scenario !== 'caller-open' && scenario !== 'confirmation-stop';
       const relayed = scenario !== 'unrelayed-stop';
       const eligible = merged && relayed;
       const events = github.events();
@@ -1037,9 +1043,10 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
         expect.objectContaining({ operation: 'create', head }),
       );
       const observedMerge = events.filter(event => event.operation === 'observe-merge' && event.state === 'MERGED');
-      if (merged) {
+      if (merged || scenario === 'confirmation-stop') {
         const mergeCommit = github.remote('rev-parse', github.baseBranch);
-        expect(observedMerge).toContainEqual(expect.objectContaining({ head, mergeCommit }));
+        if (merged) expect(observedMerge).toContainEqual(expect.objectContaining({ head, mergeCommit }));
+        else expect(observedMerge).toEqual([]);
         expect(github.remote('rev-list', '--parents', '-1', mergeCommit)).toBe(`${mergeCommit} ${delivery.base} ${head}`);
       } else {
         expect(observedMerge).toEqual([]);
@@ -1050,18 +1057,20 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
       expect(saved.snapshot.mode).toBe('engaged.parked');
       expect(saved.snapshot.frames.map(frame => frame.playbookId)).toEqual(callerStopped ? ['dev'] : ['dev', 'pr']);
       expect(saved.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
-      const stoppedScript = merged ? 'updateLocalDefault' : 'waitForChecks';
+      const stoppedScript = scenario === 'confirmation-stop' ? 'mergePullRequest' : merged ? 'updateLocalDefault' : 'waitForChecks';
       const diagnostic = callerStopped ? 'The step offers no outcome for an unresolved policy choice.' :
         `IR-126 injected invocation failure at ${stoppedScript}.`;
       const cause = callerStopped ? 'no-outcome' : 'runtime-defect';
       expect(saved.snapshot.lastError).toMatchObject({ message: expect.stringContaining(diagnostic), cause: { code: cause } });
 
-      const prMeaning = merged ? 'Pull request merged' : 'PR opening reported and accepted';
+      const prMeaning = merged ? 'Pull request merged' : path === 'reported-merged'
+        ? 'Merge reported, awaiting confirmation' : 'PR opening reported and accepted';
       const prIds = [
         { name: 'pullRequest', value: github.pullRequest }, { name: 'pullRequestUrl', value: github.pullRequestUrl },
         { name: 'pullRequestRepository', value: github.repository }, { name: 'pullRequestBase', value: github.baseBranch },
         { name: 'deliveryBranch', value: github.branch }, { name: 'publishedHead', value: head },
       ];
+      const made = [delivery.irCommit, head, ...(delivery.repairedHead ? [delivery.repairedHead] : [])];
       const projection = {
         rootSessionId: saved.snapshot.frames[0].sessionId, command: '/dev', complete: eligible,
         milestones: [
@@ -1071,7 +1080,7 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
             identifiers: [{ name: 'finalEvaluatedRevision', value: head }] },
           ...(relayed ? [{ key: 'pr/pr', meaning: prMeaning, complete: merged, identifiers: prIds }] : []),
         ],
-        commits: [delivery.irCommit, head].map(oid => ({ oid, standing: 'made', branch: github.branch })),
+        commits: made.map(oid => ({ oid, standing: 'made', branch: github.branch })),
       };
       const stop = saved.snapshot.journal.findLast(entry => entry.kind === 'outcome').payload;
       expect(stop.delivery).toEqual(projection);
@@ -1084,7 +1093,7 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
           prIds.map(({ name, value }) => ` · ${name}=${value}`).join('')] : []),
         `Progress /dev: Reviewed local work · finalEvaluatedRevision=${head}`,
         `Progress /dev: Local branch prepared · branch=${github.branch} · baseRevision=${delivery.base}`,
-        `Commits /dev: made ${delivery.irCommit} ⎇ ${github.branch} · made ${head} ⎇ ${github.branch}`,
+        `Commits /dev: ${made.map(oid => `made ${oid} ⎇ ${github.branch}`).join(' · ')}`,
       ];
       expect(lines.slice(0, summary.length)).toEqual(summary);
       const diagnosticLine = lines.indexOf(`✕ ${cause}`);
@@ -1098,6 +1107,28 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
             ledger: expect.objectContaining({ lastError: saved.snapshot.lastError }),
           }),
         }));
+      }
+
+      const scripts = records.filter(record => record.topic === 'playbook.script').map(record => record.payload);
+      if (path === 'reported-merged') {
+        expect(scripts.some(script => script.stateId === 'waitForChecks')).toBe(false);
+        expect(f.calls.some(call => call.step === 'diagnosis')).toBe(false);
+      }
+      if (path === 'wait-merged') {
+        expect(scripts).toContainEqual(expect.objectContaining({ stateId: 'waitForChecks', exitStatus: 0 }));
+        expect(f.calls.some(call => call.step === 'diagnosis')).toBe(false);
+      }
+      if (path === 'repair-race') {
+        expect(scripts).toContainEqual(expect.objectContaining({ stateId: 'waitForChecks', exitStatus: 1 }));
+        expect(scripts).toContainEqual(expect.objectContaining({ stateId: 'publishFix', exitStatus: 1 }));
+        expect(scripts.some(script => script.stateId === 'waitForFixChecks')).toBe(false);
+        expect(delivery.repairedHead).not.toBe(head);
+        expect(github.remote('rev-parse', github.branch)).toBe(head);
+        expect(projection.milestones.some(milestone => milestone.meaning === 'Repaired PR head confirmed')).toBe(false);
+      }
+      if (path !== 'opened') {
+        expect(events).toContainEqual(expect.objectContaining({ operation: 'external-merge', head }));
+        expect(events.some(event => event.operation === 'merge' || event.operation === 'merge-refused')).toBe(false);
       }
 
       // Close and reopen must spend no further provider calls or repository work.

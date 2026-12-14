@@ -31,9 +31,11 @@ const fixtureFile = fileURLToPath(import.meta.url);
 /**
  * Attach a local bare origin to an initialized worktree on main.
  * @param {{ cwd: string, root: string, env?: NodeJS.ProcessEnv, refuseMerge?: boolean,
+ *   mergeOnChecks?: boolean, failInitialChecks?: boolean,
  *   check?: { file: string, contents: string } }} options
  */
-export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false, check }) {
+export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false,
+  mergeOnChecks = false, failInitialChecks = false, check }) {
   const fixtureRoot = join(root, 'delivery-remote');
   const origin = join(fixtureRoot, 'origin.git');
   const bin = join(fixtureRoot, 'bin');
@@ -61,6 +63,8 @@ export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false, 
     DEV_DELIVERY_STATE: stateFile,
     DEV_DELIVERY_EVENTS: eventsFile,
     DEV_DELIVERY_REFUSE_MERGE: refuseMerge ? '1' : '0',
+    DEV_DELIVERY_MERGE_ON_CHECKS: mergeOnChecks ? '1' : '0',
+    DEV_DELIVERY_FAIL_INITIAL_CHECKS: failInitialChecks ? '1' : '0',
     DEV_DELIVERY_CHECK_FILE: check?.file ?? 'retry-status.txt',
     DEV_DELIVERY_CHECK_CONTENTS: check?.contents ?? 'READY\n',
   };
@@ -105,6 +109,9 @@ export function setupDeliveryRemote({ cwd, root, env = {}, refuseMerge = false, 
     origin,
     local,
     remote,
+    mergeExternally() {
+      execFileSync(process.execPath, [fixtureFile, 'merge'], { cwd, env: fixtureEnv, encoding: 'utf8' });
+    },
     /** @returns {DeliveryEvent[]} */
     events() {
       return readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
@@ -177,6 +184,15 @@ function mergePullRequest(state, fields, query) {
     record('merge-refused', { head, method: fields.method, baseHead });
     throw new Error('Repository policy refused the merge submission');
   }
+  mergeExactHead(state, 'merge');
+  return { data: { mergePullRequest: { pullRequest: { id: pullRequestId } } } };
+}
+
+function mergeExactHead(state, operation) {
+  const head = pullRequestFacts(state).headRefOid;
+  requireFixture(!state.mergeCommit, 'The pull request is already merged');
+  const baseHead = remoteGit('rev-parse', baseRef);
+  remoteGit('merge-base', '--is-ancestor', baseHead, head);
   // Since the default tip is an ancestor, Git can use the head's tree for a two-parent merge.
   const mergeCommit = remoteGit(
     '-c', 'user.name=Delivery Test', '-c', 'user.email=delivery-test@example.invalid',
@@ -184,8 +200,7 @@ function mergePullRequest(state, fields, query) {
   );
   remoteGit('update-ref', baseRef, mergeCommit, baseHead);
   writePullRequest({ ...state, mergedHead: head, mergeCommit });
-  record('merge', { head, method: fields.method, baseHead, mergeCommit });
-  return { data: { mergePullRequest: { pullRequest: { id: pullRequestId } } } };
+  record(operation, { head, method: 'MERGE', baseHead, mergeCommit });
 }
 
 function options(args, allowed, fieldMode = false) {
@@ -209,8 +224,13 @@ function graphQl(args) {
   const fields = options(args.slice(2), ['query', 'owner', 'name', 'number', 'branch', 'pr', 'head', 'method'], true);
   const { query } = fields;
   requireFixture(query, 'GraphQL query is required');
-  const state = readPullRequest();
+  let state = readPullRequest();
   if (query.startsWith('mutation MergeChecked(')) return mergePullRequest(state, fields, query);
+
+  if (query.startsWith('query ObserveChecks(') && process.env.DEV_DELIVERY_MERGE_ON_CHECKS === '1' && !state.mergeCommit) {
+    mergeExactHead(state, 'external-merge');
+    state = readPullRequest();
+  }
 
   requireFixture(fields.owner === owner && fields.name === name, 'Unexpected GraphQL repository');
   const repo = { url: repoUrl, defaultBranchRef: { name: baseBranch } };
@@ -242,7 +262,8 @@ function graphQl(args) {
   }
   if (observesMerge) record('observe-merge', { head, state: pr.state, mergeCommit });
   if (query.includes('statusCheckRollup')) {
-    const conclusion = conclusionAt(head);
+    const conclusion = process.env.DEV_DELIVERY_FAIL_INITIAL_CHECKS === '1' && !state.mergeCommit && head === state.initialHead
+      ? 'FAILURE' : conclusionAt(head);
     if (!observesMerge) record('check', { head, conclusion });
     const pageInfo = { hasNextPage: false, endCursor: null };
     pr.mergeStateStatus = conclusion === 'SUCCESS' ? 'CLEAN' : 'BLOCKED';
@@ -332,4 +353,8 @@ if (process.argv[1] === fixtureFile && process.argv[2] === 'gh') {
     console.error(error.message);
     process.exitCode = 1;
   }
+}
+
+if (process.argv[1] === fixtureFile && process.argv[2] === 'merge') {
+  mergeExactHead(readPullRequest(), 'external-merge');
 }
