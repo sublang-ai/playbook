@@ -3288,6 +3288,184 @@ describe('DR-032 shared role runtime transition', () => {
     await openLogical.dispose();
   });
 
+  it.each(['IR-048', 'IR-999', 'guard throws'])(
+    'admits a retained envelope only against its reconstructed invocation (%s)',
+    async (task) => {
+      const delivered = vi.fn();
+      const fallback = vi.fn();
+      const machine = createMachine({
+        id: 'retained-guard-admission',
+        context: { task: '', lastError: undefined as unknown },
+        initial: 'ready',
+        states: {
+          ready: {
+            meta: stateMeta('ready', 'Waiting for a task.'),
+            tags: ['playbook.parked'],
+            on: { START: { target: 'work', actions: assign({
+              task: ({ event }) => (event as { task: string }).task,
+            }) } },
+          },
+          work: {
+            meta: roleMeta('work', 'coder', 'Implement the task.'),
+            tags: ['playbook.busy'],
+            invoke: {
+              src: 'player',
+              input: ({ context }) => ({
+                stateId: 'work', role: 'coder', sourceItem: 'RETAINED-GUARD-1',
+                prompt: `Implement ${context.task}.`,
+                result: { complete: 'Output includes `message`, `irNumber`, and `latestCommit`.' },
+              }),
+              onDone: [
+                {
+                  guard: ({ context, event }) => {
+                    if (context.task === 'guard throws') {
+                      throw new Error('recovered guard selection unavailable');
+                    }
+                    const output = (event as { output: Record<string, unknown> }).output;
+                    return output.guard === 'complete' &&
+                      context.task === `IR-${String(output.irNumber)}` &&
+                      output.message === 'Implemented from durable evidence.' &&
+                      output.latestCommit === '2'.repeat(40);
+                  },
+                  target: 'delivered',
+                  actions: [
+                    { type: ACCEPTED_OUTCOME_ACTION_TYPE, params: {
+                      source: 'work', target: 'delivered', acceptedOutcome: 'complete',
+                    } },
+                    ({ event }) => delivered((event as { output: unknown }).output),
+                  ],
+                },
+                { target: 'fallback', actions: () => fallback() },
+              ],
+              onError: { target: 'failed', actions: assign({
+                lastError: ({ event }) => {
+                  const error = (event as { error: Error }).error;
+                  return { name: error.name, message: error.message };
+                },
+              }) },
+            },
+          },
+          delivered: { meta: stateMeta('delivered', 'Delivered.'), tags: ['playbook.parked'] },
+          fallback: { meta: stateMeta('fallback', 'Fallback ran.'), tags: ['playbook.parked'] },
+          failed: { meta: stateMeta('failed', 'The assessment failed.'), tags: ['playbook.parked'] },
+        },
+      });
+      const hostCapabilities = emptyLedgerHostCapabilities({ classifications: ['one-descendant-commit'] });
+      const callPlayer = vi.fn<PlaybookPorts['callPlayer']>(async () => ({
+        status: 'ok', finalText: 'Implemented from durable evidence.',
+      }));
+      const callJudge = vi.fn<PlaybookPorts['callJudge']>(async () =>
+        '{"guard":"complete","irNumber":"048"}');
+      const telemetry: unknown[] = [];
+      const boundSession = session({ ...recordingPorts(callPlayer, telemetry), callJudge });
+      const createRuntime = () => createXStatePlaybookRuntime<EmptyOptions, object>(
+        machine, semanticEvidenceSchema3Spec(),
+      )({ configuredOptions: {}, hostCapabilities });
+      const source = createRuntime();
+      await source.init(boundSession);
+      await source.handleBossInput(bossTurn('IR-048'));
+      const completed = source.exportSnapshot!()!;
+      expect(completed.state.stateId).toBe('delivered');
+      await source.dispose();
+
+      const pending = createActor(machine.provide({ actors: {
+        player: fromPromise(() => new Promise(() => undefined)),
+      } }));
+      pending.start();
+      pending.send({ type: 'START', task });
+      const machinePosition = detachPersistedMachineSnapshot(pending.getPersistedSnapshot());
+      const state = normalizePlaybookSnapshot(pending.getSnapshot());
+      pending.stop();
+      const retained = {
+        ...completed, machine: machinePosition, state, pendingBossQuestions: [],
+        retainedEffectSourceSessionId: boundSession.sessionId,
+        retainedEffectReconciliation: {
+          sourceSessionId: boundSession.sessionId, checkpoint: emptyPlaybookEffectLedger(),
+        },
+      };
+      delivered.mockClear();
+      fallback.mockClear();
+      telemetry.length = 0;
+      const playerCalls = [...callPlayer.mock.calls];
+      const judgeCalls = [...callJudge.mock.calls];
+      const ledger = hostCapabilities.effectLedger.snapshot();
+      expect(ledger.boundaries[0]).toMatchObject({
+        semanticCandidate: { guard: 'complete', irNumber: '048' },
+        finalText: 'Implemented from durable evidence.',
+        correctionBudget: { limit: 1, spent: false },
+        physicalReceipt: { classification: 'one-descendant-commit' },
+      });
+      const acceptedOutput = {
+        guard: 'complete', irNumber: '048', message: 'Implemented from durable evidence.',
+        latestCommit: ledger.boundaries[0]!.physicalReceipt!.commitOid,
+      };
+      const restored = createRuntime();
+      await restored.restore!(boundSession, retained);
+      await restored.handleBossInput(bossTurn(''));
+      if (task === 'IR-048') {
+        expect(restored.describe!().state.stateId).toBe('delivered');
+        expect(delivered.mock.calls).toEqual([[acceptedOutput]]);
+        expect(Object.isFrozen(delivered.mock.calls[0]![0])).toBe(true);
+        expect(restored.exportSnapshot!()).not.toHaveProperty('retainedEffectReconciliation');
+        const snapshot = restored.exportSnapshot!()!;
+        await restored.dispose();
+        const restarted = createRuntime();
+        await restarted.restore!(boundSession, snapshot);
+        await restarted.handleBossInput(bossTurn(''));
+        expect(restarted.describe!().state.stateId).toBe('delivered');
+        expect(delivered.mock.calls).toEqual([[acceptedOutput]]);
+        await restarted.dispose();
+      } else {
+        const assertParked = (runtime: typeof restored) => {
+          const cause = task === 'guard throws'
+            ? { code: 'runtime-defect', evidence: {
+                reason: expect.stringContaining('recovered guard selection unavailable'),
+              } }
+            : { code: 'judge-failed', evidence: {
+                reason: 'saved semantic candidate is invalid',
+              } };
+          expect(runtime.describe!()).toMatchObject({
+            state: { stateId: 'failed' }, pendingQuestions: [],
+            lastError: { cause },
+            actions: [{ id: 'reconcile:unresolved-effect' }, { id: 'abandon:unresolved-effect' }],
+          });
+          expect(runtime.describe!()).not.toHaveProperty('stateDescription');
+          expect(runtime.exportSnapshot!()).toMatchObject({
+            effectLedger: ledger, retainedEffectReconciliation: retained.retainedEffectReconciliation,
+          });
+          expect(delivered.mock.calls).toEqual([]);
+        };
+        assertParked(restored);
+        await expect(restored.apply!({
+          actionId: 'reconcile:unresolved-effect', key: 'guard-refused',
+          signal: new AbortController().signal,
+        })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'no-action' } });
+        assertParked(restored);
+        const snapshot = restored.exportSnapshot!()!;
+        await restored.dispose();
+        const restarted = createRuntime();
+        await restarted.restore!(boundSession, snapshot);
+        assertParked(restarted);
+        await expect(restarted.apply!({
+          actionId: 'reconcile:unresolved-effect', key: 'guard-refused-after-restart',
+          signal: new AbortController().signal,
+        })).resolves.toMatchObject({ disposition: 'executed', run: { outcome: 'no-action' } });
+        assertParked(restarted);
+        await restarted.dispose();
+      }
+      expect(fallback.mock.calls).toEqual([]);
+      expect(callPlayer.mock.calls).toEqual(playerCalls);
+      expect(callJudge.mock.calls).toEqual(judgeCalls);
+      expect(hostCapabilities.effectLedger.snapshot()).toEqual(ledger);
+      expect(hostCapabilities.effectLedger.writeAhead.mock.calls).toEqual([]);
+      const accepted = telemetry.filter((event) => {
+        const record = event as { topic?: unknown; payload?: { type?: unknown } };
+        return record.topic === 'playbook.trace' && record.payload?.type === 'outcome.accepted';
+      });
+      expect(accepted).toHaveLength(task === 'IR-048' ? 1 : 0);
+    },
+  );
+
   it('awaits the durable correction spend before one corrective judge call', async () => {
     let acknowledgeCorrection!: () => void;
     const correctionWriteAcknowledgement = new Promise<void>((resolve) => {
@@ -5574,6 +5752,10 @@ describe('DR-040 deferred Boss continuation', () => {
 
     const restored = createRuntime();
     await restored.restore?.(boundSession, snapshot!);
+    const callsBeforeReconciliation = {
+      player: [...harness.callPlayer.mock.calls],
+      judge: [...harness.callJudge.mock.calls],
+    };
     await expect(
       restored.apply?.({
         actionId: 'reconcile:unresolved-effect',
@@ -5588,6 +5770,7 @@ describe('DR-040 deferred Boss continuation', () => {
       hostCapabilities.effectLedger.snapshot().logicalOperations[0]
         ?.checkpointRestorationEligible,
     ).toBe(true);
+    expect(hostCapabilities.effectLedger.snapshot()).toEqual(mismatched);
     expect(harness.callPlayer).toHaveBeenCalledOnce();
     expect(harness.callJudge).toHaveBeenCalledOnce();
 
@@ -5600,11 +5783,20 @@ describe('DR-040 deferred Boss continuation', () => {
       }),
     ).resolves.toMatchObject({
       disposition: 'executed',
-      run: { outcome: 'quiescent' },
+      run: { outcome: 'quiescent', state: { stateId: 'awaitBossReply' } },
     });
-    expect(restored.describe?.().pendingQuestions[0]).toEqual(
-      bound.pendingQuestion,
-    );
+    expect(hostCapabilities.effectLedger.snapshot()).toEqual({
+      ...mismatched,
+      revision: mismatched.revision + 1,
+      logicalOperations: [{ ...mismatched.logicalOperations[0], checkpointRestorationEligible: false }],
+    });
+    expect(restored.describe?.().pendingQuestions).toEqual([bound.pendingQuestion]);
+    expect(restored.exportSnapshot?.()?.machine).toMatchObject({
+      context: { pendingBossQuestion: bound.pendingQuestion },
+    });
+    expect(restored.describe?.().actions.map(({ id }) => id)).not.toContain('reconcile:unresolved-effect');
+    expect(harness.callPlayer.mock.calls).toEqual(callsBeforeReconciliation.player);
+    expect(harness.callJudge.mock.calls).toEqual(callsBeforeReconciliation.judge);
     expect(harness.callPlayer).toHaveBeenCalledOnce();
     expect(harness.callJudge).toHaveBeenCalledOnce();
 

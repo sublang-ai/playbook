@@ -16332,6 +16332,172 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     });
   }
 
+  describe('genuine stop explanations (playbook-captain-103)', () => {
+    const MODEL = 'Le travail est arrêté ; voici la situation.';
+    const DELIVERY = 'The run has no proof of delivery.';
+    const CHECK = 'Check what has already been done before trying again.';
+    const INVESTIGATE = 'Ask the Captain to investigate what finished before trying again.';
+    const RUN = '40000000-0000-4000-8000-000000000001';
+    const REJECTED = 'Rejected PR #957 merged at ' + 'd'.repeat(40);
+    const REPORTED = 'PR #42 is merged with commits ' + 'c'.repeat(40) + '.';
+    const rows: readonly {
+      label: string;
+      cause: PlaybookFailureCause;
+      line: string;
+      reason: string;
+      account?: string;
+    }[] = [
+      { label: 'empty', cause: { code: 'no-outcome', evidence: { reply: 'empty' } }, line: 'The player returned no answer.', reason: 'the player returned nothing.' },
+      { label: 'not-yet', cause: { code: 'no-outcome', evidence: { reply: 'not-yet', account: 'The coder only described a plan.' } }, line: 'The reply did not establish a final result for this step.', reason: "the player's reply is not yet a result of the step.", account: 'The coder only described a plan.' },
+      { label: 'none-can-fit', cause: { code: 'no-outcome', evidence: { reply: 'none-can-fit', account: REPORTED } }, line: 'None of the outcomes for this step fit the reply.', reason: "no result the step allows fits the player's reply.", account: REPORTED },
+      ...['judge transport failed', 'corrective semantic candidate is invalid', 'semantic correction budget is unavailable', 'saved semantic candidate is invalid'].map((reason) => ({
+        label: reason,
+        cause: { code: 'judge-failed' as const, evidence: { reason, error: { name: 'Error', message: REJECTED } } },
+        line: "The step's result could not be verified.",
+        reason: "the step's outcome could not be decided.",
+      })),
+    ];
+
+    async function stopped(cause: PlaybookFailureCause, fallback: boolean, investigation: boolean) {
+      const applied: string[] = [];
+      const error = { name: 'Error', message: 'The step stopped.', cause };
+      const code = fakeCodeEntry(async (runtime) => {
+        runtime.snapshot = runtimeSnapshot('code', playbookState('failed'), { turn: 1 });
+        return { outcome: 'failed', state: playbookState('failed'), error };
+      });
+      delete code.entry.summaryPolicy;
+      const createRuntime = code.entry.createRuntime;
+      code.entry.createRuntime = (options, capabilities) => {
+        const runtime = createRuntime(options, capabilities) as FakeRuntime;
+        runtime.describe = () => ({ state: playbookState('failed'), pendingQuestions: [], actions: [RETRY], lastError: error });
+        runtime.apply = async ({ actionId }) => {
+          applied.push(actionId);
+          return { disposition: 'executed', run: quiescentResult() };
+        };
+        return runtime;
+      };
+      const shell = makeShell(code, {
+        sessionIds: [RUN],
+        ...(investigation ? {
+          readRunRecord: async () => ({ entries: [{ seq: 1, record: {
+            type: 'captain_telemetry', topic: 'playbook.trace', payload: {
+              schemaVersion: 4, sessionId: RUN, playbookId: 'code', rootSessionId: RUN,
+              depth: 0, sequence: 1, timestamp: 0, type: 'session.started', payload: { state: { stateId: 'ready' } },
+            },
+          } }] }),
+          abortPreparation: () => {},
+        } : {}),
+      });
+      await shell.init!(stubSession().session);
+      const started = stubContext(Array.from({ length: 8 }, () => (prompt: string) =>
+        isDecisionPrompt(prompt)
+          ? captainJson({ action: 'deliver' })
+          : { status: 'ok' as const, turnId: 1, finalText: fallback ? '' : MODEL }));
+      await shell.handleBossTurn(turn('/code explique la situation'), started.context);
+      return { shell, code, applied, started };
+    }
+
+    const cases = rows.flatMap((row, index) => [false, true].flatMap((nested) => [false, true].map((fallback) => ({
+      ...row, nested, fallback, investigation: index % 2 === 0,
+      name: `${row.label}, ${nested ? 'nested' : 'direct'}, ${fallback ? 'fallback' : 'model'}`,
+    }))));
+    it.each(cases)('explains $name', async ({ cause, line, reason, account, nested, fallback, investigation, label }) => {
+      if (nested) {
+        for (let depth = 0; depth < (label === 'saved semantic candidate is invalid' ? 3 : 1); depth++) {
+          cause = { code: 'child-failed', evidence: { playbookId: 'code', cause } };
+        }
+      }
+      const { shell, code, applied, started } = await stopped(cause, fallback, investigation);
+      try {
+        const reply = started.replies.at(-1)!;
+        const shellReply = reply.replace(MODEL, '');
+        const next = investigation ? INVESTIGATE : CHECK;
+        const quote = account === REPORTED ? `\`${account}\`.` : `“${account}”`;
+        const explanation = [
+          ...(!fallback ? [line] : []),
+          ...(!fallback && account ? [`The assessment reported ${quote}`] : []),
+          DELIVERY,
+          next,
+        ].join('\n');
+        expect(reply.slice(0, explanation.length)).toBe(explanation);
+        expect(reply.split(DELIVERY)).toHaveLength(2);
+        expect(reply.split(next)).toHaveLength(2);
+        if (fallback) {
+          expect(reply).not.toContain(line);
+          expect(reply.split(reason)).toHaveLength(2);
+          expect(reply).not.toContain('The assessment reported');
+        } else {
+          expect(reply.indexOf(MODEL)).toBeGreaterThan(reply.indexOf(next));
+          expect(reply.split(MODEL)).toHaveLength(2);
+        }
+        if (account !== undefined) expect(reply.split(account)).toHaveLength(2);
+        else expect(reply).not.toContain('The assessment reported');
+        expect(shellReply).not.toContain(REJECTED);
+        expect(shellReply).not.toContain('Delivery is confirmed.');
+        // A reported PR, state and commit remain one attributed quote; they
+        // do not create delivery facts, receipt marks or publication claims.
+        if (account === REPORTED) {
+          expect(shellReply).toContain(`\`${REPORTED}\``);
+          expect(shellReply).not.toMatch(/^✓ |^PR #42|^Published|^Merged/gm);
+        }
+        const marks = reply.split('\n').filter((text) => /^[✕▸▹] /.test(text));
+        expect(marks).toEqual([
+          ...(!fallback ? [expect.stringMatching(new RegExp(`^✕ ${cause.code}(?: · .*)?$`))] : []),
+          `▸ ${RETRY.label}`, '▸ Stop /code', ...(investigation ? ['▸ Investigate /code'] : []),
+        ]);
+        expect(reply.indexOf(`▸ ${RETRY.label}`)).toBeGreaterThan(reply.indexOf(next));
+        const closing = started.captainCalls.find(({ prompt }) => isClosingReplyPrompt(prompt))!.prompt;
+        expect(closing).toMatch(/ask Boss for specific missing input only (?:when|where) the settlement facts identify it/i);
+        expect(closing).toMatch(/attribute reported identifiers, states and commits to their source/i);
+        expect(closing).toMatch(/do not quote the assessment account again/i);
+        expect(closing).toContain('A local commit does not prove publication.');
+        expect(closing).toContain('Use no identifier from a refused candidate');
+        expect(closing).toContain('invent no account for a failed assessment.');
+        expect(started.captainCalls.every(({ prompt }) => isSessionCaptainPrompt(prompt))).toBe(true);
+        expect(applied).toEqual([]);
+        expect(code.runtimes[0]!.inputs).toHaveLength(1);
+
+        const later = stubContext([captainJson({ action: 'respond' }), { status: 'ok', turnId: 2, finalText: MODEL }]);
+        await shell.handleBossTurn(turn('merci', 2), later.context);
+        const laterReply = later.replies.at(-1)!;
+        for (const sentence of [line, DELIVERY, CHECK, INVESTIGATE, 'The assessment reported']) expect(laterReply).not.toContain(sentence);
+        expect(applied).toEqual([]);
+        expect(code.runtimes[0]!.inputs).toHaveLength(1);
+      } finally { await shell.dispose?.(); }
+    });
+
+    it.each([
+      { label: 'bounded prose', account: `The assessment found ${'unfinished work '.repeat(1000)}THE OMITTED TAIL.`, visible: 'The assessment found ', absent: 'THE OMITTED TAIL', truncated: true },
+      { label: 'quoted control text', account: 'The adjudicator returned {"guard": "yes"}.', visible: '`The adjudicator returned {"guard": "yes"}.`', absent: undefined, truncated: false },
+      { label: 'a supplied identifier', account: 'The retry:step action was not taken.', visible: 'an internal error', absent: 'retry:step', truncated: false },
+    ].flatMap((row) => [false, true].map((fallback) => ({ ...row, fallback }))))('bounds and withholds $label on fallback=$fallback', async ({ account, visible, absent, truncated, fallback }) => {
+      const { shell, applied, started } = await stopped({ code: 'no-outcome', evidence: { reply: 'not-yet', account } }, fallback, false);
+      try {
+        const reply = started.replies.at(-1)!;
+        expect(reply.split(visible)).toHaveLength(2);
+        if (absent) expect(reply).not.toContain(absent);
+        if (truncated) {
+          expect(reply).toContain('(truncated)');
+          expect(reply.length).toBeLessThan(account.length);
+        }
+        expect(reply.includes('The assessment reported')).toBe(!fallback);
+        expect(reply).toContain(`${DELIVERY}\n${CHECK}`);
+        expect(applied).toEqual([]);
+      } finally { await shell.dispose?.(); }
+    });
+
+    it('adds no stop explanation for an unrelated cause', async () => {
+      const { shell, started, applied } = await stopped({ code: 'aborted', evidence: {} }, false, false);
+      try {
+        const reply = started.replies.at(-1)!;
+        expect(reply).toContain(MODEL);
+        for (const sentence of [DELIVERY, CHECK, INVESTIGATE, ...rows.map(({ line }) => line)]) expect(reply).not.toContain(sentence);
+        expect(reply).toContain('✕ aborted');
+        expect(applied).toEqual([]);
+      } finally { await shell.dispose?.(); }
+    });
+  });
+
   it('advertises nothing while idle, without a control surface, or when the view cannot be read', async () => {
     const idle = makeShell(fakeCodeEntry());
     await idle.init!(stubSession().session);
@@ -16641,7 +16807,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     await shell.dispose?.();
   });
 
-  it('orders two boundaries\' facts before the unresolved-effect entries (CAPTAIN-98)', async () => {
+  it.each(['malformed', 'refused'])('orders two boundaries\' facts before the unresolved-effect entries on a %s result (CAPTAIN-98, -103)', async (result) => {
     const rootSessionId = '21000000-0000-4000-8000-0000000000a9';
     const carried = carriedPreExistingTestLedger('code', rootSessionId);
     const committed = committedBeforeFailureTestLedger('code', rootSessionId);
@@ -16654,10 +16820,11 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
     });
     let current = emptyPlaybookEffectLedger();
     let parked = false;
-    const malformed = {
-      name: 'MalformedActorOutput',
-      message: 'The acting player returned an unrecognized or incomplete result.',
-    };
+    const failure = result === 'refused'
+      ? { name: 'Error', message: 'The judgment failed.', cause: {
+          code: 'judge-failed' as const, evidence: { reason: 'corrective semantic candidate is invalid' },
+        } }
+      : { name: 'MalformedActorOutput', message: 'The acting player returned an unrecognized or incomplete result.' };
     const code = fakeCodeEntry(async (runtime) => {
       current = ledger;
       parked = true;
@@ -16665,7 +16832,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         turn: 1,
         effectLedger: ledger,
       });
-      return { outcome: 'failed', state: playbookState('failed'), error: malformed };
+      return { outcome: 'failed', state: playbookState('failed'), error: failure };
     });
     delete code.entry.summaryPolicy;
     const createRuntime = code.entry.createRuntime;
@@ -16676,7 +16843,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         stateDescription: 'The step is waiting for Boss.',
         pendingQuestions: [],
         actions: parked ? [RETRY] : [],
-        ...(parked ? { lastError: malformed } : {}),
+        ...(parked ? { lastError: failure } : {}),
       });
       runtime.unresolvedEffectEnvelopes = () =>
         parked ? [{ kind: 'boundary', boundaryId: committed.boundaries[0]!.boundaryId }] : [];
@@ -16699,10 +16866,16 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
 
     const reply = context.replies.at(-1)!;
     const lines = [
+      ...(result === 'refused' ? [
+        "The step's result could not be verified.",
+        'The run has no proof of delivery.',
+        'Check what has already been done before trying again.',
+      ] : []),
       `✓ ${CARRIED_COMMIT_OID}\n`,
       `The commit ${CARRIED_COMMIT_OID} carried changes the player did not make`,
       `✓ ${COMMITTED_BEFORE_FAILURE_OID} ⎇ ${COMMITTED_BEFORE_FAILURE_BRANCH}`,
       'Repository-effect evidence:',
+      ...(result === 'refused' ? ['✕ judge-failed', `▸ ${RETRY.label}`, '▸ Stop /code'] : []),
     ];
     const at = lines.map((line) => {
       expect(reply.split(line)).toHaveLength(2);
@@ -17081,6 +17254,7 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
       'judge transport failed',
       'corrective judge failed',
       'corrective semantic candidate is invalid',
+      'saved semantic candidate is invalid',
       'semantic correction budget is unavailable',
     ].map((reason) => ({
       cause: defect(reason),
@@ -19318,7 +19492,7 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       },
     });
     expect((options as { settings: object }).settings).not.toHaveProperty('subagentModel');
-    // The nine authored lines first, then each block in order.
+    // The authored instructions first, then each block in order.
     expect(prompt.startsWith(`${INVESTIGATION_INSTRUCTION.join('\n')}\n\n[Run outline]\n`)).toBe(true);
     const labels = [...prompt.matchAll(/^\[([A-Z][a-z]+(?: [a-z]+)*)\]$/gm)].map(([, label]) => label);
     expect(labels).toEqual(['Run outline', 'Run record', 'Failure', 'Receipts', 'Pending questions', 'Boss', 'Attachments', 'Earlier diagnoses']);
@@ -20607,6 +20781,8 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
       expect(failure).toBe([
         '[Failure]',
         'The run ended without a recorded failure cause.',
+        'No delivery proof is recorded for this run.',
+        'Host-only close as delivered is unavailable.',
         'No action on this run remains but a fresh run.',
       ].join('\n'));
       expect(failure).not.toContain('judge-failed');
@@ -21041,10 +21217,11 @@ describe('the shell\'s investigation of a run (troubleshooting-6 to -11)', () =>
     await shell.handleBossTurn(turn('why did it stop?', 2), asked.context);
     const prompt = asked.captainCalls.find(({ prompt }) => isInvestigationPrompt(prompt))!.prompt;
     expect(prompt).toContain(`[Attachments]\nAttachment references (metadata only; their bytes are not supplied): ${JSON.stringify([reference])}`);
-    expect(prompt).toContain(INVESTIGATION_INSTRUCTION[8]!);
-    expect(INVESTIGATION_INSTRUCTION[8]).toBe(
-      'Where the run cannot go on — its playbook holds no correct next step for what happened, or contradicts itself — say that this is a defect of the playbook and recommend ending the run and, where work remains, a fresh one. Say what the record shows was done and what remains. Where the run left uncommitted work, say that an ending leaves it in place and that a fresh run meets it as existing changes it may build on or commit but not discard; where you find that work wrong, say so and leave removing it to Boss. Where you recommend a fresh run and the run held attachments, or the attachments block says the shell no longer holds them, say that attachments do not carry over.',
-    );
+    expect(prompt).toContain('Identify the work and its last known state before recommending an action.');
+    expect(prompt).toContain('A rejected reply alone proves neither a defect in the playbook nor a failure of the reported work.');
+    expect(prompt).toContain('Ending leaves uncommitted work in place. A fresh run may build on it or commit it but may not discard it.');
+    expect(prompt).toContain('leave removal to Boss before the fresh run');
+    expect(prompt).toContain('attachments do not carry over if the run held any or the shell no longer knows what it held');
     await shell.dispose?.();
   });
 

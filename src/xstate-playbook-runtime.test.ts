@@ -285,6 +285,7 @@ function governedRuntimeConstruction<TOptions>(
   classifications: readonly CodeEffectClassification[] = [],
   initialLedger: PlaybookEffectLedger = emptyPlaybookEffectLedger(),
   baselineObservation: PlaybookRepositoryObservation = CODE_EFFECT_OBSERVATION,
+  writeAheadBoundary = false,
 ): XStatePlaybookRuntimeConstruction<TOptions, object> {
   let ledger = assertPlaybookEffectLedger(initialLedger);
   let observation = ledger.boundaries.at(-1)?.after ?? baselineObservation;
@@ -391,6 +392,13 @@ function governedRuntimeConstruction<TOptions>(
       canonicalWorktree: { worktree: '/repo', gitDir: '/repo/.git' },
       baseline,
     } as unknown as PlaybookEffectBoundary;
+    if (writeAheadBoundary) {
+      ledger = assertPlaybookEffectLedger({
+        ...ledger,
+        revision: ledger.revision + 1,
+        boundaries: [...ledger.boundaries, started],
+      });
+    }
     let operation:
       | { readonly status: 'fulfilled'; readonly value: unknown }
       | { readonly status: 'rejected'; readonly reason: unknown };
@@ -432,8 +440,14 @@ function governedRuntimeConstruction<TOptions>(
       outcomeReceipt: receipt,
     });
     const operationId = completion.deferred?.operationId;
+    const acknowledgedStart = writeAheadBoundary
+      ? ledger.boundaries.find(({ boundaryId }) => boundaryId === started.boundaryId)!
+      : started;
+    const candidateChanged = acknowledgedStart.semanticCandidate !== undefined &&
+      completion.semanticCandidate !== undefined &&
+      JSON.stringify(acknowledgedStart.semanticCandidate) !== JSON.stringify(completion.semanticCandidate);
     const completed: PlaybookEffectBoundary = {
-      ...started,
+      ...acknowledgedStart,
       after,
       physicalReceipt: receipt,
       ...(completion.finalText === undefined
@@ -445,6 +459,9 @@ function governedRuntimeConstruction<TOptions>(
             semanticCandidate:
               completion.semanticCandidate as PlaybookEffectBoundary['semanticCandidate'],
           }),
+      ...(candidateChanged
+        ? { initialSemanticCandidate: acknowledgedStart.semanticCandidate }
+        : {}),
       ...(operationId === undefined ? {} : { logicalOperationId: operationId }),
     };
     const logicalOperations =
@@ -468,7 +485,9 @@ function governedRuntimeConstruction<TOptions>(
     ledger = assertPlaybookEffectLedger({
       ...ledger,
       revision: ledger.revision + 1,
-      boundaries: [...ledger.boundaries, completed],
+      boundaries: writeAheadBoundary
+        ? ledger.boundaries.map((boundary) => boundary.boundaryId === completed.boundaryId ? completed : boundary)
+        : [...ledger.boundaries, completed],
       logicalOperations,
     });
     return {
@@ -1371,6 +1390,319 @@ describe('generic strategy defaults', () => {
         roleStates,
       }),
     ).toThrow(error);
+  });
+});
+
+// DR-123: exercise admission at the real invoked actor's current position.
+// The entry-filled context deliberately prevents construction-time shape
+// probing from establishing the semantic field's type.
+function liveAdmissionFixture(
+  selection: 'none' | 'unmarked' | 'different' | 'throwing' | 'unavailable' = 'unmarked',
+) {
+  const delivered: Array<{ target: string; output: unknown; eventType: string }> = [];
+  const marker = (target: string, acceptedOutcome = 'complete') => ({
+    type: 'playbook.acceptedOutcome',
+    params: { source: 'liveWork', target, acceptedOutcome },
+  });
+  const record = (target: string) => ({ event }: { event: { type: string; output: unknown } }) => {
+    delivered.push({ target, output: event.output, eventType: event.type });
+  };
+  const admits = ({ context, event }: {
+    context: { task?: string };
+    event: { type: string; actorId?: string; output: Record<string, unknown> };
+  }) => {
+    if (context.task === undefined) return false;
+    if (selection === 'throwing') throw new Error('live admission guard failed');
+    return event.type === 'xstate.done.actor.live-player' &&
+      event.actorId === 'live-player' &&
+      event.output.guard === 'complete' &&
+      event.output.revision === CODE_EFFECT_OBSERVATION.head &&
+      event.output.report === 'Opaque player evidence: keep [138] exactly.' &&
+      Array.isArray(event.output.value) &&
+      event.output.value.length === 1 && event.output.value[0] === 138;
+  };
+  const machine = createMachine({
+    id: 'live-admission',
+    context: { task: undefined as string | undefined, lastError: undefined as unknown },
+    initial: 'ready',
+    states: {
+      ready: {
+        meta: meta('ready'), tags: ['playbook.parked'],
+        on: {
+          START: {
+            target: 'liveWork',
+            actions: assign({ task: ({ event }) => (event as { task: string }).task }),
+          },
+        },
+      },
+      liveWork: {
+        meta: roleMeta('liveWork', 'coder'), tags: ['playbook.busy'],
+        invoke: {
+          id: 'live-player', src: 'player',
+          input: ({ context }) => ({
+            stateId: 'liveWork', role: 'coder', sourceItem: 'LIVE-1',
+            prompt: 'Complete <task>.', task: context.task,
+            result: {
+              complete: 'Finished. Output shall include `value: <intent numbers>`, `revision: <observed revision>`, and `report: <verbatim report>`.',
+              other: 'A different outcome. Output shall include `value: <intent numbers>`, `revision: <observed revision>`, and `report: <verbatim report>`.',
+              ordinary: 'The ordinary unmarked outcome. Output shall include `value: <intent numbers>`, `revision: <observed revision>`, and `report: <verbatim report>`.',
+            },
+          }),
+          onDone: [
+            {
+              guard: selection === 'unavailable'
+                ? 'missingAdmissionGuard'
+                : (args) => admits(args) && args.context.task === 'primary',
+              target: 'primary', actions: [marker('primary'), record('primary')],
+            },
+            {
+              guard: (args) => admits(args) && args.context.task === 'alternate',
+              target: 'alternate', actions: [marker('alternate'), record('alternate')],
+            },
+            ...(selection === 'none' || selection === 'throwing' ? [] : [{
+              target: 'fallback',
+              actions: selection === 'different'
+                ? [marker('fallback', 'other'), record('fallback')]
+                : [record('fallback')],
+            }]),
+          ],
+          onError: {
+            target: 'failed', actions: assign({ lastError: ({ event }) => event.error }),
+          },
+        },
+      },
+      primary: { meta: meta('primary'), type: 'final' },
+      alternate: { meta: meta('alternate'), type: 'final' },
+      fallback: { meta: meta('fallback'), type: 'final' },
+      failed: { meta: meta('failed'), tags: ['playbook.parked'] },
+    },
+  }, { actions: { 'playbook.acceptedOutcome': () => undefined } });
+  const outcome = {
+    fields: { value: 'semantic', revision: 'effect', report: 'presentation' },
+    repositoryDisposition: 'unchanged',
+  } as const;
+  const factory = createXStatePlaybookRuntime(machine, {
+    label: 'live admission', compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+    snapshotOptions: () => ({}), entryEvent: { type: 'START', textField: 'task' },
+    roleStates: { liveWork: { role: 'coder', label: 'liveWork state' } },
+    outcomeAuthority: { governedPlayerStates: { liveWork: {
+      complete: outcome, other: outcome, ordinary: outcome,
+    } } },
+  });
+  const construction = governedRuntimeConstruction(
+    {}, 'factory-test', [], emptyPlaybookEffectLedger(), CODE_EFFECT_OBSERVATION, true,
+  );
+  const ledger = (construction.hostCapabilities as {
+    effectLedger: {
+      snapshot: () => PlaybookEffectLedger;
+      writeAhead: (batch: PlaybookEffectLedgerCommandBatch) => Promise<PlaybookEffectLedger>;
+    };
+  }).effectLedger;
+  return { runtime: factory(construction), delivered, ledger };
+}
+
+describe('live marked-outcome admission (DR-123)', () => {
+  const opaqueText = '  Opaque player evidence: keep [138] exactly.  ';
+  const refused = { guard: 'complete', value: '138' };
+  const corrected = { guard: 'complete', value: [138] };
+  const accepted = (telemetry: RecordedTelemetry[]) =>
+    playbookTraces(telemetry).filter(({ type }) => type === 'outcome.accepted');
+
+  it('awaits the durable spend before correcting against the same evidence, then executes only the admitted transition', async () => {
+    const fixture = liveAdmissionFixture();
+    const spendStarted = deferredValue<void>();
+    const acknowledgeSpend = deferredValue<void>();
+    const originalWrite = fixture.ledger.writeAhead;
+    fixture.ledger.writeAhead = async (batch) => {
+      const spending = batch.flatMap((command) => command.kind === 'replace-boundaries'
+        ? command.replacements.filter(({ expected, next }) =>
+          !expected.correctionBudget.spent && next.correctionBudget.spent)
+        : []);
+      if (spending.length > 0) {
+        expect(spending.map(({ next }) => ({
+          candidate: next.semanticCandidate, finalText: next.finalText,
+          spent: next.correctionBudget.spent, receipt: next.physicalReceipt,
+        }))).toEqual([{
+          candidate: refused, finalText: opaqueText, spent: true,
+          receipt: {
+            classification: 'unchanged', baseline: CODE_EFFECT_OBSERVATION,
+            after: CODE_EFFECT_OBSERVATION,
+          },
+        }]);
+        spendStarted.resolve();
+        await acknowledgeSpend.promise;
+      }
+      return originalWrite(batch);
+    };
+    const prompts: string[] = [];
+    const { ports, telemetry, statuses } = makeRecordingPorts({
+      callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
+      callJudge: async (prompt) => {
+        prompts.push(prompt);
+        if (prompt.includes('Your first reply was structurally invalid')) {
+          expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
+            correctionBudget: { spent: true }, finalText: opaqueText,
+            semanticCandidate: refused,
+          });
+          expect(fixture.delivered).toEqual([]);
+          expect(accepted(telemetry)).toEqual([]);
+          expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
+          return JSON.stringify(corrected);
+        }
+        return JSON.stringify(refused);
+      },
+    });
+    await fixture.runtime.init(makeSession(ports));
+    const pending = fixture.runtime.handleBossInput(turn('primary'));
+    await spendStarted.promise;
+    expect(prompts.map(judgedOutput)).toEqual([opaqueText]);
+    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
+      correctionBudget: { spent: false },
+    });
+    expect(fixture.delivered).toEqual([]);
+    acknowledgeSpend.resolve();
+    const result = await pending;
+    expect(result).toMatchObject({ outcome: 'terminal', state: { stateId: 'primary' } });
+    expect(prompts.map(judgedOutput)).toEqual([opaqueText, opaqueText]);
+    expect(prompts[1]).toContain(JSON.stringify(refused));
+    expect(prompts[1]).toContain('Validation error:');
+    expect(prompts[0]).not.toContain('JSON value shape:');
+    expect(prompts[1]).toContain(prompts[0]!);
+    expect(fixture.delivered).toEqual([{
+      target: 'primary', eventType: 'xstate.done.actor.live-player',
+      output: { ...corrected, revision: CODE_EFFECT_OBSERVATION.head, report: opaqueText.trim() },
+    }]);
+    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
+      finalText: opaqueText, initialSemanticCandidate: refused,
+      semanticCandidate: corrected, correctionBudget: { spent: true },
+      physicalReceipt: { classification: 'unchanged' },
+    });
+    expect(accepted(telemetry).map(({ payload }) => payload)).toEqual([{
+      source: 'liveWork', target: 'primary', acceptedOutcome: 'complete',
+    }]);
+    expect(statuses.filter(({ message }) => message.startsWith('→ ')).map(({ message }) => message))
+      .toEqual(['→ complete']);
+    await fixture.runtime.dispose();
+  });
+
+  it.each(['none', 'unmarked', 'different'] as const)(
+    'corrects a marked candidate when guard selection is %s, without executing its rejected arm',
+    async (selection) => {
+      const fixture = liveAdmissionFixture(selection);
+      const judged: string[] = [];
+      const { ports, telemetry } = makeRecordingPorts({
+        callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
+        callJudge: async (prompt) => {
+          const corrective = prompt.includes('Your first reply was structurally invalid');
+          judged.push(corrective ? 'correction at liveWork' : 'initial at liveWork');
+          expect(fixture.delivered).toEqual([]);
+          return JSON.stringify(corrective ? corrected : refused);
+        },
+      });
+      await fixture.runtime.init(makeSession(ports));
+      expect(await fixture.runtime.handleBossInput(turn('primary')))
+        .toMatchObject({ outcome: 'terminal', state: { stateId: 'primary' } });
+      expect(judged).toEqual(['initial at liveWork', 'correction at liveWork']);
+      expect(fixture.delivered.map(({ target }) => target)).toEqual(['primary']);
+      expect(accepted(telemetry).map(({ payload }) => payload)).toEqual([{
+        source: 'liveWork', target: 'primary', acceptedOutcome: 'complete',
+      }]);
+      await fixture.runtime.dispose();
+    },
+  );
+
+  it('parks two guard refusals with both candidates and no transition or claimed outcome', async () => {
+    const fixture = liveAdmissionFixture();
+    const secondRefusal = { guard: 'complete', value: [999] };
+    const judged: string[] = [];
+    const { ports, telemetry, statuses } = makeRecordingPorts({
+      callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
+      callJudge: async (prompt) => {
+        const corrective = prompt.includes('Your first reply was structurally invalid');
+        judged.push(corrective ? 'correction at liveWork' : 'initial at liveWork');
+        return JSON.stringify(corrective ? secondRefusal : refused);
+      },
+    });
+    await fixture.runtime.init(makeSession(ports));
+    expect(await fixture.runtime.handleBossInput(turn('primary'))).toMatchObject({
+      outcome: 'failed', state: { stateId: 'failed' },
+      error: { cause: { code: 'judge-failed', evidence: { reason: 'corrective semantic candidate is invalid' } } },
+    });
+    expect(judged).toEqual(['initial at liveWork', 'correction at liveWork']);
+    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
+      initialSemanticCandidate: refused, semanticCandidate: secondRefusal,
+      finalText: opaqueText, correctionBudget: { spent: true },
+    });
+    expect(fixture.delivered).toEqual([]);
+    expect(accepted(telemetry)).toEqual([]);
+    expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
+    await fixture.runtime.dispose();
+  });
+
+  it.each(['primary', 'alternate'])(
+    'admits the same marked outcome to its context-selected %s target', async (target) => {
+      const fixture = liveAdmissionFixture();
+      const prompts: string[] = [];
+      const { ports, telemetry } = makeRecordingPorts({
+        callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
+        callJudge: async (prompt) => { prompts.push(prompt); return JSON.stringify(corrected); },
+      });
+      await fixture.runtime.init(makeSession(ports));
+      expect(await fixture.runtime.handleBossInput(turn(target)))
+        .toMatchObject({ outcome: 'terminal', state: { stateId: target } });
+      expect(prompts.map((prompt) => prompt.includes('Your first reply was structurally invalid'))).toEqual([false]);
+      expect(fixture.delivered.map((entry) => entry.target)).toEqual([target]);
+      expect(accepted(telemetry).map(({ payload }) => payload)).toEqual([{
+        source: 'liveWork', target, acceptedOutcome: 'complete',
+      }]);
+      expect(fixture.ledger.snapshot().boundaries[0]?.correctionBudget.spent).toBe(false);
+      await fixture.runtime.dispose();
+    },
+  );
+
+  it('preserves an outcome with no matching marked arm and emits no accepted evidence', async () => {
+    const fixture = liveAdmissionFixture();
+    const candidate = { guard: 'ordinary', value: { retains: ['its', 'JSON', 'type'] } };
+    const { ports, telemetry, statuses } = makeRecordingPorts({
+      callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
+      callJudge: async () => JSON.stringify(candidate),
+    });
+    await fixture.runtime.init(makeSession(ports));
+    expect(await fixture.runtime.handleBossInput(turn('primary')))
+      .toMatchObject({ outcome: 'terminal', state: { stateId: 'fallback' } });
+    expect(fixture.delivered).toEqual([{
+      target: 'fallback', eventType: 'xstate.done.actor.live-player',
+      output: { ...candidate, revision: CODE_EFFECT_OBSERVATION.head, report: opaqueText.trim() },
+    }]);
+    expect(fixture.ledger.snapshot().boundaries[0]?.correctionBudget.spent).toBe(false);
+    expect(accepted(telemetry)).toEqual([]);
+    expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
+    await fixture.runtime.dispose();
+  });
+
+  it.each([
+    ['throwing', 'live admission guard failed'],
+    ['unavailable', 'missingAdmissionGuard'],
+  ] as const)('treats a %s live guard as a runtime fault without spending correction', async (selection, reason) => {
+    const fixture = liveAdmissionFixture(selection);
+    const prompts: string[] = [];
+    const { ports, telemetry, statuses } = makeRecordingPorts({
+      callPlayer: async () => ({ status: 'ok', finalText: opaqueText }),
+      callJudge: async (prompt) => { prompts.push(prompt); return JSON.stringify(corrected); },
+    });
+    await fixture.runtime.init(makeSession(ports));
+    expect(await fixture.runtime.handleBossInput(turn('primary'))).toMatchObject({
+      outcome: 'failed', state: { stateId: 'failed' },
+      error: { cause: { code: 'runtime-defect', evidence: { reason: expect.stringContaining(reason) } } },
+    });
+    expect(prompts.map((prompt) => prompt.includes('Your first reply was structurally invalid'))).toEqual([false]);
+    expect(fixture.ledger.snapshot().boundaries[0]).toMatchObject({
+      semanticCandidate: corrected, correctionBudget: { spent: false },
+    });
+    expect(fixture.delivered).toEqual([]);
+    expect(accepted(telemetry)).toEqual([]);
+    expect(statuses.filter(({ message }) => message.startsWith('→ '))).toEqual([]);
+    await fixture.runtime.dispose();
   });
 });
 
@@ -13792,6 +14124,7 @@ function deliveryPublicationFixture({
             prompt: 'Publish the requested revision.',
             result: {
               published: 'Output shall include `ref: <published ref>`, `revision: <observed revision>`, and `playerText: <verbatim final text>`.',
+              unpublished: 'Publication was declined. Output shall include `ref: <requested ref>`, `revision: <observed revision>`, and `playerText: <verbatim final text>`.',
             },
           },
           onDone: [
@@ -13882,6 +14215,10 @@ function deliveryPublicationFixture({
       governedPlayerStates: {
         publish: {
           published: {
+            fields: { ref: 'semantic', revision: 'effect', playerText: 'presentation' },
+            repositoryDisposition: 'unchanged',
+          },
+          unpublished: {
             fields: { ref: 'semantic', revision: 'effect', playerText: 'presentation' },
             repositoryDisposition: 'unchanged',
           },
@@ -14023,12 +14360,16 @@ describe('governed delivery evidence over the shared factory', () => {
   });
 
   it.each([
-    { name: 'missing pin', revisionPin: 'missing', request: 'publish', accepted: true },
-    { name: 'presentation supplied as a pin', revisionPin: 'playerText', request: 'publish', accepted: true },
-    { name: 'rejected arm with a fallback to the same target', revisionPin: 'revision', request: 'reject arm', accepted: false },
-  ] as const)('withholds the whole milestone for $name', async ({ revisionPin, request, accepted }) => {
+    { name: 'missing pin', revisionPin: 'missing', request: 'publish', guard: 'published', accepted: true, script: true },
+    { name: 'presentation supplied as a pin', revisionPin: 'playerText', request: 'publish', guard: 'published', accepted: true, script: true },
+    { name: 'rejected arm with a fallback to the same target', revisionPin: 'revision', request: 'reject arm', guard: 'published', accepted: false, script: false },
+    { name: 'legitimate unmarked outcome to the same fallback target', revisionPin: 'revision', request: 'reject arm', guard: 'unpublished', accepted: false, script: true },
+  ] as const)('withholds the whole milestone for $name', async ({ revisionPin, request, guard, accepted, script }) => {
     const runtime = deliveryPublicationFixture({ revisionPin })();
-    const { ports, telemetry } = makeRecordingPorts(deliveryPublicationPorts);
+    const { ports, telemetry } = makeRecordingPorts({
+      ...deliveryPublicationPorts,
+      callJudge: async () => JSON.stringify({ guard, ref: 'refs/heads/delivery' }),
+    });
     await runtime.init(publicationSession(ports));
     try {
       await expect(runtime.handleBossInput(turn(request))).resolves.toMatchObject({ outcome: 'failed' });
@@ -14040,7 +14381,7 @@ describe('governed delivery evidence over the shared factory', () => {
         boundaryIds: [boundary!.boundaryId],
       });
       expect(playbookTraces(telemetry).some(({ type }) => type === 'outcome.accepted')).toBe(accepted);
-      expect(telemetry.some(({ topic }) => topic === 'playbook.script')).toBe(true);
+      expect(telemetry.some(({ topic }) => topic === 'playbook.script')).toBe(script);
     } finally {
       await runtime.dispose();
     }

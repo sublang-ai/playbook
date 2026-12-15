@@ -5,8 +5,8 @@
 // Optional cross-package integration check: pass an installed/built SLC root.
 // Real discovery, closure, hashing, and build-history selection run unchanged;
 // only the model-backed file transformation is a deterministic fixture.
-// The fixture reuses the maintained Captain's GEARS/FSM/runtime and rebases its
-// imports. Current SLC's real source, FSM, and linked-module gates all remain
+// The fixture pairs INSPECT's actual Source with its GEARS/FSM/runtime and
+// rebases the FSM import. SLC's real source, FSM, and linked-module gates remain
 // enabled.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -25,14 +25,14 @@ const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const definitionRoot = process.argv[3] ? resolve(process.argv[3]) : join(packageRoot, 'slc');
 const scratch = await mkdtemp(join(tmpdir(), 'playbook-slc-closure-'));
 const pipelineDir = join(scratch, 'pipeline');
-const source = join(scratch, 'case.text.md');
-const contract = join(scratch, 'fixture-contract.ts');
-const fixtureDir = join(packageRoot, 'reference/sdlc/captain.playbook');
-const sourceText = await readFile(join(fixtureDir, 'captain.gears.md'), 'utf8');
-const fsmText = await readFile(join(fixtureDir, 'captain.fsm.ts'), 'utf8');
-const linkedText = (await readFile(join(fixtureDir, 'captain.playbook.ts'), 'utf8'))
-  .replaceAll('./captain.fsm.js', './case.fsm.ts')
-  .replaceAll('../../../src/xstate-runtime.js', '@sublang/playbook/xstate-runtime');
+const source = join(scratch, 'inspect.text.md');
+const contract = join(packageRoot, 'src/runtime.ts');
+const fixtureDir = join(packageRoot, 'reference/sdlc/inspect.playbook');
+const sourceText = await readFile(join(packageRoot, 'reference/sdlc/inspect.md'), 'utf8');
+const gearsText = await readFile(join(fixtureDir, 'inspect.gears.md'), 'utf8');
+const fsmText = await readFile(join(fixtureDir, 'inspect.fsm.ts'), 'utf8');
+const linkedText = (await readFile(join(fixtureDir, 'inspect.playbook.ts'), 'utf8'))
+  .replaceAll('./inspect.fsm.js', './inspect.fsm.ts');
 try {
   await cp(definitionRoot, pipelineDir, { recursive: true });
   await mkdir(join(scratch, 'node_modules/@sublang'), { recursive: true });
@@ -51,7 +51,6 @@ try {
     if (hasCompanion) assert(closure.has(companion), `${phase} must include the full contract`);
   }
   await writeFile(source, sourceText);
-  await writeFile(contract, 'export {};\n');
   const run = async () => {
     const calls = [];
     const result = await runSlc(['probe', source, '--link', contract], {
@@ -66,7 +65,7 @@ try {
           }
           await writeFile(request.target, request.target.endsWith('.ts')
             ? fsmText
-            : sourceText);
+            : gearsText);
           return { status: 'ok', diagnostics: [] };
         },
       },

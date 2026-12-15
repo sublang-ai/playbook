@@ -7,7 +7,7 @@
 
 Accepted (2026-12-05); revised (2026-12-07).
 Amends [DR-007](007-hidden-judge-captain-pane.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-013](013-routing-only-captain-control.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-077](077-portable-assets-and-inspection.md), [DR-106](106-a-script-step-records-its-output.md), [DR-107](107-a-script-steps-command-is-on-record.md).
-Amended by [DR-117](117-close-a-delivered-run.md).
+Amended by [DR-117](117-close-a-delivered-run.md), [DR-123](123-check-the-outcome-before-delivery.md).
 
 ## Context
 
@@ -129,8 +129,10 @@ Amended by [DR-117](117-close-a-delivered-run.md).
   - his own words to the player of an open call, delivered as his ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md));
   - a fresh run, which the Captain requests from the diagnosis, adding no work he did not ask for ([DR-029](029-session-scoped-conversational-captain.md)).
 - **Where the run cannot go on.**
-  Where work remains, the diagnosis says what the run's record shows was done and what remains [[troubleshooting-13](../packages/troubleshooting.md#troubleshooting-13)].
-  - A playbook that holds no correct transition, or contradicts itself, is a defect the diagnosis explains; it recommends ending the run and, where work remains, a fresh one.
+  The diagnosis says what the record proves and what remains, even when the requested work is complete [[troubleshooting-13](../packages/troubleshooting.md#troubleshooting-13)].
+  - Explain a missing transition or contradiction in terms of the work [DR-123](123-check-the-outcome-before-delivery.md).
+    Recommend the eligible host close for proved delivery under [DR-117](117-close-a-delivered-run.md).
+    Without complete proof, recommend ending the defective run and a fresh run only for work that remains.
   - A writable call's uncommitted work is left as it is by an ending, and a fresh run meets it as pre-existing changes ([DR-062](062-pre-existing-changes-are-context.md)), which it may build on or commit and may not discard; removing work the diagnosis finds wrong is Boss's to do before the start.
   - The ended run's attachment references end with it ([DR-077](077-portable-assets-and-inspection.md)), and where the run held attachments, a diagnosis that recommends a fresh run tells Boss that they do not carry over.
 - **A preparation's findings.**

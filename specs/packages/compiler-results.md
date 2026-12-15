@@ -6,7 +6,7 @@
 ## Intent
 
 This package specifies the text-to-GEARS producer's acting-result boundary, preservation of source-authored terminal returns, authored Boss-question field declarations, and the separation of separately stated behaviors into their own action items, without changing prompts or outcomes.
-The package also reserves output-clause backticks for unambiguous field declarations.
+The package also reserves output-clause backticks for unambiguous field declarations and keeps retained result copies derived without adding output fields.
 The Results-boundary guidance is retained after a matched phase comparison; it does not guarantee a compilation-time reduction.
 
 ## External Behavior
@@ -56,6 +56,13 @@ Where Source states two acting behaviors separately, each with its own trigger a
 
 Where Source requires the complete received Boss input or reply retained for a later call, when text2gears emits GEARS, it shall state that input-owned retention and its Source-authored acceptance condition in a requirement item, without declaring a Judge-extracted echo property; the acting result contract retains the semantic approval or refusal ([DR-082](../decisions/082-retain-input-owned-boss-replies.md), [DR-108](../decisions/108-compiled-gears-is-a-spec-package.md)).
 
+### compiler-results-22
+
+When a later input uses a value derived from an acting result, text2gears shall honor the Source's declarations for retained copies and exhaustive field sets.
+
+- Where Source explicitly retains a copy under another name, declare each original property, including receipt-owned properties [[playbook-runtime-50](playbook-runtime.md#playbook-runtime-50)], exactly once per producing outcome and state the assignment in a requirement citing the producer without adding a field for the copy.
+- Where Source declares an exhaustive field set, preserve it even when later placeholders name copies, selected values or history derived from those fields.
+
 ## Verification
 
 ### compiler-results-8
@@ -77,6 +84,7 @@ When the integration suite checks candidate GEARS through the supplied SLC insta
 
 When the integration suite parses terminal-return fixtures through the supplied SLC installation, it shall verify that a terminal-return requirement item beside a delegated action item or a nested-call item leaves the authored prompt, action-item count, and acting result contract unchanged [[compiler-results-3](#compiler-results-3)].
 The suite shall additionally drive the supplied compiler's actual producer boundary with complete and deliberately omitted success-message/failure-reason obligations, producer fields and return conditions, verifying producer correction or failure before downstream phases, rather than treating parser representation or prompt inspection alone as evidence that the omission is caught [[compiler-results-3](#compiler-results-3)].
+With a control transfer in prose and a parenthesized JavaScript return in a quoted command, the suite shall verify that the same boundary requires only the declared caller outputs and their conditions [[compiler-results-3](#compiler-results-3)].
 The suite shall claim this explicit regression coverage, not complete semantic detection of arbitrary natural-language omissions.
 
 ### compiler-results-6
@@ -112,3 +120,7 @@ When the integration suite reads the shipped text2gears definition and compares 
 ### compiler-results-19
 
 When the conformance suite parses every published reference GEARS artifact, compares CODE's real FSM result maps with its GEARS, and evaluates every maintained non-controller workflow's acting-state inputs, it shall verify that no GEARS result declares the framework-owned `needsBossReply`, that CODE's domain result maps equal its authored GEARS results, and that every acting state retains the compiler's exact standard Boss-question description [[compiler-results-5](#compiler-results-5)].
+
+### compiler-results-23
+
+When the integration suite reads the shipped text2gears definition and parses the maintained PR Source and GEARS through the result parser and runtime field extractor, it shall verify that the definition requires derived retention without a second field, that each opening outcome preserves its exhaustive original fields with no retained-copy fields, that each diagnosis outcome declares only `coderOutput`, and that requirement items assign the receipt-owned head, opening report and diagnosis to their retained names while citing their producers [[compiler-results-22](#compiler-results-22)].

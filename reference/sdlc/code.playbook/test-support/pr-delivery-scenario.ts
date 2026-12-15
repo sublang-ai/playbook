@@ -7,6 +7,7 @@ import { expect, vi } from 'vitest';
 import { setupDeliveryRemote } from '../fixtures/dev-delivery-github.mjs';
 
 type PlayerReply = { text: string; outcome: object };
+export type PrDeliveryPath = 'opened' | 'reported-merged' | 'wait-merged' | 'repair-race';
 type EntryFixture<Step extends string> = {
   cwd: string;
   git: (...args: string[]) => string;
@@ -18,13 +19,15 @@ type EntryFixture<Step extends string> = {
 
 export async function preparePrDeliveryScenario<Step extends string>(
   { cwd, git, head, capture }: EntryFixture<Step>,
-  { blockLocalUpdate = false, refuseMerge = false, conditionalReview = false, localDelivery = false }:
-  { blockLocalUpdate?: boolean; refuseMerge?: boolean; conditionalReview?: boolean; localDelivery?: boolean } = {},
+  { blockLocalUpdate = false, refuseMerge = false, conditionalReview = false, localDelivery = false, path = 'opened' }:
+  { blockLocalUpdate?: boolean; refuseMerge?: boolean; conditionalReview?: boolean; localDelivery?: boolean;
+    path?: PrDeliveryPath } = {},
 ) {
   const base = head();
   if (!base) throw new Error('PR delivery requires an existing commit on main.');
   const root = await mkdtemp(join(dirname(cwd), 'github-'));
-  const github = setupDeliveryRemote({ cwd, root, env: process.env, refuseMerge });
+  const github = setupDeliveryRemote({ cwd, root, env: process.env, refuseMerge,
+    mergeOnChecks: path === 'wait-merged', failInitialChecks: path === 'repair-race' });
   for (const [key, value] of Object.entries(github.env)) {
     if (value !== process.env[key]) vi.stubEnv(key, value);
   }
@@ -44,6 +47,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
   ].join('\n');
   let irCommit: string | undefined;
   let evaluatedHead: string | undefined;
+  let repairedHead: string | undefined;
   let reviewRounds = 0;
   let reviewDispositions = 0;
 
@@ -80,6 +84,18 @@ export async function preparePrDeliveryScenario<Step extends string>(
           outcome: { guard: 'branched', branch: github.branch, issueSummary: request },
         };
       case 'code':
+        if (evaluatedHead) {
+          expect(path).toBe('repair-race');
+          expect(prompt).toContain(`Published head: ${evaluatedHead}`);
+          expect(head()).toBe(evaluatedHead);
+          // Another actor merges the published original while CODE is repairing.
+          github.mergeExternally();
+          await writeFile(join(cwd, 'check-repair.txt'), 'Refresh the retry status check configuration.\n');
+          git('add', '--', 'check-repair.txt');
+          git('commit', '-qm', 'Refresh the check configuration', '-m', passing, '--only', '--', 'check-repair.txt');
+          repairedHead = head();
+          return { text: `Repaired the check configuration at ${repairedHead}. ${passing}`, outcome: { guard: 'directCommit' } };
+        }
         expect(prompt).toContain('Create or continue an IR for this change');
         await mkdir(join(cwd, 'specs/intents'), { recursive: true });
         await writeFile(join(cwd, irPath), ir);
@@ -105,12 +121,12 @@ export async function preparePrDeliveryScenario<Step extends string>(
           outcome: { guard: 'finalTask', irNumber: '001', irTask: '1' },
         };
       case 'review':
-        expect(prompt).toContain(`${irCommit}, ${evaluatedHead}`);
+        expect(prompt).toContain(repairedHead ?? `${irCommit}, ${evaluatedHead}`);
         if (conditionalReview) {
           reviewRounds++;
           return { text: `Round 1 found a stale example. ${finding}`, outcome: { guard: 'hasFindings' } };
         }
-        return { text: `Reviewed ${evaluatedHead} with no findings. ${passing}`, outcome: { guard: 'noFindings' } };
+        return { text: `Reviewed ${repairedHead ?? evaluatedHead} with no findings. ${passing}`, outcome: { guard: 'noFindings' } };
       case 'reviewDisposition':
         expect(conditionalReview).toBe(true);
         expect(prompt).toContain(finding);
@@ -141,13 +157,23 @@ export async function preparePrDeliveryScenario<Step extends string>(
         expect(published).toEqual({
           state: 'OPEN', headRefName: github.branch, headRefOid: evaluatedHead, baseRefName: github.baseBranch,
         });
+        if (path === 'reported-merged') github.mergeExternally();
         return {
-          text: `Opened ${github.pullRequestUrl} for ${github.branch} at reviewed ${evaluatedHead} against ${github.baseBranch}. ${passing}`,
-          outcome: { guard: 'opened', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl,
+          text: `${path === 'reported-merged' ? 'GitHub already merged' : 'Opened'} ${github.pullRequestUrl} for ${github.branch} at reviewed ${evaluatedHead} against ${github.baseBranch}. ${passing}`,
+          outcome: { guard: path === 'reported-merged' ? 'reportedMerged' : 'opened', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl,
             pullRequestRepository: github.repository, pullRequestBase: github.baseBranch,
-            deliveryBranch: github.branch, mergePolicy: 'repository' },
+            deliveryBranch: github.branch, ...(path !== 'reported-merged' && { mergePolicy: 'repository' }) },
         };
       }
+      case 'diagnosis':
+        expect(path).toBe('repair-race');
+        expect(prompt).toContain(evaluatedHead);
+        expect(JSON.parse(github.runGh('pr', 'view', github.pullRequest, '--repo', github.repository, '--json', 'state')))
+          .toEqual({ state: 'OPEN' });
+        return {
+          text: `The ${github.checkName} check failed on ${evaluatedHead}. Refresh the repository check configuration and review the repair.`,
+          outcome: { guard: 'actionable' },
+        };
       default:
         throw new Error(`Unexpected player step during PR delivery: ${step}`);
     }
@@ -156,6 +182,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
   return {
     request, base, github, conditionalReport,
     get irCommit() { return irCommit; }, get evaluatedHead() { return evaluatedHead; },
+    get repairedHead() { return repairedHead; },
     get reviewRounds() { return reviewRounds; }, get reviewDispositions() { return reviewDispositions; },
   };
 }

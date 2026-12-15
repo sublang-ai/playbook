@@ -7,7 +7,7 @@
 
 Accepted (2026-12-08).
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-036](036-coherent-abort-settlement.md), [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
-Amended by [DR-118](118-review-at-the-round-bound.md).
+Amended by [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md).
 
 ## Context
 
@@ -69,8 +69,9 @@ When inclusion or displacement requires a choice of scope, ask one question nami
 
 On every PR entry the attached non-default branch and its HEAD are candidates for publication only after a clean assessment and passing verification cover the entire proposed change at that OID.
 Before pushing, PR resolves the merge method from Boss's instructions and repository requirements, asking one question if they conflict.
-PR opens or reuses the intended pull request and confirms the remote branch and head before waiting for checks.
-The accepted opening result supplies the GitHub destination, branch and merge policy, and its unchanged receipt supplies the head under [DR-045](045-unchanged-receipt-revision-authority.md).
+PR identifies the intended pull request and recognizes work already done under [DR-122](122-pr-follows-github.md).
+The accepted opening result supplies the GitHub destination and branch, with a merge policy where submission is authorized.
+Its unchanged receipt supplies the head under [DR-045](045-unchanged-receipt-revision-authority.md).
 An actionable check failure goes to CODE with the original delivery scope and verification obligations.
 PR requires a clean implementation assessment and passing verification at CODE's exact `finalEvaluatedRevision` under [DR-118](118-review-at-the-round-bound.md).
 Only that revision, once pushed and confirmed by GitHub, replaces the published head.
@@ -78,12 +79,13 @@ One transient observation may restart the wait per published revision, including
 Each further repair needs evidence for an actionable remedy that prior attempts have not exhausted.
 Different failures can surface in succession, so there is no fixed count of repairs.
 When the wait allowance is spent and no actionable remedy remains, PR reports the blocker and pull-request URL.
-Merge requires the verified head, the intended default base and passing checks.
+Direct merge requires the verified head, the intended default base and passing checks.
+GitHub enforces the conditions of an earlier auto-merge request under [DR-122](122-pr-follows-github.md).
 PR honors a merge method required by Boss or the repository, including this project's merge-commit policy in [DR-095](095-merge-on-green.md).
 PR uses the queue where the base requires one.
 Outside a queue, when the method is open, PR chooses the first permitted method in the order merge commit, squash, rebase so repositories that restrict merge commits can still accept delivery.
 A base rule that changes after publication and prevents the pinned method is a delivery blocker.
-A queued merge remains in progress until GitHub confirms the intended PR merged or reports an obstacle.
+A queued merge remains in progress until GitHub confirms the intended PR merged or PR observes a merge blocker [[playbook-47](../packages/playbook.md#playbook-47)].
 On re-entry after an interrupted fix push or merge, PR checks GitHub first and acts only on work still outstanding for the pinned head.
 GitHub's confirmation establishes delivery.
 Safe local checkout, fast-forward and cleanup have a separate outcome so a blocked checkout cannot obscure a completed merge.

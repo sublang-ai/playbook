@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-009](009-generic-playbook-cli-and-registry.md), [DR-010](010-playbook-session-tracing-and-resume.md), [DR-011](011-composable-playbook-execution.md), [DR-022](022-runtime-compatibility-contract.md), [DR-025](025-resilient-captain-control-adjudication.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-029](029-session-scoped-conversational-captain.md), [DR-031](031-shared-captain-session-front-ends.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-037](037-terminal-result-meaning.md), [DR-038](038-universal-run-resumption.md).
-Amended by [DR-045](045-unchanged-receipt-revision-authority.md), [DR-049](049-portable-session-contract.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Amended by [DR-045](045-unchanged-receipt-revision-authority.md), [DR-049](049-portable-session-contract.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md), [DR-123](123-check-the-outcome-before-delivery.md).
 
 ## Context
 
@@ -65,7 +65,8 @@ The lease does not prove the absence of writes by a human or another nonparticip
 ### 3. Semantic adjudication is exact and bounded
 
 The hidden adjudicator shall return exactly one declared semantic outcome in its closed schema, with every required semantic field and no undeclared field, or one of the readings that are no outcome ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)); a semantic field's schema is the value shape the compiled machine admits ([DR-089](089-judge-replies-take-the-machines-shapes.md)).
-A first structurally invalid adjudication reply shall make one corrective hidden judge call eligible with the schema and validation error restated over the same retained evidence.
+For a marked outcome, including a recovered one, the structural check includes machine admission under [DR-123](123-check-the-outcome-before-delivery.md).
+In a live player exchange a first structurally invalid adjudication reply shall make one corrective hidden judge call eligible with the schema and validation error restated over the same retained evidence.
 Before crossing the corrective judge boundary, the runtime shall await the host channel's idempotent durable spend of that boundary's correction budget; a failed or indeterminate spend shall start no judge call, and a successful spend shall permit the call only while the applicable abort signal remains live.
 A second structurally invalid reply, a previously spent correction budget, or abort before the corrective call begins shall fail closed.
 A judge transport failure or non-`ok` result shall not trigger another corrective call, and a player abort, error, non-`ok` result, or missing `finalText` shall trigger no adjudication.
@@ -101,7 +102,7 @@ For a nonempty projection, the Captain shall durably mark abandonment started, d
 That `clear` shall apply to the complete root even when the unresolved boundary belonged to a nested leaf, and recovery of a started abandonment shall complete the settlement and clear before any prior retained generation can be advertised or adopted.
 For an empty projection, the Captain shall dispose the complete engagement stack and apply the same `clear` with no mark, no unresolved settlement, and no change attributed to the workflow ([DR-114](114-a-call-continues-until-its-step-has-an-outcome.md)).
 For every controller settlement with a nonempty `unresolvedEffects` list, the Captain's deterministic result-phase Boss reply shall report that evidence in the same turn and before any later recovery action, distinguish a proved nonzero repository delta from a possible effect that could not be excluded, report the exact baseline and available after HEAD plus a proven commit OID when present, and claim neither workflow completion nor semantic ownership of the commit.
-When retained semantic and effect evidence establish a complete consistent final disposition for the reconciled envelope, reconciliation may deliver it once to the FSM.
+When retained semantic and effect evidence establish a complete consistent final disposition for the reconciled envelope and machine admission succeeds where required, reconciliation may deliver it once to the FSM.
 Every reconciled envelope taking neither that final-disposition exit nor that exact restoration exit shall remain parked as effect-possible and outcome-unresolved until the Boss abandons it.
 
 For a player call governed by this decision, [DR-028](028-empty-ok-result-re-ask.md) and [[playbook-runtime-9](../packages/playbook-runtime.md#playbook-runtime-9)] give way to the runtime's fixed request inside the call, which starts wherever the call passes its repository check; a call that fails that check is held for reconciliation or abandonment instead.

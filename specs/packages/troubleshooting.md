@@ -162,9 +162,9 @@ When a diagnosis recommends an act, the shell shall carry out nothing until Boss
 
 ### troubleshooting-13
 
-Where a diagnosed run cannot go on, the diagnosis shall say so and, where work remains, what the run's record shows was done and what remains:
+Where a diagnosed run cannot go on, the diagnosis shall explain what stopped, what the record establishes and what remains, even when the requested work is complete:
 
-- a playbook that holds no correct transition, or contradicts itself, is explained as a defect;
+- explain a missing transition or contradiction in plain words, distinguishing verified progress [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] from attributed reports [[troubleshooting-11](#troubleshooting-11)]. Identify the work and its last known state before recommending another action. A rejected reply alone establishes neither a defect in the playbook nor a failure of the reported work.
 - where delivery is proved complete [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], recommend selecting the host's close control if eligible [[playbook-captain-62](playbook-captain.md#playbook-captain-62)] and otherwise explain why it is unavailable to the extent known; do not recommend giving up or repeating delivered work;
 - where delivery is not proved complete, recommend ending the defective run and, where work remains, starting a fresh one;
 - a writable call's uncommitted work is left as it is by an ending, a fresh run meets it as pre-existing changes, which it may build on or commit and may not discard, and where the diagnosis finds it wrong it says so and leaves removing it to Boss before the start;
@@ -219,6 +219,7 @@ When integration tests investigate a defective run with complete proof and an el
 
 - The turn that stopped each run neither invokes an investigation nor puts its failure or controls ahead of proved delivery [[troubleshooting-7](#troubleshooting-7)] [[troubleshooting-15](#troubleshooting-15)].
 - The investigation receives the reached run's authorized delivery projection where present and current close availability, and derives no proof from the host's claim [[troubleshooting-3](#troubleshooting-3)] [[troubleshooting-8](#troubleshooting-8)].
+- The diagnosis identifies completed work even when nothing remains, distinguishes reports from proof and explains the missing transition without treating a rejected reply as proof of a defect [[troubleshooting-13](#troubleshooting-13)].
 - The diagnosis recommends host close in the eligible case, explains its unavailability where proved delivery cannot be closed, and preserves the ordinary recommendation for a defective run without complete proof [[troubleshooting-13](#troubleshooting-13)].
 - Recommending close leaves the run untouched, including after a prose follow-up, until the host selects the control [[troubleshooting-12](#troubleshooting-12)].
 - When Boss then asks to investigate the successfully closed run while idle, no investigation of it is advertised or invoked and the reply uses its retained diagnostic history [[troubleshooting-6](#troubleshooting-6)] [[troubleshooting-7](#troubleshooting-7)].

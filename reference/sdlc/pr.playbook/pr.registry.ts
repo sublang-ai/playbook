@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import type { PlaybookHostConstructionCapabilities } from '../code.playbook/playbook-captain.js';
-import createPlaybookRuntime, {
-  type PlaybookHostCapabilities,
-  type PlaybookRuntime,
-} from './pr.playbook.js';
+// Consumers resolve the public declaration without type-checking SLC's
+// source-only FSM import under their own compiler options.
+import type { PlaybookHostCapabilities, PlaybookRuntime } from '@sublang/playbook/pr/playbook';
+import createPlaybookRuntime from './pr.playbook.js';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;

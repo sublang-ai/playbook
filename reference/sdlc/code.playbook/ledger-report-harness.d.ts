@@ -33,7 +33,7 @@ export declare function reportFlowEntry(steps: readonly ReportStep[]): {
     requiredRoleIds: string[];
     concurrentRoleSets: readonly [];
     validateOptions: (options: unknown) => {};
-    createRuntime: (configuredOptions: unknown, hostCapabilities: any) => import("./code.playbook.js").PlaybookRuntime;
+    createRuntime: (configuredOptions: unknown, hostCapabilities: any) => import("./code.playbook.ts").PlaybookRuntime;
 };
 export interface PlayerExchange {
     /** The prompt the player received, its role block removed. */

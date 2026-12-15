@@ -11,6 +11,10 @@ Transforms a user's procedure description into normative GEARS [[1]] spec items.
 
 The second phase (spec items → state machine) is out of scope.
 
+Where the Source starts with SPDX license and copyright comments, copy
+those two comments verbatim before the target heading. Preserve them
+through optimization and prefix placement for the downstream artifacts.
+
 ## Formats
 
 | Role   | Format | Extension |
@@ -69,6 +73,26 @@ Where the phase host supplies a prior Target, an item that keeps its concern sha
 An item whose prior ID has another prefix, or whose number another kept item already holds, takes the lowest unused number, in the prior Target's order; no prior ID is carried over in another form, so two items never share a heading.
 A machine built over the prior package still resolves an ID that changed only in letter case; any other change to an ID a state cites leaves that citation unresolved, which conformance reports, so the machine is rebuilt from the recompiled package before the two are used together.
 
+For the maintained PR and DEV workflows, reserve the released action IDs
+before numbering requirements and tests, even on a clean rebuild.
+Keep the following order in Internal Behavior. Match by the Source behavior,
+never by a filename alone. Do not introduce an action to fill a slot.
+
+| Workflow | Ordered actions |
+| --- | --- |
+| PR | `pr-1` opening, `pr-2` first wait, `pr-40` diagnosis, `pr-3` CODE repair, `pr-4` fix publication, `pr-5` second wait, `pr-6` merge or confirmation, `pr-7` local update |
+| DEV | `dev-1` planning, `dev-2` direct CODE, `dev-3` DECIDE, `dev-4` CODE after DECIDE, `dev-5` BRANCH, `dev-6` PR |
+
+Keep each fixed command as the entire prompt on its mechanical action.
+Preserve the Source's guard names and outcome meanings. For a command
+decided by exit status alone, state zero first and nonzero second in
+Results, with no output fields. Cite every incoming action in a shared
+trigger, including repeated executions of the same command.
+
+Where a condition controls one line of a delegated input, keep the
+whole authored line in a single template. State its inclusion condition
+as a requirement citing the call. Do not split the call by variant.
+
 Each item shall be exactly one GEARS statement, `[Where <static precondition>] [While <run state>] [When <one event>] <subject> shall <behavior>`, standing first in the item, followed only by the attachments its closing colon introduces.
 The one line that may precede the statement is an action item's `Parallel group:` label ([Parallel behaviors](#parallel-behaviors)).
 
@@ -85,6 +109,14 @@ The one line that may precede the statement is an action item's `Parallel group:
 - Where one action is entered from several paths, its one `When` clause lists the entry paths.
 
 ### Requirement items
+
+Reserve `return <field>` and `returns <field>` in maintained Sources for
+actual caller outputs with an explicit condition. SLC checks these spans
+even inside quoted commands. Authors can say “resumes diagnosis” for a
+control transfer and write `return (expression);` inside JavaScript.
+If the supplied Source check mistakes prose or code for a terminal field,
+report the affected Source line. Never invent a result or change an authored
+fragment to satisfy the check.
 
 Every requirement Source states that is not itself an action or the content of a prompt shall become one requirement item, stated once:
 
@@ -149,6 +181,12 @@ Adding control-oriented prompt lines merely to restate them changes the
 Boss-visible contract and is nonconformant.
 
 ### Authored prompt fragments
+
+For long commands, copy the original line ranges mechanically, including
+every occurrence of a repeated command. Keep their contents out of summaries
+and correction requests. Preserve the caller's placeholders and let the
+optimization pass select the script actors. Delivery annotations belong to
+the FSM alone and introduce no reporting action, result or terminal field.
 
 Source may compose one acting prompt from authored Markdown instruction blocks and runtime context that it explicitly marks as relayed in quotes.
 The relay marker is a backticked `>` in ASCII or full-width parentheses, `` (`>`) `` or `` （`>`） ``, in the prose introducing the blockquote; the words around it, such as "in quotes" or "以引用形式", are prose in the Source's language.
@@ -284,6 +322,14 @@ complete value retained for later calls, preserve the exact input's retention
 and the Source's acceptance condition in a requirement item; do not declare
 a Judge-extracted echo property for it. The semantic approval or refusal stays
 in the acting result contract.
+
+When the Source explicitly retains a copy of a result under a different
+context name for a later input, that copy is derived. Declare the original
+property exactly once on each producing outcome, including receipt-owned
+properties. State the assignment to the retained name as a requirement
+citing the producer. Never add the copy as a second result field. Preserve
+a Source-declared exhaustive field set even when later placeholders name
+copies, selected values or history built from those fields.
 
 A produced value consumed later shall have a declared producer: where any
 later item's blockquote reads a value through a `<placeholder>`, the item
@@ -488,8 +534,8 @@ A script item's blockquote is static shell text apart from the
 the machine already retains; Markdown escapes resolve exactly as in acting
 prompts.
 A script reads no conversation and produces no prose, so a placeholder is
-sound there only to bind the command to a target the script cannot otherwise
-name — never to carry a value the script would have to interpret.
+sound there only to identify a retained target or select a fixed operation
+from an already validated closed set. It cannot supply program text or require judgment.
 It shall occupy a single-quoted shell word, so the authored command is valid
 shell as written and the compiled one binds a literal
 ([gears2fsm "Setup"](gears2fsm.md#setup)).

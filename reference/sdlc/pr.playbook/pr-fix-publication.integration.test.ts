@@ -339,6 +339,12 @@ describe('PR-4 publishes only the pinned reviewed repair through Git', () => {
     expect(run.stdout).toContain('[remote rejected]');
     expect(f.remoteHead()).toBe(f.prior);
     expect(f.log('push')).toHaveLength(1);
-    expect(f.log('gh')).toHaveLength(1);
+    const observations = f.log('gh').map(line => JSON.parse(line));
+    expect(observations).toHaveLength(2);
+    expect(observations[1]).toEqual(observations[0]);
+    expect(observations[0].slice(0, 10)).toEqual([
+      'api', 'graphql', '--hostname', 'github.com', '-f', 'owner=acme', '-f', 'name=widgets', '-F', 'number=12',
+    ]);
+    expect(f.log('sleep')).toEqual([]);
   });
 });

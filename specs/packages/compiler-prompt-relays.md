@@ -5,7 +5,7 @@
 
 ## Intent
 
-This package specifies compiler duties to deliver source-authored runtime context through acting prompts and typed actor inputs, including relay requirements stated in prose rather than explicit templates and values the Source defines as a labelled section of another relayed text.
+This package specifies how the compiler delivers Source-authored runtime context through acting prompts and typed actor inputs, including relays stated in prose, conditional input lines and values defined as a labelled section of another relayed text.
 It introduces no new domain behavior or semantic adjudicator.
 
 ## External Behavior
@@ -35,6 +35,10 @@ Where GEARS defines a placeholder as a labelled section of another relayed text,
 | A line begins with the opening label, and the section — the lines from the first such line, the label removed, through the line before the first later line that begins with an ending label, or through the last line — is nonempty once trimmed | That section, trimmed, including any line inside it that merely looks labelled |
 | No line begins with the opening label, or that section is empty once trimmed | The whole text as read, trimmed |
 
+### compiler-prompt-relays-10
+
+Where Source conditions inclusion of one line of a delegated input, text2gears shall keep the whole authored line in one prompt template and state its inclusion condition as a requirement item citing that call, without splitting the call into variants.
+
 ## Verification
 
 ### compiler-prompt-relays-2
@@ -52,3 +56,7 @@ When the [task-input integration suite](../../src/compiler-task-input.test.ts) i
 ### compiler-prompt-relays-8
 
 When the integration suite reads the shipped text2gears and gears2fsm definitions, it shall verify that text2gears states the definition in a requirement item and declares no result for the derived placeholder [[compiler-prompt-relays-7](#compiler-prompt-relays-7)], that gears2fsm states the derivation [[compiler-prompt-relays-9](#compiler-prompt-relays-9)], and that the derivation as stated yields the defined section for a caller's quoted labelled request, a multi-line quoted section whose look-alike labelled lines stay in it, an unquoted request whose section runs to the end of the text and keeps its quoted lines as content, an empty section, and unlabelled plain and quoted requests [[compiler-prompt-relays-9](#compiler-prompt-relays-9)].
+
+### compiler-prompt-relays-11
+
+When the integration suite reads the shipped text2gears definition and parses the maintained DEV Source and GEARS, it shall verify that the definition requires one complete conditional input line in one template with a requirement citing its call, and that DEV's design-corrections line occurs intact in one CODE call with a citing requirement including it only on ready-with-findings success and omitting it on clean success [[compiler-prompt-relays-10](#compiler-prompt-relays-10)].

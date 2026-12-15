@@ -457,6 +457,20 @@ it('returns and reopens the delivered ending when replay and display receive no 
   });
 });
 
+it('keeps delivery proof for diagnosis after a stopped run ends and reopens without a close control', async () => {
+  await closeFixture(async ({ controller, prompts, ending, reopen }) => {
+    await controller.submitShellAction('give-up');
+    const reopened = await reopen();
+    const investigation = reopened.listShellActions().find(({ label }) => label === 'Investigate the ended /ship run');
+    await reopened.submitShellAction(investigation!.id);
+    const prompt = prompts.find(text => text.startsWith('You are the session Captain, investigating one run'))!;
+    expect(prompt).toContain(`Authorized delivery evidence (quoted): ${JSON.stringify(ending.delivery)}`);
+    expect(prompt).toContain('Host-only close as delivered is unavailable.');
+    expect(prompt).toContain('This run has ended. Its delivery is confirmed.');
+    expect(prompt).not.toContain('No action on this run remains but a fresh run.');
+  }, () => 'The delivery was verified before the checkout stopped.');
+});
+
 it('keeps only the earlier failed run in idle investigation reach after delivered close and reopen', async () => {
   const shipDiagnosis = 'The delivery ref was verified before the local checkout update failed.';
   const otherDiagnosis = 'The earlier workflow stopped on its checkout step.';
@@ -469,6 +483,10 @@ it('keeps only the earlier failed run in idle investigation reach after delivere
     expect(shipInvestigation).toMatchObject({ label: 'Investigate /ship' });
     staleId = shipInvestigation!.id;
     const investigated = await controller.submitShellAction(staleId);
+    const prompt = prompts.find(isInvestigation)!;
+    expect(prompt).toContain(`Authorized delivery evidence (quoted): ${JSON.stringify(ending.delivery)}`);
+    expect(prompt).toContain(`Host-only control available: ${closeLabel}.`);
+    expect(controller.listShellActions()).toContainEqual({ id: closeId, label: closeLabel, standing: 'ready' });
     const diagnosis = expect.objectContaining({
       kind: 'outcome', payload: expect.objectContaining({
         investigation: { investigatedRoot: ending.delivery.rootSessionId, diagnosis: shipDiagnosis },
@@ -521,7 +539,11 @@ it('keeps only the earlier failed run in idle investigation reach after delivere
         investigation: { investigatedRoot: falseDelivery.rootSessionId, diagnosis: otherDiagnosis },
       }),
     }));
-    expect(prompts.slice(previousCalls).filter(isInvestigation)).toHaveLength(1);
+    const investigations = prompts.slice(previousCalls).filter(isInvestigation);
+    expect(investigations).toHaveLength(1);
+    expect(investigations[0]).toContain('No delivery proof is recorded for this run.');
+    expect(investigations[0]).toContain('Host-only close as delivered is unavailable.');
+    expect(investigations[0]).not.toContain('Authorized delivery evidence (quoted):');
   }, (prompt) => {
     if (isInvestigation(prompt)) return prompt.includes('This run has ended') ? otherDiagnosis : shipDiagnosis;
     if (prompt.includes('[Catalog digest]')) return JSON.stringify({ action: 'runtime', actionId: staleId });

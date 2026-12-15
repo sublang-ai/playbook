@@ -20,7 +20,14 @@ function transitions(value) {
         actions: arm.actions,
     }));
 }
-const EMPTY_CONTEXT = {};
+// Reading the action id also constructs the nested CODE relay. Give each
+// required text binding an empty value so inspection needs no live delivery.
+const EMPTY_CONTEXT = {
+    callerInput: '', openingReport: '', originalEvaluatedRevision: '',
+    pullRequest: '', pullRequestUrl: '', pullRequestRepository: '',
+    pullRequestBase: '', deliveryBranch: '', publishedHead: '',
+    repairHistory: [], diagnosis: '',
+};
 function enumerateInvokingStates(machine, src) {
     const states = rawConfig(machine).states ?? {};
     return Object.entries(states).flatMap(([stateId, state]) => {

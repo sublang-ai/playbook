@@ -7,7 +7,7 @@
 
 Accepted (2026-10-11); revised (2026-12-09).
 Amends [DR-025](025-resilient-captain-control-adjudication.md), [DR-040](040-outcome-authority-effect-reconciliation.md).
-Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Amended by [DR-090](090-every-role-hears-the-boss.md), [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md), [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md), [DR-123](123-check-the-outcome-before-delivery.md).
 
 ## Context
 
@@ -33,7 +33,7 @@ At construction the runtime presents each governed outcome to the machine's guar
 It records a scalar string-or-number shape when changing just that field from the accepted string sample to the number sample, or from the accepted number sample to its decimal string, selects the same marked outcome.
 An accepted string array likewise widens to an array of strings or numbers when the number-array sample selects that outcome.
 A field whose shape the probe does not reveal is left to the machine's own guard under [DR-091](091-an-unrevealed-shape-is-the-machines-to-judge.md).
-The reconciler delivers each semantic value in the JSON type supplied by the judge and retains the original candidate as evidence.
+The reconciler retains the original candidate as evidence and delivers admitted values in their original JSON types after the live check of [DR-123](123-check-the-outcome-before-delivery.md).
 The accepting workflow owns the field's valid values and the representation it carries onward.
 The judge prompt states each non-string shape, the reconciler enforces it before delivery, and its validation error names it, so the one correction restates the shape the machine admits.
 

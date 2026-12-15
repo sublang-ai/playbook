@@ -94,7 +94,14 @@ function transitions(value: unknown): readonly InvokingTransition[] {
   }));
 }
 
-const EMPTY_CONTEXT: PrContext = {};
+// Reading the action id also constructs the nested CODE relay. Give each
+// required text binding an empty value so inspection needs no live delivery.
+const EMPTY_CONTEXT: PrContext = {
+  callerInput: '', openingReport: '', originalEvaluatedRevision: '',
+  pullRequest: '', pullRequestUrl: '', pullRequestRepository: '',
+  pullRequestBase: '', deliveryBranch: '', publishedHead: '',
+  repairHistory: [], diagnosis: '',
+};
 
 interface InvokingStateInfo<Input extends ActorInput> {
   readonly stateId: string;

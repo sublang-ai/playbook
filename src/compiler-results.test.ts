@@ -13,6 +13,7 @@ import { devMachine } from "../reference/sdlc/dev.playbook/dev.fsm.js";
 import { branchMachine } from "../reference/sdlc/branch.playbook/branch.fsm.js";
 import { prMachine } from "../reference/sdlc/pr.playbook/pr.fsm.js";
 import { inspectMachine } from "../reference/sdlc/inspect.playbook/inspect.fsm.js";
+import { defaultExtractRequiredFields } from "./xstate-playbook-runtime.js";
 import {
   gearsItemBodies,
   parseGearsContract,
@@ -82,6 +83,51 @@ const acting =
 const result = "Results:\n- `done`: The inspection is complete.";
 const heading = "# Example\n\n### EXAMPLE-1\n\n";
 
+it("keeps retained result copies derived while preserving exhaustive producer fields", () => {
+  const definition = readFileSync(new URL("../slc/text2gears.md", import.meta.url), "utf8")
+    .replace(/\s+/g, " ");
+  expect(definition).toContain(
+    "When the Source explicitly retains a copy of a result under a different context name for a later input, that copy is derived. Declare the original property exactly once on each producing outcome, including receipt-owned properties. State the assignment to the retained name as a requirement citing the producer. Never add the copy as a second result field. Preserve a Source-declared exhaustive field set even when later placeholders name copies, selected values or history built from those fields.",
+  );
+  const source = readFileSync(new URL("../reference/sdlc/pr.md", import.meta.url), "utf8");
+  expect(source).toContain("The following opening outcome fields are exhaustive.");
+  expect(source).toContain("keep the initial `publishedHead` as `originalEvaluatedRevision` and the complete `coderOutput` as `openingReport`");
+  expect(source).toContain("Copy it into the internal `diagnosis` context field for later inputs. Neither that field nor the remedy or repair history adds any output property.");
+  const gears = readFileSync(new URL("../reference/sdlc/pr.playbook/pr.gears.md", import.meta.url), "utf8");
+  const actions = parseGearsContract(gears);
+  const opening = actions.find(({ id }) => id === "pr-1")!;
+  const common = ["coderOutput", "pullRequest", "pullRequestUrl", "pullRequestRepository", "pullRequestBase", "deliveryBranch", "publishedHead"];
+  const expected = {
+    opened: [...common, "mergePolicy"], reportedMerged: common, notPublished: ["coderOutput"],
+  };
+  expect(opening.results.map(({ guard }) => guard).sort()).toEqual(Object.keys(expected).sort());
+  for (const { guard, description, fields } of opening.results) {
+    const names = [...expected[guard as keyof typeof expected]].sort();
+    expect(fields.map(({ name }) => name).sort()).toEqual(names);
+    expect([...defaultExtractRequiredFields(description)].sort()).toEqual(names);
+    if (guard !== "notPublished") expect(description).toMatch(/receipt-owned `publishedHead`|`publishedHead: [^`]*receipt-owned/);
+  }
+  const diagnosis = actions.find(({ id }) => id === "pr-40")!;
+  expect(diagnosis.results.map(({ guard }) => guard).sort()).toEqual(["actionable", "blocked", "reportedMerged", "waitAgain"]);
+  for (const { description, fields } of diagnosis.results) {
+    expect(fields.map(({ name }) => name)).toEqual(["coderOutput"]);
+    expect(defaultExtractRequiredFields(description)).toEqual(["coderOutput"]);
+  }
+  const requirements = gearsItemBodies(gears).filter(({ body }) => !/^(?:>|Results:)/m.test(body));
+  for (const [producer, assignment] of [
+    ["pr-1", /initial `publishedHead`.*as `originalEvaluatedRevision`/],
+    ["pr-1", /complete `coderOutput`.*as `openingReport`/],
+    ["pr-40", /copy .*`coderOutput`.*into .*`diagnosis`/],
+  ] as const) {
+    const cited = requirements.filter(({ statement }) => statement.includes(`[[${producer}](#${producer})]`));
+    expect(cited.map(({ statement }) => statement)).toContainEqual(expect.stringMatching(assignment));
+  }
+  const repair = actions.find(({ id }) => id === "pr-3")!;
+  for (const token of ["<opening-report>", "<original-evaluated-revision>", "<diagnosis>", "<repair-history>"]) {
+    expect(repair.prompt.join("\n")).toContain(token);
+  }
+});
+
 it("keeps both complete check waits separate when their outcomes are shared", () => {
   const definition = readFileSync(
     new URL("../slc/text2gears.md", import.meta.url),
@@ -114,13 +160,24 @@ it("keeps both complete check waits separate when their outcomes are shared", ()
   const triggers = authoredWaits.map(({ start }) =>
     sourceLines.slice(0, start).findLast((line) => line.trim() !== ""),
   );
-  expect(triggers[0]).toMatch(/pull request opens/i);
+  expect(triggers[0]).toMatch(/reports an open pull request or a diagnosis permits another wait/i);
   expect(triggers[1]).toMatch(/fix is published|fix publication/i);
-  for (const { results } of waits) {
+  const requirements = gearsItemBodies(gears).filter(({ body }) => !/^(?:>|Results:)/m.test(body));
+  for (const { id, results } of waits) {
     expect(results.map(({ guard }) => guard)).toEqual(["checksPassed", "checksFailed"]);
+    const [passed, failed] = results;
+    expect(passed.description).toMatch(/status zero/i);
+    expect(failed.description).toMatch(/nonzero/i);
+    // A requirement citing this command may define what its exit status means.
+    const meanings = requirements
+      .filter(({ statement }) => statement.includes(`[[${id}](#${id})]`))
+      .map(({ statement }) => statement);
+    expect([passed.description, ...meanings]).toContainEqual(
+      expect.stringMatching(/\bzero\b.*passing checks.*confirmed absence.*exact merge/i),
+    );
   }
   const diagnosis = gearsItemBodies(gears).find(({ id }) => id === "pr-40");
-  expect(diagnosis?.statement).toMatch(/either check wait exits nonzero/);
+  expect(diagnosis?.statement).toMatch(/either .*check wait.* exits nonzero/i);
   for (const { id } of waits) expect(diagnosis?.statement).toContain(`[[${id}](#${id})]`);
 });
 
@@ -147,6 +204,36 @@ it("activates the measured guidance exactly once and preserves the nested-call e
 describe.runIf(compiler !== undefined)(
   "the supplied SLC parser checks the existing Results boundary",
   () => {
+    it("keeps script expressions and control transfers separate from conditional caller outputs", async () => {
+      const { checkSourceGearsContract, checkSourceReturnContracts } = await import(
+        pathToFileURL(join(compiler!, "dist/verify-source.js")).href
+      );
+      const command = "> node -e 'function passed() { return (false); } process.exit(passed() ? 0 : 1)'";
+      const source = [
+        "# Check", "When a check fails, the workflow resumes diagnosis.", command,
+        "On success return message to the caller.", "On failure return reason to the caller.",
+      ].join("\n\n");
+      const action = [
+        "### check-1", "When a check starts, Captain shall check the work:", command,
+        "Results:\n- `passed`: Success. Output shall include `message`.\n- `failed`: Failure. Output shall include `reason`.",
+      ].join("\n\n");
+      const success = "### check-2\n\nOn success the workflow shall return message to the caller [[check-1](#check-1)].";
+      const failure = "### check-3\n\nOn failure the workflow shall return reason to the caller [[check-1](#check-1)].";
+      const gears = ["# Check", action, success, failure].join("\n\n");
+      expect(checkSourceGearsContract(source, gears)).toEqual([]);
+      expect(checkSourceReturnContracts(source, gears)).toEqual([]);
+      for (const [field, obligation] of [["message", success], ["reason", failure]]) {
+        for (const omitted of [obligation, " Output shall include `" + field + "`."]) {
+          expect(checkSourceReturnContracts(source, gears.replace(omitted, "")))
+            .toEqual([expect.stringContaining("terminal return " + field)]);
+        }
+      }
+      expect(checkSourceReturnContracts(source, gears.replace("On failure", "On success")))
+        .toEqual([expect.stringContaining("terminal return reason")]);
+      expect(checkSourceGearsContract(source, gears.replace("return (false)", "return (true)")))
+        .not.toEqual([]);
+    });
+
     it("reserves output-clause backticks for declarations without reinterpreting ambiguous guidance", async () => {
       const { checkGearsResultContract, parseGearsItems } = await import(
         pathToFileURL(join(compiler!, "dist/verify.js")).href

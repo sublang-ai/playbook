@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
 
-# compiler-optimization: Environmental Predicate Preservation
+# compiler-optimization: Environmental Predicates and Literal Command Bindings
 
 ## Intent
 
-This package governs exact environmental predicates in the mechanical GEARS optimization defined by [DR-016](../decisions/016-script-actors-and-optimize-pass.md).
+This package governs preservation of environmental predicates, effects and literal command bindings in the mechanical GEARS optimization defined by [DR-016](../decisions/016-script-actors-and-optimize-pass.md).
 
 ## External Behavior
 
@@ -24,8 +24,16 @@ The shipped optimization definition shall distinguish its repository-setup examp
 
 The examples shall use the target GEARS acting syntax: `Captain shall run:`, a blockquote on every script line, and exactly the zero-exit and nonzero-exit `Results:` bullets.
 
+### compiler-optimization-4
+
+Where a fixed command binds a retained target or a validated choice from a closed set of operations as a single-quoted literal, the pass shall treat that binding as data and preserve the command and both exit outcomes [DR-016](../decisions/016-script-actors-and-optimize-pass.md).
+
 ## Verification
 
 ### compiler-optimization-3
 
 When the integration suite extracts the two example scripts from their GEARS acting syntax in the shipped definition and executes them with real Git in plain directories, existing roots, subdirectories of ancestor repositories, linked-worktree roots, and an invalid `.git` fixture, it shall verify the respective predicates, required blockquotes and result forms, and resource locations [[compiler-optimization-2](#compiler-optimization-2)] while preserving the existing containing repository and valid root identities [[compiler-optimization-1](#compiler-optimization-1)].
+
+### compiler-optimization-5
+
+When the suite exercises the compiled PR commands, it shall verify that both waits bind the retained policy and that merge binds the selected operation, including submission-free confirmation, with the original command text and exit routing [[compiler-optimization-4](#compiler-optimization-4)].

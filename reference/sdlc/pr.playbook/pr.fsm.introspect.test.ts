@@ -13,6 +13,9 @@ import {
 } from './pr.fsm.introspect.js';
 
 const CONTEXT = {
+  repairHistory: [],
+  openingReport: 'Reviewed and verified the proposed delivery.',
+  originalEvaluatedRevision: '0123456789abcdef0123456789abcdef01234567',
   callerInput: 'Deliver the reviewed branch for issue #12.\nBranch: issue-12-fix-retry',
   pullRequest: '12',
   pullRequestUrl: 'https://github.com/acme/widgets/pull/12',
@@ -22,6 +25,7 @@ const CONTEXT = {
   publishedHead: '0123456789abcdef0123456789abcdef01234567',
   reviewedFixHead: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   mergePolicy: 'repository',
+  mergeAction: 'confirm-only',
   diagnosis: 'The retry test fails. Correct the retry delay in the repository.',
 } as const satisfies PrContext;
 
@@ -49,7 +53,7 @@ describe('PR FSM introspection', () => {
     const input = states[0]!.getInput(CONTEXT);
     expect(input).toMatchObject({ stateId: 'fixChecks', sourceItem: 'PR-3', playbookId: 'code' });
     for (const relayed of [
-      CONTEXT.callerInput.split('\n')[0], CONTEXT.deliveryBranch, CONTEXT.pullRequestUrl,
+      CONTEXT.callerInput.split('\n')[0], CONTEXT.openingReport, CONTEXT.deliveryBranch, CONTEXT.pullRequestUrl,
       CONTEXT.publishedHead, CONTEXT.diagnosis,
     ]) {
       expect(input.text).toContain(relayed);
@@ -80,17 +84,18 @@ describe('PR FSM introspection', () => {
     }
     // Both waits bind the confirmed OID even when a different candidate is present.
     expect(inputs[0]?.command).toBe(inputs[2]?.command);
-    expect(inputs[0]?.command.split('\n').at(-1)).toBe(
-      "' -- '12' 'https://github.com/acme/widgets/pull/12' 'github.com/acme/widgets' 'main' 'issue-12-fix-retry' '0123456789abcdef0123456789abcdef01234567'",
-    );
+    const deliveryArguments =
+      "' -- '12' 'https://github.com/acme/widgets/pull/12' 'github.com/acme/widgets' 'main' 'issue-12-fix-retry' '0123456789abcdef0123456789abcdef01234567'";
+    for (const wait of [inputs[0], inputs[2]]) {
+      expect(wait?.command.split('\n').at(-1)).toBe(`${deliveryArguments} '${CONTEXT.mergePolicy}'`);
+    }
     expect(Object.keys(inputs[0]!.result)).toEqual([
       'checksPassed',
       'checksFailed',
     ]);
-    expect(inputs[2]?.result).toEqual(inputs[0]?.result);
+    expect(Object.keys(inputs[2]!.result)).toEqual(Object.keys(inputs[0]!.result));
     expect(inputs[1]?.command.split('\n').at(-1)).toContain(`'${CONTEXT.reviewedFixHead}'`);
-    const deliveryArguments = inputs[0]!.command.split('\n').at(-1);
-    expect(inputs[3]?.command.split('\n').at(-1)).toBe(`${deliveryArguments} '${CONTEXT.mergePolicy}'`);
+    expect(inputs[3]?.command.split('\n').at(-1)).toBe(`${deliveryArguments} '${CONTEXT.mergeAction}'`);
     expect(inputs[4]?.command.split('\n').at(-1)).toBe(deliveryArguments);
     expect(Object.keys(inputs[3]!.result)).toEqual(['merged', 'mergeRefused']);
     expect(Object.keys(inputs[4]!.result)).toEqual(['localDefaultUpdated', 'localDefaultNotUpdated']);
@@ -105,7 +110,7 @@ describe('PR FSM introspection', () => {
     expect(
       enumerateAwaitBossReply(prMachine).bossReplyTransitions.map(
         ({ target }) => target,
-      ),
-    ).toEqual(['failed', 'openPullRequest', 'diagnoseChecks']);
+      ).sort(),
+    ).toEqual(['diagnoseChecks', 'failed', 'openPullRequest']);
   });
 });

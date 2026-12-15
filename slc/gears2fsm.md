@@ -3,6 +3,26 @@
 
 # GEARS-to-Finite-State-Machine Transformation
 
+Preserve the workflow's declared public TypeScript interface, state and
+event names, ordered outcomes, context lifetimes and wire formats on a
+clean rebuild. When a prior target is present, inspect it before writing.
+Preserve compatible exported types, sourceItem spelling, optional fields,
+actor input representations, saved question and retry data, and state
+descriptions. In particular, keep the case of released actor sourceItem
+values on inputs and questions even when GEARS headings are lowercase.
+Preserve omitted optional fields on saved and resumed calls. Clearing
+a field must remove it from the JSON-safe context. Apply the current
+GEARS throughout, including every changed
+command and transition. Verify that existing saved contexts still select
+their intended arms. Use no prior behavior contrary to the current GEARS.
+Carry conditional input lines only under the condition
+the GEARS specifies. Validate every field and closed result shape before
+selecting an accepting arm, including on resumption. Test malformed
+fields independently. A refused candidate binds nothing and starts no
+action. Where several terminals share a confirmation step, distinguish
+its nonzero routes by mutually exclusive guards. Clear obsolete payloads
+on a new route as specified, using immutable context replacements.
+
 ## Compiler-owned checking environment
 
 When SLC supplies a verification operation, use that exact operation after writing the target.
@@ -73,6 +93,7 @@ Where the Source artifact begins with an SPDX comment block, the generated
 artifact shall preserve its license and copyright text before the imports
 using valid TypeScript line comments. It shall never copy Markdown HTML
 comment delimiters into a TypeScript target.
+Before finishing, check that no generated line ends in spaces or tabs.
 
 `CaptainInput` shall be a typed object with at least:
 
@@ -103,12 +124,18 @@ comment delimiters into a TypeScript target.
   included — with the value encoded as its own single-quoted literal, each
   embedded `'` written `'\''`. Interpolating a value into double-quoted or
   unquoted command text is malformed, because a retained value is reported
-  text that would otherwise expand or run as shell syntax;
+  text that would otherwise expand or run as shell syntax.
+  Bind once over the template, never over inserted values. Preserve the
+  exact quoted placeholder for an absent value, so an unbound command
+  matches its GEARS template. For a required nonempty word containing
+  NUL, bind the empty shell word `''` so the command refuses it before
+  acting. Exercise absent, NUL-containing and quoted values;
 - `result`: a record whose keys are the item's two declared guard names, first
   the zero-exit guard, then the nonzero-exit guard.
 
 `ScriptOutput` shall be a discriminated union with one literal `guard` member
 per declared result key and a required `exitStatus: number` property.
+Accept only a nonnegative integer exit status consistent with the guard.
 The script contract carries no prose output: downstream prompts shall not
 depend on text a script produces.
 
@@ -735,6 +762,97 @@ The linked runtime retains the marker until the next public snapshot confirms
 publishes the outcome's accepted trace and `→ <acceptedOutcome>` status; an arm
 without the marker accepts its outcome silently, and the host counts none of the
 work it saved.
+
+### Delivery annotations on maintained PR and DEV
+
+When compiling the maintained PR or DEV workflow, attach the following
+schema-3 declarations to the existing guarded `invoke.onDone` arms.
+Match the workflow, actor, validated result and destination together.
+A name match alone supplies no evidence. Never add a transition, relax a
+guard, change an output or inspect a caller to implement these declarations.
+Report a missing required boundary instead of attaching proof elsewhere.
+Other workflows need no annotations.
+
+Register `'playbook.deliveryMilestone': (_args, _params: JsonValue) => undefined`
+in `setup.actions`. Copy the applicable factory below into the FSM. Append
+its action after the arm's assignments, keeping `playbook.acceptedOutcome`
+first for a governed player. Use a fresh action object for each arm. The
+runtime reads the selected arm's data and resolves its ordered identifiers
+after assignment. Never perform reporting in an action implementation.
+
+#### PR
+
+Use `openPullRequest`, `waitForChecks`, `diagnoseChecks`, `fixChecks`,
+`publishFix`, `waitForFixChecks`, `mergePullRequest` and `updateLocalDefault`
+for the eight maintained actions in order.
+
+```ts
+function prDelivery(outcome: 'opened' | 'reportedMerged' | 'fixPublished' | 'merged') {
+  const meaning = {
+    opened: 'PR opening reported and accepted',
+    reportedMerged: 'Merge reported, awaiting confirmation',
+    fixPublished: 'Repaired PR head confirmed',
+    merged: 'Pull request merged',
+  }[outcome];
+  return {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: 'pr', meaning, complete: outcome === 'merged',
+      identifiers: ['pullRequest', 'pullRequestUrl', 'pullRequestRepository',
+        'pullRequestBase', 'deliveryBranch', 'publishedHead'].map(name =>
+          ({ name, from: 'context', path: [name] })),
+      ...(outcome === 'fixPublished' || outcome === 'merged' ? { scriptExit: 0 } : {}),
+    },
+  } as const;
+}
+```
+
+| Invocation | Accepted result | Target | Last action |
+| --- | --- | --- | --- |
+| `openPullRequest` player | `opened` | `waitForChecks` | `prDelivery('opened')` |
+| `openPullRequest` player | `reportedMerged` | `mergePullRequest` for confirmation only | `prDelivery('reportedMerged')` |
+| `publishFix` script | `fixPublished` on zero exit | `waitForFixChecks` | `prDelivery('fixPublished')` |
+| `mergePullRequest` script | `merged` on zero exit | `updateLocalDefault` | `prDelivery('merged')` |
+
+Both opening arms pin the normalized number, URL, repository, base, branch
+and receipt-owned published head. Update the head on confirmed repair
+publication before capturing the replacement. Only exact merge confirmation
+completes delivery. Never derive it from the opening report, checks,
+submission, queue acceptance or a local update.
+
+#### DEV
+
+Use `planAnalysis`, `callCode`, `callDecide`, `callCodeAfterDecide`,
+`createBranch` and `openPullRequest` for `dev-1` through `dev-6`.
+
+```ts
+function devDelivery(result: 'branch' | 'plainCode' | 'codeForPR') {
+  const branch = result === 'branch';
+  return {
+    type: 'playbook.deliveryMilestone',
+    params: {
+      key: branch ? 'branch' : 'code',
+      meaning: branch ? 'Local branch prepared' : 'Reviewed local work',
+      complete: result === 'plainCode',
+      identifiers: (branch ? ['branch', 'baseRevision'] : ['finalEvaluatedRevision'])
+        .map(name => ({ name, from: 'result', path: [name] })),
+    },
+  } as const;
+}
+```
+
+On both validated `createBranch` success arms, to `callCode` and
+`callDecide`, append `devDelivery('branch')`. On both `callCode` and
+`callCodeAfterDecide`, append `devDelivery('plainCode')` to
+`codeSucceededOnPlainPath` going straight to success and
+`devDelivery('codeForPR')` to `codeSucceededOnPullRequestPath` going to
+`openPullRequest`. Require validated clean CODE success in each case.
+Conditional success establishes nothing.
+
+Only DEV's `openPullRequest` invocation of `pr` shall include
+`delivery: { relay: true }` inside its state `meta.playbook`. Preserve
+the child's evidence independently of the later routing of its result.
+No PR invocation relays child milestones.
 
 ### Auto-advance on approval
 

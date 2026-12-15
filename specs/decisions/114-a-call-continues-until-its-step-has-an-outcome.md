@@ -7,7 +7,7 @@
 
 Accepted (2026-12-05); revised (2026-12-13).
 Amends [DR-005](005-boss-reply-suspension-path.md), [DR-028](028-empty-ok-result-re-ask.md), [DR-034](034-durable-failure-retry-continuity.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-062](062-pre-existing-changes-are-context.md), [DR-063](063-failures-explain-themselves.md), [DR-067](067-parallel-proposals-through-the-shared-factory.md), [DR-069](069-captain-prepares-step-recovery.md), [DR-073](073-durable-step-progress.md), [DR-088](088-a-commit-outcome-takes-every-new-commit.md), [DR-089](089-judge-replies-take-the-machines-shapes.md), [DR-090](090-every-role-hears-the-boss.md).
-Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Amended by [DR-115](115-boss-is-told-what-the-ledger-proves.md), [DR-123](123-check-the-outcome-before-delivery.md).
 
 ## Context
 
@@ -79,7 +79,8 @@ Assigning a fresh identity on each read would also make two readings of the same
   | Gave any other reply | Read as a declared outcome, a question only Boss can answer, not yet an outcome, or one that no declared outcome can fit | The Captain (§4) |
 
 - A reply the adjudication cannot read, its call failing or its reply staying invalid after one correction, stops the call under the cause that failure has today.
-- A declared outcome is accepted only where the receipt bears it out; where the receipt contradicts it, the runtime states its finding to the player in fixed words, once in a turn of Boss.
+- A declared outcome requires a matching receipt and the applicable live guard check under [DR-123](123-check-the-outcome-before-delivery.md).
+  Where the receipt contradicts it, the runtime states its finding to the player in fixed words, once in a turn of Boss.
 - A reply read as not yet an outcome, such as unfinished or promised work, a malformed reply, or work left uncommitted, is followed up, or stops the call where the reading writes no follow-up; one that no outcome can fit parks the call (§5).
 - A question for Boss is admitted whatever the call has already committed or edited, and his answer is the call's next exchange.
   The reply that relays it tells Boss what the call has committed, as every reply tells the facts he is still owed, so no commit waits for the call's end to be seen ([DR-115](115-boss-is-told-what-the-ledger-proves.md)).

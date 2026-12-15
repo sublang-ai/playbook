@@ -10,6 +10,7 @@ import { _internal } from './pr.playbook.js';
 const { composePlayerPrompt } = _internal;
 
 const ACTUAL_CONTEXT: PrContext = {
+  repairHistory: [],
   callerInput: [
     'Deliver the reviewed branch for issue #12.',
     'Issue summary: Back off when retrying.',
@@ -49,7 +50,23 @@ describe('PR player prompt composition', () => {
     expect(prompt).toContain('Push the full candidate OID');
     expect(prompt).toContain('never force-push.');
     expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');
-    expect(prompt).toContain('Report the pull request number and URL exactly.');
+    expect(prompt).toContain('Do not repeat a completed write.');
+    expect(prompt).toContain('For either open or merged delivery, report the exact number and URL');
+    expect(prompt).toContain('commits GitHub confirms it carries');
+    expect(prompt).toContain('Do not wait for checks, request a merge, merge or change checkout.');
+  });
+
+  it('gives the opening Judge the meanings of reused publication and an exact merge during the call', () => {
+    const opening = enumeratePlayerStates(prMachine).find(({ stateId }) => stateId === 'openPullRequest')!;
+    const { result } = opening.getInput(ACTUAL_CONTEXT);
+    expect(result.opened).toMatch(/confirm(?:ed|s an) open delivery, new or reused/i);
+    expect(result.opened).toMatch(/even with nothing to push/i);
+    expect(result.opened).toMatch(/checks running, passed or failed/i);
+    expect(result.opened).toMatch(/merge already requested/i);
+    expect(result.opened).toMatch(/verified review, passing verification and (?:a )?resolved merge policy/i);
+    expect(result.reportedMerged).toMatch(/exact observed merge/i);
+    expect(result.reportedMerged).toMatch(/including one performed during this call/i);
+    expect(result.reportedMerged).toMatch(/requires no policy or review evidence|no policy or review evidence is required/i);
   });
 
   it('keeps every line of the relayed caller input inside its Markdown quote', () => {
@@ -70,7 +87,7 @@ describe('PR player prompt composition', () => {
     const prompt = composePlayerPrompt(input);
     // The prefix pass moved the relay after the instructions (DR-065).
     expect(prompt.endsWith([
-      'open nothing further and report the failure with its reason.',
+      'Stop at the report. Do not wait for checks, request a merge, merge or change checkout.',
       '',
       '> Original request: Deliver the reviewed branch for issue #12.',
       '> Issue summary: Back off when retrying.',
@@ -81,7 +98,7 @@ describe('PR player prompt composition', () => {
       '> Repository: github.com/acme/widgets',
       '> Default base: main',
     ].join('\n'))).toBe(true);
-    expect(prompt.startsWith('Publish the branch')).toBe(true);
+    expect(prompt.startsWith('Identify the delivery on GitHub.')).toBe(true);
     expect(prompt).not.toContain('<caller-input>');
   });
 

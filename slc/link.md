@@ -117,11 +117,13 @@ contracts to an unconstrained primitive.
 The tool adds optional string `cwd` for script-bearing machines; it does not
 put `cwd` in FSM input unless the descriptor explicitly maps it.
 When the linked module is part of a package that compiles and ships
-JavaScript siblings, supply the optional `fsmSpecifier` — the `.js` sibling
+JavaScript siblings without rewriting relative import extensions, supply
+the optional `fsmSpecifier` — the `.js` sibling
 the build emits for the source FSM, such as `./code.fsm.js`, in the same
 directory and with the same basename — so the emitted import satisfies the
-NodeNext rule under Output; omit it for a source-only host, where the tool
-derives the specifier from the `--fsm` path.
+NodeNext rule under Output. Omit it for a source-only host or a build
+with `rewriteRelativeImportExtensions`. Import
+the checked TypeScript FSM directly in that case.
 An explicit `entryEvent: null` selects the shared classifier only where this
 definition permits no deterministic entry; it does not relax entry rules.
 `bossEvents` retains the exact additional erased event fields, source ownership,
@@ -697,6 +699,8 @@ Each repository disposition shall be exactly `unchanged`, `one-descendant-commit
 The linker shall derive each disposition from the source-derived operation and the outcome's required repository effect, independently of whether its result description declares an effect-owned payload field.
 A completion that requires committing the result to Git shall declare `one-descendant-commit` even when its outcome is simply `done` with `fields: {}`; its eligible `needsBossReply` arm shall declare `deferred` under the rule above.
 The absence of `latestCommit` or any other effect-owned field shall never justify defaulting that completion to `unchanged`.
+Preserve the [PR and DEV annotations](gears2fsm.md#delivery-annotations-on-maintained-pr-and-dev) on the selected machine through linking.
+Do not copy these declarations into the public workflow output, derive a milestone from a terminal status or replace the shared factory's delivery methods.
 The shared factory shall reject every legacy artifact schema and reject schema-3 missing, extra, unknown, wrongly owned, or inconsistent metadata before the affected player call.
 
 `init` receives the host-owned playbook session identity and ports, constructs the XState actor with FSM `input` derived from `options`, and starts the actor.
@@ -1471,6 +1475,10 @@ outcome, and the runtime settles the exchange by it — a follow-up as the
 call's next exchange, or a `no-outcome` cause carrying the reading's account.
 Both shared and bespoke judge prompts shall state this alternative explicitly
 instead of forcing a match when the declared results are incomplete.
+For either reading, ask for an account of what was done, what remains
+uncertain and what verification or input would allow progress.
+Distinguish verified facts from the player's reports of external work,
+attributing identifiers, state, branch and carried commits where given.
 
 For a non-deferred candidate, reconciliation shall require a complete durable
 physical receipt, or the complete cumulative logical receipt of a deferred
@@ -1501,10 +1509,21 @@ defined above; a missing checkpoint, a failed check, or, without a check, a
 changed HEAD, multiple or rewritten history, detected concurrent or foreign
 change, or ambiguous observation shall leave it unresolved.
 
+For a live player exchange, after field and disposition checks and before
+binding a question or accepting a result, check the exact invocation's
+declared done arms. If any action declares `playbook.acceptedOutcome` for
+this source and outcome, select guards on the complete reconciled done event
+and current machine snapshot without running actions. The selected arm must
+declare that same source and outcome, regardless of target. A missing or
+different selection is a structural error. A guard fault is a runtime failure
+and spends no correction. Only the executed transition can establish
+acceptance ([DR-123](../specs/decisions/123-check-the-outcome-before-delivery.md)).
+
 The first structurally invalid schema-3 semantic reply shall make at most one
 corrective hidden adjudication eligible over the identical retained
 presentation evidence and declared outcome schema, with the validation error
 restated.
+The correction may give a reading when no outcome fits.
 Before starting that corrective judge, the runtime shall compare-and-swap the
 boundary's `correctionBudget` from `{ limit: 1, spent: false }` to
 `{ limit: 1, spent: true }` while atomically retaining its receipt, opaque
@@ -1534,9 +1553,15 @@ omit both candidates.
 An effect-possible envelope whose presentation, semantic, effect, or deferred
 checkpoint evidence is absent, invalid, incomplete, or inconsistent shall
 deliver no actor output and shall remain parked for later reconciliation;
-once its matching source state is restored, reconstruction from a durable
+once its matching source invocation is restored, reconstruction from a durable
 complete envelope may perform that same reconciliation once without another
-player or judge call.
+player or judge call. For a saved assessment, an undelivered actor output or
+a retained envelope, apply the same marked-arm check with the reconstructed
+invocation's context before completing the operation or delivering its result.
+On refusal keep the invocation parked with `judge-failed` and reason
+`saved semantic candidate is invalid`. Preserve its evidence, fences and
+correction budget. Returning to an existing checkpoint without delivering
+an outcome requires no guard check.
 The adjudicator shall use the same document-order tolerant JSON recovery as
 the Boss classifier. Unlike invalid classification, a reply from which no
 object can be recovered, an undeclared guard, or a missing required field is a
@@ -2765,11 +2790,11 @@ The thin emitted module:
 
 - Imports the FSM artifact by relative path with an extension-bearing
   runtime specifier. When the linked TypeScript is part of a package that
-  compiles and ships JavaScript siblings, the source shall use the
-  NodeNext-compatible `.js` specifier (for example `./code.fsm.js`), never a
-  `.ts` specifier that the package's supported Node versions cannot load.
-  An explicitly source-only host may instead retain `.ts` only when that
-  host supports direct TypeScript loading and no JavaScript build is shipped.
+  compiles and ships JavaScript siblings, the emitted JavaScript shall use
+  the NodeNext-compatible `.js` specifier (for example `./code.fsm.js`).
+  Use that specifier in source unless TypeScript rewrites the checked
+  `.ts` import at build time. A source-only host may retain `.ts` when
+  it supports direct TypeScript loading.
 - Restricts itself to erasable TypeScript syntax — type annotations
   that strip cleanly, no constructor parameter properties, `enum`s, or
   namespaces — so a host running under type stripping loads it

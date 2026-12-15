@@ -33,10 +33,9 @@ The pass shall rewrite an item only when **all** of the following hold:
 - The item's behavior is mechanical: a fixed shell command performs it
   completely, with no judgment, no natural-language generation, and no
   reading of conversational context.
-- The command is static apart from naming its target: it needs no runtime
-  value beyond the working directory the runtime executes in, except a
-  `<placeholder>` the source already established for a target the command
-  cannot otherwise identify, which binds as a shell literal
+- The command is static apart from the working directory and single-quoted
+  `<placeholder>` words for retained targets or validated choices from
+  a closed set of operations. Each binds as a shell literal
   ([text2gears "Script behaviors"](text2gears.md#script-behaviors-optimizer-introduced)).
 - No other item's condition or prompt consumes prose this item's acting agent
   would have produced; the item's effect is entirely on the environment
@@ -45,6 +44,11 @@ The pass shall rewrite an item only when **all** of the following hold:
   command's exit status. An item whose declared `Results:` distinguish more
   than success/failure, or whose outcomes require extracted output fields,
   is ineligible.
+
+Apply the pass to every eligible occurrence of a fixed command, including
+repeated waits. Choosing among operations already encoded by that command
+through a validated literal requires no judgment. Copy the command bytes
+unchanged and preserve both exit outcomes.
 
 The command shall preserve the exact environmental predicate and effect of
 the source behavior, including its location and scope; a weaker success
@@ -98,7 +102,7 @@ For each eligible item, the pass shall:
   stays in this exact English form even when the surrounding item text is
   in another language.
 - Replace the blockquoted prompt with the exact POSIX shell script that
-  performs the behavior: static text, apart from the eligible target
+  performs the behavior: static text, apart from each eligible
   `<placeholder>`, written as a single-quoted shell word
   ([text2gears "Script behaviors"](text2gears.md#script-behaviors-optimizer-introduced)),
   retaining a `>` blockquote on every script line; a fenced code block is not

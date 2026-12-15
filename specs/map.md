@@ -133,6 +133,8 @@ meta.md       The spec of specs
 | [DR-119](decisions/119-player-conversations-belong-to-the-root-call.md) | 119-player-conversations-belong-to-the-root-call.md | Working players share conversations within a root call and its same-session continuations. The Captain keeps one session conversation across jobs. |
 | [DR-120](decisions/120-playbook-installs-the-agent-sdks.md) | 120-playbook-installs-the-agent-sdks.md | Playbook installs the Claude and Codex SDKs directly and uses Cligent `^0.41.0` for runtime readiness and repair guidance |
 | [DR-121](decisions/121-repository-entry-claims.md) | 121-repository-entry-claims.md | Both entry modes check only overlapping scopes, recover missing idle admission state, retire claims atomically and avoid temporary storage on macOS and Windows |
+| [DR-122](decisions/122-pr-follows-github.md) | 122-pr-follows-github.md | PR checks open, closed and merged pull requests to identify and reuse prior work, then follows GitHub's observed state. It requests eligible auto-merge at publication, observes pending acceptance and checks for an intervening merge on re-entry and before returning check or repair failures |
+| [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Marked outcomes require guard admission on live and recovered delivery, with one correction in live adjudication. Stops for `no-outcome` and `judge-failed` explain established work, uncertainty and the next action |
 
 ## Packages
 
@@ -145,10 +147,10 @@ meta.md       The spec of specs
 | [artifact-environment.md](packages/artifact-environment.md) | Shared environment inspection/preparation, runtime identity, managed entry loading and compatible repair |
 | [captain-playbook.md](packages/captain-playbook.md) | Compiled session Captain behavior, controller contract, compilation, and verification |
 | [cross-references.md](packages/cross-references.md) | Relative Markdown link and GitHub-anchor resolution plus repository checks |
-| [compiler-optimization.md](packages/compiler-optimization.md) | Exact environmental predicate and resource-location preservation in mechanical optimization |
+| [compiler-optimization.md](packages/compiler-optimization.md) | Preserving environmental predicates, resource locations and literal command bindings in mechanical optimization |
 | [compiler-prompt-prefix.md](packages/compiler-prompt-prefix.md) | Prefix-first prompt layout: relayed values after instructions, the deterministic tool, legacy-section removal, and layout-based fidelity acceptance |
-| [compiler-prompt-relays.md](packages/compiler-prompt-relays.md) | Source-authored runtime relays through prompt placeholders and typed actor inputs, including placeholders derived from a labelled section of a relayed text |
-| [compiler-results.md](packages/compiler-results.md) | GEARS acting-result boundaries, terminal return obligations, authored Boss-question fields, unambiguous output guidance, and separately stated behaviors kept as separate action items |
+| [compiler-prompt-relays.md](packages/compiler-prompt-relays.md) | Source-authored runtime relays through prompt placeholders and typed actor inputs, including conditional input lines and placeholders derived from a labelled section of a relayed text |
+| [compiler-results.md](packages/compiler-results.md) | GEARS acting-result boundaries, derived copies of result fields, terminal return obligations, authored Boss-question fields, unambiguous output guidance, and separately stated behaviors kept as separate action items |
 | [compiler-nested-tags.md](packages/compiler-nested-tags.md) | Nested-playbook call tagging aligned with runtime busy and suspended settlement |
 | [compiler-nested-calls.md](packages/compiler-nested-calls.md) | Nested-playbook call syntax and child-output routing duties |
 | [compiler-state-identity.md](packages/compiler-state-identity.md) | Public state metadata belongs to workflow nodes, never the machine root |

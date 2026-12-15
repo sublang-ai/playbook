@@ -54,7 +54,9 @@ const OUTCOMES = {
     'The player asked Boss a question. Output shall include `question: <verbatim question>`.',
 } as const;
 
-const machine = createMachine(
+const continuationMachine = (
+  questionAllowed: (context: { task: string; bossReply?: string }) => boolean = () => true,
+) => createMachine(
   {
     id: 'continuation-flow',
     initial: 'ready',
@@ -104,8 +106,9 @@ const machine = createMachine(
           }),
           onDone: [
             {
-              guard: ({ event }) =>
-                (event.output as { guard: string }).guard === 'needsBossReply',
+              guard: ({ context, event }) =>
+                (event.output as { guard: string }).guard === 'needsBossReply' &&
+                questionAllowed(context),
               target: 'awaitBossReply',
               actions: [
                 {
@@ -174,10 +177,16 @@ const machine = createMachine(
   { actions: { 'playbook.acceptedOutcome': () => undefined } },
 );
 
+const machine = continuationMachine();
+
 type Disposition = 'unchanged' | 'one-descendant-commit' | 'deferred';
 
-const runtimeWith = (committed: Disposition, needsBossReply: Disposition) =>
-  createXStatePlaybookRuntime(machine, {
+const runtimeWith = (
+  committed: Disposition,
+  needsBossReply: Disposition,
+  questionAllowed?: (context: { task: string; bossReply?: string }) => boolean,
+) =>
+  createXStatePlaybookRuntime(questionAllowed === undefined ? machine : continuationMachine(questionAllowed), {
     label: 'continuation-flow',
     compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
     snapshotOptions: () => ({}),
@@ -1042,7 +1051,185 @@ describe('a player step call continued across exchanges (call-continuation)', ()
     );
   });
 
+  describe('machine admission of a deferred question (playbook-runtime-77, -78)', () => {
+    const refusesQuestion = runtimeWith('one-descendant-commit', 'deferred', () => false);
+    const question = 'Should I publish PR #138 from delivery, carrying commit abcdef1?';
+    const questionReply = (): PlayerResult => ({
+      status: 'ok', finalText: question, resumeToken: 'session-1',
+    });
+    const expectNoQuestion = (h: Harness): void => {
+      const snapshot = h.runtime.exportSnapshot!()!;
+      expect(snapshot.pendingBossQuestions).toEqual([]);
+      expect((snapshot.machine as { context: { pendingBossQuestion?: unknown } }).context.pendingBossQuestion)
+        .toBeUndefined();
+      expect(h.runtime.describe!().pendingQuestions).toEqual([]);
+      expect(h.traces.filter(({ type }) => type === 'outcome.accepted')).toEqual([]);
+      expect(h.traces
+        .filter(({ type }) => type === 'fsm.transition')
+        .map(({ payload }) => (payload as { state: { stateId: string } }).state.stateId))
+        .not.toContain('awaitBossReply');
+      expect(h.statuses.some((status) => status.includes(question))).toBe(false);
+      for (const operation of h.hostCapabilities.effectLedger.snapshot().logicalOperations) {
+        expect(operation.pendingQuestion).toBeUndefined();
+        expect(operation.logicalReceipt).toBeUndefined();
+      }
+    };
+
+    it.each(['unchanged', 'worktree-only-change'] as const)(
+      'refuses a deferred question twice over %s without binding it, and restores only its ordinary call evidence',
+      async (classification) => {
+        let harness: Harness | undefined;
+        await withHarness(
+          [async () => {
+            if (classification === 'worktree-only-change') {
+              await writeFile(join(harness!.cwd, 'file.txt'), 'the call left this edit\n');
+            }
+            return questionReply();
+          }],
+          [guard('needsBossReply'), guard('needsBossReply')],
+          async (h) => {
+            harness = h;
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            expectNoQuestion(h);
+            const ledger = h.hostCapabilities.effectLedger.snapshot();
+            const [boundary] = ledger.boundaries;
+            expect(boundary).toMatchObject({
+              physicalReceipt: { classification },
+              check: 'passed',
+              finalText: question,
+              semanticCandidate: { guard: 'needsBossReply' },
+              correctionBudget: { limit: 1, spent: true },
+            });
+            expect(h.runtime.describe!().lastError?.cause).toMatchObject({ code: 'judge-failed' });
+            expect(h.judgePrompts[1]).toContain(h.judgePrompts[0]);
+            expect(h.judgePrompts[1]).toContain('Your first reply was structurally invalid:');
+            expect(h.judgePrompts[1]).toContain('needsBossReply');
+            expect(playerPairs(h.traces).started.map(({ callId }) => callId)).toEqual([boundary!.callId]);
+            expect(h.classifierPrompts).toEqual([]);
+            if (classification === 'unchanged') {
+              // Refusal alone creates no baseline, checkpoint or continuation binding.
+              expect(ledger.logicalOperations).toEqual([]);
+              expect(boundary!.logicalOperationId).toBeUndefined();
+              expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+            } else {
+              // The edit has the ordinary record of a call left open; the
+              // refused question grants it no pending-question authority.
+              expect(ledger.logicalOperations).toMatchObject([{
+                boundaryIds: [boundary!.boundaryId],
+                originalBaseline: boundary!.baseline,
+                checkpoint: boundary!.after,
+                playerContinuation: { v: 1, playerId: 'worker' },
+              }]);
+              expect(readFileSync(join(h.cwd, 'file.txt'), 'utf8')).toBe('the call left this edit\n');
+            }
+            const calls = structuredClone({ players: h.playerCalls, judges: h.judgePrompts });
+            await h.restart();
+            expectNoQuestion(h);
+            expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(ledger);
+            expect({ players: h.playerCalls, judges: h.judgePrompts }).toEqual(calls);
+            expect(h.runtime.describe!().lastError?.cause).toMatchObject({ code: 'judge-failed' });
+          },
+          refusesQuestion,
+        );
+      },
+    );
+
+    it.each(['not-yet', 'none-can-fit'] as const)(
+      'settles a refused deferred question corrected to %s without accepting an outcome or correcting again',
+      async (reading) => {
+        const account = 'The player reports PR #138 open on delivery carrying abcdef1; its host state is unverified. A host read would allow progress.';
+        const corrected = { reading, account };
+        await withHarness(
+          [questionReply],
+          [guard('needsBossReply'), () => JSON.stringify(corrected)],
+          async (h) => {
+            expect((await h.turn('change the file')).outcome).toBe('failed');
+            expectNoQuestion(h);
+            expect(h.runtime.describe!().lastError?.cause).toEqual({
+              code: 'no-outcome', evidence: { reply: reading, account },
+            });
+            const ledger = h.hostCapabilities.effectLedger.snapshot();
+            expect(ledger.logicalOperations).toEqual([]);
+            expect(ledger.boundaries).toMatchObject([{
+              physicalReceipt: { classification: 'unchanged' },
+              initialSemanticCandidate: { guard: 'needsBossReply' },
+              semanticCandidate: corrected,
+              correctionBudget: { limit: 1, spent: true },
+            }]);
+            expect(h.judgePrompts).toHaveLength(2);
+            expect(h.judgePrompts[1]).toContain(h.judgePrompts[0]);
+            expect(h.judgePrompts[1]).toContain('Your first reply was structurally invalid:');
+            expect(h.runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
+            const calls = structuredClone({ players: h.playerCalls, judges: h.judgePrompts });
+            await h.restart();
+            expectNoQuestion(h);
+            expect(h.runtime.describe!().lastError?.cause).toEqual({
+              code: 'no-outcome', evidence: { reply: reading, account },
+            });
+            expect(h.hostCapabilities.effectLedger.snapshot()).toEqual(ledger);
+            expect({ players: h.playerCalls, judges: h.judgePrompts }).toEqual(calls);
+          },
+          refusesQuestion,
+        );
+      },
+    );
+
+    it('checks a continued invocation against its current Boss-answer context before rebinding a deferred question', async () => {
+      const continuationGuard = runtimeWith(
+        'one-descendant-commit', 'deferred',
+        ({ task, bossReply }) => task === 'change the file' && bossReply === undefined,
+      );
+      const account = 'Boss has already answered; no declared outcome fits this repeated question.';
+      await withHarness(
+        [questionReply, questionReply],
+        [guard('needsBossReply'), guard('needsBossReply'), () => JSON.stringify({ reading: 'none-can-fit', account })],
+        async (h) => {
+          expect((await h.turn('change the file')).state.stateId).toBe('awaitBossReply');
+          await h.restart();
+          const first = h.hostCapabilities.effectLedger.snapshot();
+          expect(first.logicalOperations[0]!.pendingQuestion?.question).toBe(question);
+          expect((await h.turn('Yes, publish it.')).outcome).toBe('failed');
+          expect(h.runtime.describe!().pendingQuestions).toEqual([]);
+          expect(h.runtime.describe!().lastError?.cause).toEqual({
+            code: 'no-outcome', evidence: { reply: 'none-can-fit', account },
+          });
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          const continued = ledger.boundaries[1]!;
+          expect(ledger.boundaries.map(({ semanticCandidate, correctionBudget }) => ({ semanticCandidate, correctionBudget })))
+            .toEqual([
+              { semanticCandidate: { guard: 'needsBossReply' }, correctionBudget: { limit: 1, spent: false } },
+              { semanticCandidate: { reading: 'none-can-fit', account }, correctionBudget: { limit: 1, spent: true } },
+            ]);
+          expect(ledger.logicalOperations[0]!.operationId).toBe(first.logicalOperations[0]!.operationId);
+          expect(ledger.logicalOperations[0]!.pendingQuestion).toBeUndefined();
+          expect(ledger.logicalOperations[0]!.logicalReceipt).toBeUndefined();
+          expect(h.playerCalls[1]!.prompt).toContain('Boss ⟶\nYes, publish it.');
+          expect(h.traces.filter(({ type }) => type === 'outcome.accepted')).toHaveLength(1);
+          expect(continued.initialSemanticCandidate).toEqual({ guard: 'needsBossReply' });
+        },
+        continuationGuard,
+      );
+    });
+  });
+
   describe("the reading's evidence (call-continuation-8, -9, -25)", () => {
+    it('asks for an actionable account that attributes external delivery reports separately from verified facts', async () => {
+      const reply = 'I opened PR #138 from delivery, carrying commit abcdef1; the checks are pending.';
+      await withHarness(
+        [() => ({ status: 'ok', finalText: reply, resumeToken: 'session-1' })],
+        [notYet('The player reports PR #138; a host read is needed before proceeding.')],
+        async (h) => {
+          expect((await h.turn('deliver the change')).outcome).toBe('failed');
+          const [prompt] = h.judgePrompts;
+          expect(prompt).toContain('For either reading, explain in the account what was done, what remains uncertain and what verification or input would allow progress.');
+          expect(prompt).toContain('Distinguish verified facts from what the player reports about external work.');
+          expect(prompt).toContain('Attribute reported identifiers, state, branch and carried commits to the player where given.');
+          expect(prompt).toContain(fenced(reply));
+          expect(prompt).toContain('- Commits this call made: none\n- Work left uncommitted: no');
+        },
+      );
+    });
+
     it('keeps the latest exchanges within 24,000 characters and says how many it leaves out', async () => {
       const long = (marker: string): PlayerScript => () => ({
         status: 'ok',
