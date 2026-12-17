@@ -28,6 +28,7 @@ Where a commit message includes a body, when writing the body, the commit body s
 When AI assists in coding or authoring, the commit message shall credit each AI contributor in Git's final contiguous trailer block as `Co-authored-by: <model> (<role>) <cligent@sublang.ai>`:
 
 - Use the actual versioned model name and one role from `coder`, `reviewer` and `maintainer`.
+- For GPT-6, name the specific model, such as `GPT-6.3 Astra`. A bare family name is invalid even with a bracketed suffix.
 - The model name starts with an ASCII letter, contains a digit before any bracketed variant suffix and otherwise uses letters, digits, dots, hyphens, underscores and single spaces between words.
 - Settings and placeholders such as `default` and role-only credits are invalid.
 - Ordinary human co-authors and other Git trailers are permitted.
