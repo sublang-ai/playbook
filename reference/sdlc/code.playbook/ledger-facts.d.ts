@@ -51,8 +51,8 @@ export declare function latestCommitsLine(fact: LedgerFact, count: number): stri
 export declare function readLedgerFacts(ledger: PlaybookEffectLedger, unplaced?: ReadonlySet<string>): readonly LedgerFact[];
 /** Current request proof, in milestone and receipt order (delivered-runs-2). */
 export declare function projectDelivery(rootSessionId: string, command: string, record: PlaybookDeliveryRecord | undefined, ledger: PlaybookEffectLedger): DeliveryProjection | undefined;
-/** The bounded plain-text prefix for a reported stop (delivered-runs-3). */
-export declare function renderDelivery(projection: DeliveryProjection): string[];
+/** Bounded delivery lines for a stop or a normal finish (delivered-runs-3, -9). */
+export declare function renderDelivery(projection: Pick<DeliveryProjection, 'command' | 'milestones' | 'commits'>): string[];
 /** DR-115 §3: the identities, by kind, of the evidence a settled reply carried. */
 export interface ReportedEvidence {
     readonly boundaries: readonly string[];

@@ -249,7 +249,7 @@ function deliveryField(value) {
 const DELIVERY_MILESTONE_LIMIT = 4;
 const DELIVERY_LIST_LIMIT = 8;
 const DELIVERY_SEPARATOR = ` ${MARK_SEP} `;
-/** The bounded plain-text prefix for a reported stop (delivered-runs-3). */
+/** Bounded delivery lines for a stop or a normal finish (delivered-runs-3, -9). */
 export function renderDelivery(projection) {
     const command = deliveryField(projection.command);
     const milestones = [...projection.milestones].reverse();

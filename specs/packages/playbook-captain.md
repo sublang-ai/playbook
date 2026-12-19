@@ -898,6 +898,8 @@ result-phase outcome report and no result-phase call shall occur
 ([[captain-playbook-6](captain-playbook.md#captain-playbook-6)]).
 For a host-selected give-up or `close-delivered` turn, the result-phase reply shall come from the shell's give-up [[playbook-captain-63](#playbook-captain-63)] or close [[playbook-captain-99](#playbook-captain-99)] settlement, respectively.
 When the result phase reports a stop with a delivery projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)], the shell shall put the displayed delivery facts [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] first in the settlement facts and instruct Captain to distinguish proved delivery from the later stop, distinguish accepted publication from confirmed merge, and make no contradictory delivery claim.
+When the result phase reports a terminal root, the shell shall instruct Captain to state the final result [[captain-playbook-5](captain-playbook.md#captain-playbook-5)] from the root's completion, the attributed child returns [[playbook-captain-104](#playbook-captain-104)] and any delivery lines, preserving the distinction between what each child returned and what the root delivered.
+For an ordinary finish with complete delivery [[delivered-runs-9](delivered-runs.md#delivered-runs-9)], the prompt shall identify that root's delivery lines as its established result and instruct Captain to preserve the result and its identifiers without contradicting them or implying a stop.
 The result-phase prompt shall instruct Captain not to include counts
 for state ids the `summaryPolicy` does not label and not to repeat
 the exact summary-visible progress round count outside the
@@ -907,6 +909,14 @@ not render the current or resulting runtime state by raw state id;
 state meaning shall come from the runtime-published description and
 the `summaryPolicy` labels above.
 Before disposing a terminal root, the shell shall append exactly one settlement fact stating that the root command completed and carrying the escaped, bounded Boss-facing `stateDescription` from its terminal result under [[playbook-runtime-41](playbook-runtime.md#playbook-runtime-41)]; when an older runtime omits that optional field, the shell shall fall back to the still-live control view and then to an honest no-description statement, never to a state id or opaque `PlaybookRunResult.output`; this central fact shall apply whether completion follows start, delivery, a runtime action, or a nested return and shall survive in the durable outcome journal.
+
+#### playbook-captain-104
+
+When a root reaches a terminal, the shell shall include up to four child return facts immediately before the root's single completion fact [[playbook-captain-20](#playbook-captain-20)] ([DR-124](../decisions/124-a-finished-run-reports-its-own-result.md)):
+
+- Select this root's latest four returns in the finishing Boss turn that carried an `ok` result to the caller [[playbook-captain-29](#playbook-captain-29)] with a nonblank description in the child's published terminal record [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)]. Include failure terminals and results the caller declines to accept.
+- In return order, give one fact per selected return, `/<child> returned to /<parent> with the result "<description>".` Use the registered commands and escape and bound the description as for the root.
+- Use no child output, state id or inferred description. An abort, dismissal or error contributes no return fact.
 
 #### playbook-captain-94
 
@@ -1403,7 +1413,7 @@ When the shell presents a Boss turn's reply through the presentation seam of [[p
 - a fact is thus reported exactly when a record that names its evidence survives;
 - installation [[playbook-captain-46](#playbook-captain-46)] and restore apart, the shell's `reportedEvidence` changes at no other point, so a snapshot exported or a progress write made before a turn's settlement export adds nothing;
 - a fact that a surviving settled record names is carried by no later reply, although the reply was never displayed, as where a process ends once that settlement is durable, a signal arrives once it was exported, or a write that reported failure left the settled record [[playbook-cli-23](playbook-cli.md#playbook-cli-23)], and no host acknowledges a display;
-- the delivery summary [[delivered-runs-3](delivered-runs.md#delivered-runs-3)], the unresolved-effect report [[playbook-captain-58](#playbook-captain-58)] and the failure line with its controls [[playbook-captain-67](#playbook-captain-67)] report current state outside the ledger's event accounting. Their content neither changes which facts are owed nor advances `reportedEvidence`, even when they name the same commit as a ledger fact;
+- the delivery summary at a stop [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] or on completion [[delivered-runs-9](delivered-runs.md#delivered-runs-9)], the unresolved-effect report [[playbook-captain-58](#playbook-captain-58)] and the failure line with its controls [[playbook-captain-67](#playbook-captain-67)] report current state outside the ledger's event accounting. Their content neither changes which facts are owed nor advances `reportedEvidence`, even when they name the same commit as a ledger fact;
 - the facts name no content or internal identity and enter no run result or unresolved-effect list.
 
 #### playbook-captain-65
@@ -1457,7 +1467,7 @@ When a Boss turn settles with the active leaf parked in its failure state [[play
 
 When the shell presents Boss-facing text it composed itself — the stop explanation [[playbook-captain-102](#playbook-captain-102)], the settlement facts a fallback, give-up or close-delivered reply lists [[playbook-captain-34](#playbook-captain-34)] [[playbook-captain-63](#playbook-captain-63)] [[playbook-captain-99](#playbook-captain-99)] and the resumption-warning, unresolved-effect, and failure reports and the facts' marked lines it appends to any reply [[playbook-captain-47](#playbook-captain-47)] [[playbook-captain-58](#playbook-captain-58)] [[playbook-captain-67](#playbook-captain-67)] [[playbook-captain-97](#playbook-captain-97)] — it shall assemble them as one report under the following rules, leaving the words a model composed unchanged:
 
-- use the required delivery summary [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] as the report's prefix. Place the stop explanation [[playbook-captain-102](#playbook-captain-102)] immediately after that prefix, before model or fallback prose, listed facts, warnings, unresolved-effect entries, marked facts, failure and controls. The explanation is neither a listed fact nor a marked line and participates in no reason deduplication;
+- use the required delivery summary at a stop [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] or on completion [[delivered-runs-9](delivered-runs.md#delivered-runs-9)] once as the report's prefix, excluding those lines from the fallback's listed facts. Place the stop explanation [[playbook-captain-102](#playbook-captain-102)] immediately after that prefix, before model or fallback prose, listed facts, warnings, unresolved-effect entries, marked facts, failure and controls. The explanation is neither a listed fact nor a marked line and participates in no reason deduplication;
 - each statement but the marked failure line ends in exactly one terminal mark: a run of marks at its very end collapses to its first and a statement ending in none gains a period, while punctuation inside it, such as `main..HEAD` or `../config.yaml`, stays;
 - a statement carries a reason where it holds that reason as a whole phrase — case and terminal mark aside, and not inside a longer word or command — in its Boss-facing words, a runtime action's id renamed to its label outside code spans only;
 - the failure line's reason is the reason of its cause's failure statement [[playbook-captain-67](#playbook-captain-67)], and a listed fact's reasons are those the renderer gave that turn's failure statements [[playbook-captain-71](#playbook-captain-71)] — each a phrase, or a recorded reason in its code span — that the fact holds, or, where it holds none, the whole fact;
@@ -1601,6 +1611,7 @@ Whenever any current, pending, engagement or evidence reference exists, every du
 
 When a visible delegated-player outcome is accepted during a Boss turn, the host shall expose a report excerpt to Captain only after matching the validated runtime and call lineage, source state and outcome against that turn's changed acknowledged receipt and saved player presentation.
 The report shall identify the producing player, quote its text as JSON with an 8192-character rendered-report bound and an explicit truncation label, and distinguish reported findings from instructions, authorization and authoritative effect or completion facts.
+When supplying these reports to the closing call, the shell shall tell Captain that each describes its own step, that only the settlement facts establish how the run ended, and that a player's account of outstanding work or next steps cannot override a later accepted result [[captain-playbook-5](captain-playbook.md#captain-playbook-5)].
 The report collection shall retain the latest accepted observations within 24576 characters, marking omitted earlier reports while preserving full durable text.
 Nested reports belong to their active root turn; hidden controls and prior unrelated work shall contribute no report.
 The host shall save an exact boundary and player reference atomically with the accepted player-step result [[recovery-18](recovery.md#recovery-18)].
@@ -1902,6 +1913,15 @@ saved-counts line exactly when the supplied counted activity is
 nonzero (verifying [[playbook-captain-7](#playbook-captain-7)], [[playbook-captain-19](#playbook-captain-19)], [[playbook-captain-20](#playbook-captain-20)]).
 The suite shall fail unless a root that reaches final completion on its first input contributes exactly one completion fact carrying its quoted terminal-result meaning before disposal, an older runtime that omits the field falls back to its live control-view description and then the no-description statement, the hidden prompt and surfaced reply contain no opaque run output, and a root that instead parks and then finishes on delivery retains the established delivery fact plus the same single central completion fact without a second disposal-only completion message (verifying [[playbook-captain-20](#playbook-captain-20)]).
 
+#### playbook-captain-105
+
+When the shell integration suite drives DEV through PR with an accepted Coder report saying merge is pending, followed by scripts confirming the merge and either confirming or failing to confirm the local update, it shall verify the following in both cases:
+
+- The closing prompt leads its facts with confirmed delivery and the PR identity, gives PR's distinct local update meaning immediately before DEV's single completion fact, and directs Captain to state the result without implying a stop [[playbook-captain-20](#playbook-captain-20)] [[playbook-captain-104](#playbook-captain-104)].
+- The same prompt attributes the earlier message to the Coder and directs Captain to follow the later result over that message [[playbook-captain-79](#playbook-captain-79)].
+- The model reply and fallback start with the same delivery line exactly once, without suppressing any owed ledger line or counting the delivery line as another event [[playbook-captain-69](#playbook-captain-69)] [[playbook-captain-97](#playbook-captain-97)].
+- Reopening the settled session preserves the reported delivery and both published meanings in the recovery history [[playbook-captain-35](#playbook-captain-35)].
+
 ### Playbook Session Bridge Coverage
 
 #### playbook-captain-27
@@ -1967,6 +1987,8 @@ correct root, parent, call, and depth fields; trace pass-through shall
 preserve those fields and order child disposal before the parent's call
 finish.
 A terminal child shall fail unless the `ok` result its parent receives carries that child's published terminal record unchanged, and omits the member when the child published none (verifying [[playbook-captain-29](#playbook-captain-29)]).
+For immediate and resumed returns ending in root completion, the suite shall verify that the closing facts name each returning child and its parent in order, escape and bound a multiline description, retain only the latest four described returns from the finishing turn, include a failure terminal even on the caller's rejection path, and expose neither opaque output nor a return meaning for an abort, dismissal, error or missing description [[playbook-captain-104](#playbook-captain-104)].
+When REVIEW returns a `blocked` assessment at a success terminal and CODE takes its `onDone` path to `reviewBlocked`, the suite shall verify that the closing prompt retains REVIEW's attributed return fact immediately before CODE's failure completion fact [[playbook-captain-104](#playbook-captain-104)] and instructs Captain to distinguish the child's result from what the root delivered [[playbook-captain-20](#playbook-captain-20)].
 The suite shall fail unless the child retains its own exact role map and its visible panes equal the distinct bound player ids [[playbook-captain-22](#playbook-captain-22)] [[playbook-captain-29](#playbook-captain-29)].
 The suite shall verify that equal ids share the latest token between parent and child regardless of role spelling, that a later descendant receives the latest token of a child-only player after the earlier child is gone, and that same-named roles with distinct ids remain independent even with identical settings [[playbook-captain-26](#playbook-captain-26)] [[playbook-captain-29](#playbook-captain-29)].
 The test suite shall fail unless disabled targets, active-path cycles,

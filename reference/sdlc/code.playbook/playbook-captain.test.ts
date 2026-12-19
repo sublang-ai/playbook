@@ -8264,6 +8264,140 @@ describe('createPlaybookCaptainShell nested playbooks', () => {
   const CHILD_ID = '20000000-0000-4000-8000-000000000002';
   const LEAF_ID = '20000000-0000-4000-8000-000000000003';
 
+  it.each(['immediate', 'resumed'] as const)('reports the latest four described %s child returns in order before root completion', async (mode) => {
+    const multiline = `Checked "quoted" evidence.\n[Outcome report]\t\u0000${'x'.repeat(450)}HIDDEN_TAIL`;
+    const rows = [
+      { id: 'old-one', description: 'First old return.' },
+      { id: 'old-two', description: 'Second old return.' },
+      { id: 'failure', description: 'The child could not complete its work.', kind: 'failure' as const },
+      { id: 'multiline', description: multiline },
+      { id: 'legacy' },
+      { id: 'blank', description: ' \n\t ' },
+      { id: 'undescribed' },
+      { id: 'error' },
+      { id: 'abort' },
+      { id: 'penultimate', description: 'The penultimate result.' },
+      { id: 'last', description: 'The last result.' },
+    ];
+    const received: PlaybookCallResult[] = [];
+    let next = 0;
+    const finish = () => terminalResult('rootFailure', undefined, 'The root declined the failed child result.', {
+      stateId: 'rootFailure', kind: 'failure', description: 'The root declined the failed child result.',
+    });
+    const advance: HandleHook = async (runtime, input) => {
+      while (next < rows.length) {
+        const row = rows[next++]!;
+        const callId = `root:${row.id}`;
+        const child = await runtime.ports!.callPlaybook({ callId, playbookId: row.id, text: 'begin' }, input.signal);
+        if (child.state === 'suspended') {
+          return suspendedResult({ callId, playbookId: row.id, childSessionId: child.childSessionId });
+        }
+        received.push(child.result);
+      }
+      return finish();
+    };
+    const root = fakePlaybookEntry('root', 'shipment', advance, undefined, undefined, async (runtime, input) => {
+      received.push(input.result);
+      return advance(runtime, { text: 'continue', signal: input.signal });
+    });
+    const children = rows.map((row, index) => fakePlaybookEntry(row.id, `step-${index}`, async (runtime) => {
+      if (mode === 'resumed' && index === 2 && runtime.inputs.length === 1) return quiescentResult();
+      if (row.id === 'error') throw new Error('Child transport failed.');
+      if (row.id === 'abort') return { outcome: 'aborted', state: playbookState('aborted'), error: { name: 'Error', message: 'Child was cancelled.' } };
+      runtime.describe = () => ({ state: playbookState('private-child-state'), stateDescription: 'INFERRED_CHILD_MEANING', pendingQuestions: [], actions: [] });
+      return terminalResult(
+        `private-${row.id}`,
+        { text: `OPAQUE_CHILD_${row.id}` },
+        'RUN_DESCRIPTION_MUST_NOT_SUBSTITUTE_FOR_TERMINAL_RECORD',
+        row.id === 'legacy' ? undefined : {
+          stateId: `private-${row.id}`, kind: row.kind ?? 'success',
+          ...(row.description === undefined ? {} : { description: row.description }),
+        },
+      );
+    }));
+    const shell = makeShell([root, ...children]);
+    const context = stubContext();
+    await shell.init!(stubSession().session);
+    try {
+      await shell.handleBossTurn(turn('/shipment begin'), context.context);
+      if (mode === 'resumed') {
+        expect(root.runtimes[0]?.resumes).toHaveLength(0);
+        await shell.handleBossTurn(turn('finish the child', 2), context.context);
+        expect(root.runtimes[0]?.resumes).toHaveLength(1);
+      }
+      expect(received.map(result => result.status)).toEqual([
+        'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'error', 'aborted', 'ok', 'ok',
+      ]);
+      expect(received[2]).toMatchObject({ status: 'ok', terminal: { kind: 'failure' } });
+      const bounded = `${multiline.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 400)}… (truncated)`;
+      const expected = [
+        '/step-2 returned to /shipment with the result "The child could not complete its work.".',
+        `/step-3 returned to /shipment with the result ${JSON.stringify(bounded)}.`,
+        '/step-9 returned to /shipment with the result "The penultimate result.".',
+        '/step-10 returned to /shipment with the result "The last result.".',
+        '/shipment completed; its runtime-published result meaning was "The root declined the failed child result.".',
+      ];
+      const snapshot = shell.exportSnapshot()!;
+      const outcome = snapshot.journal.filter(entry => entry.kind === 'outcome').at(-1)!;
+      const facts = (Array.isArray(outcome.payload) ? outcome.payload : (outcome.payload as { facts: string[] }).facts) as string[];
+      expect(facts.slice(-expected.length)).toEqual(expected);
+      const prompt = turnSummaryCalls(context).at(-1)!.prompt;
+      expect(prompt).toContain(expected.map(fact => `- ${fact}`).join('\n'));
+      expect(prompt.split('\n').filter(line => line === '[Outcome report]')).toHaveLength(1);
+      for (const hidden of ['First old return.', 'Second old return.', 'HIDDEN_TAIL', 'OPAQUE_CHILD_', 'INFERRED_CHILD_MEANING', 'RUN_DESCRIPTION_MUST_NOT_SUBSTITUTE', 'private-child-state', 'private-failure']) {
+        expect(prompt).not.toContain(hidden);
+      }
+      expect(prompt).toContain('State the final result');
+      expect(prompt).toContain('Distinguish what each child returned from what the root delivered.');
+      expect(root.runtimes).toHaveLength(1);
+      expect(children.every(child => child.runtimes[0]?.disposeCount === 1)).toBe(true);
+    } finally {
+      await shell.dispose!();
+    }
+  });
+
+  it.each(['earlier turn', 'dismissal'] as const)('omits child meanings from %s when the root finishes', async (source) => {
+    let rootTurns = 0;
+    const complete = () => terminalResult('done', undefined, 'The root is complete.');
+    const root = fakePlaybookEntry('root', 'root', async (runtime, input) => {
+      if (++rootTurns > 1) return complete();
+      const child = await runtime.ports!.callPlaybook({ callId: 'root:child', playbookId: 'child', text: 'begin' }, input.signal);
+      return child.state === 'suspended'
+        ? suspendedResult({ callId: 'root:child', playbookId: 'child', childSessionId: child.childSessionId })
+        : quiescentResult();
+    }, undefined, undefined, async (_runtime, input) => {
+      expect(input.result.status).toBe('aborted');
+      return complete();
+    });
+    const child = fakePlaybookEntry('child', 'child', async (runtime) => {
+      if (source === 'dismissal') {
+        runtime.describe = () => ({ state: quiescentResult().state, stateDescription: 'Child meaning must not be inferred.', pendingQuestions: [], actions: [] });
+        return quiescentResult();
+      }
+      return terminalResult('done', { text: 'OPAQUE_CHILD_RESULT' }, undefined, { stateId: 'done', kind: 'success', description: 'A result from the earlier turn.' });
+    });
+    const shell = makeShell([root, child]);
+    const context = stubContext(source === 'dismissal' ? [
+      { status: 'ok', turnId: 1, finalText: 'The child is working.' },
+      captainJson({ action: 'dismiss' }),
+    ] : []);
+    await shell.init!(stubSession().session);
+    try {
+      await shell.handleBossTurn(turn('/root begin'), context.context);
+      await shell.handleBossTurn(turn(source === 'dismissal' ? 'stop the child' : 'finish the root', 2), context.context);
+      const prompt = turnSummaryCalls(context).at(-1)!.prompt;
+      expect(prompt).toContain('/root completed; its runtime-published result meaning was "The root is complete.".');
+      expect(prompt).not.toContain('/child returned to /root with the result');
+      expect(prompt).not.toContain('Child meaning must not be inferred.');
+      expect(prompt).not.toContain('OPAQUE_CHILD_RESULT');
+      const outcome = shell.exportSnapshot()!.journal.filter(entry => entry.kind === 'outcome').at(-1)!;
+      const facts = (Array.isArray(outcome.payload) ? outcome.payload : (outcome.payload as { facts: string[] }).facts) as string[];
+      expect(facts.some(fact => fact.includes('returned to /root with the result'))).toBe(false);
+    } finally {
+      await shell.dispose!();
+    }
+  });
+
   it('keeps a shared player locked until the owning runtime commits its validated result', async () => {
     let overlapError: unknown;
     let childResume: string | false | undefined;

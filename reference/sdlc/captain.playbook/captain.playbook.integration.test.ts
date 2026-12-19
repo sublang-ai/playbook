@@ -8486,6 +8486,30 @@ describe('the shell\'s investigation of a run through the real Captain (troubles
           payload: expect.objectContaining({ terminal: expect.objectContaining({ stateId: 'reviewBlocked', kind: 'failure' }) }),
         }),
       }));
+      expect(harness.telemetry).toContainEqual(expect.objectContaining({
+        topic: 'playbook.trace', payload: expect.objectContaining({ playbookId: 'review', type: 'boss.input.settled',
+          payload: expect.objectContaining({ terminal: expect.objectContaining({ stateId: 'unsettled', kind: 'success' }) }),
+        }),
+      }));
+      const closing = harness.closingPrompts().at(-1)!;
+      const childFact = `/review returned to /${id} with the result ${JSON.stringify(REVIEW_ASSESSMENTS.blocked.meaning)}.`;
+      const rootMeaning = id === 'code'
+        ? 'CODE stopped because the final review found a blocker.'
+        : 'The decision review found issues that block readiness and returned the complete assessment with the last decision commit.';
+      const rootFact = `/${id} completed; its runtime-published result meaning was ${JSON.stringify(rootMeaning)}.`;
+      expect(closing).toContain(`- ${childFact}\n- ${rootFact}`);
+      expect(closing.split(childFact)).toHaveLength(2);
+      expect(closing.split(rootFact)).toHaveLength(2);
+      expect(closing).toContain('State the final result');
+      expect(closing).toContain('Distinguish what each child returned from what the root delivered.');
+      expect(closing).toContain("A child's return alone does not establish caller acceptance.");
+      const outcomeFacts = closing.split('\nOutcome report facts (verbatim):\n')[1]!;
+      expect(outcomeFacts).not.toContain('review-blocked');
+      expect(outcomeFacts).not.toContain('reviewerOutput');
+      expect(outcomeFacts).not.toContain('lastCodeCommit');
+      expect(harness.shell.exportSettlement()!.snapshot.journal).toContainEqual(expect.objectContaining({
+        kind: 'outcome', payload: expect.objectContaining({ facts: expect.arrayContaining([childFact, rootFact]) }),
+      }));
       expect(harness.shell.exportSettlement()!.retentionUpdates).toEqual([{ kind: 'clear', rootPlaybookId: id }]);
       const callerInvestigation = [{ id: 'investigate:1', label: 'Investigate the ended /' + id + ' run', standing: 'ready' }];
       expect(harness.shell.describeShellActions!()).toEqual(callerInvestigation);
@@ -8675,6 +8699,12 @@ function deliveryShellEntry(
     stopAfterProof?: boolean;
     failureTerminal?: boolean;
     identifierNames?: readonly string[];
+    milestones?: readonly {
+      key: string;
+      meaning: string;
+      complete: boolean;
+      identifierNames?: readonly string[];
+    }[];
     commitOnVerify?: boolean;
     retain?: boolean;
     departure?: DeliveryDeparture;
@@ -8720,17 +8750,22 @@ function deliveryShellEntry(
                   type: 'playbook.acceptedOutcome',
                   params: { source: 'verify', target: acceptedState, acceptedOutcome: 'verified' },
                 },
-                {
+                ...(options.milestones ?? [{
+                  key: 'verified',
+                  meaning: 'The requested revision was verified.',
+                  complete: options.complete ?? (options.child === undefined),
+                  identifierNames: options.identifierNames,
+                }]).map((milestone) => ({
                   type: 'playbook.deliveryMilestone',
                   params: {
-                    key: 'verified',
-                    meaning: 'The requested revision was verified.',
-                    complete: options.complete ?? (options.child === undefined),
-                    identifiers: (options.identifierNames ?? ['revision']).map((name) => ({
+                    key: milestone.key,
+                    meaning: milestone.meaning,
+                    complete: milestone.complete,
+                    identifiers: (milestone.identifierNames ?? ['revision']).map((name) => ({
                       name, from: 'result', path: ['revision'],
                     })),
                   },
-                },
+                })),
               ],
             },
             { target: 'rejected' },
@@ -10252,6 +10287,148 @@ describe('IR-126 Captain delivery stop reports', () => {
     } finally {
       await reopened.shell.dispose?.();
       await source.shell.dispose?.();
+    }
+  });
+
+  it.each([
+    { evidence: 'partial', fallback: false },
+    { evidence: 'partial', fallback: true },
+    { evidence: 'commits', fallback: false },
+    { evidence: 'commits', fallback: true },
+  ] as const)('finishes with only $evidence and no delivery prefix (fallback=$fallback)', async ({ evidence, fallback }) => {
+    const commit = evidence === 'commits';
+    const root = deliveryShellEntry('finished-root', {
+      command: 'finished', immediate: true, complete: false,
+      ...(commit ? { milestones: [], commitOnVerify: true } : {}),
+    });
+    const harness = stopHarness([root], fallback ? '' : 'The requested work finished.',
+      [commit ? 'one-descendant-commit' : 'unchanged']);
+    await harness.init();
+    try {
+      await harness.turn('/finished verify revision');
+      const settled = harness.shell.exportSettlement()!;
+      expect(settled.snapshot.mode).toBe('chat');
+      const reply = harness.surfaced[0]!;
+      expect(reply).not.toMatch(/^(?:Delivered|Progress|Commits) \//m);
+      expect(harness.closingPrompts()).toHaveLength(fallback ? 2 : 1);
+      for (const prompt of harness.closingPrompts()) {
+        expect(prompt).not.toMatch(/^- (?:Delivered|Progress|Commits) \//m);
+        expect(prompt).toContain('State the final result');
+        expect(prompt).toContain('/finished completed');
+      }
+      expect(shellStates(harness).filter(({ delivery }) => delivery !== undefined)).toEqual([]);
+      expect(stopOutcomes(settled.snapshot, 1)).toEqual([]);
+      expect(endings(settled.snapshot)).toEqual([]);
+      const reported = settled.snapshot.reportedEvidence;
+      expect(reported.boundaries).toHaveLength(commit ? 1 : 0);
+      expect(reported.operations).toEqual([]);
+      expect(reported.named).toEqual([]);
+      if (commit) {
+        const receipt = settled.snapshot.effectLedger.boundaries[0]!.physicalReceipt!;
+        expect(receipt.classification).toBe('one-descendant-commit');
+        const statement = 'The repository gained one new commit';
+        expect(harness.closingPrompts()[0]).toContain(statement);
+        if (fallback) {
+          expect(reply).toContain(statement);
+          expect(reply).not.toMatch(/^[✓~] /m);
+        } else {
+          expect(reply.split('\n').filter((line) => /^[✓~] /.test(line))).toHaveLength(1);
+        }
+      }
+      await harness.turn('Where does it stand?', 2);
+      expect(harness.surfaced[1]).not.toMatch(/^(?:Delivered|Progress|Commits|[✓~]) /m);
+      expect(harness.shell.exportSettlement()!.snapshot.reportedEvidence).toEqual(reported);
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it.each([false, true])('bounds a finish by complete milestones alone without consuming ledger events (fallback=%s)', async (fallback) => {
+    const milestones = Array.from({ length: 6 }, (_, index) => ({
+      key: `complete-${index + 1}`, meaning: `Confirmed result ${index + 1}`,
+      complete: true, identifierNames: Array.from({ length: 10 }, (_, pin) => `pin${pin + 1}`),
+    })).flatMap((milestone, index) => [milestone, {
+      key: `partial-${index + 1}`, meaning: `Unfinished follow-up ${index + 1}`,
+      complete: false, identifierNames: ['revision'],
+    }]);
+    const root = deliveryShellEntry('finished-root', {
+      command: 'finished', immediate: true, commitOnVerify: true, milestones,
+    });
+    const harness = stopHarness([root], fallback ? '' : 'The requested work finished.', ['one-descendant-commit']);
+    await harness.init();
+    try {
+      await harness.turn('/finished verify revision');
+      const pins = Array.from({ length: 8 }, (_, index) => `pin${index + 1}=${firstRevision}`).join(' · ');
+      const prefix = [6, 5, 4, 3].map((index) => `Delivered /finished: Confirmed result ${index} · ${pins} · +2 more`);
+      prefix.push('· +2 more');
+      const reply = harness.surfaced[0]!;
+      expect(reply.split('\n').slice(0, prefix.length)).toEqual(prefix);
+      expect(reply.split('\n').filter((line) => line.startsWith('Delivered /'))).toHaveLength(4);
+      expect(reply).not.toContain('Unfinished follow-up');
+      expect(reply).not.toMatch(/^(?:Progress|Commits) \//m);
+      for (const prompt of harness.closingPrompts()) {
+        const facts = prompt.split('\nOutcome report facts (verbatim):\n')[1]!;
+        expect(facts.split('\n').slice(0, prefix.length)).toEqual(prefix.map((line) => `- ${line}`));
+        expect(prompt).toContain('State the final result');
+        expect(prompt).toContain('without implying a stop');
+        expect(facts).not.toContain('Unfinished follow-up');
+      }
+      const settled = harness.shell.exportSettlement()!;
+      expect(settled.snapshot.mode).toBe('chat');
+      expect(shellStates(harness).filter(({ delivery }) => delivery !== undefined)).toEqual([]);
+      expect(stopOutcomes(settled.snapshot, 1)).toEqual([]);
+      expect(endings(settled.snapshot)).toEqual([]);
+      expect(settled.snapshot.effectLedger.boundaries).toHaveLength(1);
+      expect(settled.snapshot.reportedEvidence).toEqual({
+        boundaries: [settled.snapshot.effectLedger.boundaries[0]!.boundaryId], operations: [], named: [],
+      });
+      expect(reply.split('The repository gained one new commit')).toHaveLength(fallback ? 2 : 1);
+      expect(reply.split('\n').filter((line) => /^[✓~] /.test(line))).toHaveLength(fallback ? 0 : 1);
+      await harness.turn('Where does it stand?', 2);
+      expect(harness.surfaced[1]).not.toMatch(/^(?:Delivered|Progress|Commits|[✓~]) /m);
+      expect(harness.shell.exportSettlement()!.snapshot.reportedEvidence).toEqual(settled.snapshot.reportedEvidence);
+    } finally {
+      await harness.shell.dispose?.();
+    }
+  });
+
+  it.each([false, true])('keeps the replaced root stop before a successful switch target (fallback=%s)', async (fallback) => {
+    const outgoing = deliveryShellEntry('outgoing-root', { command: 'outgoing', stopAfterProof: true });
+    const incoming = deliveryShellEntry('incoming-root', { command: 'incoming', immediate: true });
+    const harness = stopHarness([outgoing, incoming], fallback ? '' : 'The incoming work finished.');
+    await harness.init();
+    try {
+      await harness.turn('/outgoing verify the first revision', 1);
+      const before = harness.shell.exportSnapshot()!;
+      const telemetryStart = harness.telemetry.length;
+      const promptStart = harness.closingPrompts().length;
+      await harness.turn('/incoming verify the second revision', 2);
+      const prefix = [
+        `Delivered /outgoing: The requested revision was verified. · revision=${firstRevision}`,
+        `Delivered /incoming: The requested revision was verified. · revision=${secondRevision}`,
+      ];
+      const reply = harness.surfaced[1]!;
+      expect(reply.split('\n').slice(0, prefix.length)).toEqual(prefix);
+      expect(reply.split('\n').filter((line) => line.startsWith('Delivered /'))).toEqual(prefix);
+      for (const prompt of harness.closingPrompts().slice(promptStart)) {
+        const facts = prompt.split('\nOutcome report facts (verbatim):\n')[1]!;
+        expect(facts.split('\n').slice(0, prefix.length)).toEqual(prefix.map((line) => `- ${line}`));
+        expect(prompt).toContain('State the final result');
+        expect(prompt).toContain('/incoming completed');
+      }
+      const settled = harness.shell.exportSettlement()!;
+      expect(settled.snapshot.mode).toBe('chat');
+      const stops = shellStates(harness, telemetryStart).filter(({ delivery }) => delivery !== undefined);
+      expect(stops).toMatchObject([{ from: 'engaged.parked', to: 'chat', event: 'dismiss' }]);
+      expect(stops.map(({ delivery }) => delivery)).toEqual([projection(outgoing, true, firstRevision)]);
+      expect(stopOutcomes(settled.snapshot, 2)).toMatchObject([
+        { payload: { delivery: projection(outgoing, true, firstRevision) } },
+      ]);
+      expect(endings(settled.snapshot)).toEqual([]);
+      expect(settled.snapshot.reportedEvidence).toEqual(before.reportedEvidence);
+      expect(settled.snapshot.journal.at(-1)).toMatchObject({ kind: 'reply', payload: reply });
+    } finally {
+      await harness.shell.dispose?.();
     }
   });
 

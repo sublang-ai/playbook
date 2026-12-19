@@ -918,6 +918,9 @@ interface ActiveTurn {
   readonly id: number;
   readonly stoppedFrames: Set<string>;
   readonly deliveryStops: DeliveryProjection[];
+  /** Only a terminal root publishes its recent returns and final delivery. */
+  readonly childReturns: { rootSessionId: string; fact: string }[];
+  completedRoot?: { command: string; delivery: readonly string[] };
   journaledStops: number;
   pendingOutcome?: JsonValue;
   // A parked transition can be transient during bounded automatic recovery.
@@ -2887,27 +2890,38 @@ function appendUnresolvedEffectReport(
   }
 }
 
+// A switch can stop one root and complete the next in the same turn.
+// Only the former owns a stop projection in telemetry and the journal.
+function deliveryLines(turn: ActiveTurn): string[] {
+  return [...turn.deliveryStops.flatMap(renderDelivery), ...(turn.completedRoot?.delivery ?? [])];
+}
+
 // CAPTAIN-20: the result-phase block the shell supplies inside the closing
 // reply call's envelope — the settlement's outcome-report facts verbatim, the
 // exact counts, and the saved-counts line only when counted activity is
 // nonzero.
 function outcomeReportBlock(
   report: OutcomeReport,
-  unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[],
-  delivery: readonly string[],
-  explainingStop: boolean,
+  turn: ActiveTurn,
 ): string {
+  const { completedRoot, deliveryStops, unresolvedEffects = [] } = turn;
   const lines: string[] = [
     `Settlement status: ${report.status}`,
     ...(report.playbookId === undefined
       ? []
       : [`Acted on playbook: ${report.playbookId}`]),
     'Outcome report facts (verbatim):',
-    ...[...delivery, ...report.facts].map((fact) => `- ${fact}`),
-    ...(delivery.length ? [
+    ...[...deliveryLines(turn), ...report.facts].map((fact) => `- ${fact}`),
+    ...(deliveryStops.length ? [
       'Distinguish proved delivery from the later stop and accepted publication from confirmed merge. Do not contradict the delivery evidence.',
     ] : []),
-    ...(explainingStop ? [
+    ...(completedRoot ? [
+      "State the final result from the root's completion, the child returns and any delivery lines. Preserve qualifications. Distinguish what each child returned from what the root delivered. A child's return alone does not establish caller acceptance.",
+    ] : []),
+    ...(completedRoot?.delivery.length ? [
+      `The Delivered lines for ${completedRoot.command} establish its result. Preserve that result and its identifiers without implying a stop or contradicting the delivery evidence.`,
+    ] : []),
+    ...(turn.failureReport?.stop !== undefined ? [
       'The shell explains why the step stopped and what Boss can do next. Do not quote the assessment account again.',
       'Ask Boss for specific missing input only when the settlement facts identify it.',
       'Attribute reported identifiers, states and commits to their source. A local commit does not prove publication. Use no identifier from a refused candidate and invent no account for a failed assessment.',
@@ -7729,6 +7743,14 @@ export function createPlaybookCaptainShell(
     const rootSessionId = root.sessionId;
     const failures: unknown[] = [];
     disposingDelivery = foldFrameDelivery(0);
+    if (reason === 'final' && activeTurn) {
+      const command = frameLabel(root);
+      const milestones = disposingDelivery?.milestones.filter(item => item.complete) ?? [];
+      activeTurn.completedRoot = {
+        command,
+        delivery: failureTerminal ? [] : renderDelivery({ command, milestones, commits: [] }),
+      };
+    }
     const delivery = activeTurn && (reason === 'dismiss' || reason === 'unresolved-effect' || failureTerminal)
       ? stopProjection(disposingDelivery) : undefined;
     if (delivery && activeTurn) activeTurn.deliveryStops.push(delivery);
@@ -7925,6 +7947,22 @@ export function createPlaybookCaptainShell(
     return result;
   };
 
+  // Capture only the published meaning actually handed to the caller, before
+  // that caller can make another call or finish (playbook-captain-104).
+  function recordChildReturn(child: EngagementFrame, result: PlaybookCallResult): void {
+    const turn = activeTurn;
+    if (!turn || !child.parent || result.status !== 'ok') return;
+    const description = result.terminal?.description;
+    if (typeof description !== 'string') return;
+    const meaning = compactEvidence(description);
+    if (!meaning) return;
+    turn.childReturns.push({
+      rootSessionId: child.rootSessionId,
+      fact: `${frameLabel(child)} returned to ${frameLabel(child.parent.frame)} with the result ${quoteEvidence(meaning)}.`,
+    });
+    if (turn.childReturns.length > 4) turn.childReturns.shift();
+  }
+
   async function resumeParent(
     child: EngagementFrame,
     callResult: PlaybookCallResult,
@@ -7974,6 +8012,7 @@ export function createPlaybookCaptainShell(
     }
     let result: PlaybookRunResult;
     try {
+      recordChildReturn(child, effectiveResult);
       result = await runFrameOperation(parent, context.signal, (signal) =>
         runEffect(() =>
           parent.runtime.resumePlaybookCall({
@@ -8057,7 +8096,10 @@ export function createPlaybookCaptainShell(
         // runtime publishes before disposal removes the frame. Raw output
         // does not enter the result-phase prompt (CAPPLAY-10).
         const description = result.stateDescription ?? result.terminal?.description ?? leafStateDescription(frame);
-        activeTurn?.settlementFacts.push(rootCompletionFact(frame, { ...result, ...(description === undefined ? {} : { stateDescription: description }) }));
+        activeTurn?.settlementFacts.push(
+          ...activeTurn.childReturns.filter(item => item.rootSessionId === frame.sessionId).map(item => item.fact),
+          rootCompletionFact(frame, { ...result, ...(description === undefined ? {} : { stateDescription: description }) }),
+        );
         // DR-107: beside the failure terminal's authored meaning, what the
         // turn's last script step ran and how it exited — never what it printed.
         const scriptFact = result.terminal?.kind === 'failure' ? failedScriptStepFact(frame, activeTurn?.lastScriptStep) : undefined;
@@ -8230,6 +8272,7 @@ export function createPlaybookCaptainShell(
         if (!returned) {
           throw new Error('nested playbook return lost its active frame');
         }
+        recordChildReturn(child, callResult);
         return { state: 'settled', result: callResult };
       }
       assertRetainableResult(child, result);
@@ -8938,6 +8981,15 @@ export function createPlaybookCaptainShell(
       appendJournal('outcome', payload);
     } else {
       flushOutcome(activeTurn);
+      // Preserve the same finish facts for conversation recovery. Only a
+      // stopped run has a delivery projection attached by flushOutcome.
+      const lines = activeTurn.completedRoot?.delivery;
+      if (lines?.length) {
+        if (Array.isArray(payload)) payload = [...lines, ...payload];
+        else if (payload && typeof payload === 'object' && 'facts' in payload && Array.isArray(payload.facts)) {
+          payload = { ...payload, facts: [...lines, ...payload.facts] };
+        }
+      }
       activeTurn.pendingOutcome = payload;
       activeTurn.outcomePending = false;
       activeTurn.outcomeRecorded = true;
@@ -9054,7 +9106,7 @@ export function createPlaybookCaptainShell(
       appended.length === 0
         ? settlement.text
         : [settlement.text.trimEnd(), ...appended].join('\n\n');
-    const prefix = turn?.deliveryStops.flatMap(renderDelivery).join('\n');
+    const prefix = turn && deliveryLines(turn).join('\n');
     const explanation = turn && stopExplanation(turn, settlement.stated !== undefined);
     const summary = [prefix, explanation, body].filter(Boolean).join('\n\n');
     const terminalText = turn?.terminalText;
@@ -9809,12 +9861,7 @@ export function createPlaybookCaptainShell(
           ...(kind === 'closingReply' && turn?.report
             ? [
                 labeledBlock('ControlView digest', controlViewDigest()),
-                outcomeReportBlock(
-                  turn.report,
-                  turn.unresolvedEffects ?? [],
-                  turn.deliveryStops.flatMap(renderDelivery),
-                  turn.failureReport?.stop !== undefined,
-                ),
+                outcomeReportBlock(turn.report, turn),
               ]
             : []),
           ...(options.proseRejection === undefined
@@ -10690,7 +10737,7 @@ export function createPlaybookCaptainShell(
       }
       const unresolvedEffects = automaticRecovery ? currentUnresolvedEffects() : freezeControllerEvidence();
       if (turn && !automaticRecovery) flushOutcome(turn, true);
-      const delivery = turn && !automaticRecovery ? turn.deliveryStops.flatMap(renderDelivery) : [];
+      const delivery = turn && !automaticRecovery ? deliveryLines(turn) : [];
       return Object.freeze({
         ...settlement,
         facts: [...delivery, ...settlement.facts],
@@ -13399,6 +13446,7 @@ export function createPlaybookCaptainShell(
         appliedActionCount: 0,
         stoppedFrames: new Set<string>(),
         deliveryStops: [],
+        childReturns: [],
         journaledStops: 0,
         ...(progressBase === undefined ? {} : { progressBase,
           preTurnScopes: recordProgress ? preTurnDeliveryScopes(progressBase) : undefined,

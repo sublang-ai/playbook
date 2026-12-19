@@ -5,15 +5,14 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-08-20); revised (2026-12-18).
 Amends [DR-029](029-session-scoped-conversational-captain.md).
-Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-round-bound.md).
+Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-round-bound.md), [DR-124](124-a-finished-run-reports-its-own-result.md).
 
 ## Context
 
 - A compiled workflow's run output is opaque to the session Captain: [DR-029](029-session-scoped-conversational-captain.md) admits only settlement facts as Captain evidence, and a workflow's machine output stays runtime-to-runtime data the Captain never reads.
-- The one Boss-facing thing a terminating root does publish is the description of the final state it reached, which the host escapes, bounds, and quotes as that turn's outcome fact.
-- A final state's description is therefore a published terminal meaning rather than documentation: it is the sole grounding for what the Boss is told a finished workflow did.
+- The final state's description publishes what reaching that state means to Boss. A closing report can also identify what the run delivered and how its called playbooks ended ([DR-124](124-a-finished-run-reports-its-own-result.md)).
 - CODE routed three arms into one `done` state described as completion after REVIEW found no unsettled findings — exact approval, an authored REVIEW abort or failure, and a terminal REVIEW result that does not prove approval.
 - Dismissing a parked nested REVIEW consequently drove CODE to `done` and announced "completed after REVIEW found no unsettled findings", while the `review-failed` status and its abort error remained visible only to a caller that reads run output.
 - At the time DECIDE compiled the same authored outcomes onto two final states, and the compiler allowed either representation.

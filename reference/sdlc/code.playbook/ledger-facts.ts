@@ -356,8 +356,10 @@ const DELIVERY_MILESTONE_LIMIT = 4;
 const DELIVERY_LIST_LIMIT = 8;
 const DELIVERY_SEPARATOR = ` ${MARK_SEP} `;
 
-/** The bounded plain-text prefix for a reported stop (delivered-runs-3). */
-export function renderDelivery(projection: DeliveryProjection): string[] {
+/** Bounded delivery lines for a stop or a normal finish (delivered-runs-3, -9). */
+export function renderDelivery(
+  projection: Pick<DeliveryProjection, 'command' | 'milestones' | 'commits'>,
+): string[] {
   const command = deliveryField(projection.command);
   const milestones = [...projection.milestones].reverse();
   const complete = milestones.findIndex((milestone) => milestone.complete);

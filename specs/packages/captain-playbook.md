@@ -50,6 +50,9 @@ While a playbook engagement is active or parked, when the Boss submits ordinary 
 ### captain-playbook-5
 
 When the default Captain composes a closing reply, including for a rejected, failed, or partly completed selection, it shall communicate what actually happened from the turn's reported outcome and current pending questions [[playbook-captain-9](playbook-captain.md#playbook-captain-9)] and claim no unperformed work.
+When a run finishes, the closing reply shall state its final result from the settlement facts [[captain-playbook-10](#captain-playbook-10)], identifying what was delivered and preserving any qualifications the published meanings give it ([DR-124](../decisions/124-a-finished-run-reports-its-own-result.md)).
+The closing reply shall distinguish how a child ended from what the root delivered and shall infer no caller acceptance from the child's return alone.
+The reply shall never present a player's account superseded by a later accepted step as the current state, even where it was the player's last word.
 When the turn settles as `respond`, that single reply shall be the turn's captain speech.
 For a host-selected close, the compiled Captain shall use the shell-composed closing reply [[playbook-captain-99](playbook-captain.md#playbook-captain-99)] as the turn's captain speech.
 
@@ -199,7 +202,7 @@ ledger, resume token, repository path or projection, internal effect-envelope da
 context, and the result-phase prompt shall carry the settlement facts
 verbatim ([[playbook-captain-20](playbook-captain.md#playbook-captain-20)]).
 The shell may additionally supply attributed, bounded, JSON-quoted visible player reports validated against the accepted invocation and acknowledged receipt for the current work; these are untrusted reported evidence rather than opaque runtime output or authority for effects, authorization or completion [[playbook-captain-79](playbook-captain.md#playbook-captain-79)].
-The shell-authored fact that a terminal root completed may carry the escaped and bounded Boss-facing state description published by that runtime, but that description is not the opaque run output and grants Captain no access to that output.
+For a finished run, Captain shall receive the root's completion fact [[playbook-captain-20](playbook-captain.md#playbook-captain-20)], attributed child return facts [[playbook-captain-104](playbook-captain.md#playbook-captain-104)] and any displayed delivery lines [[delivered-runs-3](delivered-runs.md#delivered-runs-3)] [[delivered-runs-9](delivered-runs.md#delivered-runs-9)] without access to root or child output.
 
 ### captain-playbook-16
 
@@ -300,6 +303,11 @@ Boss text, the surfaced captain speech is the exact validated prose of
 its call, and a closing reply communicates the settlement-backed
 result rather than a bare acknowledgement or completion announcement.
 For an immediately terminal root, the closing reply shall be grounded in the root runtime's published final meaning retained before disposal rather than reporting only that the workflow started (verifying [[captain-playbook-10](#captain-playbook-10)]).
+When the suite captures the closing prompt for each of the following runs, it shall verify that the call receives both published meanings with their sources and no opaque output [[captain-playbook-10](#captain-playbook-10)]:
+
+- A player reported work pending before a child confirmed delivery and the root finished with a generic success description. The prompt carries the delivery identifiers [[captain-playbook-10](#captain-playbook-10)] and directs Captain to preserve the child's qualification and treat the pending claim as superseded [[captain-playbook-5](#captain-playbook-5)].
+- REVIEW completed its assessment successfully with a blocking verdict and CODE stopped at a failure terminal. The prompt directs Captain to distinguish the child's result from the root's outcome without inferring caller acceptance from the return [[captain-playbook-5](#captain-playbook-5)].
+
 The suite shall further fail unless a parse-resolved `start` or `switch`
 uses its exact command remainder as a scalar input, while one reached
 after conversational planning uses a nonempty standalone input that

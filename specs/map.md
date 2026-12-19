@@ -135,6 +135,7 @@ meta.md       The spec of specs
 | [DR-121](decisions/121-repository-entry-claims.md) | 121-repository-entry-claims.md | Both entry modes check only overlapping scopes, recover missing idle admission state, retire claims atomically and avoid temporary storage on macOS and Windows |
 | [DR-122](decisions/122-pr-follows-github.md) | 122-pr-follows-github.md | PR checks open, closed and merged pull requests to identify and reuse prior work, then follows GitHub's observed state. It requests eligible auto-merge at publication, observes pending acceptance and checks for an intervening merge on re-entry and before returning check or repair failures |
 | [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Marked outcomes require guard admission on live and recovered delivery, with one correction in live adjudication. Stops for `no-outcome` and `judge-failed` explain established work, uncertainty and the next action |
+| [DR-124](decisions/124-a-finished-run-reports-its-own-result.md) | 124-a-finished-run-reports-its-own-result.md | Closing replies state the run's result from published terminal meanings and lead with confirmed delivery on success. Player reports describe their own steps. |
 
 ## Packages
 
@@ -143,7 +144,7 @@ meta.md       The spec of specs
 | [compiler-verification.md](packages/compiler-verification.md) | Compiler-owned checking and public-entry coverage witnesses in published phase definitions |
 | [call-continuation.md](packages/call-continuation.md) | A player step's call across exchanges: the baseline kept from its first change or `deferred` question and the cumulative receipt, the repository check, a held call and its return, a preparation's own change, the settlement of an exchange, the reading and the authored follow-up, the allowance, a call parked open, retry as its continuation, cohort members |
 | [troubleshooting.md](packages/troubleshooting.md) | The run's record and its scoping, the outline in every decision, the read-only investigation Boss asks for, the diagnosis and what it may quote, and the order of a turn that stops a run |
-| [delivered-runs.md](packages/delivered-runs.md) | Run-scoped delivery proof, stopped-run reporting and host-selected successful closure |
+| [delivered-runs.md](packages/delivered-runs.md) | Run-scoped delivery proof, reporting on success and at stops, and host-selected successful closure |
 | [artifact-environment.md](packages/artifact-environment.md) | Shared environment inspection/preparation, runtime identity, managed entry loading and compatible repair |
 | [captain-playbook.md](packages/captain-playbook.md) | Compiled session Captain behavior, controller contract, compilation, and verification |
 | [cross-references.md](packages/cross-references.md) | Relative Markdown link and GitHub-anchor resolution plus repository checks |
