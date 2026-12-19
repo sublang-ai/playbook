@@ -1920,7 +1920,7 @@ When the shell integration suite drives DEV through PR with an accepted Coder re
 - The closing prompt leads its facts with confirmed delivery and the PR identity, gives PR's distinct local update meaning immediately before DEV's single completion fact, and directs Captain to state the result without implying a stop [[playbook-captain-20](#playbook-captain-20)] [[playbook-captain-104](#playbook-captain-104)].
 - The same prompt attributes the earlier message to the Coder and directs Captain to follow the later result over that message [[playbook-captain-79](#playbook-captain-79)].
 - The model reply and fallback start with the same delivery line exactly once, without suppressing any owed ledger line or counting the delivery line as another event [[playbook-captain-69](#playbook-captain-69)] [[playbook-captain-97](#playbook-captain-97)].
-- Reopening the settled session preserves the reported delivery and both published meanings in the result history [[playbook-captain-35](#playbook-captain-35)].
+- Reopening the settled session preserves the reported delivery and both published meanings in the recovery history [[playbook-captain-35](#playbook-captain-35)].
 
 ### Playbook Session Bridge Coverage
 
@@ -1988,6 +1988,7 @@ preserve those fields and order child disposal before the parent's call
 finish.
 A terminal child shall fail unless the `ok` result its parent receives carries that child's published terminal record unchanged, and omits the member when the child published none (verifying [[playbook-captain-29](#playbook-captain-29)]).
 For immediate and resumed returns ending in root completion, the suite shall verify that the closing facts name each returning child and its parent in order, escape and bound a multiline description, retain only the latest four described returns from the finishing turn, include a failure terminal even on the caller's rejection path, and expose neither opaque output nor a return meaning for an abort, dismissal, error or missing description [[playbook-captain-104](#playbook-captain-104)].
+When REVIEW returns a `blocked` assessment at a success terminal and CODE takes its `onDone` path to `reviewBlocked`, the suite shall verify that the closing prompt retains REVIEW's attributed return fact immediately before CODE's failure completion fact [[playbook-captain-104](#playbook-captain-104)] and instructs Captain to distinguish the child's result from what the root delivered [[playbook-captain-20](#playbook-captain-20)].
 The suite shall fail unless the child retains its own exact role map and its visible panes equal the distinct bound player ids [[playbook-captain-22](#playbook-captain-22)] [[playbook-captain-29](#playbook-captain-29)].
 The suite shall verify that equal ids share the latest token between parent and child regardless of role spelling, that a later descendant receives the latest token of a child-only player after the earlier child is gone, and that same-named roles with distinct ids remain independent even with identical settings [[playbook-captain-26](#playbook-captain-26)] [[playbook-captain-29](#playbook-captain-29)].
 The test suite shall fail unless disabled targets, active-path cycles,

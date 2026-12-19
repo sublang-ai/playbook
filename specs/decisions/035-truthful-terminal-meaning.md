@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted, revised (2026-12-18).
+Accepted (2026-08-20); revised (2026-12-18).
 Amends [DR-029](029-session-scoped-conversational-captain.md).
 Amended by [DR-037](037-terminal-result-meaning.md), [DR-118](118-review-at-the-round-bound.md), [DR-124](124-a-finished-run-reports-its-own-result.md).
 
