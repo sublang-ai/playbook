@@ -7,7 +7,8 @@
 
 Planned on `captain-report-final-result` at `abb976a5` (2026-12-18).
 DECIDE recorded the design and specs in `6e360106` and addressed review in `abb976a5`.
-Implementation, independent REVIEW, owner acceptance and delivery through a pull request merged after checks pass remain pending.
+Task 1 implemented the closing report and its integration coverage.
+Independent REVIEW, owner acceptance and delivery through a pull request merged after checks pass remain pending.
 
 ## Intent
 
@@ -16,13 +17,13 @@ In the reported DEV run, Boss should learn which pull request merged and whether
 
 ## Deliverables
 
-- [ ] Closing prompts distinguish the root's result, bounded child returns and earlier player observations [[playbook-captain-20](../packages/playbook-captain.md#playbook-captain-20)] [[playbook-captain-104](../packages/playbook-captain.md#playbook-captain-104)] [[playbook-captain-79](../packages/playbook-captain.md#playbook-captain-79)].
-- [ ] Model and fallback replies identify completed delivery without creating a stop or changing ledger accounting [[delivered-runs-9](../packages/delivered-runs.md#delivered-runs-9)] [[playbook-captain-97](../packages/playbook-captain.md#playbook-captain-97)].
-- [ ] Integration coverage and rebuilt shipping files pass the checks below.
+- [x] Closing prompts distinguish the root's result, bounded child returns and earlier player observations [[playbook-captain-20](../packages/playbook-captain.md#playbook-captain-20)] [[playbook-captain-104](../packages/playbook-captain.md#playbook-captain-104)] [[playbook-captain-79](../packages/playbook-captain.md#playbook-captain-79)].
+- [x] Model and fallback replies identify completed delivery without creating a stop or changing ledger accounting [[delivered-runs-9](../packages/delivered-runs.md#delivered-runs-9)] [[playbook-captain-97](../packages/playbook-captain.md#playbook-captain-97)].
+- [x] Integration coverage and rebuilt shipping files pass the checks below.
 
 ## Tasks
 
-1. [ ] **Implement and test the closing report in one commit.** Carry published return meanings and current delivery evidence through the shell's closing prompt, reply and settled history. Keep opaque output private, playbooks independent of their callers and the shell independent of individual commands. Add the integration cases below, rebuild affected JavaScript and declarations, and reconcile any necessary spec or map corrections in the same commit.
+1. [x] **Implement and test the closing report in one commit.** Carry published return meanings and current delivery evidence through the shell's closing prompt, reply and settled history. Keep opaque output private, playbooks independent of their callers and the shell independent of individual commands. Add the integration cases below, rebuild affected JavaScript and declarations, and reconcile any necessary spec or map corrections in the same commit.
 
 ## Verification
 

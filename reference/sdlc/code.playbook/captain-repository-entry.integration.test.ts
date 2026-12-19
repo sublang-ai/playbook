@@ -161,6 +161,8 @@ async function repositoryEntryFixture(
   const capture = {
     onPlayer: undefined as ((step: Step, role: string | undefined) => void | Promise<void>) | undefined,
     replyForPlayer: undefined as ((step: Step, prompt: string) => PlayerReply | undefined | Promise<PlayerReply | undefined>) | undefined,
+    closingReply: 'The fixture workflow settled.',
+    closingPrompts: [] as string[],
   };
   let writeNumber = 0;
   let providerCalls = 0;
@@ -172,7 +174,8 @@ async function repositoryEntryFixture(
       if (!providerAvailable) throw new Error('Provider unavailable during close or reopen.');
       let result: string;
       if (prompt.includes('An action just settled for the current Boss turn')) {
-        result = 'The fixture workflow settled.';
+        capture.closingPrompts.push(prompt);
+        result = capture.closingReply;
       } else if (prompt.includes('Select exactly one action from the closed set')) {
         result = JSON.stringify(chatAction);
       } else if (prompt.includes('Check whether existing instructions already answer')) {
@@ -1272,4 +1275,164 @@ describe('delivery after a later DEV or PR step stops (delivered-runs-7, deliver
     expect(saved.snapshot).toMatchObject({ mode: 'chat', lastSettlementStatus: 'ok' });
     expect(records.some(record => record.topic === 'playbook.captain.fsm.state' && record.payload.delivery)).toBe(false);
   }, 90_000);
+});
+
+describe('finished shipped delivery reports its final result (playbook-captain-105, delivered-runs-7)', () => {
+  const ids = ['dev', 'branch', 'code', 'review', 'pr'] as const;
+  const pending = 'Merge is pending; the local default branch has not been updated.';
+  const modelReply = 'The fixture workflow settled.';
+  const devMeaning = "The selected development path completed with its final child playbook's successful result.";
+  const codeMeaning = 'CODE completed with a clean final review.';
+  const routes = [
+    { root: 'dev', local: true, updated: true },
+    ...(['dev', 'pr'] as const).flatMap(root => [true, false].map(updated => ({ root, local: false, updated }))),
+  ];
+
+  it.each(routes.flatMap(route => [false, true].map(fallback => ({ ...route, fallback }))))(
+    'reports /$root success (local=$local, updated=$updated, fallback=$fallback) and restores its settled history',
+    async ({ root, local, updated, fallback }) => {
+      const f = await repositoryEntryFixture('embedded', 'committed', ids);
+      const delivery = await preparePrDeliveryScenario(f, {
+        localDelivery: local || root === 'pr', blockLocalUpdate: !updated,
+      });
+      const { github } = delivery;
+      // Direct PR starts with reviewed work whose commits were already reported.
+      if (root === 'pr') f.git('switch', '-qc', github.branch);
+      const seed = root === 'pr' ? await f.turn(`/dev ${delivery.request}`) : undefined;
+      if (seed) {
+        expect(seed.saved.snapshot).toMatchObject({ mode: 'chat', lastSettlementStatus: 'ok' });
+        if (!updated) f.git('worktree', 'add', '-q', join(dirname(f.cwd), 'default-worktree'), github.baseBranch);
+      }
+      const playerReply = f.capture.replyForPlayer!;
+      let openingReport = '';
+      f.capture.replyForPlayer = async (step, prompt) => {
+        const reply = await playerReply(step, prompt);
+        if (step !== 'pr' || reply === undefined) return reply;
+        openingReport = `${reply.text} ${pending}`;
+        return { ...reply, text: openingReport };
+      };
+      f.capture.closingPrompts.length = 0;
+      // Both malformed closing attempts select fallback; neither affects work.
+      f.capture.closingReply = fallback ? '{"action":"dismiss"}' : modelReply;
+      const input = root === 'pr'
+        ? `/pr Deliver the reviewed retry status through a pull request.\n> Evaluated revision: ${delivery.evaluatedHead}\n> Base revision: ${delivery.base}`
+        : `/dev ${delivery.request}`;
+      const { saved, records, replay, sessionId: finishedSessionId } = await f.turn(input, seed?.sessionId);
+      const head = delivery.evaluatedHead!;
+      const branchName = local ? github.baseBranch : github.branch;
+      const prMeaning = updated
+        ? 'The exact pull request merged and the local default branch was updated.'
+        : 'The exact pull request merged but the local default update was not confirmed.';
+      const rootMeaning = root === 'pr' ? prMeaning : devMeaning;
+      const completion = `/${root} completed; its runtime-published result meaning was ${JSON.stringify(rootMeaning)}.`;
+      const child = `/pr returned to /dev with the result ${JSON.stringify(prMeaning)}.`;
+      const pins = [
+        ['pullRequest', github.pullRequest], ['pullRequestUrl', github.pullRequestUrl],
+        ['pullRequestRepository', github.repository], ['pullRequestBase', github.baseBranch],
+        ['deliveryBranch', github.branch], ['publishedHead', head],
+      ];
+      const deliveryLine = local
+        ? `Delivered /dev: Reviewed local work · finalEvaluatedRevision=${head}`
+        : `Delivered /${root}: Pull request merged${pins.map(([name, value]) => ` · ${name}=${value}`).join('')}`;
+      const facts = saved.snapshot.journal.findLast(entry => entry.kind === 'outcome')!.payload;
+      expect(Array.isArray(facts)).toBe(true);
+      expect(facts[0]).toBe(deliveryLine);
+      expect(facts.filter(fact => fact === completion)).toHaveLength(1);
+      const completionIndex = facts.indexOf(completion);
+      if (root === 'dev') {
+        const returned = local
+          ? `/code returned to /dev with the result ${JSON.stringify(codeMeaning)}.` : child;
+        expect(facts[completionIndex - 1]).toBe(returned);
+      } else expect(facts.some(fact => fact.includes(' returned to '))).toBe(false);
+      expect(saved.snapshot).toMatchObject({ mode: 'chat', lastSettlementStatus: 'ok' });
+      expect(saved.snapshot.lastError).toBeUndefined();
+      expect(saved.snapshot.journal.filter(entry => entry.kind === 'outcome' &&
+        (entry.payload?.delivery || entry.payload?.ending))).toEqual([]);
+
+      // Inspect the actual hidden closing envelope, separately from scripted
+      // model prose: the shell must supply authority and temporal precedence.
+      expect(f.capture.closingPrompts.length).toBeGreaterThan(0);
+      for (const closing of f.capture.closingPrompts) {
+        expect(closing).toContain(`Outcome report facts (verbatim):\n- ${deliveryLine}\n`);
+        expect(closing).toContain(`- ${completion}`);
+        expect(closing).toContain('State the final result');
+        expect(closing).toContain('without implying a stop');
+        if (!local) {
+          expect(closing).toContain(`Player "coder" reported: ${JSON.stringify(openingReport)}`);
+          expect(closing).toContain('A later accepted result supersedes an earlier report');
+          if (root === 'dev') expect(closing).toContain(`- ${child}\n- ${completion}`);
+        }
+      }
+      if (!local) {
+        const opening = saved.effectLedger.boundaries.findLast(boundary => boundary.playbookId === 'pr')!;
+        expect(opening).toMatchObject({
+          finalText: openingReport, semanticCandidate: { guard: 'opened' },
+          physicalReceipt: { classification: 'unchanged', after: { head } },
+        });
+      }
+
+      const reply: string = saved.snapshot.journal.findLast(entry => entry.kind === 'reply')!.payload;
+      expect(records.findLast(record => record.type === 'captain_reply')!.text).toBe(reply);
+      expect(reply.split('\n')[0]).toBe(deliveryLine);
+      expect(reply.split('\n').filter(line => line === deliveryLine)).toHaveLength(1);
+      expect(reply.includes(modelReply)).toBe(!fallback);
+      expect(reply).not.toContain('Progress /');
+      expect(reply).not.toContain('Commits /');
+      expect(reply).not.toContain('✕ ');
+      expect(reply).not.toContain('▸ ');
+      expect(reply).not.toContain('Delivery is confirmed.');
+      for (const stream of [records, replay]) {
+        expect(stream.filter(record => record.topic === 'playbook.captain.fsm.state' && record.payload.delivery)).toEqual([]);
+      }
+
+      // Delivery is status, outside event accounting. Only the two actual
+      // authoring receipts owe commit facts, and the PR root's earlier turn
+      // already reported them. No delivery line creates another evidence id.
+      const authoring = saved.effectLedger.boundaries.filter(boundary => boundary.playbookId === 'code');
+      expect(authoring.map(boundary => boundary.physicalReceipt?.commitOid)).toEqual([delivery.irCommit, head]);
+      expect(saved.snapshot.reportedEvidence).toEqual({
+        boundaries: authoring.map(boundary => boundary.boundaryId), operations: [], named: [],
+      });
+      for (const commit of [delivery.irCommit!, head]) {
+        const statement = `The step made one new commit, ${commit}, on branch ${branchName}.`;
+        const line = `✓ ${commit} ⎇ ${branchName}`;
+        if (root === 'pr') {
+          expect(reply.split('\n')).not.toContain(line);
+          expect(facts).not.toContain(statement);
+        } else if (fallback) {
+          expect(reply).toContain(statement);
+          expect(reply.split('\n')).not.toContain(line);
+        } else expect(reply.split('\n').filter(text => text === line)).toHaveLength(1);
+      }
+      if (seed) expect(saved.snapshot.reportedEvidence).toEqual(seed.saved.snapshot.reportedEvidence);
+
+      const scripts = records.filter(record => record.topic === 'playbook.script').map(record => record.payload);
+      if (local) {
+        expect(scripts).toEqual([]);
+        expect(github.events().some(event => event.operation === 'merge')).toBe(false);
+      } else {
+        expect(scripts.map(script => [script.stateId, script.exitStatus])).toEqual([
+          ['waitForChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', updated ? 0 : 1],
+        ]);
+        const merged = github.remote('rev-parse', github.baseBranch);
+        expect(github.events()).toContainEqual(expect.objectContaining({ operation: 'observe-merge', state: 'MERGED', head, mergeCommit: merged }));
+        expect(f.head()).toBe(updated ? merged : head);
+      }
+      const events = github.events();
+      const calls = f.providerCalls();
+      f.refuseProvider();
+      const reopened = await f.openEmbedded(finishedSessionId);
+      try {
+        const restored = (await reopened.read())!;
+        expect(restored.snapshot.journal).toEqual(saved.snapshot.journal);
+        expect(restored.snapshot.reportedEvidence).toEqual(saved.snapshot.reportedEvidence);
+        expect(restored.effectLedger).toEqual(saved.effectLedger);
+        expect(reopened.listShellActions().map(action => action.id)).not.toContain('close-delivered');
+        expect(f.providerCalls()).toBe(calls);
+        expect(github.events()).toEqual(events);
+      } finally {
+        await reopened.dispose();
+      }
+    }, 90_000,
+  );
 });
