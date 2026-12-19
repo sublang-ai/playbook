@@ -7,6 +7,7 @@
 
 Accepted (2026-12-09); revised (2026-12-09).
 Amends [DR-029](029-session-scoped-conversational-captain.md), [DR-038](038-universal-run-resumption.md), [DR-051](051-host-selected-runtime-recovery.md), [DR-052](052-host-selected-give-up.md), [DR-063](063-failures-explain-themselves.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-115](115-boss-is-told-what-the-ledger-proves.md).
+Amended by [DR-124](124-a-finished-run-reports-its-own-result.md).
 
 ## Context
 

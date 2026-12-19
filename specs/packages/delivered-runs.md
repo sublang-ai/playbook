@@ -5,7 +5,7 @@
 
 ## Intent
 
-Let Boss distinguish what a request delivered from what stopped its workflow, and close proved delivery without repeating the work ([DR-117](../decisions/117-close-a-delivered-run.md)).
+Show Boss what a request delivered on success or at a stop, and allow closing proved delivery without repeating the work ([DR-117](../decisions/117-close-a-delivered-run.md), [DR-124](../decisions/124-a-finished-run-reports-its-own-result.md)).
 
 ## External Behavior
 
@@ -36,6 +36,14 @@ When a reply reports a stop listed in [[delivered-runs-2](#delivered-runs-2)], t
 
 - In these templates `/<command>` is the registered command including its slash. After each limited list append ` · +<n> more` if entries were omitted, on a separate line for omitted milestones. Render fields as literal text, never Markdown or terminal markup: replace control characters and line separators with spaces and take the first 160 Unicode scalar values of each field plus `…` if shortened. Limits apply to display, not identity matching.
 - Apply the same block to model and shell replies, including fallback, on each reported stop even if Boss has seen these facts before.
+
+### delivered-runs-9
+
+When a root reaches a terminal other than a declared failure [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)], the shell shall take the root's current milestones [[delivered-runs-1](#delivered-runs-1)] before disposal and lead both the result-phase facts [[playbook-captain-20](playbook-captain.md#playbook-captain-20)] and the model or fallback reply [[playbook-captain-69](playbook-captain.md#playbook-captain-69)] with the same delivery lines ([DR-124](../decisions/124-a-finished-run-reports-its-own-result.md)):
+
+- Select only complete milestones, then apply the `Delivered` format, root command, order, limits and omission counts of [[delivered-runs-3](#delivered-runs-3)]. With none, add nothing. Include no `Progress` or `Commits` line for this root.
+- On a switch, keep any prefix for the replaced root's stop [[delivered-runs-3](#delivered-runs-3)] first.
+- Ordinary completion shall add no stop projection [[delivered-runs-2](#delivered-runs-2)] to telemetry or the journal and create no host-selected ending [[delivered-runs-5](#delivered-runs-5)].
 
 ### delivered-runs-4
 
@@ -70,6 +78,8 @@ When integration tests drive the shipped artifacts against Git and a controlled 
 
 | Execution | Assertions |
 | --- | --- |
+| Finish DEV on its local and PR paths and PR as a root, with either local update outcome after merge, through a model reply and through fallback | The facts and reply start with the same single `Delivered` line for that root, identifying the reviewed revision or the confirmed merge with the exact PR number, URL and remaining pins. Neither partial work nor the commit list enters that prefix. Live telemetry and journal replay show no stop projection or host-selected ending for the finish [[delivered-runs-9](#delivered-runs-9)]. |
+| Finish with only partial milestones or commits, with more than four complete milestones mixed with newer partial ones, and as the target of a switch from a stopped root | Verify the absent, bounded and ordered prefixes respectively, counting only complete milestones toward the finish limits and preserving the replaced root's own prefix [[delivered-runs-9](#delivered-runs-9)] [[delivered-runs-3](#delivered-runs-3)]. |
 | Shipped plain and PR paths, opening and confirmed repair; open, green, queued, mismatched, unconfirmed and exact merged head | Conformance and execution establish the declared keys, literal meanings, pins, order and extent at the actual arms, never by prose or exit alone [[delivered-runs-1](#delivered-runs-1)] [[delivered-runs-6](#delivered-runs-6)]; plain CODE goes straight to success, as do normal PR returns, and a nonzero local-update exit after merge is still successful delivery. |
 | Opening reports a merge, the wait observes a merge, or a repair ends after the original head merged | Preserve partial progress through the report or wait, including on reopen. Only exact confirmation replaces it with complete delivery, relayed before any local or caller failure [[delivered-runs-6](#delivered-runs-6)] [[delivered-runs-2](#delivered-runs-2)]. |
 | Conditional CODE success delivered to DEV's plain path or PR path | No `code` milestone is established [[delivered-runs-6](#delivered-runs-6)]. |
