@@ -1354,8 +1354,13 @@ describe('finished shipped delivery reports its final result (playbook-captain-1
       expect(f.capture.closingPrompts.length).toBeGreaterThan(0);
       for (const closing of f.capture.closingPrompts) {
         expect(closing).toContain(`Outcome report facts (verbatim):\n- ${deliveryLine}\n`);
-        expect(closing).toContain(`- ${completion}`);
+        const outcomeFacts = closing.split('\nOutcome report facts (verbatim):\n')[1]!;
+        expect(outcomeFacts).toContain(`- ${completion}`);
+        expect(outcomeFacts).not.toContain('localDefaultUpdated');
+        expect(outcomeFacts).not.toContain('childOutput');
+        expect(outcomeFacts).not.toContain('coderOutput');
         expect(closing).toContain('State the final result');
+        expect(closing).toContain('Preserve qualifications.');
         expect(closing).toContain('without implying a stop');
         if (!local) {
           expect(closing).toContain(`Player "coder" reported: ${JSON.stringify(openingReport)}`);
