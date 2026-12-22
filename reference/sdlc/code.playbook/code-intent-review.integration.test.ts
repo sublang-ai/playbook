@@ -560,7 +560,7 @@ function incidentDeliveryScope(incident: IncidentEvidence) {
   const scope = ['Delivery scope: The entire authorized change.'];
   if (incident.route === 'pr') {
     scope.push('For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
-      `including authorized commits already present at branch creation (${incident.branchBase}).`);
+      `including authorized commits already present at branch entry (${incident.branchBase}).`);
   }
   scope.push(`Include the decision commit ${synthesis} and its review fixes through ${reviewHead}.`);
   return scope.join(' ');

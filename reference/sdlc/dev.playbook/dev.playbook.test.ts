@@ -116,7 +116,7 @@ const DESIGN_CORRECTIONS =
 function scopeLine(baseRevision?: string, withDesign = false): string {
   return '> Delivery scope: The entire authorized change.' +
     (baseRevision ? ' For this pull request, include the full change from the merge base with the planned target ' +
-      `through the candidate, including authorized commits already present at branch creation (${baseRevision}).` : '') +
+      `through the candidate, including authorized commits already present at branch entry (${baseRevision}).` : '') +
     (withDesign ? ` Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.` : '');
 }
 
@@ -1098,15 +1098,21 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  it('delivers an issue-less request via BRANCH, CODE, and PR', async () => {
+  it.each(['branched', 'continued'] as const)('delivers an issue-less request after BRANCH %s via CODE and PR', async (status) => {
     const repo = await initRepository();
     await addGitHubRemote(repo);
+    const request = status === 'continued'
+      ? `Finish the delivery on branch feature/cold-cache. ${ISSUELESS_REQUEST}`
+      : ISSUELESS_REQUEST;
     const planningNote = [
+      ...(status === 'continued' ? ['Continue feature/cold-cache; earlier status commits are in scope.'] : []),
       'Code via pull request: the existing status contract settles the behavior.',
       'Scope: the cache status line. Destination: origin, example/repo, main.',
     ].join('\n');
     const branch = {
       ...ISSUELESS_BRANCH,
+      status,
+      branch: status === 'continued' ? 'feature/cold-cache' : ISSUELESS_BRANCH.branch,
       baseRevision: await git(repo, 'rev-parse', 'HEAD'),
     };
     const host = await harness({
@@ -1128,7 +1134,7 @@ describe('linked DEV runtime', () => {
     await runtime.init(rootSession(host.ports));
 
     const suspended = await runtime.handleBossInput({
-      text: ISSUELESS_REQUEST,
+      text: request,
       signal: new AbortController().signal,
     });
     if (suspended.outcome !== 'suspended') {
@@ -1178,7 +1184,7 @@ describe('linked DEV runtime', () => {
       childOutput: PR_COMPLETE,
     });
     const planningRelay = [
-      `> Original request: ${ISSUELESS_REQUEST}`,
+      `> Original request: ${request}`,
       `> Planning result: ${planningNote.replaceAll('\n', '\n> ')}`,
     ].join('\n');
     expect(host.childRequests).toEqual([
@@ -1203,6 +1209,8 @@ describe('linked DEV runtime', () => {
         ].join('\n'),
       },
     ]);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(runtime.describe!().pendingQuestions).toEqual([]);
     expect(host.statuses).toContain('→ codeViaPullRequest');
     expect(acceptedOutcomes(host)).toContainEqual({
       source: 'planAnalysis',
@@ -1221,15 +1229,19 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  it('carries issue comments and the destination through BRANCH, DECIDE, CODE, and PR', async () => {
+  it.each(['branched', 'continued'] as const)('carries issue comments and the destination after BRANCH %s through DECIDE, CODE, and PR', async (status) => {
     const repo = await initRepository();
     await addGitHubRemote(repo);
     const baseRevision = await git(repo, 'rev-parse', 'HEAD');
-    const branch = { ...BRANCH_COMPLETE, baseRevision };
-    const request = 'Resolve #12.';
+    const branch = {
+      ...BRANCH_COMPLETE, status, baseRevision,
+      branch: status === 'continued' ? 'feature/retry' : BRANCH_COMPLETE.branch,
+    };
+    const request = status === 'continued' ? 'Finish the delivery on branch feature/retry for #12.' : 'Resolve #12.';
     const planningNote = [
       'Decide then code via pull request: the retry policy leaves recovery after EOF open.',
       'Destination: origin, example/repo, main.',
+      ...(status === 'continued' ? ['Continue feature/retry; earlier retry commits are in scope.'] : []),
       'Issue #12 comment: the socket is already closed when EOF is reported.',
       'The comment cites a superseded draft with branch old-retry, base old-base, last commit old-code and reviewed revision old-review.',
       'The draft cites design commit old-decision and its review at old-decision-review.',
@@ -1309,7 +1321,7 @@ describe('linked DEV runtime', () => {
       [
         planningRelay,
         '> Issue summary: Issue #12: the retry loops forever on a closed socket.',
-        '> Branch: issue-12-flaky-retry',
+        `> Branch: ${branch.branch}`,
         `> Base revision: ${baseRevision}`,
         scopeLine(baseRevision, true),
         `> CODE commit: ${CODE_COMMIT}`,
@@ -1608,12 +1620,14 @@ describe('linked DEV runtime', () => {
     await runtime.dispose();
   });
 
-  it('relays a BRANCH success that omits a consumed field without starting CODE', async () => {
-    const incomplete = {
-      status: 'branched',
-      branch: 'issue-12-flaky-retry',
-      baseRevision: BASE_REVISION,
-    };
+  it.each((['branched', 'continued'] as const).flatMap((status) => [
+    { status, defect: 'a missing summary', incomplete: {
+      status, branch: BRANCH_COMPLETE.branch, baseRevision: BASE_REVISION,
+    } },
+    { status, defect: 'an extra field', incomplete: {
+      ...BRANCH_COMPLETE, status, coderOutput: 'Proceed despite this unexpected field.',
+    } },
+  ]))('relays BRANCH $status with $defect without starting a later child', async ({ incomplete }) => {
     const host = await harness({
       players: [
         {

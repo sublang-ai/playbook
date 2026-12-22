@@ -27,8 +27,11 @@ If the request names a GitHub issue, read the issue and its comments with `gh is
 For authorized work, choose CODE if existing decisions and spec items settle the design. Choose DECIDE then CODE if the work depends on an open or contradicted design decision. The size of the change does not determine the path.
 Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.
 Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.
-A PR path creates a delivery branch, opens or reuses its matching pull request and merges on green. If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branching. For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.
-If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.
+A PR path prepares a delivery branch, opens or reuses its matching pull request and merges on green.
+Plan a new branch by default. Only when Boss explicitly asks to continue on a named existing branch, carry that request and the exact branch name in the plan. A branch mention or the current checkout alone does not authorize reuse.
+If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branch preparation.
+For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits the PR would publish from the current HEAD.
+If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route. On either branch path, earlier commits within scope need no additional authorization.
 
 Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work. State the alternatives and any obstacle. Leave design choices to DECIDE and implementation choices to CODE.
 A question or exploratory discussion alone authorizes no repository work. Choose `discussion complete` only after a Boss reply settles that no repository work should follow.
@@ -74,7 +77,7 @@ For code, or after any required decision succeeds, `dev` calls `code` with the c
 > Implementation requirement: Create or continue an IR for this change, even for a single task.
 > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
-The scope covers the entire authorized change, including any decision commit and its review fixes through its evaluated revision. For PR delivery include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch creation. Use the same scope in both the CODE and PR requests.
+The scope covers the entire authorized change, including any decision commit and its review fixes through its evaluated revision. For PR delivery include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry. Use the same scope in both the CODE and PR requests.
 
 Clean, verified CODE success completes a plain path. On a PR path, call `pr` with the common context and these delivery details in quotes (`>`), using CODE's clean result as its sole review evidence:
 
@@ -88,7 +91,7 @@ Clean, verified CODE success completes a plain path. On a PR path, call `pr` wit
 
 `dev` shall use each child's canonical structured result as the source of its summary, identities and review evidence, with full lowercase Git OIDs for every revision:
 
-- BRANCH gives the issue or request summary, branch and branch base.
+- BRANCH requires exactly `status` of `branched` or `continued`, a nonblank `branch` and `issueSummary`, and the revision at branch entry as `baseRevision`.
 - DECIDE gives the sole design assessment before implementation, with the decision commit and evaluated revision in its exact clean or ready-with-findings shape. Its status is `complete` or `ready-with-findings`. The latter carries nonblank `reviewerOutput`.
 - CODE gives the implementation commit and final evaluated revision in its exact `complete` result with `allReviewsPassed: true` on both routes.
 - PR proves the merge, the pull request number and URL, and whether the local default branch was updated.

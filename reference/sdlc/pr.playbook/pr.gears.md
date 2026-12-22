@@ -18,7 +18,7 @@ Roles:
 The caller shall supply the original request, including any named issue, and may also supply:
 
 - the issue summary;
-- the branch to deliver and the base revision it was created from;
+- the branch to deliver and the revision at branch entry;
 - the last implementation commit and the exact evaluated repository revision;
 - the intended GitHub remote repository and its default base branch;
 - relevant context.
@@ -88,7 +88,7 @@ When the caller gives its input [[pr-8](#pr-8)], Captain shall relay the complet
 > Identify the delivery on GitHub. Publish the branch and open its pull request only as needed, without changing any file or making any commit.
 > Preserve HEAD, the index, and all staged, unstaged, and untracked content exactly as found.
 > Use the attached non-default branch and its full HEAD OID as the candidate. Refuse a detached or default-branch checkout.
-> Resolve the intended GitHub remote repository and default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Confirm any supplied branch-creation revision and last implementation commit are in the candidate's ancestry, in that order when both are supplied. The proposed delivery is the full change from the merge base with the target branch through the candidate.
+> Resolve the intended GitHub remote repository and default base branch. Require each supplied branch, evaluated revision, repository, and default base branch to match. Confirm any supplied branch entry revision and last implementation commit are in the candidate's ancestry, in that order when both are supplied. The proposed delivery is the full change from the merge base with the target branch through the candidate.
 > On entry and after every answer or retry, read GitHub before writing. Look across open, closed and merged pull requests for this branch. Keep any number and URL already established for this attempt. Match the base repository and default branch, head repository and branch, and full candidate OID. Refuse a conflicting open destination. Never infer delivery from the branch name, a push acknowledgement, checks or the absence of an open pull request.
 > If matches compete, ask Boss which delivery to use. If GitHub shows this exact delivery merged, even with the remote branch removed, report it immediately without pushing, choosing a merge method or reconstructing review evidence.
 > Reuse a matching open pull request. Advance an older head only through the verified non-force publication below. If only a closed unmerged pull request or a merge at another head remains, ask Boss whether to publish a new pull request or stop. Wait without reopening, replacing or pushing. An answer authorizing replacement covers only the identified prior pull request. Look again for later work and apply every publication prerequisite.

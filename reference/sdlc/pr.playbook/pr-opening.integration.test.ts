@@ -653,7 +653,7 @@ describe('governed PR opening with Git and controlled GitHub (playbook-51)', () 
     }
     const prompt = host.calls[0]!.prompt;
     for (const line of input.split('\n')) expect(prompt).toContain(line);
-    expect(prompt).toContain("in the candidate's ancestry, in that order when both are supplied.");
+    expect(prompt).toContain("Confirm any supplied branch entry revision and last implementation commit are in the candidate's ancestry, in that order when both are supplied.");
     expect(prompt).toContain('Wait for GitHub to show the exact head before reporting success.');
     expect(host.github.observations).toEqual([host.lastCodeCommit, host.head]);
     expect(host.github.creations).toEqual([]);

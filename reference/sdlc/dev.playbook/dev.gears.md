@@ -71,8 +71,11 @@ When a caller starts `dev` with its development request [[dev-7](#dev-7)] or the
 > For authorized work, choose CODE if existing decisions and spec items settle the design. Choose DECIDE then CODE if the work depends on an open or contradicted design decision. The size of the change does not determine the path.
 > Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.
 > Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.
-> A PR path creates a delivery branch, opens or reuses its matching pull request and merges on green. If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branching. For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.
-> If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.
+> A PR path prepares a delivery branch, opens or reuses its matching pull request and merges on green.
+> Plan a new branch by default. Only when Boss explicitly asks to continue on a named existing branch, carry that request and the exact branch name in the plan. A branch mention or the current checkout alone does not authorize reuse.
+> If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branch preparation.
+> For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits the PR would publish from the current HEAD.
+> If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route. On either branch path, earlier commits within scope need no additional authorization.
 >
 > Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work. State the alternatives and any obstacle. Leave design choices to DECIDE and implementation choices to CODE.
 > A question or exploratory discussion alone authorizes no repository work. Choose `discussion complete` only after a Boss reply settles that no repository work should follow.
@@ -213,6 +216,7 @@ Before calling `code` [[dev-4](#dev-4)], `dev` shall use the result of `decide` 
 
 `dev` shall take the terminal result of a child call [[dev-2](#dev-2)] [[dev-3](#dev-3)] [[dev-4](#dev-4)] [[dev-5](#dev-5)] [[dev-6](#dev-6)] as proving the success its path requires only where that result is a success under the child's authored result contract and carries each value `dev` takes from it [[dev-26](#dev-26)]:
 
+- BRANCH requires exactly `status` of `branched` or `continued`, a nonblank `branch` and `issueSummary`, and the revision at branch entry as `baseRevision`.
 - DECIDE accepts the exact clean or ready-with-findings shape. The status is `complete` or `ready-with-findings`; the latter requires nonblank Reviewer output.
 - CODE requires the exact clean, verified `complete` shape with `allReviewsPassed: true` on both routes.
 - All Git revisions, including BRANCH's base revision, must be full lowercase Git OIDs.
@@ -227,7 +231,7 @@ On ready-with-findings success include the complete Reviewer output as the desig
 ### dev-37
 
 When preparing a CODE request [[dev-2](#dev-2)] [[dev-4](#dev-4)], `dev` shall specify the entire authorized delivery as its scope.
-When DECIDE ran, include its decision commit and review fixes through its evaluated revision [[dev-26](#dev-26)]. For a PR path, include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch creation [[dev-5](#dev-5)].
+When DECIDE ran, include its decision commit and review fixes through its evaluated revision [[dev-26](#dev-26)]. For a PR path, include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry [[dev-5](#dev-5)].
 When preparing the ordinary PR request [[dev-6](#dev-6)], `dev` shall relay the same scope and CODE's clean result as its sole review evidence [[dev-35](#dev-35)].
 
 ## Verification
@@ -258,7 +262,7 @@ While Analyst has chosen the decide then code path and `decide` has succeeded, w
 
 While Analyst has chosen the code via pull request path or the decide then code via pull request path and every earlier child has succeeded, when `pr` succeeds [[dev-35](#dev-35)], a `dev` run shall:
 
-- call `branch` first [[dev-5](#dev-5)];
+- call `branch` first [[dev-5](#dev-5)] and accept both fresh creation and explicit continuation [[dev-35](#dev-35)];
 - call `code` on the code via pull request path [[dev-2](#dev-2)], or `decide` and then `code` on the decide then code via pull request path [[dev-3](#dev-3)] [[dev-4](#dev-4)], with the planned delivery scope [[dev-37](#dev-37)];
 - when DECIDE ran, send the ordinary CODE request on clean success or include the exact DECIDE report on ready-with-findings success [[dev-36](#dev-36)];
 - call `pr` after `code` succeeds [[dev-6](#dev-6)], with the verbatim planning note carrying the destination, the issue or request summary, branch and base revision from the result of `branch` and the last `code`-owned commit and final evaluated revision from the result of `code` [[dev-26](#dev-26)];
@@ -271,6 +275,7 @@ When a child returns a result other than the success its path requires, a `dev` 
 
 - an authored abort or failure from `branch`, `decide`, `code`, or `pr`;
 - a terminal result from `branch`, `decide`, `code`, or `pr` that lacks the facts its path requires [[dev-35](#dev-35)], including these cases:
+  - a BRANCH success with blank branch or summary or unexpected fields;
   - a BRANCH, DECIDE or CODE success with invalid Git OIDs;
   - a ready-with-findings DECIDE success with unexpected fields or a blank or nontext report;
   - a ready-with-findings CODE success on either route, with or without DECIDE;

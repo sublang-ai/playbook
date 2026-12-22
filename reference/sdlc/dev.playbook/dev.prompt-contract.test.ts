@@ -101,11 +101,15 @@ describe('DEV player prompt composition', () => {
     {
       rule: 'destination, default base, and access are checked read-only',
       clauses: [
-        'A PR path creates a delivery branch, opens or reuses its matching pull request and merges on green.',
-        'If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branching.',
-        'For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.',
+        'A PR path prepares a delivery branch, opens or reuses its matching pull request and merges on green.',
+        'Plan a new branch by default.',
+        'Only when Boss explicitly asks to continue on a named existing branch, carry that request and the exact branch name in the plan.',
+        'A branch mention or the current checkout alone does not authorize reuse.',
+        'If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branch preparation.',
+        'For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits the PR would publish from the current HEAD.',
         'If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants.',
         'If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.',
+        'On either branch path, earlier commits within scope need no additional authorization.',
       ],
     },
     {

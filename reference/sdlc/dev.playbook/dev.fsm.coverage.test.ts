@@ -665,7 +665,7 @@ describe('DEV FSM transition coverage', () => {
     }
   });
 
-  it.each([
+  it.each(([
     {
       name: 'code',
       plainGuard: 'code',
@@ -704,7 +704,16 @@ describe('DEV FSM transition coverage', () => {
       prResult: { ...PR_COMPLETE, localDefaultUpdated: false },
       branchResult: BRANCH_COMPLETE,
     },
-  ] as const)('shares the $name calls across plain and PR routes', async ({
+  ] as const).flatMap((route) => (['branched', 'continued'] as const).map((status) => ({
+    ...route,
+    status,
+    request: status === 'continued' ? `Finish the delivery on branch feature/retry. ${route.request}` : route.request,
+    planningLines: [
+      ...route.planningLines,
+      ...(status === 'continued' ? ['Continue feature/retry; earlier retry commits are in scope.'] : []),
+    ],
+    branchResult: { ...route.branchResult, status, ...(status === 'continued' ? { branch: 'feature/retry' } : {}) },
+  }))))('shares the $name calls across plain and PR routes after BRANCH $status', async ({
     plainGuard,
     deliveryGuard,
     request,
@@ -784,7 +793,7 @@ describe('DEV FSM transition coverage', () => {
     const plainScope = `> Delivery scope: The entire authorized change.${designScope}`;
     const pullRequestScope = '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
       'from the merge base with the planned target through the candidate, including authorized commits already ' +
-      `present at branch creation (${branchResult.baseRevision}).${designScope}`;
+      `present at branch entry (${branchResult.baseRevision}).${designScope}`;
     if (needsDecision) {
       expect(plain.childInputs[0]).toEqual({
         stateId: 'callDecide',
@@ -903,7 +912,7 @@ describe('DEV FSM transition coverage', () => {
     expect(workflow.childInputs).toHaveLength(1);
   });
 
-  it.each([
+  it.each(([
     { defect: 'omits a consumed field', output: {
       status: 'branched', branch: 'issue-12-flaky-retry', baseRevision: BASE_REVISION,
     } },
@@ -911,11 +920,19 @@ describe('DEV FSM transition coverage', () => {
     { defect: 'has an uppercase base revision', output: {
       ...BRANCH_COMPLETE, baseRevision: 'A'.repeat(40),
     } },
-  ])('relays a BRANCH success that $defect', async ({ output }) => {
+    { defect: 'has an extra output field', output: { ...BRANCH_COMPLETE, coderOutput: 'Continue this branch.' } },
+    { defect: 'has a blank branch', output: { ...BRANCH_COMPLETE, branch: ' ' } },
+    { defect: 'has a blank summary', output: { ...BRANCH_COMPLETE, issueSummary: ' ' } },
+  ]).flatMap((fixture) => (['branched', 'continued'] as const).flatMap((status) =>
+    (['codeViaPullRequest', 'decideThenCodeViaPullRequest'] as const).map((guard) => ({
+      ...fixture, status, guard,
+      output: { ...fixture.output, status },
+    })),
+  )))('relays BRANCH $status that $defect on $guard', async ({ output, guard }) => {
     const workflow = createWorkflow(
       [
         {
-          guard: 'decideThenCodeViaPullRequest',
+          guard,
           planningResult: 'A DR is required before issue #12 is delivered.',
         },
       ],
@@ -1146,7 +1163,7 @@ describe('DEV FSM transition coverage', () => {
         `> Base revision: ${BASE_REVISION}`,
         '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
           'from the merge base with the planned target through the candidate, including authorized commits already ' +
-          `present at branch creation (${BASE_REVISION}).`,
+          `present at branch entry (${BASE_REVISION}).`,
         `> CODE commit: ${CODE_COMMIT}`,
         '> CODE review: passed',
         `> Evaluated revision: ${IMPLEMENTATION_REVISION}`,
