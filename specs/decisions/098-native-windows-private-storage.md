@@ -6,8 +6,8 @@
 ## Status
 
 Accepted (2026-10-30); revised (2026-11-01).
-Amends [DR-087](087-leases-name-the-machine.md), [DR-094](094-bounded-session-persistence.md), [DR-095](095-merge-on-green.md).
-Amended by [DR-100](100-windows-private-storage-admits-read-grants.md).
+Amends [DR-087](087-leases-name-the-machine.md), [DR-094](094-bounded-session-persistence.md).
+Amended by [DR-100](100-windows-private-storage-admits-read-grants.md), [DR-126](126-full-checks-before-the-tag.md).
 
 ## Context
 
@@ -36,5 +36,5 @@ GitHub collaboration, concurrent CLI/APP calls, and crashes still require the ex
 Windows directory `fsync` is not provided by this change, so its crash/power-loss durability is not claimed equivalent to the POSIX path.
 The Windows Node 24.22.2 probe can open and stat directories; `fchmod` and `fsync` on that handle return `EPERM`, so a blanket claim that Windows cannot open directories is incorrect.
 
-Windows-specific real-storage checks run in their own CI job at the declared Node minimum, part of the pull-request gate of [DR-095](095-merge-on-green.md), because the Linux matrix skips them.
+Windows-specific real-storage checks run in their own CI job at the declared Node minimum, part of the full checks of [DR-126](126-full-checks-before-the-tag.md), because the Linux matrix skips them.
 The packaged .NET permission fallback remains supported but can be expensive per inspection; the measured replay check takes about 69 seconds under Electron, so its integration-test allowance is two minutes without changing production operation deadlines.

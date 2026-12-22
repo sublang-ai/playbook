@@ -182,15 +182,9 @@ export function validateReleaseMetadata({ tag, manifestText, changelogText }) {
 }
 
 async function main(argv) {
-  if (argv.length === 2 && argv[0] === '--tag-only') {
-    const manifestText = await readFile(resolve('package.json'), 'utf8');
-    validateReleaseTag({ tag: argv[1], manifestText });
-    return;
-  }
   if (argv.length !== 2) {
     throw new Error(
-      'usage: check-release-metadata.mjs --tag-only <vMAJOR.MINOR.PATCH> | ' +
-        '<vMAJOR.MINOR.PATCH> <notes-file>',
+      'usage: check-release-metadata.mjs <vMAJOR.MINOR.PATCH[-rc.N]> <notes-file>',
     );
   }
   const [tag, notesPath] = argv;

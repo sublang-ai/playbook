@@ -5,7 +5,7 @@
 
 ## Intent
 
-This project-local package specifies and verifies versioning, changelog, packaging, public surfaces, the gate every merge into `main` passes, and release gates for `@sublang/playbook`.
+This project-local package specifies and verifies versioning, changelog, packaging, public surfaces, the merge checks, the full checks and the release process for `@sublang/playbook`.
 
 ## External Behavior
 
@@ -21,7 +21,7 @@ indicates new features, and PATCH indicates bug fixes.
 
 The `version` in `package.json` shall
 match the git tag (without the `v` prefix). The release workflow
-shall verify this match before publishing.
+shall verify this match before the full checks.
 
 ### Changelog
 
@@ -32,7 +32,7 @@ repository root, following the Keep a Changelog format [[2]].
 
 #### release-4
 
-Before creating a stable release tag, the developer/agent shall:
+Before dispatching a stable release [[release-6](#release-6)], the developer/agent shall:
 
 1. Review all commits since the last release (`git log <last-tag>..HEAD`).
 2. Ensure all notable changes are documented in `[Unreleased]`.
@@ -59,44 +59,61 @@ overrides the registry version pinned in `pnpm-lock.yaml`.
 That override is local-only: `pnpm-workspace.yaml` shall stay
 git-ignored and the `pnpm-lock.yaml` mutation it induces shall
 not be committed, so the override is absent from the published
-package and from every production and CI install — the release
-workflow drops it before install ([[release-7](#release-7)]).
+package and from every production and CI install — every workflow
+that installs drops it first.
 
 ### Release Process
 
 #### release-6
 
-Stable releases shall be triggered by pushing a git tag matching the
-pattern `vMAJOR.MINOR.PATCH` (e.g., `v0.1.0`).
+When a maintainer dispatches the release workflow from `main` with a tag
+of the form `vMAJOR.MINOR.PATCH` (e.g., `v0.1.0`), the workflow shall
+release the dispatched commit as that version, and pushing a tag shall
+start no workflow ([DR-126](../decisions/126-full-checks-before-the-tag.md)).
 
 #### release-7
 
-The stable release lane on GitHub shall:
+The release workflow shall take the commit it was dispatched on through these stages, starting each only after the one before it has passed ([DR-126](../decisions/126-full-checks-before-the-tag.md)):
 
-1. Verify the tag version matches the `version` field in
-   `package.json`.
-2. Drop the dev-only `pnpm-workspace.yaml` override before install
-   so the build sees the registry-pinned `@sublang/cligent` rather
-   than the contributor-machine local link (see
-   [[release-11](#release-11)]).
-3. Install with `pnpm install --frozen-lockfile`, run `pnpm build`, verify
-   that the build changed no committed `.js` or `.d.ts` shipping artifact,
-   and then run `pnpm test`.
-4. Extract release notes for the tag version from the root
-   `CHANGELOG.md` into a file (not a shell variable), so backticks
-   and `$()` in the notes can't be interpreted as commands when the
-   release is created.
-5. Check the exact source and prepared notes [[release-52](#release-52)].
-6. Publish to npm with provenance attestation.
-7. Create a GitHub Release with the extracted notes attached.
+1. **Prepare**, with read access only.
+   Verify the tag against the `version` field in `package.json` [[release-2](#release-2)].
+   Extract the version's notes from the root `CHANGELOG.md` into a file (not a shell variable), so backticks and `$()` in the notes can't be interpreted as commands.
+   Check that the commit may be released as this version [[release-58](#release-58)], and check the source and notes [[release-52](#release-52)].
+2. **Full checks** on that commit [[release-56](#release-56)].
+3. **Publish.**
+   Confirm by its SHA-256 that the tarball is the one the full checks passed, create the tag at that commit, publish that tarball to npm with provenance attestation, and create a GitHub Release with the checked notes, in this order.
+
+- A failed, cancelled or skipped check creates no tag and publishes nothing.
+- No stage checks out a branch or tag in place of the dispatched commit, and nothing is packed again after the full checks.
+- Only the publishing job holds write access or an OIDC token.
+- One release runs at a time, and a later dispatch cancels none in progress.
+
+#### release-58
+
+When preparing a release, the release workflow shall refuse a source or version that may not be released, naming the reason:
+
+- a stable version dispatched from anything but `main`, or a candidate from anything but its pull request's branch and current head [[release-48](#release-48)];
+- a tag that already names another commit;
+- a version that already has its GitHub Release, or that npm already holds while its tag is missing.
+
+A tag already at the dispatched commit is admitted, so a partly finished release can resume.
+
+#### release-59
+
+When a publishing step runs again for the same release, it shall keep what an earlier attempt completed and complete only what is missing:
+
+- A tag at the checked commit stays; a tag at another commit stops the job and is never moved.
+- An npm version holding exactly the checked tarball counts as published; other bytes under that version stop the job.
+- An existing GitHub Release stays as it is.
+- npm and GitHub publication each require the tag to be at the checked commit.
 
 #### release-52
 
-When preparing a GitHub release, the tag workflow shall check the exact source commit and prepared notes before publishing to npm or GitHub:
+When preparing a GitHub release, the release workflow shall check the exact source commit and prepared notes before the full checks:
 
 - Require GitHub to verify the source signature, and check its commit message against the AI attribution rules [[git-4](git.md#git-4)] [[git-7](git.md#git-7)] [[git-8](git.md#git-8)].
 - Check the prepared notes for AI credits, attribution footers and agent session metadata or links under the same rules.
-- Fail publication when verification evidence is unavailable or any check fails.
+- Fail the release when verification evidence is unavailable or any check fails.
 
 #### release-53
 
@@ -120,13 +137,32 @@ The scoped `@sublang/playbook` package shall be published with
 When the normal repository test gate runs through `pnpm test`, its effective pnpm lifecycle shall execute the project-local `spex lint` command to successful completion before starting Vitest.
 The repository's normal Vitest configuration shall run at most two test-file workers concurrently so its real-process and durable-filesystem suites do not scale disk contention with CPU count; the individual operation and test deadlines shall remain unchanged.
 
+### Merge and full checks
+
+#### release-55
+
+When a pull request's head or `main` changes, the CI workflow shall run the merge checks in one job named `checks`, on one Linux runner and Node 22 ([DR-126](../decisions/126-full-checks-before-the-tag.md)):
+
+- the license headers and `spex lint`;
+- the build, which must leave every committed file unchanged and add none, so the `.js` and `.d.ts` siblings match their sources;
+- the check that every reference playbook is a complete spec package [[reference-packages-1](reference-packages.md#reference-packages-1)] [[reference-packages-2](reference-packages.md#reference-packages-2)] whose publication preview succeeds [[reference-packages-4](reference-packages.md#reference-packages-4)] and which loads [[reference-packages-3](reference-packages.md#reference-packages-3)];
+- every test file of the normal test configuration except those that `vitest.merge.config.ts` names, which take ten seconds or more in a hosted run of `pnpm test`.
+
+#### release-56
+
+When a release calls the full-checks workflow or a person dispatches it, the workflow shall run on that commit the merge checks [[release-55](#release-55)] and everything they skip, publishing nothing ([DR-126](../decisions/126-full-checks-before-the-tag.md)):
+
+- the complete normal test gate [[release-31](#release-31)] and the build, on Node 20 and on Node 22;
+- the package smoke [[release-13](#release-13)] on a tarball packed once, which the workflow keeps with its SHA-256 for the release to publish;
+- the native Windows storage and repository-entry tests on Node 22.19.
+
 ### Merging into main
 
 #### release-40
 
-When a pull request into `main` is ready, the maintainer shall ask GitHub to merge it on green, and the repository shall merge it with a merge commit once every job of the CI workflow and the artifact policy [[release-50](#release-50)] have passed on the pull request's head, requiring no job to be re-run for a later move of `main` ([DR-095](../decisions/095-merge-on-green.md)):
+When a pull request into `main` is ready, the maintainer shall ask GitHub to merge it on green, and the repository shall merge it with a merge commit once the merge checks [[release-55](#release-55)] and the artifact policy [[release-50](#release-50)] have passed on the pull request's head, requiring no job to be re-run for a later move of `main` ([DR-095](../decisions/095-merge-on-green.md)):
 
-- `main` is a protected branch whose required status checks are the jobs the CI workflow runs for a pull request and `artifact-policy`, with the branch not required to be up to date;
+- `main` is a protected branch whose required status checks are `checks`, the merge checks' one job, and `artifact-policy`, with the branch not required to be up to date;
 - a conflicting pull request merges only once its branch merges `main` and its checks pass again on that head;
 - a base branch is never deleted while a pull request still targets it.
 
@@ -149,7 +185,7 @@ The pre-push check shall stop at the first failure in this order:
 When a pull request opens, reopens, changes head, is edited or closes, the artifact policy shall inspect the current title, description and introduced commit messages using the shared attribution rules [[git-4](git.md#git-4)] [[git-7](git.md#git-7)] [[git-8](git.md#git-8)]:
 
 - Run trusted code from the default branch without executing pull-request code or repeating package CI.
-- Reject AI credits in pull-request text as well as prohibited session metadata, links and footers.
+- Reject AI credits in pull-request text as well as prohibited session metadata, links and footers, except that a description may carry AI attribution footers ([DR-095](../decisions/095-merge-on-green.md)).
 - For `main`, report `artifact-policy` on the checked head after checking every open pull request into `main` sharing that head.
 - Recheck the old head after a synchronization or removal from the default-branch group.
 - For an open pull request into another base, use a pull-request-specific status.
@@ -205,7 +241,7 @@ The Playbook candidate shall not release until the npm registry serves the pinne
 
 The repo-local `pnpm-lock.yaml` root importer shall use the same
 specifier and continue to pin a specific resolved cligent version,
-so the CI install in [[release-7](#release-7)] and contributor
+so every CI install and contributor
 `pnpm install --frozen-lockfile` runs stay reproducible until a
 developer deliberately refreshes the pin within the declared range.
 That pinned version shall itself expose explicit player resume,
@@ -356,7 +392,7 @@ A breaking change to that subpath's exported names or shapes shall be released u
 
 #### release-28
 
-Before tagging a stable release, the developer/agent shall run the local
+Before dispatching a stable release, the developer/agent shall run the local
 `pnpm smoke:release` gate. It shall spend no model call, read no
 credential, and create no tmux session, so it is reproducible on any
 maintainer machine; it shall require network access to the npm registry,
@@ -426,7 +462,7 @@ suite's real model calls.
 
 #### release-24
 
-Before tagging a stable release, the developer/agent shall run
+Before dispatching a stable release, the developer/agent shall run
 `pnpm test:acceptance` locally. This live acceptance suite shall pack and
 install the candidate package once and create isolated fresh git repositories.
 It shall run the installed executable's headless shared-Captain path with real Claude and Codex adapters for bundled REVIEW, CODE, and DEV, using stdin as well as argument input, exact `{sessionId, reply}` JSON output, and no tmux-play session.
@@ -489,7 +525,7 @@ It shall give those processes one fresh owned npm cache, overriding inherited ca
 
 #### release-10
 
-Before tagging a stable release, the developer/agent shall verify, in this order:
+Before dispatching a stable release, the developer/agent shall verify, in this order:
 
 - [ ] All tests pass (`pnpm test` from the repo root).
 - [ ] The local model-free release smoke passes (`pnpm smoke:release`;
@@ -533,7 +569,8 @@ The packed package shall export JavaScript and declarations for the shared artif
 
 When a same-repository branch candidate is published for pre-merge delivery acceptance, the publisher shall use a distinct candidate lane under [DR-110](../decisions/110-managed-artifact-environments.md):
 
-- a unique SemVer `MAJOR.MINOR.PATCH-rc.N` package version, a matching immutable candidate source/tag identity, passing checks for that exact branch/PR head, and no requirement that the candidate already be merged into `main`;
+- a unique SemVer `MAJOR.MINOR.PATCH-rc.N` package version, a matching immutable candidate source/tag identity, the full checks passed on that exact PR head [[release-56](#release-56)], and no requirement that the candidate already be merged into `main`;
+- dispatch of the release workflow from the branch of an open same-repository pull request into `main`, at its current head, through the same stages as a stable release [[release-7](#release-7)];
 - an explicit non-`latest` npm dist-tag, provenance, public scoped-package access and the existing trusted OIDC publication authority, with no stable-tag publication or stable GitHub release as a side effect;
 - ordinary build, package, dependency-audit and credential-free gates retained, with the stable-only `main` and final stable preparation-record requirements confined to stable publication;
 - coordinated candidate dependencies naming the exact intended Cligent/Playbook candidate versions where needed, recorded separately from stable caret-range policy, with no checkout path, workspace link or manual SDK installation in the registry consumer;
@@ -544,7 +581,7 @@ When a same-repository branch candidate is published for pre-merge delivery acce
 
 #### release-54
 
-When the hosted release metadata audit reads the workflow, it shall assert that the policy runs after the exact notes file is prepared and before publishing [[release-52](#release-52)] and that publication and edits invoke the release text audit [[release-53](#release-53)].
+When the hosted release metadata audit reads the workflow, it shall assert that the policy runs after the exact notes file is prepared and before the full checks [[release-52](#release-52)] and that publication and edits invoke the release text audit [[release-53](#release-53)].
 
 ### Install Closure Coverage
 
@@ -677,14 +714,23 @@ The test suite shall fail unless the effective `pnpm test` lifecycle, in `pretes
 
 #### release-44
 
-When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the required-check list it holds is exactly the check names of the jobs the workflow runs for a pull request [[release-40](#release-40)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
+When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the workflow's only job is `checks`, with no condition or tolerated failure [[release-40](#release-40)], that the job runs the headers, lint, build, unchanged-output, reference-package and fast test steps on Linux and Node 22 [[release-55](#release-55)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
+
+#### release-57
+
+When the full-checks audit reads the workflows and lists the test files each configuration selects, it shall fail unless the full checks contain the merge checks and all they skip [[release-56](#release-56)]:
+
+- the full-checks workflow calls the merge-check workflow whole, no other workflow starts from a pull request or a push, and neither workflow has a condition or tolerated failure that could let a check be skipped, the upload of smoke receipts aside;
+- it runs `pnpm test` and the build on both Node versions, the package smoke on the tarball it keeps, and every native Windows test file, each on the platform and Node version stated;
+- `pnpm test` selects every test file of the source and reference-playbook folders;
+- the files the merge checks select and the files `vitest.merge.config.ts` names are together exactly those files, with none in both [[release-55](#release-55)].
 
 #### release-51
 
 When the merge-gate audit checks artifact policy enforcement, it shall assert both paths:
 
 - In a temporary Git repository, `npm run prepush` refuses a bad outgoing commit before lint, ignores violations confined to the base for existing branches, new branches and explicit bases, and refuses an unavailable base [[release-42](#release-42)].
-- The PR policy uses a trusted default-branch checkout and reports on the PR head without duplicating the gate in package CI [[release-50](#release-50)].
+- The PR policy uses a trusted default-branch checkout and reports on the PR head without duplicating the gate in package CI, and accepts an AI attribution footer in a description but not in a title [[release-50](#release-50)].
 
 #### release-45
 
@@ -915,10 +961,12 @@ When the recovery release gate is audited, the audit shall record the exact CLI 
 
 Where a release candidate carries a versioned changelog and package manifest, when the hosted release-workflow verification runs, it shall fail unless:
 
-- the workflow triggers only for `vMAJOR.MINOR.PATCH` tags and rejects a tag that does not equal the manifest version [[release-2](#release-2)] and [[release-6](#release-6)];
-- the changelog follows Keep a Changelog, contains the tagged version's dated notes, and uses the required heading order [[release-3](#release-3)], [[release-4](#release-4)], and [[release-5](#release-5)];
-- the workflow performs the ordered frozen install, build, compiled-sibling check, test, release-note extraction, publish, and GitHub Release steps [[release-7](#release-7)]; and
-- publishing uses OIDC trusted publishing with provenance and public access, with no static npm token [[release-8](#release-8)] and [[release-9](#release-9)].
+- the release workflow starts only by dispatch, no workflow starts from a tag, and a tag that does not equal the manifest version is rejected [[release-2](#release-2)] [[release-6](#release-6)];
+- the changelog follows Keep a Changelog, contains the released version's dated notes, and uses the required heading order [[release-3](#release-3)] [[release-4](#release-4)] [[release-5](#release-5)];
+- preparation, the full checks and publication depend on each other in that order without conditions, every job checks out the dispatched commit, and the publishing job alone has write access, confirms the kept tarball's SHA-256, packs nothing, and creates the tag before npm and GitHub publication [[release-7](#release-7)];
+- against a scripted GitHub and npm, each refused source, tag and version is rejected with nothing written, and a resumable release is admitted [[release-58](#release-58)] [[release-48](#release-48)];
+- against the same services, repeated publishing steps write once, and a tag at another commit or other bytes on npm stop them [[release-59](#release-59)]; and
+- publishing uses OIDC trusted publishing with provenance and public access, with no static npm token [[release-8](#release-8)] [[release-9](#release-9)].
 
 #### release-47
 
