@@ -142,6 +142,8 @@ pnpm playbook   # drive a Boss turn against the source tree
 
 Playbook is itself spec-driven: the compiler phases are specs in [`slc/`](slc), and the reference playbooks are regenerated from their prose sources.
 Edit a source, regenerate its GEARS, FSM, and runtime artifacts, sync the tests and downstream specs until `pnpm test` passes, and commit with co-author trailers per [`specs/packages/git.md`](https://github.com/sublang-ai/playbook/blob/main/specs/packages/git.md).
+A pull request merges on the fast `checks` job, whose tests are `pnpm test:merge`; the complete `pnpm test` runs before every release, so run it yourself when a change reaches the slower suites.
+Maintainers release by dispatching the [Release workflow](https://github.com/sublang-ai/playbook/actions/workflows/release.yml) with the tag to create, and can dispatch [Full checks](https://github.com/sublang-ai/playbook/actions/workflows/full-checks.yml) alone at any time; see [the release package](https://github.com/sublang-ai/playbook/blob/main/specs/packages/release.md).
 The gears↔FSM contract ([the playbook package](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook.md)) and runtime contract ([the playbook-runtime package](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-runtime.md)) are pinned in [`specs/packages/`](https://github.com/sublang-ai/playbook/tree/main/specs/packages) and verified by the test suite.
 
 ## License

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The seven playbooks have new file paths inside the package.** BRANCH, CODE, DECIDE, DEV, INSPECT, PR and REVIEW now ship under `reference/<id>/playbooks/<id>/`, each developed there as the Spex package `sublang/<id>`. The package's exports, commands and playbook behavior are unchanged. Code that opened `reference/sdlc/<id>.md` or `reference/sdlc/<id>.playbook/<id>.*` by path must use the new path.
+- Merging requires one fast job, `checks`. A release is started by dispatching the release workflow with its tag: it runs the full checks on that commit, creates the tag only after they pass, and publishes the tarball they checked. Pushing a tag no longer starts a release. [DR-125](specs/decisions/125-full-checks-before-the-tag.md)
 
 ## [21.0.0] - 2026-12-13
 

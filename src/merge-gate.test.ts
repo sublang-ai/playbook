@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-// The merge-gate audit (release-44, DR-095).
+// The merge-gate and full-checks audits (release-44, release-57; DR-095,
+// DR-125).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -18,9 +19,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { fullChecksOnly } from '../vitest.merge.config.js';
+
 const root = fileURLToPath(new URL('..', import.meta.url));
-const prepush = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  .scripts.prepush;
+const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const { prepush } = scripts;
 const fixtureDirs: string[] = [];
 afterEach(() => {
   for (const dir of fixtureDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -70,51 +73,51 @@ const prepushRepo = () => {
   };
 };
 
-/** The required status checks the operator sets on `main` (release-40). */
-const REQUIRED_CHECKS = [
-  'playbook (Node 20)',
-  'playbook (Node 22)',
-  'SPDX headers (LIC-3, LIC-4)',
-  'Smoke install (global tarball)',
-  'Windows storage (Node 22.19)',
-];
-
-type Matrix = Record<string, unknown> & {
-  exclude?: Record<string, unknown>[];
+type Step = Record<string, unknown> & {
+  name?: string;
+  if?: unknown;
+  uses?: string;
+  run?: string;
 };
-type Job = { name?: string; strategy?: { matrix?: Matrix } };
+type Job = Record<string, unknown> & {
+  name?: string;
+  uses?: string;
+  'runs-on'?: string;
+  strategy?: { matrix?: Record<string, unknown> };
+  steps?: Step[];
+};
+type Workflow = { on: Record<string, unknown>; jobs: Record<string, Job> };
 
-/** The check name of every job the workflow runs for a pull request. */
-const checkNames = (jobs: Record<string, Job>): string[] =>
-  Object.entries(jobs).flatMap(([id, job]) => {
-    const { exclude = [], ...axes } = job.strategy?.matrix ?? {};
-    let rows: Record<string, unknown>[] = [{}];
-    for (const [axis, values] of Object.entries(axes)) {
-      rows = rows.flatMap((row) =>
-        (values as unknown[]).map((value) => ({ ...row, [axis]: value })),
-      );
-    }
-    rows = rows.filter(
-      (row) =>
-        !exclude.some((rule) =>
-          Object.entries(rule).every(([axis, value]) => row[axis] === value),
-        ),
-    );
-    return rows.map((row) =>
-      job.name === undefined
-        ? Object.keys(row).length === 0
-          ? id
-          : `${id} (${Object.values(row).join(', ')})`
-        : job.name.replace(/\$\{\{\s*matrix\.([\w-]+)\s*\}\}/g, (_, axis) =>
-            String(row[axis]),
-          ),
-    );
-  });
+const readWorkflow = (name: string): Workflow =>
+  parse(readFileSync(join(root, '.github/workflows', name), 'utf8'));
+
+/** The commands a job runs, in order. */
+const commands = (job: Job): string[] =>
+  (job.steps ?? []).flatMap((step) => (step.run === undefined ? [] : [step.run]));
+
+/** Every place a job or step may be skipped, or may fail unnoticed. */
+const loopholes = (workflow: Workflow): string[] =>
+  Object.entries(workflow.jobs).flatMap(([id, job]) =>
+    [job, ...(job.steps ?? [])].flatMap((part) =>
+      ['if', 'continue-on-error']
+        .filter((key) => key in part)
+        .map((key) => `${id}: ${part === job ? 'job' : part.name}: ${key}`),
+    ),
+  );
+
+/** The test files a Vitest command line selects, relative and sorted. */
+const testFiles = (...args: string[]): string[] =>
+  execFileSync(
+    join(root, 'node_modules/.bin/vitest'),
+    ['list', '--filesOnly', ...args],
+    { cwd: root, encoding: 'utf8' },
+  )
+    .trim()
+    .split('\n')
+    .sort();
 
 describe('merge gate (release-44)', () => {
-  const workflow = parse(
-    readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8'),
-  );
+  const workflow = readWorkflow('ci.yml') as Workflow & { concurrency: unknown };
 
   it('runs one run per pull-request head, cancelled by its next push and never for main (release-41)', () => {
     expect(workflow.concurrency).toEqual({
@@ -125,14 +128,30 @@ describe('merge gate (release-44)', () => {
     expect(Object.keys(workflow.on)).toContain('pull_request');
   });
 
-  it('requires exactly the checks of the jobs a pull request runs (release-40)', () => {
+  it('reports one check, which skips and tolerates nothing (release-40)', () => {
     expect(
-      Object.values(workflow.jobs as Record<string, { if?: unknown }>).every(
-        (job) => job.if === undefined,
-      ),
-    ).toBe(true);
-    expect(checkNames(workflow.jobs).sort()).toEqual(
-      [...REQUIRED_CHECKS].sort(),
+      Object.entries(workflow.jobs).map(([id, job]) => job.name ?? id),
+    ).toEqual(['checks']);
+    expect(workflow.jobs.checks.strategy).toBeUndefined();
+    expect(loopholes(workflow)).toEqual([]);
+  });
+
+  it('runs the static checks, the build and the fast tests (release-55)', () => {
+    const run = commands(workflow.jobs.checks);
+    expect(run).toEqual(
+      expect.arrayContaining([
+        'bash scripts/check-spdx.sh',
+        'pnpm exec spex lint',
+        'pnpm build',
+        'pnpm test:merge',
+      ]),
+    );
+    const unchanged = run.findIndex((command) =>
+      command.includes('git status --porcelain --untracked-files=all'),
+    );
+    expect(unchanged).toBe(run.indexOf('pnpm build') + 1);
+    expect(scripts['test:merge']).toBe(
+      'vitest run --config vitest.merge.config.ts',
     );
   });
 
@@ -210,5 +229,87 @@ describe('merge gate (release-44)', () => {
       'node scripts/artifact-policy.mjs release-event',
     );
     expect(JSON.stringify(workflow.jobs)).not.toMatch(/check-commit-messages|commit-range|pr-status/);
+  });
+});
+
+describe('full checks (release-57)', () => {
+  const full = readWorkflow('full-checks.yml');
+
+  it('can be called and dispatched, and call the merge checks whole', () => {
+    expect(Object.keys(full.on).sort()).toEqual([
+      'workflow_call',
+      'workflow_dispatch',
+    ]);
+    expect(full.jobs['merge-checks']).toEqual({
+      uses: './.github/workflows/ci.yml',
+    });
+    expect(Object.keys(readWorkflow('ci.yml').on)).toContain('workflow_call');
+  });
+
+  it('let no job be skipped or fail unnoticed', () => {
+    expect(loopholes(full)).toEqual([
+      // This step only keeps the receipts of a smoke that may have failed.
+      'package: Retain SDK installation receipts: if',
+    ]);
+  });
+
+  it('run every check the merge checks skip', () => {
+    const { test, package: pack, 'windows-storage': windows } = full.jobs;
+    expect(Object.keys(full.jobs).sort()).toEqual([
+      'merge-checks',
+      'package',
+      'test',
+      'windows-storage',
+    ]);
+
+    expect(test.strategy?.matrix).toEqual({ 'node-version': [20, 22] });
+    expect(commands(test)).toEqual(
+      expect.arrayContaining(['pnpm test', 'pnpm build']),
+    );
+
+    expect(commands(pack).join('\n')).toMatch(
+      /npm pack [\s\S]*node scripts\/smoke-sdk-installation\.mjs /,
+    );
+
+    expect(windows['runs-on']).toBe('windows-latest');
+    const native = [
+      'windows-storage',
+      'private-paths',
+      'repository-entry-namespace',
+      'repository-entry-admission',
+      'repository-entry-scopes',
+      'repository-entry-retirement',
+      'repository-entry',
+    ].map((name) => `reference/sdlc/code.playbook/${name}.integration.test.ts`);
+    expect(
+      commands(windows)
+        .filter((command) => command.startsWith('pnpm exec vitest run '))
+        .flatMap((command) => command.split(/\s+/).slice(4)),
+    ).toEqual(expect.arrayContaining(native));
+  });
+
+  it('run every test file, those the merge checks leave out included', () => {
+    const tracked = execFileSync(
+      'git',
+      ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'reference/sdlc'],
+      { cwd: root, encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter((file) => file.endsWith('.test.ts'))
+      .sort();
+    const alone = 'src/cligent-release-capabilities.test.ts';
+    expect(scripts.test).toBe(
+      `spex lint && vitest run --exclude ${alone} && vitest run ${alone}`,
+    );
+    expect(
+      [...testFiles('--exclude', alone), ...testFiles(alone)].sort(),
+    ).toEqual(tracked);
+
+    expect(
+      [
+        ...testFiles('--config', 'vitest.merge.config.ts'),
+        ...fullChecksOnly,
+      ].sort(),
+    ).toEqual(tracked);
   });
 });

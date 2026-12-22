@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -132,32 +131,5 @@ describe('hosted release metadata', () => {
         changelogText,
       }),
     ).toThrow();
-  });
-
-  it('keeps the hosted workflow narrowed and validates before publishing', () => {
-    const workflow = readFileSync(
-      new URL('../.github/workflows/release.yml', import.meta.url),
-      'utf8',
-    );
-    expect(workflow).toContain("tags: ['v[0-9]*']");
-    expect(workflow).toContain("node scripts/release-source-guard.mjs");
-
-    const orderedSteps = [
-      'run: node scripts/check-release-metadata.mjs --tag-only "$GITHUB_REF_NAME"',
-      'run: rm -f pnpm-workspace.yaml',
-      'run: pnpm install --frozen-lockfile',
-      'run: pnpm build',
-      '- name: Verify .ts and compiled siblings are in sync',
-      'run: pnpm test',
-      'run: node scripts/check-release-metadata.mjs "$GITHUB_REF_NAME" /tmp/release-notes.md',
-      'run: node scripts/artifact-policy.mjs release-file "$(git rev-parse HEAD)" /tmp/release-notes.md',
-      'run: npm publish --provenance --access public',
-      'run: gh release create "$GITHUB_REF_NAME"',
-    ];
-    const positions = orderedSteps.map((step) => workflow.indexOf(step));
-    expect(positions).not.toContain(-1);
-    expect(positions).toEqual([...positions].sort((left, right) => left - right));
-    expect(workflow).toContain('id-token: write');
-    expect(workflow).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|secrets\./i);
   });
 });
