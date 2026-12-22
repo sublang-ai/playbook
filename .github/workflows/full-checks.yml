@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+# The merge checks and everything they skip (release-56). The release
+# workflow calls this one; dispatching it alone publishes nothing.
+name: Full checks
+
+on:
+  workflow_call:
+    outputs:
+      package-sha256:
+        description: SHA-256 of the checked tarball in the npm-package artifact
+        value: ${{ jobs.package.outputs.sha256 }}
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  merge-checks:
+    uses: ./.github/workflows/ci.yml
+
+  test:
+    name: Full suite (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Drop dev-only workspace override
+        run: rm -f pnpm-workspace.yaml
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  package:
+    name: Smoke install (global tarball)
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Pack the publishable tarball
+        # The release publishes these bytes. No build step is needed: the
+        # .js and .d.ts siblings are committed, and the merge checks verify
+        # them.
+        id: pack
+        run: |
+          mkdir "$RUNNER_TEMP/npm-package"
+          npm pack --pack-destination "$RUNNER_TEMP/npm-package"
+          mv "$RUNNER_TEMP"/npm-package/*.tgz "$RUNNER_TEMP/npm-package/package.tgz"
+          sha256="$(sha256sum "$RUNNER_TEMP/npm-package/package.tgz" | cut -d ' ' -f 1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Verify automatic SDK installation and ownership
+        env:
+          PLAYBOOK_SDK_SMOKE_EVIDENCE_DIR: ${{ runner.temp }}/playbook-sdk-smoke
+        run: node scripts/smoke-sdk-installation.mjs "$RUNNER_TEMP/npm-package/package.tgz"
+
+      - name: Retain SDK installation receipts
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: sdk-installation-smoke
+          path: ${{ runner.temp }}/playbook-sdk-smoke/*.json
+          if-no-files-found: ignore
+          overwrite: true
+
+      - name: Keep the checked tarball
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package/package.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  windows-storage:
+    name: Windows storage (Node 22.19)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Drop dev-only workspace override
+        shell: pwsh
+        run: if (Test-Path pnpm-workspace.yaml) { Remove-Item pnpm-workspace.yaml }
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.19.0'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Check native Windows storage and directory handles
+        run: pnpm exec vitest run reference/sdlc/code.playbook/windows-storage.integration.test.ts reference/sdlc/code.playbook/private-paths.integration.test.ts
+      - name: Check native Windows repository entry
+        run: >-
+          pnpm exec vitest run
+          reference/sdlc/code.playbook/repository-entry-namespace.integration.test.ts
+          reference/sdlc/code.playbook/repository-entry-admission.integration.test.ts
+          reference/sdlc/code.playbook/repository-entry-scopes.integration.test.ts
+          reference/sdlc/code.playbook/repository-entry-retirement.integration.test.ts
+          reference/sdlc/code.playbook/repository-entry.integration.test.ts

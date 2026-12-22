@@ -53,7 +53,7 @@ When the checkout is installed from its committed lockfile, `@sublang/playbook` 
 
 ### reference-packages-5
 
-When the existing `playbook` CI job runs the package check on Node 22, with `@sublang/spex` 8.0.0-beta.4 fetched for the check and the project's own Spex dependency unchanged, the check shall preview all seven packages, install copies of their folders by path in a separate project declaring `"type": "commonjs"`, and fail unless:
+When the `checks` CI job runs the package check on Node 22, with `@sublang/spex` 8.0.0-beta.4 fetched for the check and the project's own Spex dependency unchanged, the check shall preview all seven packages, install copies of their folders by path in a separate project declaring `"type": "commonjs"`, and fail unless:
 
 - each package's source and compiled files are tracked nowhere else but the frozen records under `reference/compilation-evidence/`, and its manifest declares the required identity, entry and directly called playbooks [[reference-packages-1](#reference-packages-1)];
 - each preview run from `reference/` succeeds [[reference-packages-4](#reference-packages-4)] and lists exactly the specified files, and the folder tracks nothing else but generated checks and their `.slc-verify/` support [[reference-packages-2](#reference-packages-2)];
