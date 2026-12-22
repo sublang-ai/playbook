@@ -69,11 +69,11 @@ that installs drops it first.
 When a maintainer dispatches the release workflow from `main` with a tag
 of the form `vMAJOR.MINOR.PATCH` (e.g., `v0.1.0`), the workflow shall
 release the dispatched commit as that version, and pushing a tag shall
-start no workflow ([DR-125](../decisions/125-full-checks-before-the-tag.md)).
+start no workflow ([DR-126](../decisions/126-full-checks-before-the-tag.md)).
 
 #### release-7
 
-The release workflow shall take the commit it was dispatched on through these stages, starting each only after the one before it has passed ([DR-125](../decisions/125-full-checks-before-the-tag.md)):
+The release workflow shall take the commit it was dispatched on through these stages, starting each only after the one before it has passed ([DR-126](../decisions/126-full-checks-before-the-tag.md)):
 
 1. **Prepare**, with read access only.
    Verify the tag against the `version` field in `package.json` [[release-2](#release-2)].
@@ -141,7 +141,7 @@ The repository's normal Vitest configuration shall run at most two test-file wor
 
 #### release-55
 
-When a pull request's head or `main` changes, the CI workflow shall run the merge checks in one job named `checks`, on one Linux runner and Node 22 ([DR-125](../decisions/125-full-checks-before-the-tag.md)):
+When a pull request's head or `main` changes, the CI workflow shall run the merge checks in one job named `checks`, on one Linux runner and Node 22 ([DR-126](../decisions/126-full-checks-before-the-tag.md)):
 
 - the license headers and `spex lint`;
 - the build, which must leave every committed file unchanged and add none, so the `.js` and `.d.ts` siblings match their sources;
@@ -149,7 +149,7 @@ When a pull request's head or `main` changes, the CI workflow shall run the merg
 
 #### release-56
 
-When a release calls the full-checks workflow or a person dispatches it, the workflow shall run on that commit the merge checks [[release-55](#release-55)] and everything they skip, publishing nothing ([DR-125](../decisions/125-full-checks-before-the-tag.md)):
+When a release calls the full-checks workflow or a person dispatches it, the workflow shall run on that commit the merge checks [[release-55](#release-55)] and everything they skip, publishing nothing ([DR-126](../decisions/126-full-checks-before-the-tag.md)):
 
 - the complete normal test gate [[release-31](#release-31)] and the build, on Node 20 and on Node 22;
 - the package smoke [[release-13](#release-13)] on a tarball packed once, which the workflow keeps with its SHA-256 for the release to publish;

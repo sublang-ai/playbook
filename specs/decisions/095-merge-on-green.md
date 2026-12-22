@@ -6,7 +6,7 @@
 ## Status
 
 Accepted (2026-10-23); revised (2026-12-12).
-Amended by [DR-125](125-full-checks-before-the-tag.md).
+Amended by [DR-126](126-full-checks-before-the-tag.md).
 
 ## Context
 
@@ -22,7 +22,7 @@ Commits made on GitHub bypass the local pre-push check.
 
 ## Decision
 
-- `main` is protected: a merge into it requires the merge checks of [DR-125](125-full-checks-before-the-tag.md) and the artifact-policy status to have passed on the pull request's head, with no requirement that the branch be up to date with `main`, so a green run stands until the branch itself changes.
+- `main` is protected: a merge into it requires the merge checks of [DR-126](126-full-checks-before-the-tag.md) and the artifact-policy status to have passed on the pull request's head, with no requirement that the branch be up to date with `main`, so a green run stands until the branch itself changes.
 - A pull request merges with a merge commit by GitHub's auto-merge once its checks pass, the maintainer having asked for the merge when the pull request was ready, so no interval stands between green and merged for `main` to move in.
 - The CI workflow runs one run per pull-request head: a push to the branch cancels the run of the head it supersedes, while a push to `main` cancels nothing.
 - A base branch is never deleted while a pull request still targets it.

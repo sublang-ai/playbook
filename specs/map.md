@@ -137,7 +137,7 @@ meta.md       The spec of specs
 | [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Marked outcomes require guard admission on live and recovered delivery, with one correction in live adjudication. Stops for `no-outcome` and `judge-failed` explain established work, uncertainty and the next action |
 | [DR-124](decisions/124-a-finished-run-reports-its-own-result.md) | 124-a-finished-run-reports-its-own-result.md | Closing replies state the run's result from published terminal meanings and lead with confirmed delivery on success. Player reports describe their own steps. |
 | [DR-125](decisions/125-reference-playbooks-are-spec-packages.md) | 125-reference-playbooks-are-spec-packages.md | The seven reference playbooks are spec packages, each edited, compiled and published from one `reference/<id>/` folder. `reference/sdlc/` stays the engine's and the Spex manifest is `reference/spex.yaml` |
-| [DR-125](decisions/125-full-checks-before-the-tag.md) | 125-full-checks-before-the-tag.md | One fast `checks` job gates merging. A dispatched release runs the full checks on its exact commit, then creates the tag and publishes the checked tarball. Pushing a tag starts nothing |
+| [DR-126](decisions/126-full-checks-before-the-tag.md) | 126-full-checks-before-the-tag.md | One fast `checks` job gates merging. A dispatched release runs the full checks on its exact commit, then creates the tag and publishes the checked tarball. Pushing a tag starts nothing |
 
 ## Packages
 

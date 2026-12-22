@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai> -->
 
-# DR-125: Full Checks Before the Tag
+# DR-126: Full Checks Before the Tag
 
 ## Status
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-// The hosted release audit (release-30, release-54, DR-125): the workflow's
+// The hosted release audit (release-30, release-54, DR-126): the workflow's
 // structure, then its own steps against a scripted GitHub and npm.
 
 import { createHash } from 'node:crypto';

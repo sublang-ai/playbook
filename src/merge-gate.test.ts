@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 // The merge-gate and full-checks audits (release-44, release-57; DR-095,
-// DR-125).
+// DR-126).
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
