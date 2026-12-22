@@ -81,8 +81,6 @@ const PR_NOT_MERGED = {
   pullRequestUrl: 'https://github.com/example/repo/pull/34',
 } as const;
 
-const IMPLEMENTATION_REQUIREMENT =
-  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
 const DELIVERY_USE =
   '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
 const DESIGN_USE =
@@ -813,7 +811,6 @@ describe('DEV FSM transition coverage', () => {
           ? [`> DECIDE commit: ${DECIDE_COMMIT}`, `> Evaluated revision: ${DESIGN_REVISION}`]
           : []),
         plainScope,
-        IMPLEMENTATION_REQUIREMENT,
         DELIVERY_USE,
       ].join('\n'),
     });
@@ -1120,7 +1117,6 @@ describe('DEV FSM transition coverage', () => {
         '> Boss reply: Narrow.',
         '> Planning result: Implement the narrow fix.',
         '> Delivery scope: The entire authorized change.',
-        IMPLEMENTATION_REQUIREMENT,
         DELIVERY_USE,
       ].join('\n'),
     );

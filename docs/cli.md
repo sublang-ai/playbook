@@ -162,13 +162,13 @@ such as restoring access or proceeding locally.
 
 On the pull request path, DEV starts with BRANCH at the current commit. On either
 path, DEV calls DECIDE when the work requires a design decision and then calls
-CODE. CODE creates or continues an intent record (IR), even for a single task.
-The final implementation commit identifies the IR and records passing results
-for every check in its Verification section, using inputs that match the
-committed change. CODE calls REVIEW once over all its implementation commits.
+CODE. CODE implements a one-commit change directly. It creates an intent record
+(IR) when you ask for one or the work needs several commits, and continues an
+existing unfinished IR. The final implementation commit identifies the IR, if
+any, and records passing results for every required check, using inputs that
+match the committed change. CODE calls REVIEW once over all its implementation commits.
 If a review fix changes a check or its inputs, REVIEW requires a fresh passing
-result before completing. DECIDE runs its own design review. Standalone `/code`
-can still implement a one-commit change directly.
+result before completing. DECIDE runs its own design review.
 
 On the pull request path, PR resolves the merge method before pushing and asks
 you if your instructions conflict with the repository's rules. It publishes the

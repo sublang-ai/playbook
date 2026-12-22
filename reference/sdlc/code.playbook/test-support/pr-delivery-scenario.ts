@@ -32,7 +32,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
     if (value !== process.env[key]) vi.stubEnv(key, value);
   }
 
-  const request = `Write READY to the retry status file.${localDelivery ? ' Work locally only.' : ''}`;
+  const request = `Write READY to the retry status file. Record the work in an intent record.${localDelivery ? ' Work locally only.' : ''}`;
   const irPath = 'specs/intents/001-retry-status.md';
   const ir = [
     '# IR-001: Retry status', '## Status', 'In progress.', '## Intent', request,
@@ -95,7 +95,7 @@ export async function preparePrDeliveryScenario<Step extends string>(
           repairedHead = head();
           return { text: `Repaired the check configuration at ${repairedHead}. ${passing}`, outcome: { guard: 'directCommit' } };
         }
-        expect(prompt).toContain('Create or continue an IR for this change');
+        expect(prompt).toContain('Record the work in an intent record.');
         if (!localDelivery) {
           expect(git('branch', '--show-current')).toBe(github.branch);
           if (blockLocalUpdate) git('worktree', 'add', '-q', join(root, 'default-worktree'), github.baseBranch);

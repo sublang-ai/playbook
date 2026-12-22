@@ -32,7 +32,7 @@ Run `playbook` for an interactive tmux UI powered by [cligent](https://github.co
 
 Out of the box, Playbook includes **CODE** for implementation, **REVIEW** for commit-based review and fixes, **DECIDE** for independently proposed and reviewed specification decisions, **DEV** for end-to-end development, **BRANCH** for checking out a delivery branch, **PR** for publishing, checking, and merging that branch through a pull request, and **INSPECT** for explaining supplied material or a running interface without changing the repository.
 When you authorize development with `/dev` in a repository with a remote, DEV defaults to delivering through a pull request, with or without a GitHub issue. It works locally when you ask for local work or the repository has no remote. If the destination, commit scope, or ability to deliver is unresolved, DEV asks a routing question.
-DEV calls DECIDE when the work needs a design decision. Its CODE run creates or continues an intent record (IR), passes the checks named in it, and calls REVIEW once after implementation. On the pull request path, PR diagnoses failed checks, repairs actionable failures, and confirms the merge on GitHub.
+DEV calls DECIDE when the work needs a design decision. Its CODE run passes the required checks and calls REVIEW once after implementation. CODE implements a one-commit change directly, creates an intent record (IR) when you ask for one or the work needs several commits, and continues an unfinished one. On the pull request path, PR diagnoses failed checks, repairs actionable failures, and confirms the merge on GitHub.
 
 The shared starter config selects the Captain's and players' adapter from
 locally visible credentials: Claude first, then Codex, and where both are

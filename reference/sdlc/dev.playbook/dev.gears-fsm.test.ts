@@ -75,15 +75,13 @@ const PLANNING_RELAY_TEMPLATE = [
   '> Prior discussion: <discussion-context>',
   '> Planning result: <planning-result>',
 ];
-const IMPLEMENTATION_REQUIREMENT =
-  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
 const DELIVERY_USE =
   '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
 const DESIGN_USE =
   '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
 const DESIGN_CORRECTIONS =
-  '> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
-const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', IMPLEMENTATION_REQUIREMENT, DELIVERY_USE];
+  '> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
+const CODE_REQUIREMENTS = ['> Delivery scope: <delivery-scope>', DELIVERY_USE];
 const CODE_TEMPLATE = [...PLANNING_RELAY_TEMPLATE, ...CODE_REQUIREMENTS];
 const CODE_AFTER_DECIDE_TEMPLATE = [
   ...PLANNING_RELAY_TEMPLATE,
@@ -375,7 +373,6 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       text: [
         planningRelay,
         '> Delivery scope: The entire authorized change.',
-        IMPLEMENTATION_REQUIREMENT,
         DELIVERY_USE,
       ].join('\n'),
     });
@@ -395,7 +392,6 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
         `> Evaluated revision: ${CONTEXT.evaluatedRevision}`,
 
         `> Delivery scope: The entire authorized change. Include the decision commit ${CONTEXT.decideCommit} and its review fixes through ${CONTEXT.evaluatedRevision}.`,
-        IMPLEMENTATION_REQUIREMENT,
         DELIVERY_USE,
       ].join('\n'),
     });

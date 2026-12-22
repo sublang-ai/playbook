@@ -814,7 +814,6 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
           case 'code': {
             if (!needsDecision) assertEntry();
             expect(f.git('symbolic-ref', 'HEAD')).toBe(`refs/heads/${github.branch}`);
-            expect(prompt).toContain('Create or continue an IR for this change');
             expect(prompt).toContain(deliveryScope());
             codeScope = deliveryScope();
             const ir = await readFile(join(f.cwd, irPath), 'utf8');
@@ -1048,11 +1047,9 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   const ideContents = '{"project":"local fixture"}\n';
   await mkdir(join(f.cwd, '.spex'));
   await writeFile(join(f.cwd, idePath), ideContents);
-  const irPath = 'specs/intents/001-retry-status.md';
   const request = `Report ready in the retry status file. Include the already committed ${formatPath} change.`;
   const diagnosis = `The published retry status is lowercase. The ${github.checkName} check requires uppercase READY.`;
-  const passing = `IR-001 Verification: ${check} passed (exit 0).`;
-  let irCommit = '';
+  const passing = `Verification: ${check} passed (exit 0).`;
   let initial = '';
   let repaired = '';
 
@@ -1086,16 +1083,13 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         };
       case 'code':
         if (initial === '') {
-          expect(prompt).toContain('Create or continue an IR for this change');
+          expect(prompt).not.toContain('Create or continue an IR');
           expect(prompt).toContain(deliveryScope);
           expect(prompt).toContain(deliveryReview);
-          await mkdir(join(f.cwd, 'specs/intents'), { recursive: true });
-          await writeFile(join(f.cwd, irPath), [
-            '# IR-001: Retry status', '## Intent', request, '## Tasks',
-            '1. [ ] Write the retry status.', '## Verification', `- ${check}`, '',
-          ].join('\n'));
-          irCommit = commit('Record IR-001', 'Plan the retry status change.', irPath);
-          return { text: `Created IR-001 at ${irCommit} with one unfinished task.`, outcome: { guard: 'irCommit', irNumber: '001' } };
+          await writeFile(join(f.cwd, 'retry-status.txt'), 'ready\n');
+          checkStatus();
+          initial = commit('Implement the retry status', passing, 'retry-status.txt');
+          return { text: `Implemented the retry status at ${initial}. ${passing}`, outcome: { guard: 'directCommit' } };
         }
         expect(prompt).toContain(diagnosis);
         expect(prompt).toContain(passing);
@@ -1109,20 +1103,9 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         checkStatus();
         repaired = commit('Fix the retry status check', passing, 'retry-status.txt');
         return { text: `Repaired ${github.checkName} at ${repaired}. ${passing}`, outcome: { guard: 'directCommit' } };
-      case 'task': {
-        expect(f.head()).toBe(irCommit);
-        expect(prompt).toContain('IR number: 001');
-        const ir = await readFile(join(f.cwd, irPath), 'utf8');
-        expect(ir).toContain(check);
-        await writeFile(join(f.cwd, irPath), ir.replace('[ ]', '[x]'));
-        await writeFile(join(f.cwd, 'retry-status.txt'), 'ready\n');
-        checkStatus();
-        initial = commit('Implement the retry status', passing, irPath, 'retry-status.txt');
-        return { text: `Finished task 1 of IR-001 at ${initial}. ${passing}`, outcome: { guard: 'finalTask', irNumber: '001', irTask: '1' } };
-      }
       case 'review': {
         const head = f.head()!;
-        expect(prompt).toContain(repaired === '' ? `${irCommit}, ${initial}` : repaired);
+        expect(prompt).toContain(repaired === '' ? `all requested work, including ${initial} and` : repaired);
         expect(prompt).toContain(deliveryScope);
         if (repaired !== '') expect(prompt).toContain(repairScope);
         expect(f.git('merge-base', targetBase, head)).toBe(targetBase);
@@ -1130,7 +1113,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         expect(f.git('show', `${head}:${formatPath}`)).toBe(formatNote.trimEnd());
         expect(prompt).toContain(passing);
         expect(f.git('show', '-s', '--format=%B', head)).toContain(passing);
-        return { text: `Review complete at ${head} with passing IR-001 evidence and no findings.`, outcome: { guard: 'noFindings' } };
+        return { text: `Review complete at ${head} with passing evidence and no findings.`, outcome: { guard: 'noFindings' } };
       }
       case 'pr': {
         expect(prompt).toContain(`Evaluated revision: ${initial}`);
@@ -1167,7 +1150,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
 
   const { records, saved } = await f.turn(`/dev ${request}`);
   expect(f.calls.map(({ step }) => step), JSON.stringify(saved.snapshot.lastError)).toEqual([
-    'analyst', 'branch', 'code', 'task', 'review', 'pr', 'diagnosis', 'code', 'review',
+    'analyst', 'branch', 'code', 'review', 'pr', 'diagnosis', 'code', 'review',
   ]);
   expect(f.calls.filter(({ step }) => step === 'review').map(({ head }) => head)).toEqual([initial, repaired]);
   const scripts = records.filter(({ type, topic }) => type === 'captain_telemetry' && topic === 'playbook.script');
@@ -1176,7 +1159,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
     ['waitForChecks', 1], ['publishFix', 0], ['waitForFixChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', 0],
   ]);
   expect(saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'code')
-    .map(({ physicalReceipt }) => physicalReceipt?.commitOid)).toEqual([irCommit, initial, repaired]);
+    .map(({ physicalReceipt }) => physicalReceipt?.commitOid)).toEqual([initial, repaired]);
   const result = records.find(({ topic, payload }) => topic === 'playbook.trace' &&
     payload.playbookId === 'dev' && payload.type === 'boss.input.settled');
   expect(result?.payload.payload).toMatchObject({
@@ -1196,7 +1179,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   expect(observations).toContainEqual({ operation: 'observe-merge', state: 'MERGED', head: repaired, mergeCommit: merged });
   expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${targetBase} ${repaired}`);
   expect(github.remote('ls-tree', '-r', '--name-only', merged).split('\n').sort())
-    .toEqual(['check-status.cjs', formatPath, 'retry-status.txt', irPath].sort());
+    .toEqual(['check-status.cjs', formatPath, 'retry-status.txt'].sort());
   expect(f.git('branch', '--show-current')).toBe('main');
   expect(f.head()).toBe(merged);
   expect(f.git('status', '--porcelain', '--untracked-files=all')).toBe(`?? ${idePath}`);

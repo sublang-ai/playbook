@@ -238,7 +238,6 @@ const DECIDE_CALL_TEMPLATE = [
 const DELIVERY_SCOPE = '> Delivery scope: <delivery-scope>';
 const CODE_REQUIREMENTS = [
   DELIVERY_SCOPE,
-  '> Implementation requirement: Create or continue an IR for this change, even for a single task.',
   '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.',
 ] as const;
 const CODE_CALL_TEMPLATE = [...PLANNED_CALL_TEMPLATE, ...CODE_REQUIREMENTS] as const;
@@ -248,7 +247,7 @@ const CODE_AFTER_DECIDE_CALL_TEMPLATE = [
   ...PLANNED_CALL_TEMPLATE,
   '> DECIDE commit: <decide-commit>',
   '> Evaluated revision: <evaluated-revision>',
-  '> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>',
+  '> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>',
   ...CODE_REQUIREMENTS,
 ] as const;
 
