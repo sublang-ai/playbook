@@ -1150,7 +1150,7 @@ The packaged registries shall declare exactly the following entries:
 | --- | --- | --- |
 | `code` | `firstPhase`, its first authorized authoring step [[playbook-20](playbook.md#playbook-20)] | `new-work` |
 | `decide` | `synthesizeCommit`, after both proposals settle [[playbook-22](playbook.md#playbook-22)] | `new-work` |
-| `branch` | `createBranch`, branching from the current commit [[playbook-43](playbook.md#playbook-43)] | `existing-work` |
+| `branch` | `createBranch`, the read-only naming decision at the current commit [[playbook-43](playbook.md#playbook-43)] | `existing-work` |
 | `review` | `firstReview`, beginning review of committed work [[playbook-21](playbook.md#playbook-21)] | `existing-work` |
 | `pr` | `openPullRequest`, beginning publication of the reviewed work [[playbook-44](playbook.md#playbook-44)] | `existing-work` |
 
