@@ -17,7 +17,7 @@ Spex format 3 fixes the package layout and publishes every file in the folder ex
 ## Decision
 
 Each of the seven moves to its own package folder, `reference/<id>/`, holding the only maintained copy of its source and compiled module [[reference-packages-1](../packages/reference-packages.md#reference-packages-1)].
-Beyond what an installer needs, the repository keeps in it only the checks SLC generates, which Spex omits, so publishing needs no filter or copy [[reference-packages-2](../packages/reference-packages.md#reference-packages-2)].
+Beyond what an installer needs, the repository keeps in it only the checks SLC generates and their support files, which Spex omits, so publishing needs no filter or copy [[reference-packages-2](../packages/reference-packages.md#reference-packages-2)].
 
 `reference/sdlc/` stays the engine's own directory: the Captain, the host files under `code.playbook/`, and the seven's hand-written tests, test helpers and fixtures now there.
 Moving the seven out separates them from the engine without moving the engine or its public targets.
