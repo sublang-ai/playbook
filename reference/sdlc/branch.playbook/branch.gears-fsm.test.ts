@@ -20,6 +20,7 @@ import {
 import {
   enumeratePlayerStates,
   enumerateRootEvents,
+  enumerateScriptStates,
 } from './branch.fsm.introspect.js';
 import branchRegistry from './branch.registry.js';
 
@@ -36,10 +37,6 @@ const gearsText = readFileSync(
 const gears = gearsActionItems(gearsText);
 const byId = new Map(gears.map((item) => [item.id, item]));
 const itemBodies = gearsItemBodies(gearsText);
-// The text of one requirement item, which carries an obligation as its own
-// GEARS statement.
-const itemBody = (id: string) =>
-  itemBodies.find((item) => item.id === id)?.body ?? '';
 
 interface RawTransition {
   guard?: string;
@@ -67,6 +64,10 @@ const CONTEXT: BranchContext = {
   branch: 'issue-12-fix-retry',
   baseRevision: '1111111111111111111111111111111111111111',
   issueSummary: 'Issue #12 asks for exponential backoff with jitter.',
+  issueNumber: '12',
+  deliveryRemote: 'origin',
+  deliveryRepository: 'github.com/acme/widgets',
+  deliveryBase: ':default',
 };
 
 const done = (output: unknown) => ({
@@ -84,8 +85,8 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     expect(checkSourceGearsContract(source, gearsText)).toEqual([]);
   });
 
-  it('maps exactly BRANCH-1 once', () => {
-    expect(gears.map(({ id }) => id)).toEqual(['branch-1']);
+  it('maps the naming call and all three script actions once in source order', () => {
+    expect(gears.map(({ id }) => id)).toEqual(['branch-1', 'branch-14', 'branch-15', 'branch-16']);
     // Every other item is a requirement or test item: no prompt, no result
     // contract.
     for (const { id, body } of itemBodies) {
@@ -134,96 +135,74 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     expect([...verbatimFieldsFromGears(gearsText)]).toEqual(['coderOutput']);
   });
 
-  it('preserves the authored outcomes and the base-revision authority', () => {
-    for (const clause of [
-      'The result has two semantic outcomes, branched and refused, plus a Boss question when the destination, issue, or work is ambiguous.',
-      "Each outcome requires affirmative support in Coder's result; the absence of a reported obstacle is not support for branched, and no outcome depends on a fixed presentation format of Coder's reply.",
-      "Every outcome preserves the starting HEAD commit, the index, and all staged, unstaged, and untracked content.",
-      "Captain shall take the base revision from repository authority, not from Coder's prose.",
-      'For branched, `branch` is complete and returns the exact branch name, the exact base revision, and the issue summary to its caller.',
-      "For refused, `branch` fails and reports Coder's complete result with its reason to its caller; no branch was created.",
-    ]) {
-      expect(source).toContain(clause);
-    }
-    // DR-108: each shared condition is a requirement item of its own.
-    for (const [id, requirement] of [
-      [
-        'branch-5',
-        "`branch` shall preserve the starting HEAD commit, the index, and all staged, unstaged, and untracked content in every outcome.",
-      ],
-      [
-        'branch-7',
-        "`branch` shall take the base revision from repository authority, not from Coder's prose.",
-      ],
-      [
-        'branch-8',
-        "`branch` shall select an outcome [[branch-3](#branch-3)] [[branch-4](#branch-4)] only on affirmative support in Coder's result [[branch-1](#branch-1)]:",
-      ],
-      ['branch-8', '- the absence of a reported obstacle is not support for a created branch;'],
-      ['branch-8', "- no outcome depends on a fixed presentation format of Coder's reply."],
-      [
-        'branch-6',
-        "When Boss answers Coder's question about the destination, issue, or work, `branch` shall resume the behavior that raised the question [[branch-1](#branch-1)] with that answer.",
-      ],
-    ] as const) {
-      expect(itemBody(id), id).toContain(requirement);
-    }
-    // Each semantic outcome's return stays in its result.
-    for (const carried of [
-      'the absence of a reported obstacle is not support.',
-      'The branch workflow is then complete and returns the exact branch name, the exact base revision taken from repository authority, and the issue summary to its caller.',
-      "The branch workflow then fails and reports Coder's complete result with its reason to its caller; no branch was created.",
-    ]) {
-      expect(gearsText).toContain(carried);
-    }
-    const item = byId.get('branch-1');
-    expect(item?.results.map(({ guard }) => guard)).toEqual([
-      'branched',
-      'refused',
-    ]);
-    // DR-065: the prefix pass moved the relayed request after the last
-    // instruction line; the layout itself records that rewrite.
-    expect(item?.prompt[0]).toBe(
-      'Prepare a new branch for this work without changing any file or making any commit.',
-    );
-    const prompt = item?.prompt ?? [];
-    const firstRelay = prompt.findIndex((line) => line.startsWith('> '));
-    expect(prompt[firstRelay - 1]).toBe('');
-    expect(prompt.slice(firstRelay)).toEqual(['> Original request: <caller-input>']);
-    expect(prompt.slice(0, firstRelay).some((line) => line.startsWith('> '))).toBe(false);
-    expect(gearsText).not.toMatch(/^## Prefixed prompts$/m);
-    // The base revision is annotated as a repository revision, not verbatim
-    // player text: it is receipt-owned effect evidence (DR-045).
-    expect(gearsText).toContain(
-      "`baseRevision: <exact base revision from repository authority, not from Coder's prose>`",
-    );
-    expect(gearsText).not.toContain('`baseRevision: <verbatim final text>`');
-    expect(gearsText).toContain('`coderOutput: <verbatim final text>`');
-    expect(gearsText).toContain('`branch: <exact branch name>`');
-    expect(gearsText).toContain(
-      '`issueSummary: <concise summary of the issue and its comments, or of the request when no issue is named>`',
-    );
-    expect(gearsText).not.toContain('Captain shall run:');
+  it('keeps the naming decision read-only and separates all three script actions', () => {
+    const naming = byId.get('branch-1')!;
+    expect(naming.results.map(({ guard }) => guard)).toEqual(['newBranch', 'continueBranch', 'refused']);
+    expect(naming.prompt[0]).toBe('Name the delivery branch in a short, read-only reply.');
+    const firstRelay = naming.prompt.findIndex(line => line.startsWith('> '));
+    expect(naming.prompt[firstRelay - 1]).toBe('');
+    expect(naming.prompt.slice(firstRelay)).toEqual(['> Original request: <caller-input>']);
+    expect([...verbatimFieldsFromGears(gearsText)]).toEqual(['coderOutput']);
     expect(gearsText).not.toContain('## Optimizations');
+    const scripts = enumerateScriptStates(branchMachine);
+    expect(scripts.map(({ stateId, sourceItem }) => [stateId, sourceItem])).toEqual([
+      ['checkNewBranch', 'BRANCH-14'],
+      ['switchNewBranch', 'BRANCH-15'],
+      ['checkContinuation', 'BRANCH-16'],
+    ]);
+    for (const script of scripts) {
+      const item = gearsItemFor(gears, script.sourceItem)!;
+      expect(item.script).toBe(true);
+      expect(item.delegated).toBe(false);
+      expect(script.getInput({}).command).toBe(item.prompt.join('\n'));
+      const invalid = script.getInput({ ...CONTEXT, deliveryRemote: 'bad\0remote' });
+      expect(invalid.command).not.toContain('\0');
+      expect(invalid.command).toContain("''");
+      const quoted = script.getInput({ ...CONTEXT, deliveryRemote: "origin'<branch>" });
+      expect(quoted.command).toContain("'origin'\\''<branch>'");
+      const input = script.getInput(CONTEXT);
+      const bindings = {
+        'branch': CONTEXT.branch,
+        'base-revision': CONTEXT.baseRevision,
+        'issue-number': CONTEXT.issueNumber,
+        'delivery-remote': CONTEXT.deliveryRemote,
+        'delivery-repository': CONTEXT.deliveryRepository,
+        'delivery-base': CONTEXT.deliveryBase,
+      };
+      expect(input.command).toBe(Object.entries(bindings).reduce(
+        (command, [placeholder, value]) => command.replaceAll(`'<${placeholder}>'`, `'${value}'`),
+        item.prompt.join('\n'),
+      ));
+      expect(input).not.toHaveProperty('prompt');
+      expect(input).not.toHaveProperty('role');
+      expect(input.result).not.toHaveProperty('needsBossReply');
+      expect(Object.entries(input.result)).toEqual(item.results.map(({ guard, description }) => [guard, description]));
+      expect(states[script.stateId]?.tags).toContain('playbook.busy');
+      expect(states[script.stateId]?.tags).not.toContain('playbook.governed');
+    }
   });
 
-  it('requires the receipt-observed base revision before accepting branched', () => {
+  it('requires the receipt-observed base revision before checking a new name', () => {
     const branched = {
-      guard: 'branched',
+      guard: 'newBranch',
+      issueNumber: '12',
+      deliveryRemote: 'origin',
+      deliveryRepository: 'github.com/acme/widgets',
+      deliveryBase: ':default',
       branch: 'issue-12-fix-retry',
       issueSummary: 'Issue #12 asks for backoff.',
     };
     expect(
-      guards.isBranched({ context: CONTEXT, event: done(branched) }, undefined),
+      guards.isNewBranch({ context: CONTEXT, event: done(branched) }, undefined),
     ).toBe(false);
     expect(
-      guards.isBranched(
+      guards.isNewBranch(
         { context: CONTEXT, event: done({ ...branched, baseRevision: '   ' }) },
         undefined,
       ),
     ).toBe(false);
     expect(
-      guards.isBranched(
+      guards.isNewBranch(
         {
           context: CONTEXT,
           event: done({ ...branched, baseRevision: CONTEXT.baseRevision }),
@@ -237,6 +216,33 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
         undefined,
       ),
     ).toBe(false);
+  });
+
+  it('requires all retained script identities and receipt evidence on accepted naming outcomes', () => {
+    const fresh = {
+      guard: 'newBranch', branch: CONTEXT.branch, baseRevision: CONTEXT.baseRevision,
+      issueSummary: CONTEXT.issueSummary, issueNumber: CONTEXT.issueNumber,
+      deliveryRemote: CONTEXT.deliveryRemote, deliveryRepository: CONTEXT.deliveryRepository,
+      deliveryBase: CONTEXT.deliveryBase,
+    };
+    for (const [guard, candidate] of [
+      ['isNewBranch', fresh],
+      ['isContinueBranch', {
+        guard: 'continueBranch', branch: CONTEXT.branch, baseRevision: CONTEXT.baseRevision,
+        issueSummary: CONTEXT.issueSummary, deliveryRemote: CONTEXT.deliveryRemote,
+        deliveryRepository: CONTEXT.deliveryRepository, deliveryBase: CONTEXT.deliveryBase,
+      }],
+    ] as const) {
+      expect(guards[guard]({ context: CONTEXT, event: done(candidate) }, undefined)).toBe(true);
+      for (const field of ['branch', 'baseRevision', 'issueSummary', 'deliveryRemote', 'deliveryRepository', 'deliveryBase']) {
+        for (const missing of [undefined, '', '  ']) {
+          expect(guards[guard]({ context: CONTEXT, event: done({ ...candidate, [field]: missing }) }, undefined), `${guard}: ${field}`).toBe(false);
+        }
+      }
+    }
+    for (const issueNumber of [undefined, '', '  ']) {
+      expect(guards.isNewBranch({ context: CONTEXT, event: done({ ...fresh, issueNumber }) }, undefined)).toBe(false);
+    }
   });
 
   it('derives the terminal result from typed context only', () => {
@@ -279,46 +285,23 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     );
   });
 
-  it('publishes a distinct terminal meaning per authored outcome', () => {
-    const finalIds = Object.entries(states)
-      .filter(([, state]) => state.type === 'final')
-      .map(([id]) => id)
-      .sort();
-    expect(finalIds).toEqual(['branched', 'refused']);
-
-    const armList = (value: unknown): readonly RawTransition[] =>
-      value === undefined
-        ? []
-        : ((Array.isArray(value) ? value : [value]) as RawTransition[]);
-
-    const entering = new Map<string, string[]>();
-    for (const state of Object.values(states)) {
-      for (const arm of [
-        ...armList(state.invoke?.onDone),
-        ...armList(state.invoke?.onError),
-      ]) {
-        if (arm.target === undefined || !finalIds.includes(arm.target)) {
-          continue;
-        }
-        entering.set(arm.target, [
-          ...(entering.get(arm.target) ?? []),
-          String(arm.actions),
-        ]);
-      }
-    }
-
-    // Every arm entering a terminal state carries that state's own outcome,
-    // so the description a host quotes holds however the run arrived there.
-    expect(
-      entering.get('branched')?.map((actions) => actions.includes('rememberBranched')),
-    ).toEqual([true]);
-    expect(
-      entering.get('refused')?.map((actions) => actions.includes('rememberRefused')),
-    ).toEqual([true]);
-    expect(states.branched?.description).toContain('checked out');
-    expect(states.branched?.description).toContain('at the current commit');
-    expect(states.refused?.description).toContain('No branch was created');
-    expect(states.refused?.description).not.toContain('checked out');
+  it('publishes a distinct truthful terminal and exact output for each exit', () => {
+    expect(Object.entries(states).filter(([, state]) => state.type === 'final').map(([id]) => id).sort()).toEqual([
+      'branched', 'checkoutUnconfirmed', 'checksRefused', 'continued', 'refused',
+    ]);
+    expect(states.branched?.description).toMatch(/created.*checked out/i);
+    expect(states.continued?.description).toMatch(/continu|existing|attached/i);
+    expect(states.refused?.description).toMatch(/refus|no branch/i);
+    expect(states.checksRefused?.description).toMatch(/check|verif/i);
+    expect(states.checkoutUnconfirmed?.description).toMatch(/confirm/i);
+    expect(new Set(Object.values(states).filter(state => state.type === 'final').map(state => state.description)).size).toBe(5);
+    const output = branchMachine.config.output as (args: { context: BranchContext }) => unknown;
+    expect(output({ context: { ...CONTEXT, completion: 'continued' } })).toEqual({
+      status: 'continued', branch: CONTEXT.branch, baseRevision: CONTEXT.baseRevision, issueSummary: CONTEXT.issueSummary,
+    });
+    expect(output({ context: { ...CONTEXT, completion: 'checkoutUnconfirmed' } })).toEqual({
+      status: 'checkout-unconfirmed', branch: CONTEXT.branch,
+    });
   });
 
   it('publishes stable descriptions and the correct runtime tags', () => {
@@ -327,7 +310,10 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
     // failure, so BRANCH's own caller routes it mechanically.
     const terminalKinds: Readonly<Record<string, 'success' | 'failure'>> = {
       branched: 'success',
+      continued: 'success',
       refused: 'failure',
+      checksRefused: 'failure',
+      checkoutUnconfirmed: 'failure',
     };
     expect(
       Object.entries(states)

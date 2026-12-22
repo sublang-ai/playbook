@@ -39,19 +39,26 @@ export type {
 } from '@sublang/playbook/runtime';
 
 export interface PlaybookRuntimeOptions {
-
+  readonly "cwd"?: string;
 }
 export type PlaybookHostCapabilities = XStatePlaybookRuntimeConstruction<
   PlaybookRuntimeOptions, { readonly authority: object }
 >['hostCapabilities'];
 
-const OPTION_SCHEMA = {} as const;
+const OPTION_SCHEMA = {
+  "cwd": {
+    "type": "string",
+    "required": false
+  }
+} as const;
 const INPUT_MAPPING = {} as const;
 const RESUMABLE_STATE_IDS: ReadonlySet<string> = new Set([
   "createBranch"
 ]);
 const UNFINISHED_FINAL_STATE_IDS: ReadonlySet<string> = new Set([
-  "refused"
+  "refused",
+  "checksRefused",
+  "checkoutUnconfirmed"
 ]);
 const VERBATIM_PAYLOAD_FIELDS: ReadonlySet<string> = new Set([
   "coderOutput"
@@ -115,17 +122,32 @@ const runtimeSpec = {
   "roleStates": {
     "createBranch": {
       "role": "coder",
-      "label": "Coder is confirming the delivery destination and preparing a branch at the starting commit."
+      "label": "Coder is naming the delivery branch and summarizing the request."
     }
   },
   "outcomeAuthority": {
     "governedPlayerStates": {
       "createBranch": {
-        "branched": {
+        "newBranch": {
           "fields": {
             "branch": "semantic",
             "baseRevision": "effect",
-            "issueSummary": "semantic"
+            "issueSummary": "semantic",
+            "deliveryRemote": "semantic",
+            "deliveryRepository": "semantic",
+            "deliveryBase": "semantic",
+            "issueNumber": "semantic"
+          },
+          "repositoryDisposition": "unchanged"
+        },
+        "continueBranch": {
+          "fields": {
+            "branch": "semantic",
+            "baseRevision": "effect",
+            "issueSummary": "semantic",
+            "deliveryRemote": "semantic",
+            "deliveryRepository": "semantic",
+            "deliveryBase": "semantic"
           },
           "repositoryDisposition": "unchanged"
         },

@@ -1,5 +1,7 @@
-export type BranchStateId = 'createBranch';
-export type BranchSourceItem = 'BRANCH-1';
+type ScriptStateId = 'checkNewBranch' | 'switchNewBranch' | 'checkContinuation';
+type ScriptSourceItem = 'BRANCH-14' | 'BRANCH-15' | 'BRANCH-16';
+export type BranchStateId = 'createBranch' | ScriptStateId;
+export type BranchSourceItem = 'BRANCH-1' | ScriptSourceItem;
 /**
  * Stable working-leaf ids that may suspend on a Boss question and be resumed
  * by `BOSS_REPLY`. The machine has at most one active player task, so the
@@ -36,45 +38,72 @@ export type PlayerInput = {
     readonly pendingBossQuestion?: PendingBossQuestion;
     readonly bossReply?: string;
 };
-/** Discriminated result contract of the delegated `player` actor. */
-export type PlayerOutput = {
-    readonly guard: 'branched';
+type BranchEvidence = {
     readonly branch: string;
-    /** Exact base revision from repository authority, not from Coder's prose. */
     readonly baseRevision: string;
     readonly issueSummary: string;
+};
+type NamingDecision = BranchEvidence & {
+    readonly deliveryRemote: string;
+    readonly deliveryRepository: string;
+    readonly deliveryBase: string;
+} & ({
+    readonly guard: 'newBranch';
+    readonly issueNumber: string;
 } | {
+    readonly guard: 'continueBranch';
+});
+export type PlayerOutput = NamingDecision | {
     readonly guard: 'refused';
     readonly coderOutput: string;
 } | {
     readonly guard: 'needsBossReply';
     readonly question: string;
 };
-/**
- * Terminal result: exactly the packaged `branch` workflow's public output
- * interface (workflow-contracts.json), derived from typed context.
- */
-export type BranchPlaybookOutput = {
-    readonly status: 'branched';
-    /** Exact new branch name. */
-    readonly branch: string;
-    /** Exact receipt-observed repository revision the branch was created from. */
-    readonly baseRevision: string;
-    /** Concise issue-and-comments or request summary. */
-    readonly issueSummary: string;
+export type ScriptInput = {
+    readonly stateId: ScriptStateId;
+    readonly sourceItem: ScriptSourceItem;
+    readonly command: string;
+    readonly result: Readonly<Record<string, string>>;
+};
+export type ScriptOutput = {
+    readonly guard: 'nameAvailable';
+    readonly exitStatus: number;
+} | {
+    readonly guard: 'checksRefused';
+    readonly exitStatus: number;
+} | {
+    readonly guard: 'branched';
+    readonly exitStatus: number;
+} | {
+    readonly guard: 'checkoutUnconfirmed';
+    readonly exitStatus: number;
+} | {
+    readonly guard: 'continued';
+    readonly exitStatus: number;
+};
+type CheckFailure = 'new-branch-checks-failed' | 'continuation-checks-failed';
+export type BranchPlaybookOutput = ({
+    readonly status: 'branched' | 'continued';
+} & BranchEvidence) | {
+    readonly status: 'refused';
+    readonly coderOutput: string;
 } | {
     readonly status: 'refused';
-    /** Complete refusal report. */
-    readonly coderOutput: string;
+    readonly reason: CheckFailure;
+} | {
+    readonly status: 'checkout-unconfirmed';
+    readonly branch: string;
 };
-/** The machine reads no input: the caller input arrives on `START_BRANCH`. */
 export type BranchInput = Readonly<Record<never, never>>;
-export type BranchCompletion = 'branched' | 'refused';
-export type BranchContext = {
+export type BranchCompletion = 'branched' | 'continued' | 'refused' | 'checksRefused' | 'checkoutUnconfirmed';
+export type BranchContext = Partial<BranchEvidence> & {
     readonly callerInput?: string;
-    readonly branch?: string;
-    readonly baseRevision?: string;
-    readonly issueSummary?: string;
+    readonly deliveryRemote?: string;
+    readonly deliveryRepository?: string;
+    readonly deliveryBase?: string;
+    readonly issueNumber?: string;
+    readonly reason?: CheckFailure;
     readonly coderOutput?: string;
     readonly completion?: BranchCompletion;
     readonly lastError?: NormalizedError;
@@ -100,10 +129,14 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
     readonly answer: string;
     readonly questionId?: ResumableStateId;
 }, {
-    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | undefined;
+    [x: string]: import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>> | import("xstate").ActorRefFromLogic<import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>> | undefined;
 }, {
     src: "player";
     logic: import("xstate").PromiseActorLogic<PlayerOutput, PlayerInput, import("xstate").EventObject>;
+    id: string | undefined;
+} | {
+    src: "script";
+    logic: import("xstate").PromiseActorLogic<ScriptOutput, ScriptInput, import("xstate").EventObject>;
     id: string | undefined;
 }, {
     type: "playbook.acceptedOutcome";
@@ -137,10 +170,28 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
     type: "startBranch";
     params: import("xstate").NonReducibleUnknown;
 } | {
+    type: "rememberDecision";
+    params: import("xstate").NonReducibleUnknown;
+} | {
     type: "rememberBranched";
     params: import("xstate").NonReducibleUnknown;
 } | {
+    type: "rememberContinued";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberCheckoutUnconfirmed";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "refuseNewBranch";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "refuseContinuation";
+    params: import("xstate").NonReducibleUnknown;
+} | {
     type: "rememberRefused";
+    params: import("xstate").NonReducibleUnknown;
+} | {
+    type: "rememberMalformedScriptOutput";
     params: import("xstate").NonReducibleUnknown;
 }, {
     type: "needsBossReply";
@@ -156,23 +207,40 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
     type: "givesRequest";
     params: unknown;
 } | {
+    type: "isNewBranch";
+    params: unknown;
+} | {
+    type: "isContinueBranch";
+    params: unknown;
+} | {
+    type: "isNameAvailable";
+    params: unknown;
+} | {
+    type: "isChecksRefused";
+    params: unknown;
+} | {
     type: "isBranched";
+    params: unknown;
+} | {
+    type: "isCheckoutUnconfirmed";
+    params: unknown;
+} | {
+    type: "isContinued";
     params: unknown;
 } | {
     type: "isRefused";
     params: unknown;
-}, never, "failed" | "ready" | "refused" | "awaitBossReply" | "createBranch" | "branched", string, Readonly<Record<never, never>>, {
-    readonly status: "branched";
-    /** Exact new branch name. */
-    readonly branch: string;
-    /** Exact receipt-observed repository revision the branch was created from. */
-    readonly baseRevision: string;
-    /** Concise issue-and-comments or request summary. */
-    readonly issueSummary: string;
+}, never, "failed" | "ready" | "refused" | "continued" | "awaitBossReply" | "createBranch" | "branched" | "checkNewBranch" | "switchNewBranch" | "checkContinuation" | "checksRefused" | "checkoutUnconfirmed", string, Readonly<Record<never, never>>, ({
+    readonly status: "branched" | "continued";
+} & BranchEvidence) | {
+    readonly status: "refused";
+    readonly coderOutput: string;
 } | {
     readonly status: "refused";
-    /** Complete refusal report. */
-    readonly coderOutput: string;
+    readonly reason: CheckFailure;
+} | {
+    readonly status: "checkout-unconfirmed";
+    readonly branch: string;
 }, import("xstate").EventObject, import("xstate").MetaObject, {
     id: "branch";
     states: {
@@ -182,6 +250,15 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
         readonly createBranch: {
             id: "createBranch";
         };
+        readonly checkNewBranch: {
+            id: "checkNewBranch";
+        };
+        readonly switchNewBranch: {
+            id: "switchNewBranch";
+        };
+        readonly checkContinuation: {
+            id: "checkContinuation";
+        };
         readonly awaitBossReply: {
             id: "awaitBossReply";
         };
@@ -190,6 +267,15 @@ export declare const branchMachine: import("xstate").StateMachine<BranchContext,
         };
         readonly branched: {
             id: "branched";
+        };
+        readonly continued: {
+            id: "continued";
+        };
+        readonly checksRefused: {
+            id: "checksRefused";
+        };
+        readonly checkoutUnconfirmed: {
+            id: "checkoutUnconfirmed";
         };
         readonly refused: {
             id: "refused";

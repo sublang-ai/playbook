@@ -308,6 +308,9 @@ function gh([area, action, ...args]) {
     return;
   }
   if (area === 'repo' && action === 'view') {
+    if (args[0] && !args[0].startsWith('--')) {
+      requireFixture(args.shift() === repository, 'Unexpected repository destination');
+    }
     const flags = options(args, ['--json']);
     emitJson(selectFields({ nameWithOwner: `${owner}/${name}`, url: repoUrl, defaultBranchRef: { name: baseBranch } },
       flags['--json']));

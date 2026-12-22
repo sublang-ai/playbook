@@ -4,6 +4,7 @@
 import type {
   BranchContext,
   PlayerInput,
+  ScriptInput,
   branchMachine,
 } from './branch.fsm.js';
 
@@ -19,12 +20,14 @@ export interface InvokingTransition {
   readonly actions: unknown;
 }
 
-export interface PlayerStateInfo {
+interface InvokingStateInfo<Input> {
   readonly stateId: string;
   readonly sourceItem: string;
-  readonly getInput: (context: BranchContext) => PlayerInput;
+  readonly getInput: (context: BranchContext) => Input;
   readonly transitions: readonly InvokingTransition[];
 }
+export type PlayerStateInfo = InvokingStateInfo<PlayerInput>;
+export type ScriptStateInfo = InvokingStateInfo<ScriptInput>;
 
 export interface AwaitBossReplyInfo {
   readonly stateId: 'awaitBossReply';
@@ -33,7 +36,7 @@ export interface AwaitBossReplyInfo {
 
 type RawInvoke = {
   src?: unknown;
-  input?: (args: { context: BranchContext }) => PlayerInput;
+  input?: (args: { context: BranchContext }) => PlayerInput | ScriptInput;
   onDone?: unknown;
 };
 
@@ -77,15 +80,16 @@ function transitions(value: unknown): readonly InvokingTransition[] {
 
 const EMPTY_CONTEXT: BranchContext = {};
 
-export function enumeratePlayerStates(
+function enumerateStates<Input extends PlayerInput | ScriptInput>(
   machine: typeof branchMachine,
-): readonly PlayerStateInfo[] {
+  actor: 'player' | 'script',
+): readonly InvokingStateInfo<Input>[] {
   const states = rawConfig(machine).states ?? {};
   return Object.entries(states).flatMap(([stateId, state]) => {
     const invoke = state.invoke;
-    if (invoke?.src !== 'player' || invoke.input === undefined) return [];
-    const getInput = (context: BranchContext): PlayerInput =>
-      invoke.input?.({ context }) as PlayerInput;
+    if (invoke?.src !== actor || invoke.input === undefined) return [];
+    const getInput = (context: BranchContext): Input =>
+      invoke.input?.({ context }) as Input;
     const input = getInput(EMPTY_CONTEXT);
     return [
       {
@@ -96,6 +100,14 @@ export function enumeratePlayerStates(
       },
     ];
   });
+}
+
+export function enumeratePlayerStates(machine: typeof branchMachine) {
+  return enumerateStates<PlayerInput>(machine, 'player');
+}
+
+export function enumerateScriptStates(machine: typeof branchMachine) {
+  return enumerateStates<ScriptInput>(machine, 'script');
 }
 
 export function enumerateAwaitBossReply(

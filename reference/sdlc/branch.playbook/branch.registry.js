@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 import createPlaybookRuntime from './branch.playbook.js';
-// BRANCH's one Coder call is its only round: the branching call that reads
-// the issue and creates and checks out the branch.
+// Only the naming decision invokes Coder.
 export const branchStateCountLabels = {
     createBranch: 'branching round',
 };
-export const branchCopyPasteGuardNames = ['branched'];
+export const branchCopyPasteGuardNames = ['newBranch', 'continueBranch'];
 function countNoun(count, singular, plural = `${singular}s`) {
     return `${count} ${count === 1 ? singular : plural}`;
 }
@@ -43,7 +42,7 @@ export function validateBranchOptions(optionSlice) {
 export const branchPlaybookRegistryEntry = {
     id: 'branch',
     command: 'branch',
-    intent: 'confirm the pull-request destination and check out a new branch for the issue or request at the current commit, preserving local changes',
+    intent: 'verify the delivery destination and create a new branch or confirm explicit continuation on the named current branch, preserving local changes',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',
@@ -56,7 +55,7 @@ export const branchPlaybookRegistryEntry = {
     validateOptions: validateBranchOptions,
     createRuntime(options, hostCapabilities) {
         return createPlaybookRuntime({
-            configuredOptions: options,
+            configuredOptions: { ...options, cwd: hostCapabilities.authority.cwd },
             hostCapabilities,
         });
     },

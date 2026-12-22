@@ -33,7 +33,7 @@ export interface BranchPlaybookRegistryEntry {
 export declare const branchStateCountLabels: {
     readonly createBranch: "branching round";
 };
-export declare const branchCopyPasteGuardNames: readonly ["branched"];
+export declare const branchCopyPasteGuardNames: readonly ["newBranch", "continueBranch"];
 export declare function branchSavedCountsLine(counts: {
     interruptions: number;
     copyPastes: number;

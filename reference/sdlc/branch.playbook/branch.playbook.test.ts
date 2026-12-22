@@ -2,96 +2,56 @@
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
-
-import {
-  assertPlaybookEffectLedger,
-  emptyPlaybookEffectLedger,
-} from '../../../src/xstate-runtime.js';
+import { assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
 import createPlaybookRuntime, {
-  type PlaybookPorts,
-  type PlaybookSession,
-  type PlayerResult,
+  type PlaybookPorts, type PlaybookRuntime, type PlaybookRuntimeSnapshot,
+  type PlaybookSession, type PlayerResult,
 } from './branch.playbook.js';
+import { branchMachine } from './branch.fsm.js';
 import branchPlaybookRegistryEntry, {
-  branchCopyPasteGuardNames,
-  branchStateCountLabels,
-  validateBranchOptions,
+  branchCopyPasteGuardNames, branchStateCountLabels, validateBranchOptions,
 } from './branch.registry.js';
 import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
 
+vi.setConfig({ testTimeout: 60_000 });
 const BRANCH_NAME = 'issue-12-fix-retry';
 const GITHUB_REPO = 'github.com/example/retry-cli';
-const ISSUE_SUMMARY =
-  'Issue #12: the retry loop never backs off; two comments ask for jitter.';
-const BRANCHED_REPLY = {
-  guard: 'branched',
-  branch: BRANCH_NAME,
-  issueSummary: ISSUE_SUMMARY,
+const ISSUE_SUMMARY = 'Issue #12: the retry loop never backs off; two comments ask for jitter.';
+const NEW_BRANCH = {
+  guard: 'newBranch', branch: BRANCH_NAME, issueNumber: '12', issueSummary: ISSUE_SUMMARY,
+  deliveryRemote: 'origin', deliveryRepository: GITHUB_REPO, deliveryBase: ':default',
 } as const;
-const BRANCHED_DESCRIPTION =
-  'A new branch for the request was created at the current commit and checked out; the workflow returns its exact name, the exact base revision taken from repository authority, and the issue summary.';
-const REFUSED_DESCRIPTION =
-  "No branch was created: Coder reported the failure with its reason, and the workflow fails and reports Coder's complete result to its caller.";
-
-type RepositoryEffect = 'unchanged' | 'branch' | 'commit' | 'worktree';
-
-type PlayerFixture = PlayerResult & {
-  readonly repositoryEffect?: RepositoryEffect;
-};
-
-interface Fixtures {
-  players: PlayerFixture[];
-  judges: unknown[];
-  /** A partially staged tracked file and an untracked file. */
-  dirty: boolean;
-  branchName: string;
+function continuation(branch = 'feature/retry-fix') {
+  const { issueNumber: _issueNumber, ...fields } = NEW_BRANCH;
+  return { ...fields, guard: 'continueBranch', branch };
 }
-
+type RepositoryEffect = 'unchanged' | 'commit' | 'worktree';
+type PlayerFixture = PlayerResult & { readonly repositoryEffect?: RepositoryEffect };
+interface Fixtures { players: PlayerFixture[]; judges: unknown[]; dirty: boolean; unborn: boolean }
 const execFileAsync = promisify(execFile);
+const realGit = (await execFileAsync('which', ['git'])).stdout.trim();
 const tempDirs: string[] = [];
-
+const ORIGINAL_ENV = {
+  PATH: process.env.PATH, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+  GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+};
 afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })),
-  );
+  for (const [key, value] of Object.entries(ORIGINAL_ENV)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  await Promise.all(tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
-
 async function git(repo: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-c', 'commit.gpgsign=false', ...args], {
-    cwd: repo,
-    encoding: 'utf8',
-  });
+  const { stdout } = await execFileAsync(realGit, ['-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
   return stdout.trim();
 }
-
-async function initRepository(): Promise<string> {
-  const repo = await mkdtemp(join(tmpdir(), 'branch-authority-'));
-  tempDirs.push(repo);
-  await git(repo, 'init', '--quiet', '--initial-branch=main');
-  await git(repo, 'config', 'user.name', 'BRANCH Authority Test');
-  await git(repo, 'config', 'user.email', 'branch@example.invalid');
-  await writeFile(join(repo, 'base.txt'), 'base\n', 'utf8');
-  await git(repo, 'add', '--all');
-  await git(repo, 'commit', '--quiet', '-m', 'base');
-  await git(repo, 'remote', 'add', 'origin', `https://${GITHUB_REPO}.git`);
-  return repo;
-}
-
-async function addRemoteCollision(repo: string): Promise<void> {
-  const remote = await mkdtemp(join(tmpdir(), 'branch-remote-'));
-  tempDirs.push(remote);
-  await git(remote, 'init', '--quiet', '--bare', '--initial-branch=main');
-  await git(repo, 'remote', 'set-url', 'origin', remote);
-  await git(repo, 'push', '--quiet', 'origin', `HEAD:refs/heads/${BRANCH_NAME}`);
-}
-
 function effectLedgerService() {
   let ledger = emptyPlaybookEffectLedger();
   return {
@@ -170,699 +130,539 @@ function effectLedgerService() {
   };
 }
 
+// The only substitutes are GitHub and transport. Every local Git operation and
+// every compiled script runs as a real process through the linked runtime.
 async function harness(fixtures: Partial<Fixtures> = {}) {
-  const repo = await initRepository();
-  if (fixtures.dirty === true) {
-    await writeFile(join(repo, 'base.txt'), 'staged contents\n', 'utf8');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'branch-authority-')));
+  tempDirs.push(root);
+  const repo = join(root, 'repo');
+  const remote = join(root, 'remote.git');
+  const shim = join(root, 'bin');
+  await Promise.all([mkdir(repo), mkdir(shim)]);
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  await git(repo, 'init', '--quiet', '--initial-branch=main');
+  await git(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
+  await git(repo, 'config', 'user.name', 'BRANCH Authority Test');
+  await git(repo, 'config', 'user.email', 'branch@example.invalid');
+  await writeFile(join(repo, 'base.txt'), 'base\n');
+  await git(repo, 'add', '--all');
+  if (!fixtures.unborn) await git(repo, 'commit', '--quiet', '-m', 'base');
+  await git(repo, 'remote', 'add', 'origin', `https://${GITHUB_REPO}.git`);
+  if (fixtures.dirty) {
+    await writeFile(join(repo, 'base.txt'), 'staged contents\n');
     await git(repo, 'add', 'base.txt');
-    await writeFile(join(repo, 'base.txt'), 'unstaged contents\n', 'utf8');
-    await writeFile(join(repo, 'scratch.txt'), 'untracked contents\n', 'utf8');
+    await writeFile(join(repo, 'base.txt'), 'unstaged contents\n');
+    await writeFile(join(repo, 'scratch.txt'), 'untracked contents\n');
   }
-  const baseCommit = await git(repo, 'rev-parse', 'HEAD');
+  const baseCommit = fixtures.unborn ? '' : await git(repo, 'rev-parse', 'HEAD');
+  const controlPath = join(root, 'control.json');
+  const logPath = join(root, 'commands.jsonl');
+  const control = {
+    auth: true, repository: 'example/retry-cli', defaultBranch: 'main',
+    repoFailure: false, remoteFailure: false, checkoutFailure: false,
+    detachAfterCheckout: false,
+  };
+  const update = async (changes: Partial<typeof control>) => {
+    Object.assign(control, changes);
+    await writeFile(controlPath, JSON.stringify(control));
+  };
+  await update({});
+  const wrapper = `#!${process.execPath}
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const args = process.argv.slice(2);
+const tool = require('node:path').basename(process.argv[1]);
+const control = JSON.parse(fs.readFileSync(${JSON.stringify(controlPath)}, 'utf8'));
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({tool,args,cwd:process.cwd()})+'\\n');
+if (tool === 'gh') {
+  if (args[0] === 'auth' && args[1] === 'status') process.exit(control.auth ? 0 : 1);
+  if (args[0] === 'repo' && args[1] === 'view') {
+    if (control.repoFailure) process.exit(1);
+    console.log(JSON.stringify({nameWithOwner:control.repository,defaultBranchRef:{name:control.defaultBranch}}));
+    process.exit(0);
+  }
+  console.error('unexpected gh command'); process.exit(99);
+}
+if (args[0] === 'ls-remote' && !args.includes('--get-url')) {
+  if (control.remoteFailure) { console.error('remote lookup failed'); process.exit(128); }
+  const urlIndex = args.indexOf('--') >= 0 ? args.indexOf('--')+1 : 2;
+  args[urlIndex] = ${JSON.stringify(remote)};
+}
+if (args[0] === 'switch' && args.includes('-c') && control.checkoutFailure) {
+  console.error('checkout deliberately failed'); process.exit(1);
+}
+const result = cp.spawnSync(${JSON.stringify(realGit)}, args, {stdio:'inherit'});
+if (result.status === 0 && args[0] === 'switch' && args.includes('-c') && control.detachAfterCheckout)
+  cp.spawnSync(${JSON.stringify(realGit)}, ['checkout','--quiet','--detach','HEAD'], {stdio:'inherit'});
+process.exit(result.status === null ? 1 : result.status);
+`;
+  await Promise.all(['gh', 'git'].map(async (name) => {
+    const path = join(shim, name); await writeFile(path, wrapper); await chmod(path, 0o755);
+  }));
+  process.env.PATH = `${shim}${delimiter}${ORIGINAL_ENV.PATH ?? ''}`;
   const ledgerService = effectLedgerService();
-  const players = [...(fixtures.players ?? [])];
-  const judges = [...(fixtures.judges ?? [])];
-  const playerCalls: Array<{
-    playerId: string;
-    prompt: string;
-    resume: string | false;
-    freshPrompt?: string;
-  }> = [];
+  const players = [...(fixtures.players ?? [{ status: 'ok', finalText: 'Use the selected name. This presentation is not a script result.' }])];
+  const judges = [...(fixtures.judges ?? [NEW_BRANCH])];
+  const playerCalls: Array<{ playerId: string; prompt: string; resume: string | false; freshPrompt?: string }> = [];
   const judgePrompts: string[] = [];
   const statuses: string[] = [];
   const telemetry: Array<{ topic: string; payload: unknown }> = [];
-  let effectIndex = 0;
-  const applyRepositoryEffect = async (
-    effect: RepositoryEffect,
-  ): Promise<void> => {
-    effectIndex += 1;
-    if (effect === 'unchanged') return;
-    if (effect === 'branch') {
-      // The real branching effect: a new branch at HEAD, checked out. It
-      // moves only the symbolic ref, so the receipt must still prove
-      // `unchanged` (DR-040 compares HEAD by OID and excludes Git
-      // administrative data from the projection).
-      await git(
-        repo,
-        'checkout',
-        '--quiet',
-        '-b',
-        fixtures.branchName ?? BRANCH_NAME,
-      );
-      return;
-    }
-    if (effect === 'worktree') {
-      await writeFile(join(repo, `effect-${effectIndex}.txt`), 'changed\n');
-      return;
-    }
-    await git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'branching');
-  };
   const ports: PlaybookPorts = {
     async callPlayer(playerId, prompt, _signal, options) {
-      playerCalls.push({
-        playerId,
-        prompt,
-        resume: options.resume,
-        ...(options.freshPrompt === undefined
-          ? {}
-          : { freshPrompt: options.freshPrompt }),
-      });
+      playerCalls.push({ playerId, prompt, resume: options.resume, ...(options.freshPrompt === undefined ? {} : { freshPrompt: options.freshPrompt }) });
       const fixture = players.shift();
       if (fixture === undefined) throw new Error('missing player fixture');
-      // BRANCH owns no repository commit, so fixtures default to the
-      // unchanged repository the governed disposition requires.
       const { repositoryEffect = 'unchanged', ...result } = fixture;
-      await applyRepositoryEffect(repositoryEffect);
+      if (repositoryEffect === 'worktree') await writeFile(join(repo, 'stray.txt'), 'changed\n');
+      if (repositoryEffect === 'commit') await git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'foreign');
       return result;
     },
-    async callCaptain() {
-      throw new Error('BRANCH has no direct Captain state');
-    },
+    async callCaptain() { throw new Error('BRANCH has no direct Captain state'); },
     async callJudge(prompt) {
       judgePrompts.push(prompt);
       if (judges.length === 0) throw new Error('missing judge fixture');
       return JSON.stringify(judges.shift());
     },
-    async callPlaybook() {
-      throw new Error('BRANCH must not call another playbook');
-    },
-    async emitStatus(message) {
-      statuses.push(message);
-    },
-    async emitTelemetry(event) {
-      telemetry.push(event);
-    },
+    async callPlaybook() { throw new Error('BRANCH must not call another playbook'); },
+    async emitStatus(message) { statuses.push(message); },
+    async emitTelemetry(event) { telemetry.push(event); },
   };
   const capabilities = await createRepositoryEffectCapabilities({
     cwd: repo,
-    catalog: {
-      branch: {
-        id: 'branch',
-        artifactSchema: 3,
-        requiredRoleIds: ['coder'],
-        concurrentRoleSets: [],
-      },
-    },
+    catalog: { branch: { id: 'branch', artifactSchema: 3, requiredRoleIds: ['coder'], concurrentRoleSets: [] } },
     sessionId: '20000000-0000-4000-8000-000000000001',
     sessionLease: {
       sessionId: '20000000-0000-4000-8000-000000000001',
-      ownerToken: '30000000-0000-4000-8000-000000000001',
-      assertOwner: async () => undefined,
+      ownerToken: '30000000-0000-4000-8000-000000000001', assertOwner: async () => undefined,
     },
     createWriteAhead: () => ledgerService,
   });
   return {
-    repo,
-    baseCommit,
-    ports,
-    playerCalls,
-    judgePrompts,
-    statuses,
-    telemetry,
+    repo, remote, baseCommit, ports, playerCalls, judgePrompts, statuses, telemetry,
     effectLedger: ledgerService,
-    hostCapabilities: capabilities.branch,
+    // Captain derives this host hook from the registry. Bind the same real
+    // repository prerequisite for direct runtime entry rather than bypass it.
+    hostCapabilities: {
+      ...capabilities.branch,
+      async preparePlayerEntry({ sourceStateId, signal }: { sourceStateId: string; signal: AbortSignal }) {
+        const entries: Readonly<Record<string, 'existing-work'>> = branchPlaybookRegistryEntry.repositoryEntry;
+        const mode = entries[sourceStateId];
+        if (mode === undefined) return;
+        const entry = await capabilities.branch.repository.prepareEntry(mode, signal);
+        if (entry.status === 'failed') {
+          const { phase, reason } = entry.cause;
+          throw attachPlaybookFailureCause(new Error(reason), {
+            code: 'repository-entry-failed', evidence: { phase, reason },
+          });
+        }
+      },
+    }, update,
+    async commands(): Promise<Array<{ tool: string; args: string[]; cwd: string }>> {
+      return (await readFile(logPath, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    },
   };
 }
-
 type BranchHarness = Awaited<ReturnType<typeof harness>>;
-
-function linkedRuntime(host: BranchHarness, options: unknown = {}) {
-  return createPlaybookRuntime({
-    configuredOptions: options,
-    hostCapabilities: host.hostCapabilities,
-  });
+function linkedRuntime(host: BranchHarness, options: unknown = { cwd: host.repo }) {
+  return createPlaybookRuntime({ configuredOptions: options, hostCapabilities: host.hostCapabilities });
 }
-
-function acceptedOutcomes(host: BranchHarness): unknown[] {
-  return host.telemetry
-    .filter(({ topic }) => topic === 'playbook.trace')
-    .map(({ payload }) => payload as { type?: string; payload?: unknown })
-    .filter(({ type }) => type === 'outcome.accepted')
-    .map(({ payload }) => payload);
-}
-
-function receiptClassifications(host: BranchHarness): readonly (string | undefined)[] {
-  return host.effectLedger
-    .snapshot()
-    .boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification);
-}
-
 function rootSession(ports: PlaybookPorts): PlaybookSession {
   return {
-    sessionId: '40000000-0000-4000-8000-000000000001',
-    playbookId: 'branch',
-    rootSessionId: '40000000-0000-4000-8000-000000000001',
-    depth: 0,
-    roleBindings: {
-      coder: { playerId: 'dev.coder', promptIdentity: 'GPT-5.6 Sol' },
-    },
-    ports,
+    sessionId: '40000000-0000-4000-8000-000000000001', playbookId: 'branch',
+    rootSessionId: '40000000-0000-4000-8000-000000000001', depth: 0,
+    roleBindings: { coder: { playerId: 'dev.coder', promptIdentity: 'GPT-5.6 Sol' } }, ports,
   };
+}
+function acceptedOutcomes(host: BranchHarness): unknown[] {
+  return host.telemetry.filter(({ topic }) => topic === 'playbook.trace')
+    .map(({ payload }) => payload as { type?: string; payload?: unknown })
+    .filter(({ type }) => type === 'outcome.accepted').map(({ payload }) => payload);
+}
+function receiptClassifications(host: BranchHarness) {
+  return host.effectLedger.snapshot().boundaries.map(({ physicalReceipt }) => physicalReceipt?.classification);
+}
+function scripts(host: BranchHarness) {
+  return host.telemetry.filter(({ topic }) => topic === 'playbook.script').map(({ payload }) => payload as {
+    stateId: string; sourceItem: string; command: string; exitStatus: number; output: string;
+  });
+}
+async function projection(host: BranchHarness) {
+  return {
+    head: await git(host.repo, 'rev-parse', 'HEAD'), index: await git(host.repo, 'ls-files', '--stage'),
+    status: await git(host.repo, 'status', '--porcelain=v1'),
+    base: await readFile(join(host.repo, 'base.txt'), 'utf8'),
+    scratch: await readFile(join(host.repo, 'scratch.txt'), 'utf8').catch(() => null),
+  };
+}
+function terminalOf(result: Awaited<ReturnType<PlaybookRuntime['handleBossInput']>>) {
+  expect(result.outcome).toBe('terminal');
+  assertWorkflowTerminal('branch', result);
+  if (result.outcome !== 'terminal') throw new Error('expected terminal');
+  const states = branchMachine.config.states as Record<string, { description?: string }>;
+  expect(result.stateDescription).toBe(states[result.terminal.stateId]?.description);
+  expect(result.terminal.description).toBe(result.stateDescription);
+  expect(result.stateDescription).toBeTruthy();
+  return result;
+}
+async function run(host: BranchHarness, request = 'Fix #12.', ports = host.ports) {
+  const runtime = linkedRuntime(host);
+  await runtime.init(rootSession(ports));
+  try { return terminalOf(await runtime.handleBossInput({ text: request, signal: new AbortController().signal })); }
+  finally { await runtime.dispose(); }
+}
+function accepted(guard: string) {
+  return { source: 'createBranch', target: guard === 'newBranch' ? 'checkNewBranch' : guard === 'continueBranch' ? 'checkContinuation' : guard === 'needsBossReply' ? 'awaitBossReply' : 'refused', acceptedOutcome: guard };
 }
 
 describe('linked BRANCH runtime', () => {
-  it('labels only the branching round BRANCH itself owns', () => {
-    expect(branchStateCountLabels).toEqual({ createBranch: 'branching round' });
-    expect(branchCopyPasteGuardNames).toEqual(['branched']);
-  });
-
-  it('advertises the schema-3 local-role manifest', async () => {
+  it('advertises its schema-3 governed entry and naming round', async () => {
     const host = await harness();
+    expect(branchStateCountLabels).toEqual({ createBranch: 'branching round' });
+    expect(branchCopyPasteGuardNames).toEqual(['newBranch', 'continueBranch']);
     expect(branchPlaybookRegistryEntry).toMatchObject({
-      id: 'branch',
-      command: 'branch',
-      artifactSchema: 3,
-      runtimeProfile: {
-        kind: 'shared-factory',
-        compat: { artifactSchema: 3, runtimeAbi: 1 },
-      },
-      requiredRoleIds: ['coder'],
-      concurrentRoleSets: [],
+      id: 'branch', command: 'branch', artifactSchema: 3,
+      runtimeProfile: { kind: 'shared-factory', compat: { artifactSchema: 3, runtimeAbi: 1 } },
+      requiredRoleIds: ['coder'], concurrentRoleSets: [], repositoryEntry: { createBranch: 'existing-work' },
     });
-    expect(branchPlaybookRegistryEntry.runtimeProfile.compat).toBe(
-      createPlaybookRuntime.compat,
-    );
+    expect(branchPlaybookRegistryEntry.runtimeProfile.compat).toBe(createPlaybookRuntime.compat);
     expect(validateBranchOptions(undefined)).toEqual({});
-    expect(() => validateBranchOptions({ extra: 1 })).toThrow(
-      'captain.options.playbooks.branch.options.extra',
-    );
-    expect(
-      branchPlaybookRegistryEntry.createRuntime(
-        validateBranchOptions({}),
-        host.hostCapabilities,
-      ),
-    ).toBeDefined();
-    expect(() => linkedRuntime(host, { cwd: host.repo })).toThrow(
-      /runtime options\.cwd is not declared/,
-    );
+    expect(() => validateBranchOptions({ cwd: host.repo })).toThrow('captain.options.playbooks.branch.options.cwd');
+    expect(branchPlaybookRegistryEntry.createRuntime(validateBranchOptions({}), host.hostCapabilities)).toBeDefined();
+    expect(() => linkedRuntime(host, { extra: true })).toThrow(/runtime options.extra is not declared/);
   });
 
-  it.each<{
-    tree: string;
-    dirty: boolean;
-    nested?: boolean;
-    request?: string;
-    branchName?: string;
-    issueSummary?: string;
-  }>([
-    { tree: 'a clean tree', dirty: false },
-    { tree: 'the same clean tree on nested entry', dirty: false, nested: true },
-    { tree: 'a tree with staged, unstaged, and untracked changes', dirty: true },
-    {
-      tree: 'a clean tree with no issue named',
-      dirty: false,
-      request: 'Add jitter to CLI retries.\nKeep the CLI stable.',
-      branchName: 'jitter-cli-retries',
-      issueSummary: 'Add jitter to CLI retries while preserving CLI behavior.',
-    },
-  ])(
-    'branches under an unchanged receipt over $tree and returns the receipt-observed base revision',
-    async ({
-      dirty,
-      nested = false,
-      request = `Fix #12 for ${GITHUB_REPO} against main.\nKeep the CLI stable.`,
-      branchName = BRANCH_NAME,
-      issueSummary = ISSUE_SUMMARY,
-    }) => {
-      const candidate = { guard: 'branched', branch: branchName, issueSummary };
-      const host = await harness({
-        dirty,
-        branchName,
-        players: [
-          {
-            status: 'ok',
-            finalText:
-              `Created and checked out ${branchName} from the current commit.\n${issueSummary}`,
-            resumeToken: 'coder-1',
-            repositoryEffect: 'branch',
-          },
-        ],
-        judges: [candidate],
-      });
-      const runtime = linkedRuntime(host);
-      const session = rootSession(host.ports);
-      const parentId = '50000000-0000-4000-8000-000000000002';
-      await runtime.init(nested ? {
-        ...session, rootSessionId: parentId, parentSessionId: parentId,
-        parentCallId: 'issue-triage', depth: 1,
-      } : session);
-
-      const status = await git(host.repo, 'status', '--porcelain=v1');
-      expect(status).toBe(dirty ? 'MM base.txt\n?? scratch.txt' : '');
-      const index = await git(host.repo, 'ls-files', '--stage');
-      expect(await git(host.repo, 'show', ':base.txt')).toBe(
-        dirty ? 'staged contents' : 'base',
-      );
-      const worktreePaths = dirty ? ['base.txt', 'scratch.txt'] : ['base.txt'];
-      const contents = await Promise.all(
-        worktreePaths.map((path) => readFile(join(host.repo, path))),
-      );
-      const refs = (await git(host.repo, 'show-ref')).split('\n');
-
-      const result = await runtime.handleBossInput({
-        text: request,
-        signal: new AbortController().signal,
-      });
-
-      expect(result.outcome).toBe('terminal');
-      assertWorkflowTerminal('branch', result);
-      if (result.outcome !== 'terminal') throw new Error('expected terminal');
-      expect(result.stateDescription).toBe(BRANCHED_DESCRIPTION);
-      // DR-048: the reached final state's compiled kind is the run's
-      // published outcome, read from the artifact rather than any reply.
-      expect(result.terminal).toEqual({
-        stateId: 'branched',
-        kind: 'success',
-        description: BRANCHED_DESCRIPTION,
-      });
-      // DR-045: the base revision is the unchanged receipt's observed HEAD —
-      // the judge reply named no revision, so only the receipt can supply it.
-      expect(result.output).toEqual({
-        status: 'branched',
-        branch: branchName,
-        baseRevision: host.baseCommit,
-        issueSummary,
-      });
-      expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(
-        branchName,
-      );
-      expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(host.baseCommit);
-      expect((await git(host.repo, 'show-ref')).split('\n').sort()).toEqual(
-        [...refs, `${host.baseCommit} refs/heads/${branchName}`].sort(),
-      );
-      expect(await git(host.repo, 'status', '--porcelain=v1')).toBe(status);
-      expect(await git(host.repo, 'ls-files', '--stage')).toBe(index);
-      expect(
-        await Promise.all(
-          worktreePaths.map((path) => readFile(join(host.repo, path))),
-        ),
-      ).toEqual(contents);
+  it.each([false, true])('preserves clean/dirty Git through both new naming forms and exact continuation (dirty=%s)', async (dirty) => {
+    for (const mode of ['issue', 'request', 'continue'] as const) {
+      const branch = mode === 'issue' ? BRANCH_NAME : mode === 'request' ? 'jitter-cli-retries' : "feature/retry's;$()";
+      const candidate = mode === 'continue' ? continuation(branch) : { ...NEW_BRANCH, branch, issueNumber: mode === 'issue' ? '12' : '0' };
+      const host = await harness({ dirty, judges: [candidate] });
+      if (mode === 'continue') await git(host.repo, 'switch', '--quiet', '-c', branch);
+      const before = await projection(host);
+      const refs = (await git(host.repo, 'show-ref')).split('\n').sort();
+      const result = await run(host, mode === 'continue' ? `Finish the delivery on branch ${branch}.` : mode === 'issue' ? 'Fix #12.' : 'Add jitter to CLI retries.');
+      const stateId = mode === 'continue' ? 'continued' : 'branched';
+      expect(result.terminal).toMatchObject({ stateId, kind: 'success' });
+      expect(result.output).toEqual({ status: stateId, branch, baseRevision: host.baseCommit, issueSummary: ISSUE_SUMMARY });
+      expect(await git(host.repo, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${branch}`);
+      expect(await projection(host)).toEqual(before);
+      expect((await git(host.repo, 'show-ref')).split('\n').sort()).toEqual(mode === 'continue' ? refs : [...refs, `${host.baseCommit} refs/heads/${branch}`].sort());
       expect(host.playerCalls).toHaveLength(1);
-      // The port receives the canonical local role id; the host binding maps
-      // it to the stable `dev.coder` player.
-      expect(host.playerCalls[0]).toMatchObject({
-        playerId: 'coder',
-        resume: false,
-      });
-      const prompt = host.playerCalls[0]?.prompt;
-      expect(prompt).toContain(
-        `> Original request: ${request.replaceAll('\n', '\n> ')}`,
-      );
-      expect(prompt).toContain(
-        '`gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef`',
-      );
-      expect(prompt).toContain(
-        'resolve a bare issue number in the confirmed repository with `--repo`',
-      );
-      expect(prompt).not.toContain('Output shall include');
-      // The judge is asked for the guard and the two semantic fields only;
-      // the effect-owned base revision is named as runtime-supplied.
       expect(host.judgePrompts).toHaveLength(1);
-      expect(host.judgePrompts[0]).toContain(
-        '{ "guard": "branched", "branch": <exact branch name>, "issueSummary": <concise summary of the issue and its comments, or of the request when no issue is named> }',
-      );
-      expect(host.judgePrompts[0]).toContain('`baseRevision` (effect-owned)');
-      expect(host.judgePrompts[0]).toContain('`coderOutput` (presentation-owned)');
-      expect(host.statuses).toContain('→ branched');
-      expect(acceptedOutcomes(host)).toEqual([
-        {
-          source: 'createBranch',
-          target: 'branched',
-          acceptedOutcome: 'branched',
-        },
-      ]);
+      expect(acceptedOutcomes(host)).toEqual([accepted(candidate.guard)]);
+      expect(host.statuses).toContain(`→ ${candidate.guard}`);
       expect(receiptClassifications(host)).toEqual(['unchanged']);
-      expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({
-        semanticCandidate: candidate,
-        physicalReceipt: { after: { head: host.baseCommit } },
-      });
+      expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({ semanticCandidate: candidate, physicalReceipt: { after: { head: host.baseCommit } } });
       expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
-      const view = runtime.describe!();
-      expect(view.state.stateId).toBe('branched');
-      expect(view.stateDescription).toBe(BRANCHED_DESCRIPTION);
-      await runtime.dispose();
-    },
-  );
+      expect(scripts(host).map(({ stateId, exitStatus }) => ({ stateId, exitStatus }))).toEqual(mode === 'continue' ? [{ stateId: 'checkContinuation', exitStatus: 0 }] : [{ stateId: 'checkNewBranch', exitStatus: 0 }, { stateId: 'switchNewBranch', exitStatus: 0 }]);
+      const commands = await host.commands();
+      expect(commands.every(({ cwd }) => cwd === host.repo)).toBe(true);
+      expect(commands.filter(({ tool }) => tool === 'gh').map(({ args }) => args)).toContainEqual(['auth', 'status', '--hostname', 'github.com']);
+      expect(commands.filter(({ tool }) => tool === 'gh').map(({ args }) => args)).toContainEqual(['repo', 'view', GITHUB_REPO, '--json', 'nameWithOwner,defaultBranchRef']);
+      const switches = commands.filter(({ tool, args }) => tool === 'git' && args[0] === 'switch');
+      expect(switches).toHaveLength(mode === 'continue' ? 0 : 1);
+      if (mode !== 'continue') expect(commands.map(({ args }) => args)).toContainEqual(['ls-remote', '--heads', '--', `https://${GITHUB_REPO}.git`, `refs/heads/${branch}`]);
+      expect(JSON.stringify(result.output)).not.toContain('presentation');
+    }
+  });
 
-  it.each<{
-    obstacle: string;
-    request?: string;
-    report: string;
-    collision?: 'local' | 'remote';
-  }>([
-    {
-      obstacle: 'unauthenticated gh',
-      report: 'GitHub CLI has no authenticated account for github.com.\nI created no branch.',
-    },
-    {
-      obstacle: 'a repository mismatch',
-      request: 'Fix #12 for github.com/example/another-repo against main.',
-      report: `The delivery remote points to ${GITHUB_REPO}, but the request names github.com/example/another-repo.\nI created no branch.`,
-    },
-    {
-      obstacle: 'a default-base mismatch',
-      request: `Fix #12 for ${GITHUB_REPO} against stable.`,
-      report: `The request names stable, but the default branch for ${GITHUB_REPO} is main.\nI created no branch.`,
-    },
-    {
-      obstacle: 'an unreadable issue',
-      request: `Fix the retry bug described at https://${GITHUB_REPO}/issues/12`,
-      report: 'GitHub denied access to issue #12 and its comments.\nNo branch was created.',
-    },
-    {
-      obstacle: 'a local branch collision',
-      report: `The local branch ${BRANCH_NAME} already exists.\nNo branch was created.`,
-      collision: 'local',
-    },
-    {
-      obstacle: 'a remote branch collision',
-      report: `Origin already has the branch ${BRANCH_NAME}.\nNo branch was created.`,
-      collision: 'remote',
-    },
-  ])("refuses $obstacle and relays Coder's complete report", async ({
-    request = 'Fix #12.',
-    report,
-    collision,
-  }) => {
-    const host = await harness({
-      players: [{ status: 'ok', finalText: report, resumeToken: 'coder-1' }],
-      judges: [{ guard: 'refused' }],
-    });
-    if (collision === 'local') await git(host.repo, 'branch', BRANCH_NAME);
-    if (collision === 'remote') await addRemoteCollision(host.repo);
-    const refs = await git(host.repo, 'show-ref');
-    const remoteRefs = collision === 'remote'
-      ? await git(host.repo, 'ls-remote', '--heads', 'origin')
-      : undefined;
-    if (collision === 'local') {
-      expect(refs).toContain(`${host.baseCommit} refs/heads/${BRANCH_NAME}`);
-    }
-    if (collision === 'remote') {
-      expect(refs).not.toContain(`refs/heads/${BRANCH_NAME}`);
-      expect(remoteRefs).toContain(`${host.baseCommit}\trefs/heads/${BRANCH_NAME}`);
-    }
+  it('uses the same governed naming and script entry as a nested BRANCH', async () => {
+    const host = await harness({ dirty: true });
     const runtime = linkedRuntime(host);
-    await runtime.init(rootSession(host.ports));
-
-    const result = await runtime.handleBossInput({
-      text: request,
-      signal: new AbortController().signal,
-    });
-
-    expect(result.outcome).toBe('terminal');
-    assertWorkflowTerminal('branch', result);
-    if (result.outcome !== 'terminal') throw new Error('expected terminal');
-    expect(result.stateDescription).toBe(REFUSED_DESCRIPTION);
-    expect(result.terminal).toEqual({
-      stateId: 'refused',
-      kind: 'failure',
-      description: REFUSED_DESCRIPTION,
-    });
-    // The verbatim report is runtime-owned: the judge reply carried the
-    // guard alone and the player's canonical final text fills the field.
-    expect(result.output).toEqual({ status: 'refused', coderOutput: report });
-    expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
-    expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(host.baseCommit);
-    expect(await git(host.repo, 'show-ref')).toBe(refs);
-    if (collision === 'remote') {
-      expect(await git(host.repo, 'ls-remote', '--heads', 'origin')).toBe(remoteRefs);
-    }
-    expect(host.playerCalls).toHaveLength(1);
-    expect(host.playerCalls[0]?.prompt).toContain(`> Original request: ${request}`);
-    expect(host.judgePrompts).toHaveLength(1);
-    expect(host.judgePrompts[0]).toContain('{ "guard": "refused" }');
-    expect(host.statuses).toContain('→ refused');
-    expect(acceptedOutcomes(host)).toEqual([
-      { source: 'createBranch', target: 'refused', acceptedOutcome: 'refused' },
-    ]);
+    const parentId = '50000000-0000-4000-8000-000000000002';
+    await runtime.init({ ...rootSession(host.ports), rootSessionId: parentId, parentSessionId: parentId, parentCallId: 'delivery-entry', depth: 1 });
+    const before = await projection(host);
+    const result = terminalOf(await runtime.handleBossInput({ text: 'Fix #12.', signal: new AbortController().signal }));
+    expect(result.output).toEqual({ status: 'branched', branch: BRANCH_NAME, baseRevision: host.baseCommit, issueSummary: ISSUE_SUMMARY });
+    expect(await projection(host)).toEqual(before);
     expect(receiptClassifications(host)).toEqual(['unchanged']);
-    expect(runtime.describe!().state.stateId).toBe('refused');
+    expect(scripts(host).map(({ stateId }) => stateId)).toEqual(['checkNewBranch', 'switchNewBranch']);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(host.judgePrompts).toHaveLength(1);
     await runtime.dispose();
   });
 
-  // Under BRANCH's all-`unchanged` authority, any repository delta during the
-  // branching call — a commit or a bare worktree edit alike — is change the
-  // declared disposition cannot own, so it classifies as foreign and parks.
   it.each([
-    ['commit', 'concurrent-or-foreign-change'],
-    ['worktree', 'concurrent-or-foreign-change'],
-  ] as const)(
-    'parks a branching call that mutates the repository (%s) as unresolved',
-    async (repositoryEffect, classification) => {
-      const host = await harness({
-        players: [
-          {
-            status: 'ok',
-            finalText: `Created ${BRANCH_NAME} and touched files.`,
-            repositoryEffect,
-          },
-        ],
-        judges: [BRANCHED_REPLY],
-      });
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
+    ['bare issue', 'Fix #12.'],
+    ['issue URL', `Fix https://${GITHUB_REPO}/issues/12.`],
+    ['prior issue facts', `Fix #12. Successfully read issue and comments: ${ISSUE_SUMMARY}`],
+  ])('names a settled request once with %s context', async (_label, request) => {
+    const host = await harness();
+    await run(host, request);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(host.playerCalls[0]).toMatchObject({ playerId: 'coder', resume: false });
+    const prompt = host.playerCalls[0]!.prompt;
+    expect(prompt).toContain(request);
+    expect(prompt).toMatch(/read.only/);
+    expect(prompt).toContain('gh issue view --comments --json title,body,comments');
+    expect(prompt).toContain('--repo');
+    expect(prompt).toMatch(/reuse|Reuse/);
+    expect(prompt).toContain('issue-N-short-kebab-slug');
+    expect(prompt).toMatch(/explicit/i);
+    expect(host.judgePrompts).toHaveLength(1);
+    expect(host.judgePrompts[0]).toContain('`baseRevision` (effect-owned)');
+    expect(host.judgePrompts[0]).toContain('newBranch');
+    expect(host.judgePrompts[0]).toContain('continueBranch');
+    expect((await host.commands()).filter(({ tool }) => tool === 'gh').every(({ args }) => args[0] !== 'issue')).toBe(true);
+  });
 
-      const result = await runtime.handleBossInput({
-        text: 'Fix #12.',
-        signal: new AbortController().signal,
-      });
+  it('parks missing repository HEAD at target before naming or scripts', async () => {
+    const host = await harness({ unborn: true });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    const result = await runtime.handleBossInput({ text: 'Fix #12.', signal: new AbortController().signal });
+    expect(result).toMatchObject({ outcome: 'failed', error: { cause: { code: 'repository-entry-failed', evidence: { phase: 'target' } } } });
+    expect(host.playerCalls).toEqual([]);
+    expect(host.judgePrompts).toEqual([]);
+    expect(scripts(host)).toEqual([]);
+    expect(await git(host.repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
+    await runtime.dispose();
+  });
 
-      expect(result).toMatchObject({
-        outcome: 'failed',
-        state: { stateId: 'failed' },
-      });
-      expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-        ...(repositoryEffect === 'worktree' ? ['retry:restored-step'] : []),
-        'reconcile:unresolved-effect',
-        'abandon:unresolved-effect',
-      ]);
-      expect(receiptClassifications(host)).toEqual([classification]);
-      expect(acceptedOutcomes(host)).toEqual([]);
-      expect(host.statuses).not.toContain('→ branched');
-      await runtime.dispose();
+  it('returns the complete unreadable-issue refusal without running scripts', async () => {
+    const report = 'GitHub denied access to issue #12 and its comments.\nNo name can be selected.';
+    const host = await harness({ players: [{ status: 'ok', finalText: report }], judges: [{ guard: 'refused' }] });
+    const before = await projection(host);
+    const result = await run(host);
+    expect(result.terminal).toMatchObject({ stateId: 'refused', kind: 'failure' });
+    expect(result.output).toEqual({ status: 'refused', coderOutput: report });
+    expect(scripts(host)).toEqual([]);
+    expect(acceptedOutcomes(host)).toEqual([accepted('refused')]);
+    expect(host.statuses).toContain('→ refused');
+    expect(receiptClassifications(host)).toEqual(['unchanged']);
+    expect(await projection(host)).toEqual(before);
+  });
+
+  const refusalCases = [
+    'authentication', 'repository lookup', 'repository mismatch', 'push mismatch', 'base mismatch',
+    'missing default', 'HEAD drift', 'invalid literal', 'invalid issue number', 'invalid issue name', 'invalid request name',
+    'local collision', 'remote collision', 'remote lookup', 'current branch collision',
+    'missing continuation', 'different continuation', 'detached continuation', 'default continuation',
+  ] as const;
+  it.each(refusalCases)('refuses %s mechanically without switching, creation or fallback', async (obstacle) => {
+    const isContinuation = obstacle.includes('continuation');
+    let candidate: Record<string, string> = isContinuation ? continuation() : { ...NEW_BRANCH };
+    if (obstacle === 'invalid literal') candidate.branch = 'issue-12-bad..ref';
+    if (obstacle === 'invalid issue number') candidate.issueNumber = 'twelve';
+    if (obstacle === 'invalid issue name') candidate.branch = 'issue-13-other';
+    if (obstacle === 'invalid request name') candidate = { ...NEW_BRANCH, issueNumber: '0', branch: 'Feature/retry' };
+    if (obstacle === 'base mismatch') candidate.deliveryBase = 'stable';
+    if (obstacle === 'current branch collision') candidate = { ...NEW_BRANCH, branch: 'main', issueNumber: '0' };
+    if (obstacle === 'default continuation') candidate = continuation('main');
+    const host = await harness({ dirty: true, judges: [candidate] });
+    if (obstacle === 'authentication') await host.update({ auth: false });
+    if (obstacle === 'repository lookup') await host.update({ repoFailure: true });
+    if (obstacle === 'repository mismatch') await host.update({ repository: 'example/another-repo' });
+    if (obstacle === 'push mismatch') await git(host.repo, 'remote', 'set-url', '--push', 'origin', 'https://github.com/example/another-repo.git');
+    if (obstacle === 'missing default') await host.update({ defaultBranch: '' });
+    if (obstacle === 'local collision') await git(host.repo, 'branch', BRANCH_NAME);
+    if (obstacle === 'remote collision') await git(host.repo, 'push', '--quiet', host.remote, `HEAD:refs/heads/${BRANCH_NAME}`);
+    if (obstacle === 'remote lookup') await host.update({ remoteFailure: true });
+    if (obstacle === 'different continuation' || obstacle === 'detached continuation') await git(host.repo, 'branch', candidate.branch!);
+    if (obstacle === 'detached continuation') await git(host.repo, 'checkout', '--quiet', '--detach', 'HEAD');
+    const before = await projection(host);
+    let refs = await git(host.repo, 'show-ref');
+    const remoteRefs = await git(host.remote, 'for-each-ref');
+    let checkBaseline = before;
+    const ports: PlaybookPorts = {
+      ...host.ports,
+      async recordStep(step) {
+        if (obstacle === 'HEAD drift' && step.kind === 'script' && step.result === undefined && step.stateId === 'checkNewBranch') {
+          await git(host.repo, 'commit', '--quiet', '--allow-empty', '-m', 'concurrent HEAD');
+          checkBaseline = await projection(host);
+          refs = await git(host.repo, 'show-ref');
+        }
+      },
+    };
+    const result = await run(host, isContinuation ? `Finish delivery on ${candidate.branch}.` : 'Fix #12.', ports);
+    expect(result.terminal).toMatchObject({ stateId: 'checksRefused', kind: 'failure' });
+    expect(result.output).toEqual({ status: 'refused', reason: isContinuation ? 'continuation-checks-failed' : 'new-branch-checks-failed' });
+    expect(await projection(host)).toEqual(checkBaseline);
+    expect(await git(host.repo, 'show-ref')).toBe(refs);
+    expect(await git(host.remote, 'for-each-ref')).toBe(remoteRefs);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(host.judgePrompts).toHaveLength(1);
+    expect(scripts(host)).toHaveLength(1);
+    expect(scripts(host)[0]).toMatchObject({ stateId: isContinuation ? 'checkContinuation' : 'checkNewBranch', exitStatus: 1 });
+    expect((await host.commands()).filter(({ args }) => args[0] === 'switch')).toEqual([]);
+    expect(acceptedOutcomes(host)).toEqual([accepted(candidate.guard!)]);
+    expect(receiptClassifications(host)).toEqual(['unchanged']);
+  });
+
+  it.each(['checkout fails', 'checkout confirmation fails', 'HEAD changes', 'local name appears', 'remote name appears', 'push destination changes', 'remote lookup fails'] as const)(
+    'rechecks the write step and returns checkoutUnconfirmed when %s', async (failure) => {
+      const host = await harness({ dirty: true });
+      if (failure === 'checkout fails') await host.update({ checkoutFailure: true });
+      if (failure === 'checkout confirmation fails') await host.update({ detachAfterCheckout: true });
+      let baseline = await projection(host);
+      const ports: PlaybookPorts = {
+        ...host.ports,
+        async recordStep(step) {
+          if (step.kind !== 'script' || step.stateId !== 'switchNewBranch' || step.result !== undefined) return;
+          if (failure === 'HEAD changes') { await git(host.repo, 'commit', '--quiet', '--allow-empty', '-m', 'concurrent HEAD'); baseline = await projection(host); }
+          if (failure === 'local name appears') await git(host.repo, 'branch', BRANCH_NAME);
+          if (failure === 'remote name appears') await git(host.repo, 'push', '--quiet', host.remote, `HEAD:refs/heads/${BRANCH_NAME}`);
+          if (failure === 'push destination changes') await git(host.repo, 'remote', 'set-url', '--push', 'origin', 'https://github.com/example/other.git');
+          if (failure === 'remote lookup fails') await host.update({ remoteFailure: true });
+        },
+      };
+      const result = await run(host, 'Fix #12.', ports);
+      expect(result.terminal).toMatchObject({ stateId: 'checkoutUnconfirmed', kind: 'failure' });
+      expect(result.output).toEqual({ status: 'checkout-unconfirmed', branch: BRANCH_NAME });
+      expect(await projection(host)).toEqual(baseline);
+      expect(scripts(host).map(({ stateId, exitStatus }) => ({ stateId, exitStatus }))).toEqual([{ stateId: 'checkNewBranch', exitStatus: 0 }, { stateId: 'switchNewBranch', exitStatus: 1 }]);
+      expect(host.playerCalls).toHaveLength(1);
+      expect(host.judgePrompts).toHaveLength(1);
     },
   );
 
-  it('rejects a judge-authored base revision instead of trusting prose', async () => {
+  it.each([true, false])('asks once before any script and separately governs its answer (resumed=%s)', async (resumed) => {
+    const question = 'Which repository should receive the branch for issue #12?';
+    const request = 'Fix #12 in either repository.';
+    const answer = `Use ${GITHUB_REPO} against main.`;
     const host = await harness({
       players: [
-        {
-          status: 'ok',
-          finalText: `Created ${BRANCH_NAME} from deadbeef.`,
-          resumeToken: 'coder-1',
-          repositoryEffect: 'branch',
-        },
-      ],
-      // The candidate may carry only the guard plus semantic-owned fields; a
-      // judge-supplied baseRevision is a structural error, and the one
-      // corrective adjudication repeats it, so no outcome is accepted.
-      judges: [
-        { ...BRANCHED_REPLY, baseRevision: 'deadbeef' },
-        { ...BRANCHED_REPLY, baseRevision: 'deadbeef' },
-      ],
+        { status: 'ok', finalText: question, ...(resumed ? { resumeToken: 'coder-question' } : {}) },
+        { status: 'ok', finalText: 'Use the issue branch.', resumeToken: 'coder-named' },
+      ], judges: [{ guard: 'needsBossReply' }, { type: 'BOSS_REPLY' }, NEW_BRANCH],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
+    const before = await projection(host);
+    const parked = await runtime.handleBossInput({ text: request, signal: new AbortController().signal });
+    expect(parked).toMatchObject({ outcome: 'quiescent', state: { stateId: 'awaitBossReply' } });
+    expect(scripts(host)).toEqual([]);
+    expect(await projection(host)).toEqual(before);
+    expect(runtime.exportSnapshot!()?.pendingBossQuestions).toEqual([{ questionId: 'createBranch', asker: { kind: 'role', roleId: 'coder' }, question, sourceItem: 'BRANCH-1' }]);
+    expect(acceptedOutcomes(host)).toEqual([accepted('needsBossReply')]);
+    expect(host.statuses.filter((line) => line.includes(question))).toEqual([`coder asks: ${question}`]);
+    expect(receiptClassifications(host)).toEqual(['unchanged']);
+    const result = terminalOf(await runtime.handleBossInput({ text: answer, signal: new AbortController().signal }));
+    expect(result.output).toEqual({ status: 'branched', branch: BRANCH_NAME, baseRevision: host.baseCommit, issueSummary: ISSUE_SUMMARY });
+    expect(host.playerCalls.map(({ resume }) => resume)).toEqual([false, resumed ? 'coder-question' : false]);
+    const prompt = host.playerCalls[1]!.freshPrompt ?? host.playerCalls[1]!.prompt;
+    expect(prompt).toContain(`Boss ⟶\n${answer}`);
+    expect(prompt).toContain(`? ⟶\n${question}`);
+    expect(prompt).toContain(request);
+    expect(acceptedOutcomes(host)).toEqual([accepted('needsBossReply'), accepted('newBranch')]);
+    expect(receiptClassifications(host)).toEqual(['unchanged', 'unchanged']);
+    expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
+    await runtime.dispose();
+  });
 
-    const result = await runtime.handleBossInput({
-      text: 'Fix #12.',
-      signal: new AbortController().signal,
-    });
+  it.each(['newBranch', 'continueBranch', 'refused', 'needsBossReply'] as const)('requires unchanged repository authority for %s', async (guard) => {
+    for (const repositoryEffect of ['commit', 'worktree'] as const) {
+      const candidate = guard === 'newBranch' ? NEW_BRANCH : guard === 'continueBranch' ? continuation() : { guard };
+      const host = await harness({ players: [{ status: 'ok', finalText: 'Full report or question.', repositoryEffect }], judges: [candidate] });
+      const runtime = linkedRuntime(host);
+      await runtime.init(rootSession(host.ports));
+      const result = await runtime.handleBossInput({ text: 'Fix #12.', signal: new AbortController().signal });
+      expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
+      expect(receiptClassifications(host)).toEqual(['concurrent-or-foreign-change']);
+      expect(acceptedOutcomes(host)).toEqual([]);
+      expect(scripts(host)).toEqual([]);
+      expect(host.statuses).not.toContain(`→ ${guard}`);
+      expect(runtime.describe?.().actions.map(({ id }) => id)).toContain('reconcile:unresolved-effect');
+      await runtime.dispose();
+    }
+  });
 
-    expect(result).toMatchObject({
-      outcome: 'failed',
-      state: { stateId: 'failed' },
-    });
+  it.each([
+    { ...NEW_BRANCH, baseRevision: 'deadbeef' },
+    { ...NEW_BRANCH, issueNumber: 12 },
+    { ...continuation(), issueNumber: '12' },
+  ])('rejects undeclared candidate authority without starting scripts (%j)', async (candidate) => {
+    const host = await harness({ judges: [candidate, candidate] });
+    const runtime = linkedRuntime(host);
+    await runtime.init(rootSession(host.ports));
+    const result = await runtime.handleBossInput({ text: 'Fix #12.', signal: new AbortController().signal });
+    expect(result).toMatchObject({ outcome: 'failed', state: { stateId: 'failed' } });
     expect(host.playerCalls).toHaveLength(1);
     expect(host.judgePrompts).toHaveLength(2);
     expect(acceptedOutcomes(host)).toEqual([]);
-    expect(host.statuses).not.toContain('→ branched');
-    // The receipt proves `unchanged`, so the unresolved adjudication is an
-    // ordinary retryable failure rather than a parked effect envelope.
+    expect(scripts(host)).toEqual([]);
     expect(receiptClassifications(host)).toEqual(['unchanged']);
     expect(runtime.unresolvedEffectEnvelopes?.()).toEqual([]);
-    expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual([
-      'retry:START_BRANCH',
-    ]);
+    expect(host.statuses.some((line) => /^→ (newBranch|continueBranch|refused|needsBossReply)$/.test(line))).toBe(false);
+    expect(runtime.describe?.().actions.map(({ id }) => id)).toEqual(['retry:START_BRANCH']);
     await runtime.dispose();
   });
 
-  it.each([true, false])(
-    'asks Boss once about the destination and continues the original request (resumed=%s)',
-    async (resumed) => {
-      const alternateRepo = 'github.com/example/retry-cli-mirror';
-      const request = `Fix #12 for ${GITHUB_REPO} or ${alternateRepo}.`;
-      const question = `Which repository should receive the branch for issue #12, ${GITHUB_REPO} or ${alternateRepo}?`;
-      const answer = `Use ${GITHUB_REPO} against main.`;
-      const host = await harness({
-        players: [
-          {
-            status: 'ok',
-            finalText: question,
-            ...(resumed ? { resumeToken: 'coder-question' } : {}),
-          },
-          {
-            status: 'ok',
-            finalText: `Created and checked out ${BRANCH_NAME}.\n${ISSUE_SUMMARY}`,
-            resumeToken: 'coder-branched',
-            repositoryEffect: 'branch',
-          },
-        ],
-        judges: [
-          { guard: 'needsBossReply' },
-          { type: 'BOSS_REPLY' },
-          BRANCHED_REPLY,
-        ],
-      });
-      await git(host.repo, 'remote', 'add', 'mirror', `https://${alternateRepo}.git`);
-      const refs = await git(host.repo, 'show-ref');
-      const runtime = linkedRuntime(host);
-      await runtime.init(rootSession(host.ports));
-
-      const parked = await runtime.handleBossInput({
-        text: request,
-        signal: new AbortController().signal,
-      });
-      expect(parked.outcome).toBe('quiescent');
-      expect(parked.state.stateId).toBe('awaitBossReply');
-      expect(host.playerCalls).toHaveLength(1);
-      expect(host.playerCalls[0]?.prompt).toContain(
-        'If the destination, issue, or work is ambiguous, ask Boss one specific question before creating anything.',
-      );
-      expect(host.playerCalls[0]?.prompt).toContain(`> Original request: ${request}`);
-      expect(runtime.exportSnapshot!()?.pendingBossQuestions).toEqual([
-        {
-          questionId: 'createBranch',
-          asker: { kind: 'role', roleId: 'coder' },
-          question,
-          sourceItem: 'BRANCH-1',
-        },
-      ]);
-      expect(host.statuses.filter((status) => status.includes(question))).toEqual([
-        `coder asks: ${question}`,
-      ]);
-      expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
-      expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(host.baseCommit);
-      expect(await git(host.repo, 'show-ref')).toBe(refs);
-      expect(acceptedOutcomes(host)).toEqual([
-        {
-          source: 'createBranch',
-          target: 'awaitBossReply',
-          acceptedOutcome: 'needsBossReply',
-        },
-      ]);
-      // The Coder question is governed `unchanged`, not `deferred`: no
-      // checkpoint-bound logical operation opens for it.
-      expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
-      expect(receiptClassifications(host)).toEqual(['unchanged']);
-
-      const result = await runtime.handleBossInput({
-        text: answer,
-        signal: new AbortController().signal,
-      });
-
-      expect(result.outcome).toBe('terminal');
-      assertWorkflowTerminal('branch', result);
-      if (result.outcome !== 'terminal') throw new Error('expected terminal');
-      expect(result.output).toEqual({
-        status: 'branched',
-        branch: BRANCH_NAME,
-        baseRevision: host.baseCommit,
-        issueSummary: ISSUE_SUMMARY,
-      });
-      expect(host.playerCalls.map(({ resume }) => resume)).toEqual([
-        false,
-        resumed ? 'coder-question' : false,
-      ]);
-      const prompt = host.playerCalls[1]!.prompt;
-      expect(prompt).toContain(`Boss ⟶\n${answer}`);
-      expect(prompt).toContain(`> Original request: ${request}`);
-      expect(prompt.split(request)).toHaveLength(2);
-      expect(prompt.includes(`? ⟶\n${question}`)).toBe(
-        !resumed,
-      );
-      const full = host.playerCalls[1]!.freshPrompt ?? prompt;
-      expect(full).toContain(`? ⟶\n${question}`);
-      expect(full).toContain(`> Original request: ${request}`);
-      expect(await git(host.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(BRANCH_NAME);
-      expect(await git(host.repo, 'rev-parse', 'HEAD')).toBe(host.baseCommit);
-      expect(host.statuses.filter((status) => status.includes(question))).toEqual([
-        `coder asks: ${question}`,
-      ]);
-      expect(host.statuses).toContain('→ branched');
-      expect(acceptedOutcomes(host)).toEqual([
-        {
-          source: 'createBranch',
-          target: 'awaitBossReply',
-          acceptedOutcome: 'needsBossReply',
-        },
-        {
-          source: 'createBranch',
-          target: 'branched',
-          acceptedOutcome: 'branched',
-        },
-      ]);
-      // The answer continuation is its own separately governed unchanged
-      // boundary that keeps the original baseline.
-      expect(receiptClassifications(host)).toEqual(['unchanged', 'unchanged']);
-      expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
-      await runtime.dispose();
-    },
-  );
-
-  it('restarts a failed branching call with fresh caller context', async () => {
+  it('restarts a failed naming call with fresh caller context', async () => {
     const host = await harness({
-      players: [
-        { status: 'error', error: 'coder transport failed' },
-        {
-          status: 'ok',
-          finalText: `Created and checked out ${BRANCH_NAME}.\n${ISSUE_SUMMARY}`,
-          resumeToken: 'coder-restarted',
-          repositoryEffect: 'branch',
-        },
-      ],
-      // The stopped Coder call is parked open, so the failure state takes no
-      // deterministic entry (PBRT-2): the classifier selects the fresh entry
-      // past it, then the restarted Coder's adjudication follows.
-      judges: [{ type: 'START_BRANCH' }, BRANCHED_REPLY],
+      players: [{ status: 'error', error: 'coder transport failed' }, { status: 'ok', finalText: 'Use issue-12-fix-retry.' }],
+      judges: [{ type: 'START_BRANCH' }, NEW_BRANCH],
     });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));
-
-    const failed = await runtime.handleBossInput({
-      text: 'Branch for the old issue.',
-      signal: new AbortController().signal,
-    });
+    const failed = await runtime.handleBossInput({ text: 'Branch for the old issue.', signal: new AbortController().signal });
     expect(failed.outcome).toBe('failed');
-    expect(runtime.describe!().lastError).toMatchObject({
-      message: 'coder transport failed',
-    });
-    expect(runtime.describe!().actions.map(({ id }) => id)).toEqual([
-      'retry:START_BRANCH',
-    ]);
-
-    const completed = await runtime.handleBossInput({
-      text: 'Fix #12 instead.',
-      signal: new AbortController().signal,
-    });
+    expect(runtime.describe!().lastError).toMatchObject({ message: 'coder transport failed' });
+    expect(runtime.describe!().actions.map(({ id }) => id)).toEqual(['retry:START_BRANCH']);
+    const completed = terminalOf(await runtime.handleBossInput({ text: 'Fix #12 instead.', signal: new AbortController().signal }));
     expect(host.judgePrompts[0]).toContain('Call parked open: ');
-    expect(host.judgePrompts[0]).toContain('{ "type": "CONTINUE_CALL" }');
-    expect(completed.outcome).toBe('terminal');
-    assertWorkflowTerminal('branch', completed);
-    expect(completed.outcome === 'terminal' ? completed.output : undefined).toEqual({
-      status: 'branched',
-      branch: BRANCH_NAME,
-      baseRevision: host.baseCommit,
-      issueSummary: ISSUE_SUMMARY,
-    });
-    expect(host.playerCalls[1]?.prompt).toContain(
-      '> Original request: Fix #12 instead.',
-    );
-    expect(host.playerCalls[1]?.prompt).not.toContain('old issue');
+    expect(completed.output).toEqual({ status: 'branched', branch: BRANCH_NAME, baseRevision: host.baseCommit, issueSummary: ISSUE_SUMMARY });
+    expect(host.playerCalls[1]!.prompt).toContain('Fix #12 instead.');
+    expect(host.playerCalls[1]!.prompt).not.toContain('old issue');
     expect(runtime.describe!().lastError).toBeUndefined();
     await runtime.dispose();
   });
 
+  it.each([true, false])('recovers uncertain checkout using only admissible saved success (saved=%s)', async (savedSuccess) => {
+    const host = await harness();
+    const runtime = linkedRuntime(host);
+    const controller = new AbortController();
+    let saved: PlaybookRuntimeSnapshot | undefined;
+    await runtime.init(rootSession({
+      ...host.ports,
+      async recordStep(step, position) {
+        if (step.kind !== 'script' || step.stateId !== 'switchNewBranch') return;
+        if (step.result === undefined) {
+          if (!position) throw new Error('expected checkout checkpoint');
+          saved = JSON.parse(JSON.stringify(position));
+          return;
+        }
+        if (savedSuccess) {
+          saved = { ...saved!, recoveryCheckpoint: { ...saved!.recoveryCheckpoint!, result: step.result } };
+        }
+        controller.abort();
+        controller.signal.throwIfAborted();
+      },
+    }));
+    await runtime.handleBossInput({ text: 'Fix #12.', signal: controller.signal });
+    await runtime.dispose();
+    expect(saved?.recoveryCheckpoint).toMatchObject({ stateId: 'switchNewBranch' });
+    expect(await git(host.repo, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${BRANCH_NAME}`);
+    const switchCount = async () => (await host.commands()).filter(({ args }) => args[0] === 'switch').length;
+    expect(await switchCount()).toBe(1);
+    const restored = linkedRuntime(host);
+    await restored.restore!(rootSession(host.ports), saved!);
+    const replay = await restored.apply!({ actionId: 'retry:step', key: 'checkout-retry', signal: new AbortController().signal });
+    expect(replay.disposition).toBe('executed');
+    if (replay.disposition !== 'executed') throw new Error('expected retry');
+    const result = terminalOf(replay.run);
+    expect(result.output).toEqual(savedSuccess
+      ? { status: 'branched', branch: BRANCH_NAME, baseRevision: host.baseCommit, issueSummary: ISSUE_SUMMARY }
+      : { status: 'checkout-unconfirmed', branch: BRANCH_NAME });
+    expect(await switchCount()).toBe(1);
+    expect(host.playerCalls).toHaveLength(1);
+    expect(host.judgePrompts).toHaveLength(1);
+    expect(scripts(host).filter(({ stateId }) => stateId === 'switchNewBranch')).toHaveLength(savedSuccess ? 1 : 2);
+    await restored.dispose();
+  });
+
+  it('passes shell-sensitive remote and requested base as literal command data', async () => {
+    const remote = "origin's;$()";
+    const base = "main's;$()";
+    const candidate = { ...NEW_BRANCH, deliveryRemote: remote, deliveryBase: base };
+    const host = await harness({ judges: [candidate] });
+    await git(host.repo, 'remote', 'rename', 'origin', remote);
+    await host.update({ defaultBranch: base });
+    const result = await run(host);
+    expect(result.output).toEqual({ status: 'branched', branch: BRANCH_NAME, baseRevision: host.baseCommit, issueSummary: ISSUE_SUMMARY });
+    expect((await host.commands()).map(({ args }) => args)).toContainEqual(['remote', 'get-url', '--push', '--all', '--', remote]);
+    expect(scripts(host)).toHaveLength(2);
+  });
   // DR-063: the compiled machine keeps a JSON-safe `{ name, message }`
   // record as its `lastError`, not the value the Coder's call threw, and the
   // runtime still publishes the cause it decided for that failure.

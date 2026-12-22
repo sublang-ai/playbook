@@ -50,7 +50,7 @@ const markers = {
   afterPr: AFTER_PR_MARKER,
   analyst: 'Plan which playbooks run for this request',
   inspect: 'Inspect the requested material',
-  branch: 'Prepare a new branch for this work',
+  branch: 'Name the delivery branch in a short, read-only reply.',
   code: 'First determine whether',
   task: 'Implement exactly its next unfinished task',
   diagnosis: 'Diagnose the check wait on the pinned pull request',
@@ -223,13 +223,7 @@ async function repositoryEntryFixture(
       case 'inspect':
         return { text: 'The inspected material is local.', outcome: { guard: 'completed', status: 'complete' } };
       case 'branch': {
-        const branchName = 'fixture-delivery';
-        git('switch', '-qc', branchName);
-        const issueSummary = 'Prepare the local fixture delivery.';
-        return {
-          text: `Created and checked out ${branchName} at ${head()}. ${issueSummary}`,
-          outcome: { guard: 'branched', branch: branchName, issueSummary },
-        };
+        return { text: 'The fixture has no delivery remote.', outcome: { guard: 'refused' } };
       }
       case 'pr': {
         const text = 'Publication stopped because the fixture has no configured remote.';
@@ -620,10 +614,10 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
   const request = 'Finish IR-012 for issue #12 and deliver it through a pull request.';
   const deliveryBranch = 'issue-12-fix-retry';
   const issueSummary = 'Issue #12 and its comments request one retry after a transient failure.';
-  const upstreamUrl = 'https://github.com/project/retry.git';
-  const mirrorUrl = 'https://github.com/project/retry-mirror.git';
-  const question = 'Upstream fetches from project/retry but pushes to project/retry-mirror. Should we restore the upstream push URL or deliver to the mirror?';
-  const answer = 'I restored the upstream push URL to project/retry. Use main as the base.';
+  const upstreamUrl = 'git@github.com:acme/widgets.git';
+  const mirrorUrl = 'git@github.com:acme/widgets-mirror.git';
+  const question = 'Upstream fetches from acme/widgets but pushes to acme/widgets-mirror. Should we restore the upstream push URL or deliver to the mirror?';
+  const answer = 'I restored the upstream push URL to acme/widgets. Use main as the base.';
   const irPath = 'specs/intents/012-retry.md';
   const verification = 'Read implementation.txt and confirm its entire contents are the line `retry=1`.';
   const passingResult = `Verification passed. ${verification}`;
@@ -653,7 +647,13 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     f.git('add', 'tracked.txt');
     await writeFile(modified, 'Staged content.\nUnstaged content.\n');
     await writeFile(untracked, 'Untracked Boss content.\n');
-    f.git('remote', 'add', 'origin', mirrorUrl);
+    const github = setupDeliveryRemote({
+      cwd: f.cwd, root: await mkdtemp(join(dirname(f.cwd), 'github-')), env: process.env,
+    });
+    for (const [key, value] of Object.entries(github.env)) {
+      if (value !== process.env[key]) vi.stubEnv(key, value as string);
+    }
+    f.git('remote', 'set-url', 'origin', mirrorUrl);
     if (scenario !== 'mismatch') f.git('remote', 'add', 'upstream', upstreamUrl);
     if (scenario === 'question') f.git('remote', 'set-url', '--push', 'upstream', mirrorUrl);
     if (scenario === 'collision') f.git('branch', deliveryBranch);
@@ -667,10 +667,7 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     expect(originalWork.status).toBe('MM tracked.txt\n?? untracked.txt');
     const refs = () => f.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
     const originalRefs = refs();
-    const refused = scenario === 'collision'
-      ? `The local branch ${deliveryBranch} already exists for issue #12.\nNo branch was created.`
-      : 'The configured origin is project/retry-mirror, but the approved destination is project/retry.\nNo branch was created.';
-    const planningResult = 'Code via pull request for issue #12 to project/retry on main. IR-012 specifies the remaining task.';
+    const planningResult = 'Code via pull request for issue #12 to github.com/acme/widgets on main. IR-012 specifies the remaining task.';
     const branchPrompts: string[] = [];
     f.capture.replyForPlayer = async (step, prompt) => {
       switch (step) {
@@ -679,16 +676,18 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
           return { text: planningResult, outcome: { guard: 'codeViaPullRequest' } };
         case 'branch':
           branchPrompts.push(prompt);
+          expect(f.git('branch', '--show-current')).toBe('main');
+          expect(f.head()).toBe(base);
+          expect(refs()).toBe(originalRefs);
+          expect(await localWork()).toEqual(originalWork);
           if (scenario === 'question' && f.git('remote', 'get-url', '--push', 'upstream') === mirrorUrl) {
             return { text: question, outcome: { guard: 'needsBossReply' } };
           }
-          if (scenario === 'mismatch' || scenario === 'collision') {
-            return { text: refused, outcome: { guard: 'refused' } };
-          }
-          f.git('switch', '-qc', deliveryBranch);
           return {
-            text: `Created ${deliveryBranch}. ${issueSummary}`,
-            outcome: { guard: 'branched', branch: deliveryBranch, issueSummary },
+            text: `Use new branch ${deliveryBranch}. ${issueSummary}`,
+            outcome: { guard: 'newBranch', branch: deliveryBranch, issueSummary, issueNumber: '12',
+              deliveryRemote: scenario === 'mismatch' ? 'origin' : 'upstream',
+              deliveryRepository: github.repository, deliveryBase: 'main' },
           };
         case 'code': {
           expect(prompt).toContain('IR-012');
@@ -714,7 +713,7 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
           return undefined;
       }
     };
-    return { ...f, base, refs, originalRefs, localWork, originalWork, refused, planningResult, branchPrompts };
+    return { ...f, base, refs, originalRefs, localWork, originalWork, planningResult, branchPrompts };
   }
 
   type Fixture = Awaited<ReturnType<typeof nestedBranchFixture>>;
@@ -762,6 +761,10 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
       sourceStateId: 'createBranch',
       physicalReceipt: { classification: 'unchanged', baseline: { head: f.base }, after: { head: f.base } },
     });
+    expect(completed.records.filter(({ topic }) => topic === 'playbook.script')
+      .map(({ payload }) => [payload.stateId, payload.exitStatus])).toEqual([
+      ['checkNewBranch', 0], ['switchNewBranch', 0],
+    ]);
     expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
       playbookId: 'branch',
       result: expect.objectContaining({
@@ -792,11 +795,15 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     const turn = await f.turn(`/dev ${request}`);
     expect(f.calls.map(({ step }) => step)).toEqual(['analyst', 'branch']);
     expect(devTrace(turn, 'playbook.call.started').map(({ playbookId }) => playbookId)).toEqual(['branch']);
-    const refused = { status: 'refused', coderOutput: f.refused };
+    const refused = { status: 'refused', reason: 'new-branch-checks-failed' };
+    const scripts = turn.records.filter(({ topic }) => topic === 'playbook.script').map(({ payload }) => payload);
+    expect(scripts).toEqual([expect.objectContaining({ stateId: 'checkNewBranch', exitStatus: expect.any(Number) })]);
+    expect(scripts[0].exitStatus).not.toBe(0);
+    expect(scripts[0].output).toMatch(scenario === 'collision' ? /local.*branch|branch.*exist/i : /push.*repository|destination.*match/i);
     expect(devTrace(turn, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
       playbookId: 'branch',
       result: expect.objectContaining({
-        terminal: expect.objectContaining({ kind: 'failure', stateId: 'refused' }),
+        terminal: expect.objectContaining({ kind: 'failure', stateId: 'checksRefused' }),
         output: refused,
       }),
     }));
@@ -877,12 +884,11 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         };
       case 'branch':
         expect(prompt).toContain(github.repository);
-        github.runGh('auth', 'status', '--hostname', 'github.com');
         expect(f.head()).toBe(base);
-        f.git('switch', '-qc', github.branch);
         return {
-          text: `Created ${github.branch} at ${base} for the retry status.`,
-          outcome: { guard: 'branched', branch: github.branch, issueSummary: request },
+          text: `Use new branch ${github.branch} at ${base} for the retry status.`,
+          outcome: { guard: 'newBranch', branch: github.branch, issueSummary: request, issueNumber: '0',
+            deliveryRemote: 'origin', deliveryRepository: github.repository, deliveryBase: 'main' },
         };
       case 'code':
         if (initial === '') {
@@ -972,6 +978,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   expect(f.calls.filter(({ step }) => step === 'review').map(({ head }) => head)).toEqual([initial, repaired]);
   const scripts = records.filter(({ type, topic }) => type === 'captain_telemetry' && topic === 'playbook.script');
   expect(scripts.map(({ payload }) => [payload.stateId, payload.exitStatus])).toEqual([
+    ['checkNewBranch', 0], ['switchNewBranch', 0],
     ['waitForChecks', 1], ['publishFix', 0], ['waitForFixChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', 0],
   ]);
   expect(saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'code')
@@ -1417,6 +1424,7 @@ describe('finished shipped delivery reports its final result (playbook-captain-1
         expect(github.events().some(event => event.operation === 'merge')).toBe(false);
       } else {
         expect(scripts.map(script => [script.stateId, script.exitStatus])).toEqual([
+          ...(root === 'dev' ? [['checkNewBranch', 0], ['switchNewBranch', 0]] : []),
           ['waitForChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', updated ? 0 : 1],
         ]);
         const merged = github.remote('rev-parse', github.baseBranch);
