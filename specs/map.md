@@ -136,6 +136,7 @@ meta.md       The spec of specs
 | [DR-122](decisions/122-pr-follows-github.md) | 122-pr-follows-github.md | PR checks open, closed and merged pull requests to identify and reuse prior work, then follows GitHub's observed state. It requests eligible auto-merge at publication, observes pending acceptance and checks for an intervening merge on re-entry and before returning check or repair failures |
 | [DR-123](decisions/123-check-the-outcome-before-delivery.md) | 123-check-the-outcome-before-delivery.md | Marked outcomes require guard admission on live and recovered delivery, with one correction in live adjudication. Stops for `no-outcome` and `judge-failed` explain established work, uncertainty and the next action |
 | [DR-124](decisions/124-a-finished-run-reports-its-own-result.md) | 124-a-finished-run-reports-its-own-result.md | Closing replies state the run's result from published terminal meanings and lead with confirmed delivery on success. Player reports describe their own steps. |
+| [DR-125](decisions/125-reference-playbooks-are-spec-packages.md) | 125-reference-playbooks-are-spec-packages.md | The seven reference playbooks are spec packages, each edited, compiled and published from one `reference/<id>/` folder. `reference/sdlc/` stays the engine's and the Spex manifest is `reference/spex.yaml` |
 
 ## Packages
 
@@ -172,4 +173,5 @@ meta.md       The spec of specs
 | [session-persistence.md](packages/session-persistence.md) | Session manifest file, segmented replay log and blob parts, earlier formats unsupported at run time, export and deletion |
 | [session-storage.md](packages/session-storage.md) | Shared session files, recovery, replay context, hints, conversion of earlier formats and deletion |
 | [recovery.md](packages/recovery.md) | Captain preparation and durable interrupted-step recovery |
+| [reference-packages.md](packages/reference-packages.md) | Layout, published files, loading and dry-run publishing of the seven reference playbooks as `sublang/<id>` spec packages |
 | [release.md](packages/release.md) | Versioning, package surfaces, the merge gate into `main` including pre-push and required pull-request checks, release workflow, smoke and live acceptance, with verified release sources and notes |

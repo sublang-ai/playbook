@@ -6,18 +6,18 @@
 ## Status
 
 Accepted (2026-09-01).
-Amended by [DR-050](050-pull-request-delivery.md), [DR-053](053-seeding-picks-a-ready-adapter.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-074](074-seeds-name-the-latest-models.md), [DR-116](116-end-to-end-development.md).
+Amended by [DR-050](050-pull-request-delivery.md), [DR-053](053-seeding-picks-a-ready-adapter.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-074](074-seeds-name-the-latest-models.md), [DR-116](116-end-to-end-development.md), [DR-125](125-reference-playbooks-are-spec-packages.md).
 
 ## Context
 
 The maintained set contains CODE, REVIEW, and DECIDE, and [DR-009](009-generic-playbook-cli-and-registry.md) enables exactly those through the starter registry.
 Boss-level development requests often need repository-aware analysis before choosing a path: direct implementation, or a durable decision first.
 Routing that judgment to the session Captain is wrong — [DR-013](013-routing-only-captain-control.md) keeps the Captain routing-only — and forcing Boss to pick `code` versus `decide` by hand forfeits the analysis a planner can supply.
-The authored source `reference/sdlc/dev.md` defines that planner: one Analyst role, standard Boss-question suspension, and composition of the existing `code` and `decide` playbooks.
+The authored source `reference/dev/playbooks/dev/dev.md` defines that planner: one Analyst role, standard Boss-question suspension, and composition of the existing `code` and `decide` playbooks.
 
 ## Decision
 
-DEV joins CODE, REVIEW, and DECIDE as a maintained workflow compiled from `reference/sdlc/dev.md` into `reference/sdlc/dev.playbook` under artifact schema 3 and the shared flat runtime factory.
+DEV joins CODE, REVIEW, and DECIDE as a maintained workflow compiled from `reference/dev/playbooks/dev/dev.md` into the `dev.playbook` folder beside it under artifact schema 3 and the shared flat runtime factory.
 
 - DEV declares exactly one local role, `Analyst`, and no concurrent role set.
 - DEV owns no repository commit: every delegated Analyst state is governed with the `unchanged` repository disposition, so planning that mutates the repository fails authority instead of being adopted.

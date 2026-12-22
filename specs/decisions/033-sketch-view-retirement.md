@@ -27,7 +27,7 @@ Amends [DR-001](001-state-machine-tooling.md).
 
 - The visualizer and Sketch-shell decision records are deleted; their designs remain in Git history.
 - The repository's CI drops the `views/sketch` job; nothing else built against the view.
-- The vendored demo machine (`views/sketch/demo/coding.fsm.ts`) disappears with the view; the canonical machines live under `reference/sdlc/` untouched.
+- The vendored demo machine (`views/sketch/demo/coding.fsm.ts`) disappears with the view; the canonical machines live under `reference/` untouched.
 
 ## References
 
