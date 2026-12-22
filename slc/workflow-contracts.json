@@ -298,15 +298,15 @@
             "type": "object",
             "properties": {
               "status": {
-                "const": "branched"
+                "enum": ["branched", "continued"]
               },
               "branch": {
                 "type": "string",
-                "description": "Exact new branch name."
+                "description": "Exact name of the newly created or explicitly continued branch."
               },
               "baseRevision": {
                 "type": "string",
-                "description": "Exact receipt-observed repository revision the branch was created from."
+                "description": "Exact revision observed by the unchanged receipt at branch entry."
               },
               "issueSummary": {
                 "type": "string",
@@ -328,6 +328,24 @@
               }
             },
             "required": ["status", "coderOutput"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": { "const": "refused" },
+              "reason": { "enum": ["new-branch-checks-failed", "continuation-checks-failed"] }
+            },
+            "required": ["status", "reason"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": { "const": "checkout-unconfirmed" },
+              "branch": { "type": "string", "description": "Branch whose creation or checkout could not be confirmed." }
+            },
+            "required": ["status", "branch"],
             "additionalProperties": false
           }
         ]

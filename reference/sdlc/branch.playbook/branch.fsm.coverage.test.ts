@@ -10,6 +10,8 @@ import {
   type BranchContext,
   type PlayerInput,
   type PlayerOutput,
+  type ScriptInput,
+  type ScriptOutput,
 } from './branch.fsm.js';
 
 interface RawInvoke {
@@ -39,10 +41,24 @@ interface TransitionFixture {
 const BASE_REVISION = '1111111111111111111111111111111111111111';
 
 const BRANCHED = {
-  guard: 'branched',
+  guard: 'newBranch',
   branch: 'issue-12-fix-retry',
   baseRevision: BASE_REVISION,
+  issueNumber: '12',
+  deliveryRemote: 'origin',
+  deliveryRepository: 'github.com/acme/widgets',
+  deliveryBase: ':default',
   issueSummary: 'Issue #12 asks for exponential backoff with jitter.',
+} as const;
+
+const CONTINUED = {
+  guard: 'continueBranch',
+  branch: 'feature/retry',
+  baseRevision: BASE_REVISION,
+  issueSummary: BRANCHED.issueSummary,
+  deliveryRemote: BRANCHED.deliveryRemote,
+  deliveryRepository: BRANCHED.deliveryRepository,
+  deliveryBase: BRANCHED.deliveryBase,
 } as const;
 
 const CONTEXT: BranchContext = {
@@ -68,10 +84,16 @@ const pendingContext: BranchContext = {
 const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
   'createBranch.invoke.onDone': [
     {
-      guard: 'isBranched',
-      target: 'branched',
+      guard: 'isNewBranch',
+      target: 'checkNewBranch',
       context: CONTEXT,
       event: done(BRANCHED),
+    },
+    {
+      guard: 'isContinueBranch',
+      target: 'checkContinuation',
+      context: CONTEXT,
+      event: done(CONTINUED),
     },
     {
       guard: 'isRefused',
@@ -98,12 +120,23 @@ const transitionFixtures: Record<string, readonly TransitionFixture[]> = {
       target: 'failed',
       context: CONTEXT,
       event: done({
-        guard: 'branched',
+        guard: 'newBranch',
         branch: 'issue-12-fix-retry',
         issueSummary: 'Issue #12 asks for exponential backoff with jitter.',
       }),
     },
   ],
+  ...Object.fromEntries([
+    ['checkNewBranch', 'isNameAvailable', 'nameAvailable', 'switchNewBranch', 'isChecksRefused', 'checksRefused', 'checksRefused'],
+    ['switchNewBranch', 'isBranched', 'branched', 'branched', 'isCheckoutUnconfirmed', 'checkoutUnconfirmed', 'checkoutUnconfirmed'],
+    ['checkContinuation', 'isContinued', 'continued', 'continued', 'isChecksRefused', 'checksRefused', 'checksRefused'],
+  ].map(([state, zeroArm, zeroGuard, zeroTarget, nonzeroArm, nonzeroGuard, nonzeroTarget]) => [
+    `${state}.invoke.onDone`, [
+      { guard: zeroArm, target: zeroTarget, context: CONTEXT, event: done({ guard: zeroGuard, exitStatus: 0 }) },
+      { guard: nonzeroArm, target: nonzeroTarget, context: CONTEXT, event: done({ guard: nonzeroGuard, exitStatus: 1 }) },
+      { guard: '<fallback>', target: 'failed', context: CONTEXT, event: done({ guard: zeroGuard, exitStatus: 1 }) },
+    ],
+  ])),
   'awaitBossReply.on.BOSS_REPLY': [
     {
       guard: 'canResume',
@@ -186,11 +219,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function createWorkflow(playerOutputs: readonly (PlayerOutput | Error)[]) {
+function createWorkflow(
+  playerOutputs: readonly (PlayerOutput | Error)[],
+  scriptOutputs: readonly (ScriptOutput | Error)[] = [
+    { guard: 'nameAvailable', exitStatus: 0 },
+    { guard: 'branched', exitStatus: 0 },
+  ],
+) {
   const pendingPlayers = [...playerOutputs];
   const playerInputs: PlayerInput[] = [];
+  const scriptInputs: ScriptInput[] = [];
+  const pendingScripts = [...scriptOutputs];
   const machine = branchMachine.provide({
     actors: {
+      script: fromPromise<ScriptOutput, ScriptInput>(async ({ input }) => {
+        scriptInputs.push(input);
+        const output = pendingScripts.shift();
+        if (output === undefined) throw new Error('missing script fixture');
+        if (output instanceof Error) throw output;
+        return output;
+      }),
       player: fromPromise<PlayerOutput, PlayerInput>(async ({ input }) => {
         playerInputs.push(input);
         const output = pendingPlayers.shift();
@@ -202,7 +250,7 @@ function createWorkflow(playerOutputs: readonly (PlayerOutput | Error)[]) {
   });
   const actor = createActor(machine, { input: {} });
   actor.start();
-  return { actor, playerInputs };
+  return { actor, playerInputs, scriptInputs };
 }
 
 describe('BRANCH FSM transition coverage', () => {
@@ -211,7 +259,7 @@ describe('BRANCH FSM transition coverage', () => {
       config: { states: Record<string, RawState> };
     }).config.states;
     const actual = orderedTransitions(states);
-    expect([...actual.keys()]).toEqual(Object.keys(transitionFixtures));
+    expect([...actual.keys()].sort()).toEqual(Object.keys(transitionFixtures).sort());
 
     const guards = branchMachine.implementations.guards as unknown as Record<
       string,
@@ -250,20 +298,25 @@ describe('BRANCH FSM transition coverage', () => {
     }
   });
 
-  it('marks exactly the three accepted governed outcomes with stable identities', () => {
+  it('marks exactly the four accepted governed outcomes with stable identities', () => {
     const states = (branchMachine as unknown as {
       config: { states: Record<string, RawState> };
     }).config.states;
     const onDone = states.createBranch?.invoke?.onDone;
     expect(Array.isArray(onDone)).toBe(true);
     const arms = onDone as readonly RawTransition[];
-    expect(arms).toHaveLength(4);
+    expect(arms).toHaveLength(5);
     expect(arms.slice(0, -1).map((arm) => acceptedOutcomeMarkers(arm))).toEqual(
       [
         {
           source: 'createBranch',
-          target: 'branched',
-          acceptedOutcome: 'branched',
+          target: 'checkNewBranch',
+          acceptedOutcome: 'newBranch',
+        },
+        {
+          source: 'createBranch',
+          target: 'checkContinuation',
+          acceptedOutcome: 'continueBranch',
         },
         {
           source: 'createBranch',
@@ -278,6 +331,11 @@ describe('BRANCH FSM transition coverage', () => {
       ].map((marker) => [marker]),
     );
     expect(acceptedOutcomeMarkers(arms.at(-1)!)).toEqual([]);
+    for (const id of ['checkNewBranch', 'switchNewBranch', 'checkContinuation']) {
+      for (const arm of states[id]?.invoke?.onDone as readonly RawTransition[]) {
+        expect(acceptedOutcomeMarkers(arm), id).toEqual([]);
+      }
+    }
   });
 
   it('completes branched with the exact name, base revision, and summary', async () => {
@@ -291,6 +349,7 @@ describe('BRANCH FSM transition coverage', () => {
       (value) => value.status === 'done',
     );
     expect(snapshot.value).toBe('branched');
+    expect(workflow.scriptInputs.map(({ stateId }) => stateId)).toEqual(['checkNewBranch', 'switchNewBranch']);
     expect(snapshot.output).toEqual({
       status: 'branched',
       branch: 'issue-12-fix-retry',
@@ -307,6 +366,46 @@ describe('BRANCH FSM transition coverage', () => {
     ]);
     expect(workflow.playerInputs[0]?.pendingBossQuestion).toBeUndefined();
     expect(workflow.playerInputs[0]?.bossReply).toBeUndefined();
+  });
+
+  it.each([
+    { naming: BRANCHED, scripts: [{ guard: 'checksRefused', exitStatus: 1 }], terminal: 'checksRefused', output: { status: 'refused', reason: 'new-branch-checks-failed' } },
+    { naming: CONTINUED, scripts: [{ guard: 'checksRefused', exitStatus: 1 }], terminal: 'checksRefused', output: { status: 'refused', reason: 'continuation-checks-failed' } },
+    { naming: BRANCHED, scripts: [{ guard: 'nameAvailable', exitStatus: 0 }, { guard: 'checkoutUnconfirmed', exitStatus: 1 }], terminal: 'checkoutUnconfirmed', output: { status: 'checkout-unconfirmed', branch: BRANCHED.branch } },
+    { naming: CONTINUED, scripts: [{ guard: 'continued', exitStatus: 0 }], terminal: 'continued', output: { status: 'continued', branch: 'feature/retry', baseRevision: BASE_REVISION, issueSummary: BRANCHED.issueSummary } },
+  ])('routes script outcomes to $terminal with its exact public output', async ({ naming, scripts, terminal, output }) => {
+    const workflow = createWorkflow([naming as PlayerOutput], scripts as ScriptOutput[]);
+    workflow.actor.send({ type: 'START_BRANCH', callerInput: CONTEXT.callerInput! });
+    const snapshot = await waitFor(workflow.actor, value => value.status === 'done');
+    expect(snapshot.value).toBe(terminal);
+    expect(snapshot.output).toEqual(output);
+    expect(workflow.playerInputs).toHaveLength(1);
+    expect(workflow.scriptInputs).toHaveLength(scripts.length);
+    expect(snapshot.context).not.toHaveProperty('stdout');
+    expect(snapshot.context).not.toHaveProperty('stderr');
+  });
+
+  it.each([
+    [{ guard: 'nameAvailable', exitStatus: 1 }],
+    [{ guard: 'checksRefused', exitStatus: 0 }],
+    [{ guard: 'nameAvailable', exitStatus: 0 }, { guard: 'branched', exitStatus: 1 }],
+    [{ guard: 'nameAvailable', exitStatus: 0 }, { guard: 'checkoutUnconfirmed', exitStatus: 0 }],
+  ])('parks an inconsistent script exit instead of publishing a terminal: %j', async (...scripts) => {
+    const workflow = createWorkflow([BRANCHED], scripts as ScriptOutput[]);
+    workflow.actor.send({ type: 'START_BRANCH', callerInput: CONTEXT.callerInput! });
+    const snapshot = await waitFor(workflow.actor, value => value.matches('failed'));
+    expect(snapshot.status).toBe('active');
+    expect(snapshot.context.completion).toBeUndefined();
+    expect(workflow.playerInputs).toHaveLength(1);
+  });
+
+  it('parks a rejected script without fabricating a failed check or replaying Coder', async () => {
+    const workflow = createWorkflow([BRANCHED], [new Error('script transport failed')]);
+    workflow.actor.send({ type: 'START_BRANCH', callerInput: CONTEXT.callerInput! });
+    const snapshot = await waitFor(workflow.actor, value => value.matches('failed'));
+    expect(snapshot.context.lastError?.message).toBe('script transport failed');
+    expect(snapshot.context.completion).toBeUndefined();
+    expect(workflow.playerInputs).toHaveLength(1);
   });
 
   it("fails refused with Coder's complete report and no branch", async () => {
@@ -345,6 +444,7 @@ describe('BRANCH FSM transition coverage', () => {
     const parked = await waitFor(workflow.actor, (value) =>
       value.matches('awaitBossReply'),
     );
+    expect(workflow.scriptInputs).toEqual([]);
     expect(parked.context.pendingBossQuestion).toEqual({
       questionId: 'createBranch',
       resumeStateId: 'createBranch',
@@ -394,7 +494,7 @@ describe('BRANCH FSM transition coverage', () => {
 
   it('parks a Coder result that matches no available outcome', async () => {
     const workflow = createWorkflow([
-      { guard: 'branched', branch: 'issue-12-fix-retry' } as unknown as PlayerOutput,
+      { guard: 'newBranch', branch: 'issue-12-fix-retry' } as unknown as PlayerOutput,
     ]);
     workflow.actor.send({ type: 'START_BRANCH', callerInput: 'Fix #12.' });
     const snapshot = await waitFor(workflow.actor, (value) =>

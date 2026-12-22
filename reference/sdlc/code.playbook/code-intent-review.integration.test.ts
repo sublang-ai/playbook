@@ -560,7 +560,7 @@ function incidentDeliveryScope(incident: IncidentEvidence) {
   const scope = ['Delivery scope: The entire authorized change.'];
   if (incident.route === 'pr') {
     scope.push('For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
-      `including authorized commits already present at branch creation (${incident.branchBase}).`);
+      `including authorized commits already present at branch entry (${incident.branchBase}).`);
   }
   scope.push(`Include the decision commit ${synthesis} and its review fixes through ${reviewHead}.`);
   return scope.join(' ');
@@ -787,14 +787,13 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
     evidence.marker = 'PLAN_DECIDE';
     return 'Decide then code. The repository has no remote and Boss asked for local implementation. Settle the design through DECIDE before implementing it.';
   }
-  if (body.startsWith('Prepare a new branch for this work')) {
+  if (body.startsWith('Name the delivery branch in a short, read-only reply.')) {
     expect(github).toBeDefined();
     expect(prompt).toContain(github!.repository);
     expect(await git(cwd, 'rev-parse', 'HEAD')).toBe(incident.branchBase);
-    github!.runGh('auth', 'status', '--hostname', 'github.com');
-    await git(cwd, 'switch', '-qc', github!.branch);
-    evidence.marker = 'BRANCHED';
-    return `Created ${github!.branch} for the approved scope at ${incident.branchBase}.`;
+    expect(await git(cwd, 'branch', '--show-current')).toBe(github!.baseBranch);
+    evidence.marker = 'NEW_BRANCH';
+    return `Use new branch ${github!.branch} for the approved scope at ${incident.branchBase}.`;
   }
   if (body.startsWith('Propose a concise design')) {
     return model === 'synthetic-reviewer'
@@ -999,7 +998,9 @@ function adapterFor(evidence: Evidence) {
           REJECTED: { guard: 'rejectedAll' },
           PLAN_DECIDE: { guard: 'decideThenCode' },
           PLAN_DECIDE_PR: { guard: 'decideThenCodeViaPullRequest' },
-          BRANCHED: { guard: 'branched', branch: evidence.github?.branch, issueSummary: evidence.incident && incidentRequest(evidence.incident) },
+          NEW_BRANCH: { guard: 'newBranch', branch: evidence.github?.branch,
+            issueSummary: evidence.incident && incidentRequest(evidence.incident), issueNumber: '0',
+            deliveryRemote: 'origin', deliveryRepository: evidence.github?.repository, deliveryBase: evidence.github?.baseBranch },
           OPENED: { guard: 'opened', pullRequest: evidence.github?.pullRequest, pullRequestUrl: evidence.github?.pullRequestUrl,
             pullRequestRepository: evidence.github?.repository, pullRequestBase: evidence.github?.baseBranch,
             deliveryBranch: evidence.github?.branch, mergePolicy: 'repository' },

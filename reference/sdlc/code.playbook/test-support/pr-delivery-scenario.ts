@@ -75,13 +75,12 @@ export async function preparePrDeliveryScenario<Step extends string>(
         };
       }
       case 'branch':
-        github.runGh('auth', 'status', '--hostname', 'github.com');
         expect(head()).toBe(base);
-        git('switch', '-qc', github.branch);
-        if (blockLocalUpdate) git('worktree', 'add', '-q', join(root, 'default-worktree'), github.baseBranch);
+        expect(git('branch', '--show-current')).toBe(github.baseBranch);
         return {
-          text: `Created ${github.branch} at ${base}. ${request}`,
-          outcome: { guard: 'branched', branch: github.branch, issueSummary: request },
+          text: `Use new branch ${github.branch}. ${request}`,
+          outcome: { guard: 'newBranch', branch: github.branch, issueSummary: request, issueNumber: '0',
+            deliveryRemote: 'origin', deliveryRepository: github.repository, deliveryBase: github.baseBranch },
         };
       case 'code':
         if (evaluatedHead) {
@@ -97,6 +96,10 @@ export async function preparePrDeliveryScenario<Step extends string>(
           return { text: `Repaired the check configuration at ${repairedHead}. ${passing}`, outcome: { guard: 'directCommit' } };
         }
         expect(prompt).toContain('Create or continue an IR for this change');
+        if (!localDelivery) {
+          expect(git('branch', '--show-current')).toBe(github.branch);
+          if (blockLocalUpdate) git('worktree', 'add', '-q', join(root, 'default-worktree'), github.baseBranch);
+        }
         await mkdir(join(cwd, 'specs/intents'), { recursive: true });
         await writeFile(join(cwd, irPath), ir);
         git('add', '--', irPath);

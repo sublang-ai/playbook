@@ -4,13 +4,20 @@
 // FSM: "./branch.fsm.js"; export: branchMachine; strategies: shared defaults with labelled string relays and nested actors.
 import { branchMachine as machine } from "./branch.fsm.js";
 import { createXStatePlaybookRuntime, snapshotJsonValue, composePlayerContinuation, } from '@sublang/playbook/xstate-runtime';
-const OPTION_SCHEMA = {};
+const OPTION_SCHEMA = {
+    "cwd": {
+        "type": "string",
+        "required": false
+    }
+};
 const INPUT_MAPPING = {};
 const RESUMABLE_STATE_IDS = new Set([
     "createBranch"
 ]);
 const UNFINISHED_FINAL_STATE_IDS = new Set([
-    "refused"
+    "refused",
+    "checksRefused",
+    "checkoutUnconfirmed"
 ]);
 const VERBATIM_PAYLOAD_FIELDS = new Set([
     "coderOutput"
@@ -78,17 +85,32 @@ const runtimeSpec = {
         "roleStates": {
             "createBranch": {
                 "role": "coder",
-                "label": "Coder is confirming the delivery destination and preparing a branch at the starting commit."
+                "label": "Coder is naming the delivery branch and summarizing the request."
             }
         },
         "outcomeAuthority": {
             "governedPlayerStates": {
                 "createBranch": {
-                    "branched": {
+                    "newBranch": {
                         "fields": {
                             "branch": "semantic",
                             "baseRevision": "effect",
-                            "issueSummary": "semantic"
+                            "issueSummary": "semantic",
+                            "deliveryRemote": "semantic",
+                            "deliveryRepository": "semantic",
+                            "deliveryBase": "semantic",
+                            "issueNumber": "semantic"
+                        },
+                        "repositoryDisposition": "unchanged"
+                    },
+                    "continueBranch": {
+                        "fields": {
+                            "branch": "semantic",
+                            "baseRevision": "effect",
+                            "issueSummary": "semantic",
+                            "deliveryRemote": "semantic",
+                            "deliveryRepository": "semantic",
+                            "deliveryBase": "semantic"
                         },
                         "repositoryDisposition": "unchanged"
                     },

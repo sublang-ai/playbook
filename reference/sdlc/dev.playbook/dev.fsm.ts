@@ -185,8 +185,11 @@ const PLAN_ANALYSIS_PROMPT = [
   'For authorized work, choose CODE if existing decisions and spec items settle the design. Choose DECIDE then CODE if the work depends on an open or contradicted design decision. The size of the change does not determine the path.',
   'Use `code via pull request` or `decide then code via pull request` by default when the repository has a remote, including when the request names no issue and says nothing about publication.',
   'Use `code` or `decide then code` only when Boss requests local work or the repository has no remote.',
-  'A PR path creates a delivery branch, opens or reuses its matching pull request and merges on green. If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branching. For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits branching at the current HEAD would publish.',
-  'If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route.',
+  'A PR path prepares a delivery branch, opens or reuses its matching pull request and merges on green.',
+  'Plan a new branch by default. Only when Boss explicitly asks to continue on a named existing branch, carry that request and the exact branch name in the plan. A branch mention or the current checkout alone does not authorize reuse.',
+  'If Boss asks to hold the merge or update an existing PR that this route cannot deliver, ask which route is authorized before branch preparation.',
+  'For PR delivery, resolve the GitHub repository and its default base read-only. Check access and which commits the PR would publish from the current HEAD.',
+  'If the destination is ambiguous, the remote is unsupported, the default base or local HEAD is missing, or access is unavailable, name the obstacle and ask which viable route Boss wants. If publication would include pre-existing commits outside the request, identify those commits and ask whether to include them or take another route. On either branch path, earlier commits within scope need no additional authorization.',
   '',
   'Ask one short question only when the answer determines the workflow path, delivery destination, authorized scope of commits, or whether Boss wants work. State the alternatives and any obstacle. Leave design choices to DECIDE and implementation choices to CODE.',
   'A question or exploratory discussion alone authorizes no repository work. Choose `discussion complete` only after a Boss reply settles that no repository work should follow.',
@@ -396,7 +399,8 @@ interface BranchSuccess {
 function branchSuccessOf(value: unknown): BranchSuccess | undefined {
   if (
     !isRecord(value) ||
-    value.status !== 'branched' ||
+    (value.status !== 'branched' && value.status !== 'continued') ||
+    !hasExactFields(value, 'status', 'branch', 'issueSummary', 'baseRevision') ||
     !isNonEmptyString(value.branch) ||
     !isRevision(value.baseRevision) ||
     !isNonEmptyString(value.issueSummary)
@@ -652,7 +656,7 @@ function deliveryScope(context: DevContext): string {
   if (context.baseRevision) {
     scope.push(
       'For this pull request, include the full change from the merge base with the planned target through the candidate, ' +
-        `including authorized commits already present at branch creation (${context.baseRevision}).`,
+        `including authorized commits already present at branch entry (${context.baseRevision}).`,
     );
   }
   if (context.decideCommit && context.evaluatedRevision) {

@@ -134,7 +134,7 @@ const linkedWorkflows = [
     linkedFields: branchInternal.VERBATIM_PAYLOAD_FIELDS,
     expectedFields: ['coderOutput'],
     unfinishedFinalStateIds: branchInternal.UNFINISHED_FINAL_STATE_IDS,
-    expectedUnfinishedFinalStateIds: ['refused'],
+    expectedUnfinishedFinalStateIds: ['refused', 'checksRefused', 'checkoutUnconfirmed'],
   },
   {
     id: 'PR',

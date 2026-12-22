@@ -8,6 +8,7 @@ import {
   enumerateAwaitBossReply,
   enumeratePlayerStates,
   enumerateRootEvents,
+  enumerateScriptStates,
 } from './branch.fsm.introspect.js';
 
 const CONTEXT: BranchContext = {
@@ -30,10 +31,25 @@ describe('BRANCH FSM introspection', () => {
       'Fix #12: the retry loop never backs off.',
     );
     expect(states[0]?.transitions.map(({ target }) => target)).toEqual([
-      'branched',
+      'checkNewBranch',
+      'checkContinuation',
       'refused',
       'awaitBossReply',
       'failed',
+    ]);
+  });
+
+  it('enumerates only the three mechanical script states and their exit routes', () => {
+    const states = enumerateScriptStates(branchMachine);
+    expect(states.map(({ stateId, sourceItem }) => ({ stateId, sourceItem }))).toEqual([
+      { stateId: 'checkNewBranch', sourceItem: 'BRANCH-14' },
+      { stateId: 'switchNewBranch', sourceItem: 'BRANCH-15' },
+      { stateId: 'checkContinuation', sourceItem: 'BRANCH-16' },
+    ]);
+    expect(states.map(({ transitions }) => transitions.map(({ target }) => target))).toEqual([
+      ['switchNewBranch', 'checksRefused', 'failed'],
+      ['branched', 'checkoutUnconfirmed', 'failed'],
+      ['continued', 'checksRefused', 'failed'],
     ]);
   });
 

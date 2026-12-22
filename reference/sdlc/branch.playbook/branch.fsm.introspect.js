@@ -21,11 +21,11 @@ function transitions(value) {
     }));
 }
 const EMPTY_CONTEXT = {};
-export function enumeratePlayerStates(machine) {
+function enumerateStates(machine, actor) {
     const states = rawConfig(machine).states ?? {};
     return Object.entries(states).flatMap(([stateId, state]) => {
         const invoke = state.invoke;
-        if (invoke?.src !== 'player' || invoke.input === undefined)
+        if (invoke?.src !== actor || invoke.input === undefined)
             return [];
         const getInput = (context) => invoke.input?.({ context });
         const input = getInput(EMPTY_CONTEXT);
@@ -38,6 +38,12 @@ export function enumeratePlayerStates(machine) {
             },
         ];
     });
+}
+export function enumeratePlayerStates(machine) {
+    return enumerateStates(machine, 'player');
+}
+export function enumerateScriptStates(machine) {
+    return enumerateStates(machine, 'script');
 }
 export function enumerateAwaitBossReply(machine) {
     const on = rawConfig(machine).states?.awaitBossReply?.on ?? {};

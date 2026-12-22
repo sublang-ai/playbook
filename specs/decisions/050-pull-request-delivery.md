@@ -5,20 +5,23 @@
 
 ## Status
 
-Accepted (2026-09-12).
+Accepted (2026-09-12); revised (2026-12-21).
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-016](016-script-actors-and-optimize-pass.md), [DR-044](044-dev-planning-workflow.md).
 Amended by [DR-108](108-compiled-gears-is-a-spec-package.md), [DR-116](116-end-to-end-development.md), [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md).
 
 ## Context
 
-Preparing a branch and describing its change require judgment.
-Waiting for checks, pushing a reviewed fix and merging an identified pull request are mechanical operations.
+Treating every delivery as new made an explicit request to finish on the current branch fail the name collision check.
+Bypassing DEV to finish the work also bypassed its whole-delivery review.
+Choosing a name and describing the work require judgment.
+Checking repository facts, creating a branch, waiting for checks, pushing a reviewed fix and merging an identified pull request are mechanical operations.
 Because nested work can suspend across Boss turns, each operation has to address the branch and pull request established by this run.
 
 ## Decision
 
 - BRANCH and PR are maintained schema-3 workflows with one local Coder role each, compiled through the shared flat runtime factory. Both can be entered directly. DEV calls BRANCH before implementation or design and PR after a clean CODE result for the proposed delivery under [DR-116](116-end-to-end-development.md).
-- BRANCH reads a named issue and its comments, checks GitHub authentication and refuses a local or remote branch-name collision. It creates and checks out `issue-N-short-kebab-slug`, or a short request slug, at the current commit. Every arm declares `unchanged`. The Coder supplies the branch name and issue or request summary, and the receipt supplies the base revision under [DR-045](045-unchanged-receipt-revision-authority.md).
+- BRANCH defaults to creating a fresh branch at the current commit. Only an explicit request to continue on a named branch authorizes reuse, and only while that exact non-default branch is checked out. Creation refuses any local or delivery-remote collision, including on retry.
+- One short governed Coder call identifies the requested operation and destination, names the branch and summarizes the request or issue with its comments. Each outcome declares `unchanged`. The receipt supplies the entry revision under [DR-045](045-unchanged-receipt-revision-authority.md). Script states independently verify HEAD, GitHub access, destination and branch conditions and alone perform checkout for creation [DR-016](016-script-actors-and-optimize-pass.md).
 - PR's governed Coder identifies the delivery under [DR-122](122-pr-follows-github.md). A new pull request targets the repository default branch, with a summary, verification evidence and a closing reference for a named issue [[1]]. CODE owns a requested repair and its final REVIEW covers the proposed delivery at the repaired revision.
 - The maintained PR artifact compiles its check waits, fix publication, merge and local update as script states using the optimize pass under [DR-016](016-script-actors-and-optimize-pass.md). Each command uses retained identities as single-quoted literal data and routes by exit status. A wait gives newly registered checks time to appear [[2]]. Publication confirms the remote PR head after pushing [[3]]. The merge specifies the expected head [[4]].
 - Each child supplies its canonical commit, revision, branch or PR identities through its structured result. The typed terminals under [DR-048](048-typed-terminal-outcomes.md) distinguish publication, checks, repair, merge confirmation and local update. PR claims no merge-commit identity or branch deletion.
@@ -26,7 +29,7 @@ Because nested work can suspend across Boss turns, each operation has to address
 
 ## Consequences
 
-- A new BRANCH run cannot appropriate a branch already using its chosen name.
+- Creation and continuation give DEV the same delivery evidence with distinct terminal meanings. The entry revision anchors the handoff. Review covers the full proposed change from the target merge base, including authorized earlier commits. Naming a branch grants no authority to publish unrelated work.
 - Check waits honor the turn's abort signal so an interruption can leave a published PR available for continuation.
 - GitHub authentication is a prerequisite for BRANCH, PR and reading a named issue. The conditions for running locally, handling pre-existing changes and repairing a failed check are set by [DR-116](116-end-to-end-development.md).
 

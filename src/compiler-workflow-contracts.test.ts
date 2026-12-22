@@ -177,6 +177,35 @@ it("agrees bidirectionally with all exported public output types and catches an 
   expect(typeDiagnostics(wrong).some((d) => d.code === 2322)).toBe(true);
 }, 30000);
 
+it("admits exactly the BRANCH creation, continuation and refusal terminal shapes", () => {
+  const schema = catalog.workflows.branch.output;
+  const evidence = { branch: "feature/retry", baseRevision: "a".repeat(40), issueSummary: "Finish the retry delivery." };
+  const outputs = [
+    { status: "branched", ...evidence },
+    { status: "continued", ...evidence },
+    { status: "refused", coderOutput: "The named issue could not be read." },
+    { status: "refused", reason: "new-branch-checks-failed" },
+    { status: "refused", reason: "continuation-checks-failed" },
+    { status: "checkout-unconfirmed", branch: evidence.branch },
+  ];
+  for (const output of outputs) {
+    expect(matches(schema, output), JSON.stringify(output)).toBe(true);
+    expect(matches(schema, { ...output, stdout: "script diagnostics" })).toBe(false);
+    for (const field of Object.keys(output)) {
+      const incomplete = { ...output } as Record<string, unknown>;
+      delete incomplete[field];
+      expect(matches(schema, incomplete), `missing ${field} in ${JSON.stringify(output)}`).toBe(false);
+    }
+  }
+  for (const output of [
+    { status: "refused" },
+    { status: "refused", reason: "checks-failed" },
+    { status: "refused", coderOutput: "reason", reason: "new-branch-checks-failed" },
+    { status: "checkout-unconfirmed", ...evidence },
+    { status: "continued", ...evidence, baseRevision: 1 },
+  ]) expect(matches(schema, output), JSON.stringify(output)).toBe(false);
+});
+
 it("admits each completed assessment and rejects incomplete and extra fields", () => {
   const output = catalog.workflows.review.output;
   const evidence = { evaluatedRevision: "a".repeat(40), reviewerOutput: "Full report." };

@@ -65,7 +65,7 @@ describe('DEV FSM introspection', () => {
       '> Planning result: Proceed with code.';
     const scope = '> Delivery scope: The entire authorized change. For this pull request, include the full change ' +
       'from the merge base with the planned target through the candidate, including authorized commits already ' +
-      `present at branch creation (${BASE_REVISION}).`;
+      `present at branch entry (${BASE_REVISION}).`;
     const designScope = `${scope} Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.`;
     const requirements = [
       '> Implementation requirement: Create or continue an IR for this change, even for a single task.',

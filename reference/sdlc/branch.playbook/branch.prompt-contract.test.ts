@@ -36,40 +36,35 @@ function branchInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
     role: 'coder',
     sourceItem: 'BRANCH-1',
     prompt: [
-      'Prepare a new branch for this work.',
+      'Name the delivery branch.',
       '',
       '> Original request: <caller-input>',
     ].join('\n'),
-    result: { branched: 'done' },
+    result: { newBranch: 'named' },
     callerInput: 'line one\nline two',
     ...overrides,
   };
 }
 
 describe('BRANCH player prompt composition', () => {
-  it('asks Coder to verify the destination and keep local work intact when branching', () => {
+  it('relays a short read-only naming decision with explicit continuation authority', () => {
     const state = enumeratePlayerStates(branchMachine)[0]!;
     const prompt = composePlayerPrompt(state.getInput(ACTUAL_CONTEXT));
-    for (const clause of [
-      "delivery remote's push URL",
-      'gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef',
-      'match the requested destination, if supplied',
-      'gh issue view --comments --json title,body,comments',
-      'ask Boss one specific question before creating anything',
-      'free both locally and on the delivery remote',
-      'Create and check out the new branch at the starting HEAD commit.',
-      'Preserve all staged, unstaged, and untracked changes exactly as found.',
-      'Do not pull, reset, stash, or move HEAD to another commit.',
-    ]) {
-      expect(prompt).toContain(clause);
-    }
+    expect(prompt).toContain('short, read-only');
+    expect(prompt).toContain('gh issue view --comments --json title,body,comments');
+    expect(prompt).toContain('issue-N-short-kebab-slug');
+    expect(prompt).toMatch(/explicitly.*named existing branch/i);
+    expect(prompt).toMatch(/exact name.*slashes|slashes.*exact name/i);
+    expect(prompt).toContain('Leave all checks and checkout to the workflow.');
+    expect(prompt).toContain('Do not change files, refs or commits.');
+    expect(prompt).not.toMatch(/Create and check out the new branch/);
     expect(prompt).not.toMatch(/working tree is (?:not )?clean/i);
   });
 
   it('keeps every line of the relayed caller input inside Markdown quotes', () => {
     expect(composePlayerPrompt(branchInput())).toBe(
       [
-        'Prepare a new branch for this work.',
+        'Name the delivery branch.',
         '',
         '> Original request: line one',
         '> line two',
@@ -94,7 +89,7 @@ describe('BRANCH player prompt composition', () => {
       ),
     );
     expect(prompt).toMatch(
-      /^Prepare a new branch for this work without changing any file or making any commit\.\n/,
+      /^Name the delivery branch in a short, read-only reply\.\n/,
     );
     expect(prompt).toMatch(
       /\.\n\n> Original request: Fix #12: the retry loop never backs off\.\n> Keep the CLI stable\.$/,
@@ -109,7 +104,7 @@ describe('BRANCH player prompt composition', () => {
     );
     expect(prompt).toBe(
       [
-        'Prepare a new branch for this work.',
+        'Name the delivery branch.',
         '',
         '> Original request: Fix <caller-input> and $& in #12',
       ].join('\n'),
@@ -128,7 +123,7 @@ describe('BRANCH player prompt composition', () => {
       branchInput({ pendingBossQuestion, bossReply: 'Issue #12.' }),
     );
     expect(fresh).toMatch(
-      /^Continue the same task[\s\S]*Your previous question:\nWhich issue\?\n\nBoss reply:\nIssue #12\.\n\nPrepare a new branch for this work\.\n\n> Original request: line one/,
+      /^Continue the same task[\s\S]*Your previous question:\nWhich issue\?\n\nBoss reply:\nIssue #12\.\n\nName the delivery branch\.\n\n> Original request: line one/,
     );
     const resumed = composePlayerPrompt(
       branchInput({ pendingBossQuestion, bossReply: 'Issue #12.' }),

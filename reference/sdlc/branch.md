@@ -10,29 +10,163 @@ Roles:
 
 The caller supplies a development request that names a GitHub issue (number or URL) or, when no issue is named, describes the work, together with any intended delivery repository and base and any other relevant context.
 
-`branch` prepares pull-request delivery of one development request: it creates and checks out a new branch at the current commit.
-It changes no files and owns no repository commit.
+`branch` prepares one delivery at the current commit, preserving the index and all staged, unstaged and untracked content.
+It owns no commit and must never pull, reset, stash or move to a different commit.
 
 When the caller gives the request, Captain shall relay the complete caller input in quotes (`>`) to Coder, along with the following instruction:
 
 > Original request: <caller-input>
 
 ```markdown
-Prepare a new branch for this work without changing any file or making any commit.
-Record the starting HEAD commit. Identify the GitHub repository from the delivery remote's push URL and confirm that `gh` is authenticated for its host.
-Query that repository with `gh repo view HOST/OWNER/REPO --json nameWithOwner,defaultBranchRef`. Confirm that the repository and default branch match the requested destination, if supplied.
-If the destination, issue, or work is ambiguous, ask Boss one specific question before creating anything.
-If an issue is named, read it with `gh issue view --comments --json title,body,comments`. Use the issue URL as given, or resolve a bare issue number in the confirmed repository with `--repo`.
-Name the branch `issue-N-short-kebab-slug` for issue number N, otherwise a short kebab-case slug of the request.
-Check that the name is free both locally and on the delivery remote. If a check fails, the repository or default branch differs from the intended destination, or the name is taken, create nothing and report the reason.
-Create and check out the new branch at the starting HEAD commit. Preserve all staged, unstaged, and untracked changes exactly as found. Do not pull, reset, stash, or move HEAD to another commit.
-Report the exact branch name, the commit it was created from, and a concise summary of the issue and its comments, or of the request when no issue is named.
+Name the delivery branch in a short, read-only reply.
+Identify the delivery remote by name, its GitHub repository (HOST/OWNER/REPO) and the requested default branch, or `:default` if no base was supplied. Look up only missing remote or issue context.
+Ask Boss one specific question if the operation, destination, issue or work is ambiguous. Refuse with the reason if the destination conflicts or a named issue is missing or unreadable.
+Use issue and comment facts already read for this request. If missing, read the named issue with `gh issue view --comments --json title,body,comments`. Use its URL as given or resolve a bare number with `--repo` in the delivery repository.
+Choose continuation only when Boss explicitly asks to continue work on a named existing branch. Give its exact name, including any slashes. A mention, the current checkout or a collision alone never authorizes reuse.
+Otherwise propose a new `issue-N-short-kebab-slug` for issue N or a short kebab-case request slug without an issue. Give the issue number or 0 for no issue.
+State the choice and summarize the issue and its comments or the request in one sentence. Leave all checks and checkout to the workflow. Do not change files, refs or commits.
 ```
 
-The result has two semantic outcomes, branched and refused, plus a Boss question when the destination, issue, or work is ambiguous.
-Each outcome requires affirmative support in Coder's result; the absence of a reported obstacle is not support for branched, and no outcome depends on a fixed presentation format of Coder's reply.
-Every outcome preserves the starting HEAD commit, the index, and all staged, unstaged, and untracked content.
-Captain shall take the base revision from repository authority, not from Coder's prose.
+Accept only a choice, refusal or question affirmatively supported by Coder's reply, independent of its presentation.
+For a question resume the same naming decision with Boss's answer.
+For refusal return Coder's complete report and stop.
+For either choice retain the name, summary and destination, taking the entry revision solely from the matching unchanged repository receipt.
+For a new branch accept `issueNumber` as a nonnegative JSON safe integer or a nonempty string of ASCII decimal digits. Store its unpadded decimal string for both scripts, with `0` denoting no issue.
 
-For branched, `branch` is complete and returns the exact branch name, the exact base revision, and the issue summary to its caller.
-For refused, `branch` fails and reports Coder's complete result with its reason to its caller; no branch was created.
+Captain performs these mechanical steps without another agent call.
+Each step runs a fixed command in the worktree with retained values bound as single-quoted literals.
+Only its exit status determines success or failure.
+Report the failed check in the command diagnostics and keep command output out of the workflow result.
+
+For a new branch, Captain shall verify the entry commit, destination, authentication, naming rule and availability locally and at the push destination.
+
+> node -e '
+> const { spawnSync } = require("node:child_process");
+> const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
+> function fail(reason) {
+>   console.error(reason);
+>   process.exit(1);
+> }
+> function run(tool, ...args) {
+>   const result = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+>   if (result.status !== 0 || result.error) fail(tool + " " + args[0] + " failed");
+>   return result.stdout;
+> }
+> const git = (...args) => run("git", ...args);
+> const ref = "refs/heads/" + branch;
+> function checkHead() {
+>   if (git("rev-parse", "--verify", "HEAD^{commit}") !== revision + "\n") fail("HEAD changed");
+> }
+> checkHead();
+> git("check-ref-format", ref);
+> if (git("check-ref-format", "--branch", branch) !== branch + "\n") fail("Invalid branch name");
+> if (!/^[a-z0-9][a-z0-9.-]*\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository) ||
+>     !remote || remote.startsWith("-") || !base) fail("Invalid destination");
+> const [host, owner, name] = repository.split("/");
+> const push = git("remote", "get-url", "--push", "--all", "--", remote).replace(/\n$/, "");
+> const urls = ["https://" + repository, "ssh://git@" + repository, "git@" + host + ":" + owner + "/" + name];
+> if (!urls.some(url => [url, url + ".git"].some(value => value.toLowerCase() === push.toLowerCase())))
+>   fail("Push destination mismatch");
+> run("gh", "auth", "status", "--hostname", host);
+> const repo = JSON.parse(run("gh", "repo", "view", repository, "--json", "nameWithOwner,defaultBranchRef"));
+> const target = repo.defaultBranchRef?.name;
+> if (typeof repo.nameWithOwner !== "string" || repo.nameWithOwner.toLowerCase() !== (owner + "/" + name).toLowerCase() ||
+>     typeof target !== "string" || !target.trim() || (base !== ":default" && base !== target))
+>   fail("Repository or default branch mismatch");
+> if (!/^(0|[1-9][0-9]*)$/.test(issue) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(branch) ||
+>     (issue !== "0" && !branch.startsWith("issue-" + issue + "-"))) fail("Invalid new branch name");
+> if (git("for-each-ref", "--format=%(refname)", "--", ref) !== "") fail("Local branch already exists");
+> if (git("ls-remote", "--get-url", "--", push) !== push + "\n") fail("Push URL was redirected");
+> if (git("ls-remote", "--heads", "--", push, ref) !== "") fail("Remote branch already exists");
+> checkHead();
+> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'
+
+After the new branch checks succeed, Captain shall recheck before every attempt, create and attach the branch, and confirm its identity and commit. An existing branch never proves a previous attempt succeeded.
+
+> node -e '
+> const { spawnSync } = require("node:child_process");
+> const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
+> function fail(reason) {
+>   console.error(reason);
+>   process.exit(1);
+> }
+> function run(tool, ...args) {
+>   const result = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+>   if (result.status !== 0 || result.error) fail(tool + " " + args[0] + " failed");
+>   return result.stdout;
+> }
+> const git = (...args) => run("git", ...args);
+> const ref = "refs/heads/" + branch;
+> function checkHead() {
+>   if (git("rev-parse", "--verify", "HEAD^{commit}") !== revision + "\n") fail("HEAD changed");
+> }
+> checkHead();
+> git("check-ref-format", ref);
+> if (git("check-ref-format", "--branch", branch) !== branch + "\n") fail("Invalid branch name");
+> if (!/^[a-z0-9][a-z0-9.-]*\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository) ||
+>     !remote || remote.startsWith("-") || !base) fail("Invalid destination");
+> const [host, owner, name] = repository.split("/");
+> const push = git("remote", "get-url", "--push", "--all", "--", remote).replace(/\n$/, "");
+> const urls = ["https://" + repository, "ssh://git@" + repository, "git@" + host + ":" + owner + "/" + name];
+> if (!urls.some(url => [url, url + ".git"].some(value => value.toLowerCase() === push.toLowerCase())))
+>   fail("Push destination mismatch");
+> run("gh", "auth", "status", "--hostname", host);
+> const repo = JSON.parse(run("gh", "repo", "view", repository, "--json", "nameWithOwner,defaultBranchRef"));
+> const target = repo.defaultBranchRef?.name;
+> if (typeof repo.nameWithOwner !== "string" || repo.nameWithOwner.toLowerCase() !== (owner + "/" + name).toLowerCase() ||
+>     typeof target !== "string" || !target.trim() || (base !== ":default" && base !== target))
+>   fail("Repository or default branch mismatch");
+> if (!/^(0|[1-9][0-9]*)$/.test(issue) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(branch) ||
+>     (issue !== "0" && !branch.startsWith("issue-" + issue + "-"))) fail("Invalid new branch name");
+> if (git("for-each-ref", "--format=%(refname)", "--", ref) !== "") fail("Local branch already exists");
+> if (git("ls-remote", "--get-url", "--", push) !== push + "\n") fail("Push URL was redirected");
+> if (git("ls-remote", "--heads", "--", push, ref) !== "") fail("Remote branch already exists");
+> checkHead();
+> git("switch", "-c", branch);
+> if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
+> checkHead();
+> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>' '<issue-number>'
+
+For explicit continuation, Captain shall verify the entry commit, destination, authentication and exact attached non-default branch without creating or switching.
+
+> node -e '
+> const { spawnSync } = require("node:child_process");
+> const [branch, revision, remote, repository, base, issue] = process.argv.slice(1);
+> function fail(reason) {
+>   console.error(reason);
+>   process.exit(1);
+> }
+> function run(tool, ...args) {
+>   const result = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+>   if (result.status !== 0 || result.error) fail(tool + " " + args[0] + " failed");
+>   return result.stdout;
+> }
+> const git = (...args) => run("git", ...args);
+> const ref = "refs/heads/" + branch;
+> function checkHead() {
+>   if (git("rev-parse", "--verify", "HEAD^{commit}") !== revision + "\n") fail("HEAD changed");
+> }
+> checkHead();
+> git("check-ref-format", ref);
+> if (git("check-ref-format", "--branch", branch) !== branch + "\n") fail("Invalid branch name");
+> if (!/^[a-z0-9][a-z0-9.-]*\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository) ||
+>     !remote || remote.startsWith("-") || !base) fail("Invalid destination");
+> const [host, owner, name] = repository.split("/");
+> const push = git("remote", "get-url", "--push", "--all", "--", remote).replace(/\n$/, "");
+> const urls = ["https://" + repository, "ssh://git@" + repository, "git@" + host + ":" + owner + "/" + name];
+> if (!urls.some(url => [url, url + ".git"].some(value => value.toLowerCase() === push.toLowerCase())))
+>   fail("Push destination mismatch");
+> run("gh", "auth", "status", "--hostname", host);
+> const repo = JSON.parse(run("gh", "repo", "view", repository, "--json", "nameWithOwner,defaultBranchRef"));
+> const target = repo.defaultBranchRef?.name;
+> if (typeof repo.nameWithOwner !== "string" || repo.nameWithOwner.toLowerCase() !== (owner + "/" + name).toLowerCase() ||
+>     typeof target !== "string" || !target.trim() || (base !== ":default" && base !== target))
+>   fail("Repository or default branch mismatch");
+> if (branch === target) fail("Cannot continue on the default branch");
+> if (git("symbolic-ref", "--quiet", "HEAD") !== ref + "\n") fail("Named branch is not checked out");
+> checkHead();
+> ' -- '<branch>' '<base-revision>' '<delivery-remote>' '<delivery-repository>' '<delivery-base>'
+
+Invalid inputs and lookup errors fail the step. Never fall back between paths.
+A failed read-only check refuses the chosen operation without checkout. An unsuccessful checkout step reports the branch and leaves checkout unconfirmed.
+Confirmed creation and verified continuation return distinct successes with the exact branch name, entry revision and summary.

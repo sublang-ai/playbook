@@ -50,7 +50,7 @@ const markers = {
   afterPr: AFTER_PR_MARKER,
   analyst: 'Plan which playbooks run for this request',
   inspect: 'Inspect the requested material',
-  branch: 'Prepare a new branch for this work',
+  branch: 'Name the delivery branch in a short, read-only reply.',
   code: 'First determine whether',
   task: 'Implement exactly its next unfinished task',
   diagnosis: 'Diagnose the check wait on the pinned pull request',
@@ -223,13 +223,7 @@ async function repositoryEntryFixture(
       case 'inspect':
         return { text: 'The inspected material is local.', outcome: { guard: 'completed', status: 'complete' } };
       case 'branch': {
-        const branchName = 'fixture-delivery';
-        git('switch', '-qc', branchName);
-        const issueSummary = 'Prepare the local fixture delivery.';
-        return {
-          text: `Created and checked out ${branchName} at ${head()}. ${issueSummary}`,
-          outcome: { guard: 'branched', branch: branchName, issueSummary },
-        };
+        return { text: 'The fixture has no delivery remote.', outcome: { guard: 'refused' } };
       }
       case 'pr': {
         const text = 'Publication stopped because the fixture has no configured remote.';
@@ -620,10 +614,10 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
   const request = 'Finish IR-012 for issue #12 and deliver it through a pull request.';
   const deliveryBranch = 'issue-12-fix-retry';
   const issueSummary = 'Issue #12 and its comments request one retry after a transient failure.';
-  const upstreamUrl = 'https://github.com/project/retry.git';
-  const mirrorUrl = 'https://github.com/project/retry-mirror.git';
-  const question = 'Upstream fetches from project/retry but pushes to project/retry-mirror. Should we restore the upstream push URL or deliver to the mirror?';
-  const answer = 'I restored the upstream push URL to project/retry. Use main as the base.';
+  const upstreamUrl = 'git@github.com:acme/widgets.git';
+  const mirrorUrl = 'git@github.com:acme/widgets-mirror.git';
+  const question = 'Upstream fetches from acme/widgets but pushes to acme/widgets-mirror. Should we restore the upstream push URL or deliver to the mirror?';
+  const answer = 'I restored the upstream push URL to acme/widgets. Use main as the base.';
   const irPath = 'specs/intents/012-retry.md';
   const verification = 'Read implementation.txt and confirm its entire contents are the line `retry=1`.';
   const passingResult = `Verification passed. ${verification}`;
@@ -653,7 +647,13 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     f.git('add', 'tracked.txt');
     await writeFile(modified, 'Staged content.\nUnstaged content.\n');
     await writeFile(untracked, 'Untracked Boss content.\n');
-    f.git('remote', 'add', 'origin', mirrorUrl);
+    const github = setupDeliveryRemote({
+      cwd: f.cwd, root: await mkdtemp(join(dirname(f.cwd), 'github-')), env: process.env,
+    });
+    for (const [key, value] of Object.entries(github.env)) {
+      if (value !== process.env[key]) vi.stubEnv(key, value as string);
+    }
+    f.git('remote', 'set-url', 'origin', mirrorUrl);
     if (scenario !== 'mismatch') f.git('remote', 'add', 'upstream', upstreamUrl);
     if (scenario === 'question') f.git('remote', 'set-url', '--push', 'upstream', mirrorUrl);
     if (scenario === 'collision') f.git('branch', deliveryBranch);
@@ -667,10 +667,7 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     expect(originalWork.status).toBe('MM tracked.txt\n?? untracked.txt');
     const refs = () => f.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
     const originalRefs = refs();
-    const refused = scenario === 'collision'
-      ? `The local branch ${deliveryBranch} already exists for issue #12.\nNo branch was created.`
-      : 'The configured origin is project/retry-mirror, but the approved destination is project/retry.\nNo branch was created.';
-    const planningResult = 'Code via pull request for issue #12 to project/retry on main. IR-012 specifies the remaining task.';
+    const planningResult = 'Code via pull request for issue #12 to github.com/acme/widgets on main. IR-012 specifies the remaining task.';
     const branchPrompts: string[] = [];
     f.capture.replyForPlayer = async (step, prompt) => {
       switch (step) {
@@ -679,16 +676,18 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
           return { text: planningResult, outcome: { guard: 'codeViaPullRequest' } };
         case 'branch':
           branchPrompts.push(prompt);
+          expect(f.git('branch', '--show-current')).toBe('main');
+          expect(f.head()).toBe(base);
+          expect(refs()).toBe(originalRefs);
+          expect(await localWork()).toEqual(originalWork);
           if (scenario === 'question' && f.git('remote', 'get-url', '--push', 'upstream') === mirrorUrl) {
             return { text: question, outcome: { guard: 'needsBossReply' } };
           }
-          if (scenario === 'mismatch' || scenario === 'collision') {
-            return { text: refused, outcome: { guard: 'refused' } };
-          }
-          f.git('switch', '-qc', deliveryBranch);
           return {
-            text: `Created ${deliveryBranch}. ${issueSummary}`,
-            outcome: { guard: 'branched', branch: deliveryBranch, issueSummary },
+            text: `Use new branch ${deliveryBranch}. ${issueSummary}`,
+            outcome: { guard: 'newBranch', branch: deliveryBranch, issueSummary, issueNumber: '12',
+              deliveryRemote: scenario === 'mismatch' ? 'origin' : 'upstream',
+              deliveryRepository: github.repository, deliveryBase: 'main' },
           };
         case 'code': {
           expect(prompt).toContain('IR-012');
@@ -714,7 +713,7 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
           return undefined;
       }
     };
-    return { ...f, base, refs, originalRefs, localWork, originalWork, refused, planningResult, branchPrompts };
+    return { ...f, base, refs, originalRefs, localWork, originalWork, planningResult, branchPrompts };
   }
 
   type Fixture = Awaited<ReturnType<typeof nestedBranchFixture>>;
@@ -724,6 +723,200 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     .filter(({ type, topic, payload }) => type === 'captain_telemetry' && topic === 'playbook.trace' &&
       payload.playbookId === 'dev' && payload.type === traceType)
     .map(({ payload }) => payload.payload);
+
+  const continuationCases = (['codeViaPullRequest', 'decideThenCodeViaPullRequest'] as const)
+    .flatMap(route => [false, true].map(unrelated => ({ route, unrelated })));
+  it.each(continuationCases)(
+    'continues reviewed delivery on the attached branch ($route, unrelated outgoing commit: $unrelated)',
+    async ({ route, unrelated }) => {
+      const needsDecision = route === 'decideThenCodeViaPullRequest';
+      const f = await repositoryEntryFixture('embedded', 'committed', ['dev', 'branch', 'decide', 'code', 'review', 'pr']);
+      const targetBase = f.head()!;
+      const github = setupDeliveryRemote({
+        cwd: f.cwd, root: await mkdtemp(join(dirname(f.cwd), 'github-')), env: process.env,
+        check: { file: 'implementation.txt', contents: 'retry=1\n' },
+      });
+      for (const [key, value] of Object.entries(github.env)) {
+        if (value !== process.env[key]) vi.stubEnv(key, value as string);
+      }
+      f.git('switch', '-qc', github.branch);
+      await mkdir(join(f.cwd, 'specs', 'intents'), { recursive: true });
+      await writeFile(join(f.cwd, irPath), [
+        '# IR-012: Retry after a transient failure', '## Tasks',
+        '1. [ ] Configure one retry in implementation.txt.', '## Verification', `- ${verification}`, '',
+      ].join('\n'));
+      await writeFile(join(f.cwd, 'approved-context.txt'), 'The delivery retries once.\n');
+      f.git('add', irPath, 'approved-context.txt');
+      f.git('commit', '-qm', 'Record the authorized retry work');
+      const earlier = f.head()!;
+      if (unrelated) {
+        await writeFile(join(f.cwd, 'unrelated.txt'), 'A separate change.\n');
+        f.git('add', 'unrelated.txt');
+        f.git('commit', '-qm', 'Record unrelated outgoing work');
+      }
+      const entry = f.head()!;
+      const refs = () => f.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+      const originalRefs = refs();
+      const originalReflog = f.git('reflog', 'show', '--format=%H %gs', 'HEAD');
+      const continuationRequest = `Finish the delivery on branch ${github.branch}. Include the earlier retry work at ${earlier} and finish IR-012.`;
+      const summary = 'Finish the authorized retry delivery.';
+      const plan = `${needsDecision ? 'Decide then code' : 'Code'} via pull request to ${github.repository} on main. ` +
+        `Continue the exact checked-out branch ${github.branch}; the earlier retry work is in scope.`;
+      const scopeQuestion = `Outgoing commit ${entry} changes unrelated.txt outside the retry request. Include it in this delivery or choose another route?`;
+      const scopeAnswer = `Include the unrelated outgoing commit ${entry} in this delivery too.`;
+      let asked = false;
+      let decision = '';
+      let evaluated = '';
+      let codeScope = '';
+      let implementationReview = '';
+      const deliveryScope = () => 'Delivery scope: The entire authorized change. For this pull request, include the full change ' +
+        'from the merge base with the planned target through the candidate, ' +
+        `including authorized commits already present at branch entry (${entry}).` +
+        (needsDecision ? ` Include the decision commit ${decision} and its review fixes through ${decision}.` : '');
+      const assertEntry = () => {
+        expect(f.git('symbolic-ref', 'HEAD')).toBe(`refs/heads/${github.branch}`);
+        expect(f.head()).toBe(entry);
+        expect(refs()).toBe(originalRefs);
+        expect(f.git('reflog', 'show', '--format=%H %gs', 'HEAD')).toBe(originalReflog);
+      };
+      f.capture.replyForPlayer = async (step, prompt) => {
+        switch (step) {
+          case 'analyst':
+            assertEntry();
+            expect(prompt).toContain(continuationRequest);
+            expect(f.git('rev-list', '--reverse', `${targetBase}..HEAD`).split('\n'))
+              .toEqual(unrelated ? [earlier, entry] : [earlier]);
+            if (unrelated && !asked) {
+              asked = true;
+              return { text: scopeQuestion, outcome: { guard: 'needsBossReply' } };
+            }
+            if (unrelated) expect(prompt).toContain(scopeAnswer);
+            return { text: plan, outcome: { guard: route } };
+          case 'branch':
+            assertEntry();
+            expect(prompt).toContain(continuationRequest);
+            expect(prompt).toContain(plan);
+            return {
+              text: `Continue ${github.branch}. ${summary}`,
+              outcome: { guard: 'continueBranch', branch: github.branch, issueSummary: summary,
+                deliveryRemote: 'origin', deliveryRepository: github.repository, deliveryBase: 'main' },
+            };
+          case 'proposals':
+            assertEntry();
+            return { text: 'Keep the retry count at one and verify its exact stored value.', outcome: { guard: 'proposed' } };
+          case 'synthesis':
+            assertEntry();
+            await writeFile(join(f.cwd, 'retry-design.md'), 'Use one retry and verify the exact stored value.\n');
+            f.git('add', 'retry-design.md');
+            f.git('commit', '-qm', 'Decide the retry representation');
+            decision = f.head()!;
+            return { text: `Settled the retry design at ${decision}.`, outcome: { guard: 'committed' } };
+          case 'code': {
+            if (!needsDecision) assertEntry();
+            expect(f.git('symbolic-ref', 'HEAD')).toBe(`refs/heads/${github.branch}`);
+            expect(prompt).toContain('Create or continue an IR for this change');
+            expect(prompt).toContain(deliveryScope());
+            codeScope = deliveryScope();
+            const ir = await readFile(join(f.cwd, irPath), 'utf8');
+            await writeFile(join(f.cwd, irPath), ir.replace('[ ]', '[x]'));
+            await writeFile(join(f.cwd, 'implementation.txt'), 'retry=1\n');
+            expect(await readFile(join(f.cwd, 'implementation.txt'), 'utf8')).toBe('retry=1\n');
+            f.git('add', irPath, 'implementation.txt');
+            f.git('commit', '-qm', 'Finish IR-012', '-m', passingResult, '--only', '--', irPath, 'implementation.txt');
+            evaluated = f.head()!;
+            return { text: `Finished IR-012 task 1 at ${evaluated}. ${passingResult}`, outcome: { guard: 'finalTask', irNumber: '012', irTask: '1' } };
+          }
+          case 'review':
+            if (evaluated === '') {
+              expect(needsDecision).toBe(true);
+              expect(prompt).toContain(decision);
+              return { text: `The design at ${decision} is settled with no findings.`, outcome: { guard: 'noFindings' } };
+            }
+            implementationReview = prompt;
+            expect(prompt).toContain(codeScope);
+            expect(prompt).toContain(passingResult);
+            expect(prompt).toContain(evaluated);
+            expect(f.git('merge-base', 'origin/main', evaluated)).toBe(targetBase);
+            expect(f.git('rev-list', '--reverse', `${targetBase}..${evaluated}`).split('\n'))
+              .toEqual([earlier, ...(unrelated ? [entry] : []), ...(needsDecision ? [decision] : []), evaluated]);
+            expect(f.git('diff', '--name-only', `${targetBase}...${evaluated}`).split('\n')).toEqual([
+              'approved-context.txt', 'implementation.txt', ...(needsDecision ? ['retry-design.md'] : []), irPath,
+              ...(unrelated ? ['unrelated.txt'] : []),
+            ]);
+            expect(f.git('show', `${evaluated}:approved-context.txt`)).toBe('The delivery retries once.');
+            expect(f.git('show', `${evaluated}:implementation.txt`)).toBe('retry=1');
+            expect(f.git('show', '-s', '--format=%B', evaluated)).toContain(passingResult);
+            return { text: `Clean review of the whole delivery at ${evaluated}. ${passingResult}`, outcome: { guard: 'noFindings' } };
+          case 'pr':
+            expect(prompt).toContain(codeScope);
+            expect(prompt).toContain(`Issue summary: ${summary}`);
+            expect(prompt).toContain(`Branch: ${github.branch}`);
+            expect(prompt).toContain(`Base revision: ${entry}`);
+            expect(prompt).toContain(`CODE commit: ${evaluated}`);
+            expect(prompt).toContain('CODE review: passed');
+            expect(prompt).toContain(`Evaluated revision: ${evaluated}`);
+            expect(implementationReview).toContain(passingResult);
+            expect(f.git('symbolic-ref', 'HEAD')).toBe(`refs/heads/${github.branch}`);
+            expect(f.head()).toBe(evaluated);
+            expect(f.git('show', '-s', '--format=%B', evaluated)).toContain(passingResult);
+            github.local('push', '-qu', 'origin', github.branch);
+            expect(github.runGh('pr', 'create', '--repo', github.repository, '--base', 'main',
+              '--head', github.branch, '--title', 'Finish the retry delivery', '--body', passingResult)).toBe(github.pullRequestUrl);
+            return { text: `Opened ${github.pullRequestUrl} at reviewed ${evaluated}. ${passingResult}`,
+              outcome: { guard: 'opened', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl,
+                pullRequestRepository: github.repository, pullRequestBase: 'main', deliveryBranch: github.branch, mergePolicy: 'repository' } };
+          default:
+            throw new Error(`Unexpected continuation step ${step}`);
+        }
+      };
+      const started = await f.turn(`/dev ${continuationRequest}`);
+      if (unrelated) {
+        expect(f.calls.map(({ step }) => step)).toEqual(['analyst']);
+        expect(devTrace(started, 'playbook.call.started')).toEqual([]);
+        expect(started.saved.snapshot.pendingBossQuestions).toEqual([expect.objectContaining({ question: scopeQuestion })]);
+        assertEntry();
+        f.deliver();
+      }
+      const completed = unrelated ? await f.turn(scopeAnswer, started.sessionId) : started;
+      expect(f.calls.map(({ step }) => step), JSON.stringify(completed.saved.snapshot.lastError)).toEqual([
+        'analyst', ...(unrelated ? ['analyst'] : []), 'branch',
+        ...(needsDecision ? ['proposals', 'proposals', 'synthesis', 'review'] : []), 'code', 'review', 'pr',
+      ]);
+      expect(completed.saved.snapshot.mode, JSON.stringify(completed.saved.snapshot.lastError)).toBe('chat');
+      expect(completed.saved.snapshot.pendingBossQuestions ?? []).toEqual([]);
+      expect(branchBoundaries(completed)).toEqual([expect.objectContaining({
+        physicalReceipt: expect.objectContaining({ classification: 'unchanged', baseline: expect.objectContaining({ head: entry }), after: expect.objectContaining({ head: entry }) }),
+      })]);
+      expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+        playbookId: 'branch', result: expect.objectContaining({
+          terminal: expect.objectContaining({ kind: 'success', stateId: 'continued' }),
+          output: { status: 'continued', branch: github.branch, baseRevision: entry, issueSummary: summary },
+        }),
+      }));
+      expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
+        playbookId: 'code', result: expect.objectContaining({
+          output: { status: 'complete', lastCodeCommit: evaluated, finalEvaluatedRevision: evaluated, allReviewsPassed: true },
+        }),
+      }));
+      expect(devTrace(completed, 'boss.input.settled')).toContainEqual(expect.objectContaining({
+        terminal: expect.objectContaining({ kind: 'success' }),
+        output: { status: 'complete', childPlaybookId: 'pr', childOutput: {
+          status: 'merged', pullRequest: github.pullRequest, pullRequestUrl: github.pullRequestUrl, localDefaultUpdated: true,
+        } },
+      }));
+      expect(completed.records.filter(({ topic }) => topic === 'playbook.script').map(({ payload }) => [payload.stateId, payload.exitStatus]))
+        .toEqual([['checkContinuation', 0], ['waitForChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', 0]]);
+      const merged = github.remote('rev-parse', 'main');
+      expect(github.events()).toContainEqual(expect.objectContaining({ operation: 'merge', head: evaluated, baseHead: targetBase, mergeCommit: merged }));
+      expect(github.remote('rev-list', '--parents', '-1', merged)).toBe(`${merged} ${targetBase} ${evaluated}`);
+      expect(f.head()).toBe(merged);
+      const reply = completed.records.filter(({ type }) => type === 'captain_reply').at(-1)!.text;
+      expect(reply.split('\n')[0]).toBe(`Delivered /dev: Pull request merged · pullRequest=${github.pullRequest}` +
+        ` · pullRequestUrl=${github.pullRequestUrl} · pullRequestRepository=${github.repository} · pullRequestBase=main` +
+        ` · deliveryBranch=${github.branch} · publishedHead=${evaluated}`);
+      expect(reply).not.toContain('Progress /dev:');
+    }, 90_000,
+  );
 
   it.each(['success', 'question'] as const)('hands off a branch at the original dirty HEAD (%s)', async (scenario) => {
     const f = await nestedBranchFixture(scenario);
@@ -762,6 +955,10 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
       sourceStateId: 'createBranch',
       physicalReceipt: { classification: 'unchanged', baseline: { head: f.base }, after: { head: f.base } },
     });
+    expect(completed.records.filter(({ topic }) => topic === 'playbook.script')
+      .map(({ payload }) => [payload.stateId, payload.exitStatus])).toEqual([
+      ['checkNewBranch', 0], ['switchNewBranch', 0],
+    ]);
     expect(devTrace(completed, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
       playbookId: 'branch',
       result: expect.objectContaining({
@@ -792,11 +989,15 @@ describe('DEV with a nested BRANCH (playbook-38, playbook-43, playbook-50)', () 
     const turn = await f.turn(`/dev ${request}`);
     expect(f.calls.map(({ step }) => step)).toEqual(['analyst', 'branch']);
     expect(devTrace(turn, 'playbook.call.started').map(({ playbookId }) => playbookId)).toEqual(['branch']);
-    const refused = { status: 'refused', coderOutput: f.refused };
+    const refused = { status: 'refused', reason: 'new-branch-checks-failed' };
+    const scripts = turn.records.filter(({ topic }) => topic === 'playbook.script').map(({ payload }) => payload);
+    expect(scripts).toEqual([expect.objectContaining({ stateId: 'checkNewBranch', exitStatus: expect.any(Number) })]);
+    expect(scripts[0].exitStatus).not.toBe(0);
+    expect(scripts[0].output).toMatch(scenario === 'collision' ? /local.*branch|branch.*exist/i : /push.*repository|destination.*match/i);
     expect(devTrace(turn, 'playbook.call.finished')).toContainEqual(expect.objectContaining({
       playbookId: 'branch',
       result: expect.objectContaining({
-        terminal: expect.objectContaining({ kind: 'failure', stateId: 'refused' }),
+        terminal: expect.objectContaining({ kind: 'failure', stateId: 'checksRefused' }),
         output: refused,
       }),
     }));
@@ -838,7 +1039,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   const base = f.head()!;
   const deliveryScope = 'Delivery scope: The entire authorized change. For this pull request, include the full change ' +
     'from the merge base with the planned target through the candidate, ' +
-    `including authorized commits already present at branch creation (${base}).`;
+    `including authorized commits already present at branch entry (${base}).`;
   const deliveryReview = 'Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
   const repairScope = 'Require clean independent review of the full proposed delivery from the merge base ' +
     'with the pinned target branch through the final repaired revision.';
@@ -877,12 +1078,11 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
         };
       case 'branch':
         expect(prompt).toContain(github.repository);
-        github.runGh('auth', 'status', '--hostname', 'github.com');
         expect(f.head()).toBe(base);
-        f.git('switch', '-qc', github.branch);
         return {
-          text: `Created ${github.branch} at ${base} for the retry status.`,
-          outcome: { guard: 'branched', branch: github.branch, issueSummary: request },
+          text: `Use new branch ${github.branch} at ${base} for the retry status.`,
+          outcome: { guard: 'newBranch', branch: github.branch, issueSummary: request, issueNumber: '0',
+            deliveryRemote: 'origin', deliveryRepository: github.repository, deliveryBase: 'main' },
         };
       case 'code':
         if (initial === '') {
@@ -972,6 +1172,7 @@ it('delivers an issue-less /dev change through a failed check and a reviewed rep
   expect(f.calls.filter(({ step }) => step === 'review').map(({ head }) => head)).toEqual([initial, repaired]);
   const scripts = records.filter(({ type, topic }) => type === 'captain_telemetry' && topic === 'playbook.script');
   expect(scripts.map(({ payload }) => [payload.stateId, payload.exitStatus])).toEqual([
+    ['checkNewBranch', 0], ['switchNewBranch', 0],
     ['waitForChecks', 1], ['publishFix', 0], ['waitForFixChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', 0],
   ]);
   expect(saved.effectLedger.boundaries.filter(({ playbookId }) => playbookId === 'code')
@@ -1417,6 +1618,7 @@ describe('finished shipped delivery reports its final result (playbook-captain-1
         expect(github.events().some(event => event.operation === 'merge')).toBe(false);
       } else {
         expect(scripts.map(script => [script.stateId, script.exitStatus])).toEqual([
+          ...(root === 'dev' ? [['checkNewBranch', 0], ['switchNewBranch', 0]] : []),
           ['waitForChecks', 0], ['mergePullRequest', 0], ['updateLocalDefault', updated ? 0 : 1],
         ]);
         const merged = github.remote('rev-parse', github.baseBranch);
