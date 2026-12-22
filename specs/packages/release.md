@@ -185,7 +185,7 @@ The pre-push check shall stop at the first failure in this order:
 When a pull request opens, reopens, changes head, is edited or closes, the artifact policy shall inspect the current title, description and introduced commit messages using the shared attribution rules [[git-4](git.md#git-4)] [[git-7](git.md#git-7)] [[git-8](git.md#git-8)]:
 
 - Run trusted code from the default branch without executing pull-request code or repeating package CI.
-- Reject AI credits in pull-request text as well as prohibited session metadata, links and footers.
+- Reject AI credits in pull-request text as well as prohibited session metadata, links and footers, except that a description may carry AI attribution footers ([DR-095](../decisions/095-merge-on-green.md)).
 - For `main`, report `artifact-policy` on the checked head after checking every open pull request into `main` sharing that head.
 - Recheck the old head after a synchronization or removal from the default-branch group.
 - For an open pull request into another base, use a pull-request-specific status.
@@ -730,7 +730,7 @@ When the full-checks audit reads the workflows and lists the test files each con
 When the merge-gate audit checks artifact policy enforcement, it shall assert both paths:
 
 - In a temporary Git repository, `npm run prepush` refuses a bad outgoing commit before lint, ignores violations confined to the base for existing branches, new branches and explicit bases, and refuses an unavailable base [[release-42](#release-42)].
-- The PR policy uses a trusted default-branch checkout and reports on the PR head without duplicating the gate in package CI [[release-50](#release-50)].
+- The PR policy uses a trusted default-branch checkout and reports on the PR head without duplicating the gate in package CI, and accepts an AI attribution footer in a description but not in a title [[release-50](#release-50)].
 
 #### release-45
 
