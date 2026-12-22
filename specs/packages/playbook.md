@@ -74,7 +74,8 @@ Each prompt below shall carry its listed instruction on simplicity and scope, wi
 | --- | --- |
 | DEV planning [[playbook-52](#playbook-52)] | The plan and its note add no work to the request. |
 | DECIDE's two proposals, in one instruction shared by both roles, and its synthesis [[playbook-22](#playbook-22)] | Choose the simplest reliable design, design nothing beyond the request, and replace a design that needs an exception for each caller or case. |
-| Every CODE phase [[playbook-20](#playbook-20)] | Unrequested work is a defect, just like missing work. Choose the simplest reliable solution and replace a design that keeps needing exceptions or patches. A new IR uses the fewest tasks the request needs. |
+| Every CODE phase [[playbook-20](#playbook-20)] | Unrequested work is a defect, just like missing work. Choose the simplest reliable solution and replace a design that keeps needing exceptions or patches. |
+| CODE's first phase [[playbook-20](#playbook-20)] | A new IR uses the fewest tasks the request needs. |
 | Every REVIEW Reviewer round [[playbook-21](#playbook-21)] | Work beyond the requested intent and needless complexity are findings. No finding asks for work beyond the request. |
 | REVIEW's Coder disposition [[playbook-62](#playbook-62)] | Rebut a finding that asks for work beyond the request. Fix each root cause in the simplest reliable way and replace the design when fixes keep adding exceptions or patches. |
 | PR check diagnosis and its coding request [[playbook-46](#playbook-46)] | Choose the simplest remedy that reliably fixes the cause within the original request. |
