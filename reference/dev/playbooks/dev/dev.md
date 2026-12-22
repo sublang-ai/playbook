@@ -10,7 +10,7 @@ Roles:
 
 The caller supplies a development request including any desired outcome, scope, and context.
 
-`dev` coordinates design when needed, implementation under an intent record, verification, review and delivery. Analyst chooses the path and destination. `dev` owns no commit.
+`dev` coordinates design when needed, implementation, verification, review and delivery. Analyst chooses the path and destination. `dev` owns no commit.
 
 At the start of `dev` and after each Boss reply, Captain shall relay the development request, relevant discussion context, and any relevant run results to Analyst in quotes (`>`), along with the following instruction:
 
@@ -70,12 +70,11 @@ After `decide` succeeds, relay its revisions in quotes (`>`). Include the design
 
 > DECIDE commit: <decide-commit>
 > Evaluated revision: <evaluated-revision>
-> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>
+> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>
 
 For code, or after any required decision succeeds, `dev` calls `code` with the common context, any design details, and these shared delivery requirements in quotes (`>`):
 
 > Delivery scope: <delivery-scope>
-> Implementation requirement: Create or continue an IR for this change, even for a single task.
 > Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.
 
 The scope covers the entire authorized change, including any decision commit and its review fixes through its evaluated revision. For PR delivery include the full change from the merge base with the planned target through the candidate, including authorized commits already present at branch entry. Use the same scope in both the CODE and PR requests.

@@ -49,7 +49,7 @@ export function validateDevOptions(optionSlice) {
 export const devPlaybookRegistryEntry = {
     id: 'dev',
     command: 'dev',
-    intent: 'carry a development request through any needed design decision, an intent record, verified implementation and review, then merge through a pull request by default unless Boss asks for local work or the repository has no remote',
+    intent: 'carry a development request through any needed design decision, verified implementation and review, then merge through a pull request by default unless Boss asks for local work or the repository has no remote',
     artifactSchema: 3,
     runtimeProfile: Object.freeze({
         kind: 'shared-factory',

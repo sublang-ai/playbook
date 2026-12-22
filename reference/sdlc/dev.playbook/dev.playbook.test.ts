@@ -104,14 +104,12 @@ const PR_COMPLETE = {
   localDefaultUpdated: true,
 } as const;
 
-const REQUIRE_INTENT_RECORD =
-  '> Implementation requirement: Create or continue an IR for this change, even for a single task.';
 const DELIVERY_USE =
   '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.';
 const DESIGN_USE =
   '> Use: The decision will guide implementation. Corrections whose intent is already settled can go in the first implementation task. A missing, wrong or contradictory decision blocks implementation.';
 const DESIGN_CORRECTIONS =
-  '> Design corrections: Record these findings in the IR and settle them in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
+  '> Design corrections: Settle these findings in the first implementation task. Verify each correction independently at that commit and at the final evaluated revision: <design-findings>';
 
 function scopeLine(baseRevision?: string, withDesign = false): string {
   return '> Delivery scope: The entire authorized change.' +
@@ -623,7 +621,6 @@ describe('linked DEV runtime', () => {
           requestRelay,
           `> Planning result: ${planningNote}`,
           scopeLine(),
-          REQUIRE_INTENT_RECORD,
           DELIVERY_USE,
         ].join('\n'),
       },
@@ -741,7 +738,6 @@ describe('linked DEV runtime', () => {
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
         scopeLine(undefined, true),
-        REQUIRE_INTENT_RECORD,
         DELIVERY_USE,
       ].join('\n'),
     );
@@ -1192,7 +1188,7 @@ describe('linked DEV runtime', () => {
       {
         callId: expect.any(String),
         playbookId: 'code',
-        text: [planningRelay, scopeLine(branch.baseRevision), REQUIRE_INTENT_RECORD, DELIVERY_USE].join('\n'),
+        text: [planningRelay, scopeLine(branch.baseRevision), DELIVERY_USE].join('\n'),
       },
       {
         callId: expect.any(String),
@@ -1313,7 +1309,6 @@ describe('linked DEV runtime', () => {
         `> DECIDE commit: ${DECIDE_COMMIT}`,
         `> Evaluated revision: ${DESIGN_REVISION}`,
         scopeLine(baseRevision, true),
-        REQUIRE_INTENT_RECORD,
         DELIVERY_USE,
       ].join('\n'),
     );
@@ -1384,7 +1379,6 @@ describe('linked DEV runtime', () => {
         `> Evaluated revision: ${DESIGN_REVISION}`,
         DESIGN_CORRECTIONS.replace('<design-findings>', () => DESIGN_REPORT.reviewerOutput.replaceAll('\n', '\n> ')),
         reviewedScope,
-        REQUIRE_INTENT_RECORD,
         DELIVERY_USE,
       ].join('\n');
       expect(codeRequest).toBe(ordinaryCodeRequest);

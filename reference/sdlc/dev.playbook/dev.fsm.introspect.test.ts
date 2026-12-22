@@ -68,7 +68,6 @@ describe('DEV FSM introspection', () => {
       `present at branch entry (${BASE_REVISION}).`;
     const designScope = `${scope} Include the decision commit ${DECIDE_COMMIT} and its review fixes through ${DESIGN_REVISION}.`;
     const requirements = [
-      '> Implementation requirement: Create or continue an IR for this change, even for a single task.',
       '> Use: The change must be ready for delivery by the planned route. Require a clean independent review of the full scope and passing evidence at the final evaluated revision for every required check in the request or IR.',
     ];
     expect(states.map((state) => state.getInput(state.stateId === 'callCode'

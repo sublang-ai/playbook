@@ -4,15 +4,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const implementation = 'acceptance-dev.txt';
-const intents = readdirSync('specs/intents').filter((name) => name.endsWith('.md'));
-assert.equal(intents.length, 1, 'Expected one intent record');
 assert.equal(readFileSync(implementation, 'utf8'), 'DEV_ACCEPTANCE_OK\n');
 
-const paths = ['check-acceptance-dev.mjs', implementation, `specs/intents/${intents[0]}`];
+const paths = ['check-acceptance-dev.mjs', implementation];
 const inputs = Object.fromEntries(paths.map((path) => [
   path,
   createHash('sha256').update(readFileSync(path)).digest('hex'),

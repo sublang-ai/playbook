@@ -6,7 +6,8 @@
 ## Status
 
 Planned on `let-code-decide-intent-records` (2026-12-22).
-Commit `ee53f3eb` settled the specs, and Task 1 is not started.
+Commit `ee53f3eb` settled the specs, and Task 1 brought DEV, its tests and the docs into line, which completes Coder's work.
+Independent review of the whole delivery and the pull request remain pending.
 Boss approved editing the human-owned DEV Source for this change.
 Delivery is one PR to `sublang-ai/playbook` targeting `main`, merged on green, with no issue to close and no release.
 The PR text describes only the change, with no tool or session footer.
@@ -17,12 +18,12 @@ Bring the DEV playbook, its tests and the user docs into agreement with [DR-116]
 
 ## Deliverables
 
-- [ ] DEV's Source and compiled files carry no IR requirement.
-- [ ] Tests, the live DEV case and user docs match the specs, and the checks below pass.
+- [x] DEV's Source and compiled files carry no IR requirement.
+- [x] Tests, the live DEV case and user docs match the specs, and the checks below pass.
 
 ## Tasks
 
-1. [ ] **Remove the IR requirement from DEV.** In one commit:
+1. [x] **Remove the IR requirement from DEV.** In one commit:
 
    - In `dev.md`, `dev.gears.md`, `dev.fsm.ts` and the built `dev.fsm.js`, delete the `Implementation requirement` line. Shorten the design corrections line to "Settle these findings in the first implementation task", keeping its verification sentence.
    - Remove the overview's "under an intent record", the IR wording in `dev-27` and `dev-28`, and "an intent record" from the registry intent in `dev.registry.ts` and `.js`.

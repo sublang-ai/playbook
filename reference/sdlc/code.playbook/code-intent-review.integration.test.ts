@@ -31,7 +31,7 @@ const git = async (cwd: string, ...args: string[]) =>
   (await exec('git', ['-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
 afterEach(() => vi.unstubAllEnvs());
 type Scenario = 'pass' | 'restore' | 'transport-failed' | 'malformed-child' | 'record-maintenance'
-  | 'standalone-verification' | 'dev-verification' | 'design-corrections' | 'standalone-follow-up'
+  | 'standalone-verification' | 'requested-ir-verification' | 'design-corrections' | 'standalone-follow-up'
   | 'standalone-follow-up-boss-reply' | 'dev-incident';
 const COMPLETED_IR = 'specs/intents/001-completed.md';
 const COMPLETED_IR_TEXT = `# IR-001: Completed Work
@@ -57,7 +57,7 @@ Deliver the requested fixture behavior.
 Completed Coder work is recorded in the fixture baseline.
 `;
 const AWAIT_ONE_REVIEW = 'The earlier phases of this intent await the one REVIEW that follows its final task';
-const DEV_IR_REQUIREMENT = 'Create or continue an IR for this change, even for a single task.';
+const IR_REQUIREMENT = 'Create or continue an IR for this change, even for a single task.';
 const GREETING_REQUEST = 'Add a greeting for the recipient in my local edit to recipient.txt.';
 const GREETING_IR = 'specs/intents/041-greeting.md';
 const GREETING_TASK = 'Task 1: add the greeting for the approved recipient.';
@@ -909,8 +909,8 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
 
   const ir = incidentIr(incident);
   if (body.startsWith('First determine whether')) {
-    expect(prompt).toContain(DEV_IR_REQUIREMENT);
-    expect(prompt).toContain('Record these findings in the IR and settle them in the first implementation task.');
+    expect(prompt).not.toContain(IR_REQUIREMENT);
+    expect(prompt).toContain('Design corrections: Settle these findings in the first implementation task.');
     for (const line of incidentDesignReport(incident, 3).split('\n')) expect(prompt).toContain(line);
     await commitTask(evidence, { [INCIDENT_IR]: ir }, 'docs: assign the inherited design finding to task 1');
     evidence.marker = 'INCIDENT_IR';
@@ -947,7 +947,7 @@ async function scriptIncident(evidence: Evidence, incident: IncidentEvidence, bo
 }
 
 function adapterFor(evidence: Evidence) {
-  const useDevIr = evidence.scenario === 'dev-verification';
+  const useRequestedIr = evidence.scenario === 'requested-ir-verification';
   const verifyReview = evidence.scenario === 'pass';
   const askFinalReviewQuestion = evidence.scenario === 'standalone-follow-up-boss-reply';
   const localFollowUp = evidence.scenario === 'standalone-follow-up' || askFinalReviewQuestion;
@@ -1084,19 +1084,19 @@ function adapterFor(evidence: Evidence) {
       } else if (body.startsWith('First determine whether')) {
         evidence.coderPrompts.push(prompt);
         expect(evidence.reviewers).toBe(0);
-        if (useDevIr || evidence.scenario === 'standalone-verification' || localFollowUp) {
+        if (useRequestedIr || evidence.scenario === 'standalone-verification' || localFollowUp) {
           expect(prompt).toContain('For a new change, create an IR whenever the request requires one, even for a single task.');
           expect(prompt).toContain('Otherwise implement a one-commit change directly');
           expect(prompt).toContain(GREETING_REQUEST);
           expect(prompt).toContain('> - modified: prefix.txt, recipient.txt');
-          if (useDevIr) {
-            expect(prompt).toContain(DEV_IR_REQUIREMENT);
+          if (useRequestedIr) {
+            expect(prompt).toContain(IR_REQUIREMENT);
             expect(prompt).toContain('Name the required checks in Verification as runnable commands or reproducible procedures.');
             await commitTask(evidence, { [GREETING_IR]: GREETING_IR_TEXT }, 'docs: plan the recipient greeting');
             evidence.marker = 'NEW_IR';
             result = 'Created IR-041 with one task and two verification checks. Implementation has not started.';
           } else {
-            expect(prompt).not.toContain(DEV_IR_REQUIREMENT);
+            expect(prompt).not.toContain(IR_REQUIREMENT);
             expect(prompt).toContain('For a direct change, run the applicable checks or explain why none applies.');
             expect(prompt).toContain(VERIFY_ON_COMMIT_INPUTS);
             result = await implementGreeting(evidence, false);
@@ -1129,10 +1129,10 @@ function adapterFor(evidence: Evidence) {
         expect(prompt).not.toContain('Previous phase review');
         expect(prompt).toContain(AWAIT_ONE_REVIEW);
         expect(await git(evidence.cwd, 'rev-parse', 'HEAD')).toBe(evidence.taskCommits[0]);
-        const existingChanges = useDevIr ? 'M prefix.txt\n M recipient.txt' : verifyReview ? 'M feature-ending.txt' : '';
+        const existingChanges = useRequestedIr ? 'M prefix.txt\n M recipient.txt' : verifyReview ? 'M feature-ending.txt' : '';
         expect(await git(evidence.cwd, 'status', '--porcelain=v1')).toBe(existingChanges);
-        if (useDevIr) {
-          expect(prompt).toContain(DEV_IR_REQUIREMENT);
+        if (useRequestedIr) {
+          expect(prompt).toContain(IR_REQUIREMENT);
           expect(prompt).toContain('IR number: 041');
           expect(prompt).toContain(VERIFY_PROSE_CHECKS);
           expect(prompt).toContain(VERIFY_ON_COMMIT_INPUTS);
@@ -1257,7 +1257,7 @@ async function fixture(scenario: Scenario, run: (f: {
   await git(cwd, 'config', 'user.email', 'fixture@example.invalid');
   await writeFile(join(cwd, 'base.txt'), 'baseline\n');
   const localFollowUp = scenario === 'standalone-follow-up' || scenario === 'standalone-follow-up-boss-reply';
-  const verifyGreeting = scenario === 'standalone-verification' || scenario === 'dev-verification' || localFollowUp;
+  const verifyGreeting = scenario === 'standalone-verification' || scenario === 'requested-ir-verification' || localFollowUp;
   if (scenario !== 'standalone-verification') await mkdir(join(cwd, 'specs', 'intents'), { recursive: true });
   if (incident !== undefined) {
     await writeFile(join(cwd, 'delivered-runs.md'), '### delivered-runs-4\n\nThe shell admits the selected close action.\n');
@@ -1432,10 +1432,10 @@ describe('model-free intent review through real CODE and REVIEW', () => {
   });
   it.each([
     ['standalone-verification', false],
-    ['dev-verification', true],
+    ['requested-ir-verification', true],
   ] as const)('verifies a one-task change before the single nested REVIEW (%s)', async (scenario, useIr) => {
     await fixture(scenario, async ({ controller, evidence }) => {
-      const request = useIr ? `${GREETING_REQUEST} ${DEV_IR_REQUIREMENT}` : GREETING_REQUEST;
+      const request = useIr ? `${GREETING_REQUEST} ${IR_REQUIREMENT}` : GREETING_REQUEST;
       const result = await controller.handleBossTurn(`/code ${request}`);
       expect(result.snapshot.frames ?? []).toEqual([]);
       expect(evidence.coderPrompts).toHaveLength(useIr ? 2 : 1);
@@ -1495,7 +1495,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
   });
   it('reviews every phase commit of a multi-task intent once and verifies its review fix', async () => {
     await fixture('pass', async ({ controller, evidence }) => {
-      const request = `Continue existing IR-040, task one then the final task. The feature should say Ready. ${DEV_IR_REQUIREMENT}`;
+      const request = `Continue existing IR-040, task one then the final task. The feature should say Ready. ${IR_REQUIREMENT}`;
       const result = await controller.handleBossTurn(`/code ${request}`);
       expect(result.snapshot.frames ?? []).toEqual([]);
       expect(evidence.subsequentCalls).toBe(1);
@@ -1661,7 +1661,7 @@ describe('model-free intent review through real CODE and REVIEW', () => {
       evidence.design!.assessment = assessment;
 
       const request = design.path === 'new-ir'
-        ? `Display the approved status label and record the audience. ${DEV_IR_REQUIREMENT}`
+        ? `Display the approved status label and record the audience. ${IR_REQUIREMENT}`
         : design.path === 'existing-ir' ? 'Continue existing IR-042 for the approved status display.' : 'Display the approved status label directly.';
       let result = await controller.handleBossTurn(`/design-caller ${request}`);
       if (design.restore) {
@@ -1928,7 +1928,7 @@ describe('model-free review at the round bound through compiled DEV', () => {
       const codeRequest: string = devCalls.find(call => call.playbookId === 'code').text;
       expect(codeRequest).toContain(`> DECIDE commit: ${decideCommit}`);
       expect(codeRequest).toContain(`> Evaluated revision: ${designRevision}`);
-      expect(codeRequest).toContain('Record these findings in the IR and settle them in the first implementation task.');
+      expect(codeRequest).toContain('> Design corrections: Settle these findings in the first implementation task.');
       for (const line of assessment.reviewerOutput.split('\n')) expect(codeRequest).toContain(line);
       const deliveryScope = incidentDeliveryScope(scripted);
       expect(codeRequest).toContain(deliveryScope);

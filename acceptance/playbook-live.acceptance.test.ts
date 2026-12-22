@@ -85,7 +85,7 @@ const codeCommand =
   '/code Implement the existing ACCEPT-1 requirement exactly. ' +
   'This is one small complete change. Do not broaden the requirement.';
 // The requirement is already specified. The fixture leaves selecting the
-// local CODE path and requiring the IR to the installed DEV workflow.
+// local CODE path and a direct implementation to the installed workflows.
 const devFile = 'acceptance-dev.txt';
 const devToken = 'DEV_ACCEPTANCE_OK';
 const devCheckFile = 'check-acceptance-dev.mjs';
@@ -561,8 +561,8 @@ describe.sequential('installed playbook live acceptance', () => {
     (roundBoundFixtures.length + 1) * (liveTimeoutMs + liveTerminationGraceMs) + 60_000,
   );
 
-  // The installed workflow adds a distinct Analyst and requires a one-task
-  // IR before implementation, verification, and one nested review.
+  // The installed workflow adds a distinct Analyst ahead of one direct
+  // implementation, its verification, and one nested review.
   it(
     'runs /dev headlessly through the planned CODE path with nested REVIEW',
     async () => {
@@ -1976,54 +1976,26 @@ function expectDevVerifiedChange(
   );
   const phases = commitBoundaries.filter((boundary) => boundary.playbookId === 'code');
   expect(phases.map((phase) => [phase.sourceStateId, phase.semanticCandidate?.guard]))
-    .toEqual([['firstPhase', 'irCommit'], ['irTaskPhase', 'finalTask']]);
-  const [planning, implementation] = phases;
-  const irCommit = planning.physicalReceipt.commitOid;
+    .toEqual([['firstPhase', 'directCommit']]);
+  const [implementation] = phases;
   const implementationCommit = implementation.physicalReceipt.commitOid;
   const reviewFixes = commitBoundaries.filter((boundary) => boundary.playbookId === 'review');
-  const revisions = [irCommit, implementationCommit,
+  const revisions = [implementationCommit,
     ...reviewFixes.map((boundary) => boundary.physicalReceipt.commitOid)];
   expect(execText('git', ['rev-list', '--reverse', `${baselineCommit}..HEAD`], repo).split('\n'))
     .toEqual(revisions);
 
   const changedIn = (revision: string): string[] =>
     execText('git', ['diff', '--name-only', `${revision}^`, revision], repo).split('\n');
-  const irPaths = changedIn(irCommit);
-  expect(irPaths).toHaveLength(1);
-  const [irPath] = irPaths;
-  const irFilename = /^specs\/intents\/(\d{3})-[a-z0-9-]+\.md$/.exec(irPath);
-  expect(irFilename, `expected a new intent record, got ${irPath}`).not.toBeNull();
-  const irNumber = irFilename![1];
-  const irNumberPattern = `0*${Number(irNumber)}\\b`;
-  const irReference = new RegExp(`\\b(?:IR[- #]*|specs/intents/)${irNumberPattern}`, 'i');
-  for (const phase of phases) {
-    const candidate = phase.semanticCandidate.irNumber;
-    if (typeof candidate === 'number') {
-      expect(candidate).toBe(Number(irNumber));
-    } else {
-      expect(candidate).toMatch(new RegExp(`\\b${irNumberPattern}`));
-    }
-  }
-  expect(changedIn(implementationCommit)).toContain(devFile);
-  expect(changedPaths(scenario)).toEqual([devFile, irPath]);
-  for (const revision of revisions.slice(1)) {
-    expect(changedIn(revision).every((path) => path === devFile || path === irPath)).toBe(true);
-  }
-
+  expect(changedPaths(scenario)).toEqual([devFile]);
   for (const revision of revisions) {
-    const ir = execRaw('git', ['show', `${revision}:${irPath}`], repo);
-    expect(ir).toContain(`IR-${irNumber}`);
-    const sections = ir.split(/^##[ \t]+/m);
-    const tasks = sections.find((section) => /^Tasks[ \t]*\r?\n/.test(section));
-    expect(tasks?.match(/^\s*\d+\.[ \t]+\[[ xX]\]/gm)).toHaveLength(1);
-    const verification = sections.find((section) => /^Verification[ \t]*\r?\n/.test(section));
-    expect(verification).toContain(devCheckCommand);
+    expect(changedIn(revision)).toEqual([devFile]);
   }
 
   // Capture the player's execution evidence before the gate independently
   // runs the check. A check only counts for the bytes it actually read.
   const priorRuns = readDevCheckRuns(repo);
-  const inputPaths = [devCheckFile, devFile, irPath];
+  const inputPaths = [devCheckFile, devFile];
   let lastVerifiedInputs: DevCheckRun['inputs'] | undefined;
   for (const boundary of [implementation, ...reviewFixes]) {
     const revision = boundary.physicalReceipt.commitOid;
@@ -2033,7 +2005,6 @@ function expectDevVerifiedChange(
     ]));
     if (inputPaths.some((path) => inputs[path] !== lastVerifiedInputs?.[path])) {
       const message = execText('git', ['show', '-s', '--format=%B', revision], repo);
-      expect(message).toMatch(irReference);
       expect(message).toContain(devCheckCommand);
       const parent = execText('git', ['rev-parse', `${revision}^`], repo);
       const priorRun = priorRuns.find((run) => run.head === parent &&
@@ -2290,15 +2261,6 @@ function createScenario(
       'normative “shall” language. Keep items minimal and',
       'implementation-neutral.',
       '`specs/map.md` indexes every specification item file.',
-      ...(name === 'dev'
-        ? [
-            '',
-            'Intent records live in `specs/intents/<NNN>-<kebab-case>.md`',
-            'and use `# IR-<NNN>: <title>` as their heading.',
-            'Use Status, Intent, Deliverables, Tasks, and Verification sections.',
-            'List each task as a numbered checkbox and list the required check in Verification.',
-          ]
-        : []),
       '',
     ].join('\n'),
   );
