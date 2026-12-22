@@ -8,7 +8,7 @@ import { createEvent, discoverAgentModels, type AgentOptions } from '@sublang/cl
 import { assign, createMachine } from 'xstate';
 import { expect, it, vi } from 'vitest';
 import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
-import { _internal as code } from './code.playbook.js';
+import { _internal as code } from '../../code/playbooks/code/code.playbook/code.playbook.js';
 import { executionConfigFromPlan, loadLaunchPlan, openSessionHost } from './session-host.js';
 import { createSessionStore } from './session-store.js';
 

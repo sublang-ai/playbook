@@ -6,7 +6,7 @@ import type {
   PlaybookInput,
   PlayerInput,
   codeMachine,
-} from './code.fsm.js';
+} from '../../code/playbooks/code/code.playbook/code.fsm.js';
 
 export type TransitionGuard = (args: {
   context: CodeContext;

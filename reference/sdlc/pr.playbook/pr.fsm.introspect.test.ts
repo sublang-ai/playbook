@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { prMachine, type PrContext } from './pr.fsm.js';
+import { prMachine, type PrContext } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import {
   enumerateAwaitBossReply,
   enumerateNestedPlaybookStates,

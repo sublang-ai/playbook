@@ -7,7 +7,7 @@ import type {
   PrContext,
   ScriptInput,
   prMachine,
-} from './pr.fsm.js';
+} from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 
 export type TransitionGuard = (args: {
   context: PrContext;

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+format: 3
+org: sublang
+name: inspect
+version: 1.0.0
+description: Explains supplied material or a running web page from observed evidence, without changing the repository.
+license: Apache-2.0
+main:
+  - playbooks/inspect

@@ -26,13 +26,13 @@ import type {
   PlayerCallOptions,
   PlayerResult,
 } from '@sublang/playbook/runtime';
-import createPlaybookRuntime, { _internal } from './review.playbook.js';
-import type { ReviewAfterFixPlayerInput } from './review.fsm.js';
+import createPlaybookRuntime, { _internal } from '../../review/playbooks/review/review.playbook/review.playbook.js';
+import type { ReviewAfterFixPlayerInput } from '../../review/playbooks/review/review.playbook/review.fsm.js';
 import {
   reviewPlaybookRegistryEntry,
   reviewStateCountLabels,
   validateReviewOptions,
-} from './review.registry.js';
+} from '../../review/playbooks/review/review.playbook/review.registry.js';
 import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
 
 type RepositoryEffect =

@@ -42,8 +42,8 @@ it("keeps a conditional delegated input line whole in one call template", () => 
   expect(collapseWhitespace(text2gearsDefinition)).toContain(
     "Where a condition controls one line of a delegated input, keep the whole authored line in a single template. State its inclusion condition as a requirement citing the call. Do not split the call by variant.",
   );
-  const source = readFileSync(new URL("../reference/sdlc/dev.md", import.meta.url), "utf8");
-  const gears = readFileSync(new URL("../reference/sdlc/dev.playbook/dev.gears.md", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../reference/dev/playbooks/dev/dev.md", import.meta.url), "utf8");
+  const gears = readFileSync(new URL("../reference/dev/playbooks/dev/dev.playbook/dev.gears.md", import.meta.url), "utf8");
   const authored = sourcePromptFragments(source).flatMap(({ lines }) => lines)
     .filter(line => line.startsWith("> Design corrections:"));
   expect(authored).toHaveLength(1);

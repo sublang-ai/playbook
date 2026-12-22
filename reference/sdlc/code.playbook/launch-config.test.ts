@@ -8,16 +8,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
-import branchEntry from '../branch.playbook/branch.registry.js';
-import decideEntry from '../decide.playbook/decide.registry.js';
-import devEntry from '../dev.playbook/dev.registry.js';
-import inspectEntry from '../inspect.playbook/inspect.registry.js';
-import prEntry from '../pr.playbook/pr.registry.js';
-import reviewEntry from '../review.playbook/review.registry.js';
+import branchEntry from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
+import decideEntry from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
+import devEntry from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
+import inspectEntry from '../../inspect/playbooks/inspect/inspect.playbook/inspect.registry.js';
+import prEntry from '../../pr/playbooks/pr/pr.playbook/pr.registry.js';
+import reviewEntry from '../../review/playbooks/review/review.playbook/review.registry.js';
 import * as launchConfig from './bin/launch-config.js';
 import * as launcher from './bin/playbook.js';
 import { executionConfigFromPlan } from './bin/run.js';
-import codeEntry from './code.registry.js';
+import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 
 const tempDirs: string[] = [];
 
@@ -545,7 +545,7 @@ describe('shared launch-config plan (PBCLI-47)', () => {
     ] as const;
     const locations = new Map(entries.map(([manifest]) => [
       manifest.id,
-      new URL(`../${manifest.id}.playbook/${manifest.id}.registry.js`, import.meta.url),
+      new URL(`../../${manifest.id}/playbooks/${manifest.id}/${manifest.id}.playbook/${manifest.id}.registry.js`, import.meta.url),
     ]));
     const manifests = new Map(entries.map(([manifest]) => [
       locations.get(manifest.id)!.href,

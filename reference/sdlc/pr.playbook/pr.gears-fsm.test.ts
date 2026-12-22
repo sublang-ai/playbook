@@ -14,21 +14,21 @@ import {
   gearsItemFor,
   verbatimFieldsFromGears,
 } from '../../../scripts/check-slc-source-gears.mjs';
-import { concurrentRoleSets, prMachine, type PrContext } from './pr.fsm.js';
+import { concurrentRoleSets, prMachine, type PrContext } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import {
   enumerateNestedPlaybookStates,
   enumeratePlayerStates,
   enumerateRootEvents,
   enumerateScriptStates,
 } from './pr.fsm.introspect.js';
-import prRegistry from './pr.registry.js';
+import prRegistry from '../../pr/playbooks/pr/pr.playbook/pr.registry.js';
 
 const source = readFileSync(
-  fileURLToPath(new URL('../pr.md', import.meta.url)),
+  fileURLToPath(new URL('../../pr/playbooks/pr/pr.md', import.meta.url)),
   'utf8',
 );
 const gearsText = readFileSync(
-  fileURLToPath(new URL('./pr.gears.md', import.meta.url)),
+  fileURLToPath(new URL('../../pr/playbooks/pr/pr.playbook/pr.gears.md', import.meta.url)),
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the

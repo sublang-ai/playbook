@@ -13,8 +13,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assign, createMachine, getInitialSnapshot, type AnyStateMachine } from 'xstate';
 
 import { parseGearsContract } from '../scripts/check-slc-source-gears.mjs';
-import { devMachine } from '../reference/sdlc/dev.playbook/dev.fsm.js';
-import { prMachine } from '../reference/sdlc/pr.playbook/pr.fsm.js';
+import { devMachine } from '../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js';
+import { prMachine } from '../reference/pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import { createWorktreeHostCapabilities } from '../reference/sdlc/code.playbook/host-capabilities.js';
 import type { JsonValue, PlaybookPorts, PlaybookSession } from './runtime.js';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from './xstate-runtime.js';
@@ -91,7 +91,7 @@ function targetId(target: string): string {
 }
 
 function linkedAuthority() {
-  const path = new URL('../reference/sdlc/pr.playbook/pr.playbook.ts', import.meta.url);
+  const path = new URL('../reference/pr/playbooks/pr/pr.playbook/pr.playbook.ts', import.meta.url);
   const source = ts.createSourceFile(path.pathname, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
   let declaration: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
@@ -148,7 +148,7 @@ describe('compiled delivery declarations (playbook-7, delivered-runs-6)', () => 
   it.each(['pr', 'dev'])('reserves the maintained %s action IDs in order before a clean build', id => {
     const producer = readFileSync(new URL('../slc/text2gears.md', import.meta.url), 'utf8');
     const row = producer.split('\n').find(line => line.startsWith('| ' + id.toUpperCase() + ' |'));
-    const gears = readFileSync(new URL(`../reference/sdlc/${id}.playbook/${id}.gears.md`, import.meta.url), 'utf8');
+    const gears = readFileSync(new URL(`../reference/${id}/playbooks/${id}/${id}.playbook/${id}.gears.md`, import.meta.url), 'utf8');
     const actions = parseGearsContract(gears).filter(item => item.prompt.length);
     expect(row?.match(/[a-z]+-\d+/g)).toEqual(actions.map(item => item.id));
   });

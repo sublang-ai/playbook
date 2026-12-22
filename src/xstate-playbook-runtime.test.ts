@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,29 +62,30 @@ import {
 } from './xstate-runtime.js';
 import { SCRIPT_OUTPUT_CODE_PAGES } from './script-output.js';
 import { windowsSystemCodePage } from './test-support/code-pages.ts';
-import { branchMachine } from '../reference/sdlc/branch.playbook/branch.fsm.js';
-import { _internal as branchArtifact } from '../reference/sdlc/branch.playbook/branch.playbook.js';
+import { branchMachine } from '../reference/branch/playbooks/branch/branch.playbook/branch.fsm.js';
+import { _internal as branchArtifact } from '../reference/branch/playbooks/branch/branch.playbook/branch.playbook.js';
 import { captainMachine as maintainedCaptainMachine } from '../reference/sdlc/captain.playbook/captain.fsm.js';
 import createCaptainPlaybookRuntime, {
   _internal as captainArtifact,
 } from '../reference/sdlc/captain.playbook/captain.playbook.js';
-import { codeMachine } from '../reference/sdlc/code.playbook/code.fsm.js';
+import { codeMachine } from '../reference/code/playbooks/code/code.playbook/code.fsm.js';
 import createCodePlaybookRuntime, {
   _internal as codeArtifact,
-} from '../reference/sdlc/code.playbook/code.playbook.js';
-import { devMachine } from '../reference/sdlc/dev.playbook/dev.fsm.js';
-import { _internal as devArtifact } from '../reference/sdlc/dev.playbook/dev.playbook.js';
-import { decideMachine } from '../reference/sdlc/decide.playbook/decide.fsm.js';
+} from '../reference/code/playbooks/code/code.playbook/code.playbook.js';
+import { devMachine } from '../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js';
+import { _internal as devArtifact } from '../reference/dev/playbooks/dev/dev.playbook/dev.playbook.js';
+import { decideMachine } from '../reference/decide/playbooks/decide/decide.playbook/decide.fsm.js';
 import createDecidePlaybookRuntime, {
   _internal as decideArtifact,
   type PlaybookHostCapabilities as DecidePlaybookHostCapabilities,
-} from '../reference/sdlc/decide.playbook/decide.playbook.js';
-import { inspectMachine } from '../reference/sdlc/inspect.playbook/inspect.fsm.js';
-import { _internal as inspectArtifact } from '../reference/sdlc/inspect.playbook/inspect.playbook.js';
-import { prMachine } from '../reference/sdlc/pr.playbook/pr.fsm.js';
-import { _internal as prArtifact } from '../reference/sdlc/pr.playbook/pr.playbook.js';
-import { reviewMachine } from '../reference/sdlc/review.playbook/review.fsm.js';
-import reviewRuntime, { _internal as reviewArtifact } from '../reference/sdlc/review.playbook/review.playbook.js';
+} from '../reference/decide/playbooks/decide/decide.playbook/decide.playbook.js';
+import { inspectMachine } from '../reference/inspect/playbooks/inspect/inspect.playbook/inspect.fsm.js';
+import { _internal as inspectArtifact } from '../reference/inspect/playbooks/inspect/inspect.playbook/inspect.playbook.js';
+import { prMachine } from '../reference/pr/playbooks/pr/pr.playbook/pr.fsm.js';
+import { _internal as prArtifact } from '../reference/pr/playbooks/pr/pr.playbook/pr.playbook.js';
+import { reviewMachine } from '../reference/review/playbooks/review/review.playbook/review.fsm.js';
+import reviewRuntime, { _internal as reviewArtifact } from '../reference/review/playbooks/review/review.playbook/review.playbook.js';
+import { referencePlaybookModules } from './test-support/reference-modules.ts';
 
 /** The player output a governed judge prompt reads, without its further evidence. */
 const judgedOutput = (prompt: string): string =>
@@ -131,7 +132,7 @@ function declaredRootFinalStateIds(machine: unknown): ReadonlySet<string> {
 const maintainedArtifactFinalMetadata = [
   {
     label: 'BRANCH',
-    artifactPath: 'reference/sdlc/branch.playbook/branch.playbook.ts',
+    artifactPath: 'reference/branch/playbooks/branch/branch.playbook/branch.playbook.ts',
     machine: branchMachine,
     unfinishedFinalStateIds: branchArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
@@ -143,37 +144,37 @@ const maintainedArtifactFinalMetadata = [
   },
   {
     label: 'CODE',
-    artifactPath: 'reference/sdlc/code.playbook/code.playbook.ts',
+    artifactPath: 'reference/code/playbooks/code/code.playbook/code.playbook.ts',
     machine: codeMachine,
     unfinishedFinalStateIds: codeArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
   {
     label: 'DECIDE',
-    artifactPath: 'reference/sdlc/decide.playbook/decide.playbook.ts',
+    artifactPath: 'reference/decide/playbooks/decide/decide.playbook/decide.playbook.ts',
     machine: decideMachine,
     unfinishedFinalStateIds: decideArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
   {
     label: 'DEV',
-    artifactPath: 'reference/sdlc/dev.playbook/dev.playbook.ts',
+    artifactPath: 'reference/dev/playbooks/dev/dev.playbook/dev.playbook.ts',
     machine: devMachine,
     unfinishedFinalStateIds: devArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
   {
     label: 'INSPECT',
-    artifactPath: 'reference/sdlc/inspect.playbook/inspect.playbook.ts',
+    artifactPath: 'reference/inspect/playbooks/inspect/inspect.playbook/inspect.playbook.ts',
     machine: inspectMachine,
     unfinishedFinalStateIds: inspectArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
   {
     label: 'PR',
-    artifactPath: 'reference/sdlc/pr.playbook/pr.playbook.ts',
+    artifactPath: 'reference/pr/playbooks/pr/pr.playbook/pr.playbook.ts',
     machine: prMachine,
     unfinishedFinalStateIds: prArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
   {
     label: 'REVIEW',
-    artifactPath: 'reference/sdlc/review.playbook/review.playbook.ts',
+    artifactPath: 'reference/review/playbooks/review/review.playbook/review.playbook.ts',
     machine: reviewMachine,
     unfinishedFinalStateIds: reviewArtifact.UNFINISHED_FINAL_STATE_IDS,
   },
@@ -8333,22 +8334,9 @@ describe('control surface over the shared factory (DR-029 / PBRT-52 / PBRT-53)',
 
   describe('linked artifacts declare their control-context projection', () => {
     const root = new URL('../', import.meta.url);
-    const artifacts = readdirSync(new URL('reference/sdlc/', root), {
-      withFileTypes: true,
-    })
-      .filter((entry) => entry.isDirectory() && entry.name.endsWith('.playbook'))
-      .flatMap((entry) => {
-        const dir = `reference/sdlc/${entry.name}/`;
-        return readdirSync(new URL(dir, root))
-          .filter((file) => file.endsWith('.playbook.ts'))
-          .map(
-            (file) =>
-              [
-                `${dir}${file}`,
-                readFileSync(new URL(`${dir}${file}`, root), 'utf8'),
-              ] as [string, string],
-          );
-      });
+    const artifacts = referencePlaybookModules().map(
+      (path) => [path, readFileSync(new URL(path, root), 'utf8')] as [string, string],
+    );
 
     it('binds every discovered artifact to machine-backed final metadata', () => {
       const artifactPaths = artifacts.map(([path]) => path).sort();

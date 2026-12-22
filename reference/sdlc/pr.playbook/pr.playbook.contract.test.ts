@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createActor, fromPromise, waitFor } from 'xstate';
 
-import { prMachine, type PlayerOutput, type PrPlaybookOutput, type ScriptOutput } from './pr.fsm.js';
+import { prMachine, type PlayerOutput, type PrPlaybookOutput, type ScriptOutput } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 
 // PBRT-36 rests on observable declaration evidence in the shipped
 // `pr.playbook.d.ts`, not on a structural assignability check (which
 // a same-shaped local redefinition would also pass).
 const dts = readFileSync(
-  fileURLToPath(new URL('./pr.playbook.d.ts', import.meta.url)),
+  fileURLToPath(new URL('../../pr/playbooks/pr/pr.playbook/pr.playbook.d.ts', import.meta.url)),
   'utf8',
 );
 

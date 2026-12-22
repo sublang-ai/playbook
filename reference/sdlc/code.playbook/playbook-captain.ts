@@ -84,7 +84,7 @@ import createDefaultCaptainRuntime, {
   type CaptainParsedResolution,
   type SettlementEvidence,
 } from '../captain.playbook/captain.playbook.js';
-import type { PlaybookSummaryPolicy } from './code.registry.js';
+import type { PlaybookSummaryPolicy } from '../../code/playbooks/code/code.playbook/code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import { validateAssetRef, validateAssetRefs } from './session-assets.js';
 import type { SessionAssetRef } from './session-assets.js';

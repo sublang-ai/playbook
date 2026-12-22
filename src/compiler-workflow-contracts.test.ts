@@ -64,7 +64,7 @@ function typeDiagnostics(input: typeof catalog) {
     ([key, value]) => `type ${key} = ${asType(value as Schema)};`,
   );
   const pairs = Object.entries(types).flatMap(([id, name]) => [
-    `import type { ${name} as Actual_${id} } from './reference/sdlc/${id}.playbook/${id}.fsm.js';`,
+    `import type { ${name} as Actual_${id} } from './reference/${id}/playbooks/${id}/${id}.playbook/${id}.fsm.js';`,
     `type Declared_${id} = ${asType(input.workflows[id].output)};`,
     `export const forward_${id}: [Declared_${id}] extends [Actual_${id}] ? true : false = true;`,
     `export const backward_${id}: [Actual_${id}] extends [Declared_${id}] ? true : false = true;`,
@@ -311,7 +311,7 @@ it("holds a builtin compiled under its own id to the catalog's interface", () =>
   // values as the catalog does; a recompile must keep doing so.
   const declared = (workflow: string): Set<string> => {
     const gears = readFileSync(
-      join(root, `reference/sdlc/${workflow}.playbook/${workflow}.gears.md`),
+      join(root, `reference/${workflow}/playbooks/${workflow}/${workflow}.playbook/${workflow}.gears.md`),
       "utf8",
     );
     const names = new Set<string>();

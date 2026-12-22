@@ -53,6 +53,7 @@ export default defineConfig({
     // package's lockfile.
     include: [
       'src/*.test.ts',
+      'reference/*/playbooks/*/*.playbook/*.test.ts',
       'reference/sdlc/captain.playbook/*.test.ts',
       'reference/sdlc/code.playbook/*.test.ts',
       'reference/sdlc/review.playbook/*.test.ts',

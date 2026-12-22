@@ -20,12 +20,12 @@ import createPlaybookRuntime, {
   type PlaybookPorts,
   type PlaybookSession,
   type PlayerResult,
-} from './dev.playbook.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.playbook.js';
 import devPlaybookRegistryEntry, {
   devCopyPasteGuardNames,
   devStateCountLabels,
   validateDevOptions,
-} from './dev.registry.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
 import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
 
 const DECIDE_COMMIT = '1'.repeat(40);

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { _internal as branchInternal } from '../reference/sdlc/branch.playbook/branch.playbook.js';
-import { _internal as codeInternal } from '../reference/sdlc/code.playbook/code.playbook.js';
-import { _internal as decideInternal } from '../reference/sdlc/decide.playbook/decide.playbook.js';
-import { _internal as devInternal } from '../reference/sdlc/dev.playbook/dev.playbook.js';
-import { _internal as prInternal } from '../reference/sdlc/pr.playbook/pr.playbook.js';
-import { _internal as reviewInternal } from '../reference/sdlc/review.playbook/review.playbook.js';
+import { _internal as branchInternal } from '../reference/branch/playbooks/branch/branch.playbook/branch.playbook.js';
+import { _internal as codeInternal } from '../reference/code/playbooks/code/code.playbook/code.playbook.js';
+import { _internal as decideInternal } from '../reference/decide/playbooks/decide/decide.playbook/decide.playbook.js';
+import { _internal as devInternal } from '../reference/dev/playbooks/dev/dev.playbook/dev.playbook.js';
+import { _internal as prInternal } from '../reference/pr/playbooks/pr/pr.playbook/pr.playbook.js';
+import { _internal as reviewInternal } from '../reference/review/playbooks/review/review.playbook/review.playbook.js';
 import {
   checkLinkedVerbatimContract,
   checkSourceGearsContract,
@@ -76,9 +76,9 @@ After Coder finishes, Captain shall prompt Reviewer:
 const linkedWorkflows = [
   {
     id: 'CODE',
-    sourceUrl: new URL('../reference/sdlc/code.md', import.meta.url),
+    sourceUrl: new URL('../reference/code/playbooks/code/code.md', import.meta.url),
     gearsUrl: new URL(
-      '../reference/sdlc/code.playbook/code.gears.md',
+      '../reference/code/playbooks/code/code.playbook/code.gears.md',
       import.meta.url,
     ),
     linkedFields: codeInternal.VERBATIM_PAYLOAD_FIELDS,
@@ -88,9 +88,9 @@ const linkedWorkflows = [
   },
   {
     id: 'REVIEW',
-    sourceUrl: new URL('../reference/sdlc/review.md', import.meta.url),
+    sourceUrl: new URL('../reference/review/playbooks/review/review.md', import.meta.url),
     gearsUrl: new URL(
-      '../reference/sdlc/review.playbook/review.gears.md',
+      '../reference/review/playbooks/review/review.playbook/review.gears.md',
       import.meta.url,
     ),
     linkedFields: reviewInternal.VERBATIM_PAYLOAD_FIELDS,
@@ -100,9 +100,9 @@ const linkedWorkflows = [
   },
   {
     id: 'DECIDE',
-    sourceUrl: new URL('../reference/sdlc/decide.md', import.meta.url),
+    sourceUrl: new URL('../reference/decide/playbooks/decide/decide.md', import.meta.url),
     gearsUrl: new URL(
-      '../reference/sdlc/decide.playbook/decide.gears.md',
+      '../reference/decide/playbooks/decide/decide.playbook/decide.gears.md',
       import.meta.url,
     ),
     linkedFields: decideInternal.VERBATIM_PAYLOAD_FIELDS,
@@ -114,9 +114,9 @@ const linkedWorkflows = [
   },
   {
     id: 'DEV',
-    sourceUrl: new URL('../reference/sdlc/dev.md', import.meta.url),
+    sourceUrl: new URL('../reference/dev/playbooks/dev/dev.md', import.meta.url),
     gearsUrl: new URL(
-      '../reference/sdlc/dev.playbook/dev.gears.md',
+      '../reference/dev/playbooks/dev/dev.playbook/dev.gears.md',
       import.meta.url,
     ),
     linkedFields: devInternal.VERBATIM_PAYLOAD_FIELDS,
@@ -126,9 +126,9 @@ const linkedWorkflows = [
   },
   {
     id: 'BRANCH',
-    sourceUrl: new URL('../reference/sdlc/branch.md', import.meta.url),
+    sourceUrl: new URL('../reference/branch/playbooks/branch/branch.md', import.meta.url),
     gearsUrl: new URL(
-      '../reference/sdlc/branch.playbook/branch.gears.md',
+      '../reference/branch/playbooks/branch/branch.playbook/branch.gears.md',
       import.meta.url,
     ),
     linkedFields: branchInternal.VERBATIM_PAYLOAD_FIELDS,
@@ -138,9 +138,9 @@ const linkedWorkflows = [
   },
   {
     id: 'PR',
-    sourceUrl: new URL('../reference/sdlc/pr.md', import.meta.url),
+    sourceUrl: new URL('../reference/pr/playbooks/pr/pr.md', import.meta.url),
     gearsUrl: new URL(
-      '../reference/sdlc/pr.playbook/pr.gears.md',
+      '../reference/pr/playbooks/pr/pr.playbook/pr.gears.md',
       import.meta.url,
     ),
     linkedFields: prInternal.VERBATIM_PAYLOAD_FIELDS,
@@ -180,17 +180,19 @@ describe('SLC Source -> GEARS prompt contract', () => {
   );
 
   it('names only the workflow itself and its outgoing calls in Sources, rendered prompts and public descriptions (playbook-67)', async () => {
-    const directory = new URL('../reference/sdlc/', import.meta.url);
-    const ids = readdirSync(directory).filter(name => name.endsWith('.md') && name !== 'doc-meta.md')
-      .map(name => name.slice(0, -3));
+    const directory = new URL('../reference/', import.meta.url);
+    const packages = readdirSync(directory).filter(id => existsSync(new URL(`${id}/meta.yaml`, directory)));
+    expect(packages).toEqual(['branch', 'code', 'decide', 'dev', 'inspect', 'pr', 'review']);
+    const ids = [...packages, 'captain', 'doc'];
     const catalog = JSON.parse(readFileSync(new URL('../slc/workflow-contracts.json', import.meta.url), 'utf8'));
     for (const id of ids) {
-      const source = readFileSync(new URL(`${id}.md`, directory), 'utf8');
+      const home = new URL(packages.includes(id) ? `${id}/playbooks/${id}/` : 'sdlc/', directory);
+      const source = readFileSync(new URL(`${id}.md`, home), 'utf8');
       const surfaces = [source];
       const allowed = new Set([id]);
       // DOC is an uncompiled draft. The session Captain selects targets from its enabled catalog.
-      if (id !== 'doc' && id !== 'captain') {
-        const bundle = new URL(`${id}.playbook/`, directory);
+      if (packages.includes(id)) {
+        const bundle = new URL(`${id}.playbook/`, home);
         const gears = readFileSync(new URL(`${id}.gears.md`, bundle), 'utf8');
         for (const call of gears.matchAll(/Captain shall call playbook `([a-z-]+)`/g)) allowed.add(call[1]);
         const { default: registry } = await import(new URL(`${id}.registry.js`, bundle).href);

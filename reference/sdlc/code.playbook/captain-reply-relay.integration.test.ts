@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { expect, it } from 'vitest';
-import inspectRegistry from '../inspect.playbook/inspect.registry.js';
+import inspectRegistry from '../../inspect/playbooks/inspect/inspect.playbook/inspect.registry.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost, executionConfigFromPlan, loadLaunchPlan } from './session-host.js';
 

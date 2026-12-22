@@ -11,7 +11,7 @@ import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
 import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-runtime.js';
-import inspect from '../inspect.playbook/inspect.registry.js';
+import inspect from '../../inspect/playbooks/inspect/inspect.playbook/inspect.registry.js';
 import type { PlaybookCaptainRegistryEntry } from './playbook-captain.js';
 import { createSessionStore } from './session-store.js';
 import {

@@ -71,9 +71,9 @@ import { captainMachine } from './captain.fsm.js';
 // The shipped registry entries the A-29 rows drive for real (IR-036 task 4):
 // the linked CODE and DECIDE artifacts over the shared factory, DECIDE
 // through its parallel profile (DR-067).
-import codeRegistryEntry from '../code.playbook/code.registry.js';
-import decideRegistryEntry from '../decide.playbook/decide.registry.js';
-import reviewRegistryEntry from '../review.playbook/review.registry.js';
+import codeRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import decideRegistryEntry from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
+import reviewRegistryEntry from '../../review/playbooks/review/review.playbook/review.registry.js';
 import { INCIDENT_BOSS_TURNS } from './acceptance-fixtures/incident-boss-turns.js';
 
 const ENABLED_PLAYBOOKS = [

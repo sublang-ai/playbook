@@ -21,7 +21,7 @@ import {
   type AgentOptions,
 } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
-import codePlaybookRegistryEntry from './code.registry.js';
+import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { loadLaunchPlan } from './bin/launch-config.js';

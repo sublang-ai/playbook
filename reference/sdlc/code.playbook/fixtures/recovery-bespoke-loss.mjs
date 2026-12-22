@@ -7,7 +7,7 @@ import { writeFile, appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assign, createMachine } from 'xstate';
 import { createEvent } from '@sublang/cligent';
-import decide from '../../decide.playbook/decide.registry.js';
+import decide from '../../../decide/playbooks/decide/decide.playbook/decide.registry.js';
 import { createXStatePlaybookRuntime } from '../../../../src/xstate-runtime.js';
 import { createSessionStore } from '../session-store.js';
 import { openSessionHost } from '../session-host.js';

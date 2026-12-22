@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+format: 3
+org: sublang
+name: decide
+version: 1.0.0
+description: Turns two independent proposals into one reviewed design commit.
+license: Apache-2.0
+dependencies:
+  sublang/review: ^1.0.0
+main:
+  - playbooks/decide

@@ -16,8 +16,8 @@ import { createEvent, type AgentAdapter, type AgentEvent, type AgentOptions } fr
 import { describe, expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
 import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
-import codeEntry from './code.registry.js';
-import reviewEntry from '../review.playbook/review.registry.js';
+import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
+import reviewEntry from '../../review/playbooks/review/review.playbook/review.registry.js';
 import { loadLaunchPlan } from './bin/launch-config.js';
 import { executionConfigFromPlan } from './bin/run.js';
 import { createSessionStore } from './session-store.js';

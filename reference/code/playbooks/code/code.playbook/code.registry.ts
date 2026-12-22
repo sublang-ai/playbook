@@ -5,7 +5,7 @@ import createPlaybookRuntime, {
   type PlaybookHostCapabilities,
   type PlaybookRuntime,
 } from './code.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from './playbook-captain.js';
+import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;

@@ -29,7 +29,7 @@ import {
 import { loadTmuxPlayConfig } from '@sublang/cligent/tmux-play';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
-import codeRegistry from './code.registry.js';
+import codeRegistry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import {
   playbookHost,
   runningPackageSpec,

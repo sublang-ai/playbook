@@ -1,5 +1,5 @@
 import { type PlaybookHostCapabilities, type PlaybookRuntime } from './decide.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '../code.playbook/playbook-captain.js';
+import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
 export interface PlaybookSummaryPolicy {
     stateCountLabels: Readonly<Record<string, string>>;
     copyPasteGuardNames: readonly string[];

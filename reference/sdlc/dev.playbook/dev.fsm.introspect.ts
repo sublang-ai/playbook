@@ -6,7 +6,7 @@ import type {
   PlaybookInput,
   PlayerInput,
   devMachine,
-} from './dev.fsm.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 
 export type TransitionGuard = (args: {
   context: DevContext;

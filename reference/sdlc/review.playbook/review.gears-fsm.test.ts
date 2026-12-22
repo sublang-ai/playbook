@@ -17,8 +17,8 @@ import {
   type PlayerInput,
   type PlayerOutput,
   type ReviewContext,
-} from './review.fsm.js';
-import { reviewPlaybookRegistryEntry } from './review.registry.js';
+} from '../../review/playbooks/review/review.playbook/review.fsm.js';
+import { reviewPlaybookRegistryEntry } from '../../review/playbooks/review/review.playbook/review.registry.js';
 
 interface RawState {
   tags?: readonly string[];
@@ -52,7 +52,7 @@ interface TransitionFixture {
 }
 
 const gearsText = readFileSync(
-  new URL('./review.gears.md', import.meta.url),
+  new URL('../../review/playbooks/review/review.playbook/review.gears.md', import.meta.url),
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the

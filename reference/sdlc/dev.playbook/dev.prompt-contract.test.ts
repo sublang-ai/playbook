@@ -8,9 +8,9 @@ import {
   renderDiscussionExchange,
   type DevContext,
   type PlayerInput,
-} from './dev.fsm.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 import { enumeratePlayerStates } from './dev.fsm.introspect.js';
-import { _internal } from './dev.playbook.js';
+import { _internal } from '../../dev/playbooks/dev/dev.playbook/dev.playbook.js';
 
 const promptIdentity = (roleId: string): string => roleId;
 const composePlayerPrompt = (input: PlayerInput, resuming?: boolean): string =>

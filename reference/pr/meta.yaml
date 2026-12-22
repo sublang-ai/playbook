@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+format: 3
+org: sublang
+name: pr
+version: 1.0.0
+description: Publishes a reviewed branch as a pull request and sees it through checks to merge.
+license: Apache-2.0
+dependencies:
+  sublang/code: ^1.0.0
+main:
+  - playbooks/pr

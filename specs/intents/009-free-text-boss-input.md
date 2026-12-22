@@ -32,7 +32,7 @@ After IR-009 the runtime has a single Boss-input path — `callJudge` — with n
 - [x] [`specs/packages/playbook-runtime.md`](../packages/playbook-runtime.md) — playbook-runtime-1/playbook-runtime-2 reworked: all turn input is free text, judge-classified, plus the `awaitBossReply` reply-vs-directive rule.
 - [x] [`specs/packages/playbook-runtime.md`](../packages/playbook-runtime.md) — playbook-runtime-7 reworked: `callJudge` sole classifier, `BOSS_INTERRUPT` target selection, `awaitBossReply` state-aware classification.
 - [x] [`specs/packages/playbook-runtime.md`](../packages/playbook-runtime.md) — drop the slash-form test items; add judge-classification and `awaitBossReply` items.
-- [x] [`code.playbook.ts`](../../reference/sdlc/code.playbook/code.playbook.ts) — remove slash parsing; route every non-empty turn through `callJudge`; recompile siblings.
+- [x] [`code.playbook.ts`](../../reference/code/playbooks/code/code.playbook/code.playbook.ts) — remove slash parsing; route every non-empty turn through `callJudge`; recompile siblings.
 - [x] `code.playbook.test.ts` (and `code.tmux-play.test.ts` if affected) — updated for the free-text path and Task 4 coverage.
 - [x] [`specs/map.md`](../map.md) — DR-004 and PBRT row summaries refreshed.
 

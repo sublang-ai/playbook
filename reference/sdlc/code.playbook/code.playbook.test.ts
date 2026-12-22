@@ -23,13 +23,13 @@ import createPlaybookRuntime, {
   type PlaybookPorts,
   type PlaybookSession,
   type PlayerResult,
-} from './code.playbook.js';
+} from '../../code/playbooks/code/code.playbook/code.playbook.js';
 import {
   codeCopyPasteGuardNames,
   codePlaybookRegistryEntry,
   codeStateCountLabels,
   validateCodeOptions,
-} from './code.registry.js';
+} from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { createRepositoryEffectCapabilities } from './bin/repository-effects.js';
 
 // DR-090 §3, call-continuation-18: the block that opens a bound coder's

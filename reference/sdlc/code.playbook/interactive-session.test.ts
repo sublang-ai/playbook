@@ -40,7 +40,7 @@ import {
   PLAYBOOK_CAPTAIN_MODULE,
   projectHostAgent,
 } from './bin/launch-config.js';
-import codeEntry from './code.registry.js';
+import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { emptyPlaybookEffectLedger } from '../../../src/xstate-runtime.js';
 
 const logicalSessionId = '90000000-0000-4000-8000-000000000041';

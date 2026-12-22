@@ -4,8 +4,8 @@
 import createPlaybookRuntime, {
   type PlaybookHostCapabilities,
   type PlaybookRuntime,
-} from './decide.playbook.js';
-import type { PlaybookHostConstructionCapabilities } from '../code.playbook/playbook-captain.js';
+} from './branch.playbook.js';
+import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -16,11 +16,11 @@ export interface PlaybookSummaryPolicy {
   ): string;
 }
 
-export type DecideOptions = Readonly<Record<string, never>>;
+export type BranchOptions = Readonly<Record<string, never>>;
 
-export interface DecidePlaybookRegistryEntry {
-  id: 'decide';
-  command: 'decide';
+export interface BranchPlaybookRegistryEntry {
+  id: 'branch';
+  command: 'branch';
   intent: string;
   artifactSchema: 3;
   runtimeProfile: {
@@ -30,25 +30,26 @@ export interface DecidePlaybookRegistryEntry {
       readonly runtimeAbi: number;
     };
   };
-  requiredRoleIds: readonly ['coder', 'reviewer'];
-  concurrentRoleSets: readonly [readonly ['coder', 'reviewer']];
-  readonly repositoryEntry: Readonly<{ synthesizeCommit: 'new-work' }>;
+  requiredRoleIds: readonly ['coder'];
+  concurrentRoleSets: readonly [];
+  readonly repositoryEntry: Readonly<{ createBranch: 'existing-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
-  validateOptions(optionSlice: unknown): DecideOptions;
+  validateOptions(optionSlice: unknown): BranchOptions;
   // The linked module types live authority as opaque (link-materialization);
   // the Captain entry binds its own construction capabilities here.
   createRuntime(
-    options: DecideOptions,
+    options: BranchOptions,
     hostCapabilities: PlaybookHostConstructionCapabilities &
       PlaybookHostCapabilities,
   ): PlaybookRuntime;
 }
 
-export const decideStateCountLabels = {
-  independentProposals: 'proposal round',
+// Only the naming decision invokes Coder.
+export const branchStateCountLabels = {
+  createBranch: 'branching round',
 } as const;
 
-export const decideCopyPasteGuardNames = ['proposed'] as const;
+export const branchCopyPasteGuardNames = ['newBranch', 'continueBranch'] as const;
 
 function countNoun(
   count: number,
@@ -58,7 +59,7 @@ function countNoun(
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-export function decideSavedCountsLine(
+export function branchSavedCountsLine(
   counts: { interruptions: number; copyPastes: number },
   rounds: number,
 ): string {
@@ -69,17 +70,17 @@ export function decideSavedCountsLine(
     countNoun(counts.copyPastes, 'copy-paste'),
     'across',
     countNoun(rounds, 'round'),
-    'of proposals/reviews.',
+    'of branching.',
   ].join(' ');
 }
 
-export const decideSummaryPolicy: PlaybookSummaryPolicy = {
-  stateCountLabels: decideStateCountLabels,
-  copyPasteGuardNames: decideCopyPasteGuardNames,
-  savedCountsLine: decideSavedCountsLine,
+export const branchSummaryPolicy: PlaybookSummaryPolicy = {
+  stateCountLabels: branchStateCountLabels,
+  copyPasteGuardNames: branchCopyPasteGuardNames,
+  savedCountsLine: branchSavedCountsLine,
 };
 
-export function validateDecideOptions(optionSlice: unknown): DecideOptions {
+export function validateBranchOptions(optionSlice: unknown): BranchOptions {
   if (optionSlice === undefined) return Object.freeze({});
   if (
     optionSlice === null ||
@@ -87,39 +88,39 @@ export function validateDecideOptions(optionSlice: unknown): DecideOptions {
     Array.isArray(optionSlice)
   ) {
     throw new Error(
-      'captain.options.playbooks.decide.options must be an object',
+      'captain.options.playbooks.branch.options must be an object',
     );
   }
   const keys = Object.keys(optionSlice);
   if (keys.length > 0) {
     throw new Error(
-      `Unknown config field captain.options.playbooks.decide.options.${keys[0]}`,
+      `Unknown config field captain.options.playbooks.branch.options.${keys[0]}`,
     );
   }
   return Object.freeze({});
 }
 
-export const decidePlaybookRegistryEntry: DecidePlaybookRegistryEntry = {
-  id: 'decide',
-  command: 'decide',
+export const branchPlaybookRegistryEntry: BranchPlaybookRegistryEntry = {
+  id: 'branch',
+  command: 'branch',
   intent:
-    'synthesize independent Coder and Reviewer proposals into one design commit and review it against the topic and any stated use',
+    'verify the delivery destination and create a new branch or confirm explicit continuation on the named current branch, preserving local changes',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
   }),
-  requiredRoleIds: ['coder', 'reviewer'],
-  concurrentRoleSets: [['coder', 'reviewer']],
-  repositoryEntry: Object.freeze({ synthesizeCommit: 'new-work' }),
-  summaryPolicy: decideSummaryPolicy,
-  validateOptions: validateDecideOptions,
+  requiredRoleIds: ['coder'],
+  concurrentRoleSets: [],
+  repositoryEntry: Object.freeze({ createBranch: 'existing-work' }),
+  summaryPolicy: branchSummaryPolicy,
+  validateOptions: validateBranchOptions,
   createRuntime(options, hostCapabilities) {
     return createPlaybookRuntime({
-      configuredOptions: options,
+      configuredOptions: { ...options, cwd: hostCapabilities.authority.cwd },
       hostCapabilities,
     });
   },
 };
 
-export default decidePlaybookRegistryEntry;
+export default branchPlaybookRegistryEntry;

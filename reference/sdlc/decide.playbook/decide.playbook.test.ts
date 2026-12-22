@@ -28,9 +28,9 @@ import createLinkedPlaybookRuntime, {
   type PlaybookRuntimeSnapshot,
   type PlaybookSession,
   type PlaybookTraceEvent,
-} from './decide.playbook.ts';
-import decideRegistry from './decide.registry.js';
-import reviewRegistry from '../review.playbook/review.registry.js';
+} from '../../decide/playbooks/decide/decide.playbook/decide.playbook.ts';
+import decideRegistry from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
+import reviewRegistry from '../../review/playbooks/review/review.playbook/review.registry.js';
 import { createSessionStore } from '../code.playbook/session-store.js';
 import { openSessionHost } from '../code.playbook/session-host.js';
 import { executionConfigFromPlan } from '../code.playbook/bin/run.js';

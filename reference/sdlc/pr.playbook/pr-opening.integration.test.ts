@@ -20,7 +20,7 @@ import createRuntime, {
   type PlaybookSession,
   type PlaybookTraceEvent,
   type PlayerCallOptions,
-} from './pr.playbook.js';
+} from '../../pr/playbooks/pr/pr.playbook/pr.playbook.js';
 
 const REPOSITORY = 'github.com/acme/widgets';
 const BASE = 'main';

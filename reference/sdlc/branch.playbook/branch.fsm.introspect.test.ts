@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { branchMachine, type BranchContext } from './branch.fsm.js';
+import { branchMachine, type BranchContext } from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 import {
   enumerateAwaitBossReply,
   enumeratePlayerStates,

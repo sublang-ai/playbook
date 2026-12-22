@@ -66,6 +66,8 @@ jobs:
         # tag, not uncommitted output produced by the build on the runner.
         run: |
           git diff --exit-code -- \
+            'reference/*/playbooks/*.js' \
+            'reference/*/playbooks/*.d.ts' \
             'reference/sdlc/captain.playbook/captain.*.js' \
             'reference/sdlc/captain.playbook/captain.*.d.ts' \
             'reference/sdlc/code.playbook/code.*.js' \
@@ -74,18 +76,12 @@ jobs:
             'reference/sdlc/code.playbook/playbook-captain.d.ts' \
             'reference/sdlc/code.playbook/worker-evidence.js' \
             'reference/sdlc/code.playbook/worker-evidence.d.ts' \
-            'reference/sdlc/review.playbook/review.*.js' \
-            'reference/sdlc/review.playbook/review.*.d.ts' \
-            'reference/sdlc/decide.playbook/decide.*.js' \
-            'reference/sdlc/decide.playbook/decide.*.d.ts' \
             'reference/sdlc/dev.playbook/dev.*.js' \
             'reference/sdlc/dev.playbook/dev.*.d.ts' \
             'reference/sdlc/branch.playbook/branch.*.js' \
             'reference/sdlc/branch.playbook/branch.*.d.ts' \
             'reference/sdlc/pr.playbook/pr.*.js' \
             'reference/sdlc/pr.playbook/pr.*.d.ts' \
-            'reference/sdlc/inspect.playbook/inspect.*.js' \
-            'reference/sdlc/inspect.playbook/inspect.*.d.ts' \
             'src/accepted-outcome.js' \
             'src/accepted-outcome.d.ts' \
             'src/recovery-checkpoint.js' \
@@ -99,14 +95,12 @@ jobs:
             'src/xstate-playbook-runtime.js' \
             'src/xstate-playbook-runtime.d.ts'
           if [ -n "$(git status --porcelain -- \
+            'reference/*/playbooks/*' \
             'reference/sdlc/captain.playbook' \
             'reference/sdlc/code.playbook' \
-            'reference/sdlc/review.playbook' \
-            'reference/sdlc/decide.playbook' \
             'reference/sdlc/dev.playbook' \
             'reference/sdlc/branch.playbook' \
             'reference/sdlc/pr.playbook' \
-            'reference/sdlc/inspect.playbook' \
             'src/accepted-outcome.js' \
             'src/accepted-outcome.d.ts' \
             'src/recovery-checkpoint.js' \
@@ -120,14 +114,12 @@ jobs:
             'src/xstate-playbook-runtime.js' \
             'src/xstate-playbook-runtime.d.ts')" ]; then
             git status --short -- \
+              'reference/*/playbooks/*' \
               'reference/sdlc/captain.playbook' \
               'reference/sdlc/code.playbook' \
-              'reference/sdlc/review.playbook' \
-              'reference/sdlc/decide.playbook' \
               'reference/sdlc/dev.playbook' \
               'reference/sdlc/branch.playbook' \
               'reference/sdlc/pr.playbook' \
-              'reference/sdlc/inspect.playbook' \
               'src/accepted-outcome.js' \
               'src/accepted-outcome.d.ts' \
               'src/recovery-checkpoint.js' \

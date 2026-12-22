@@ -295,7 +295,7 @@ The package shall also ship `reference/sdlc/captain.md` and the default
 Captain's GEARS, FSM, and linked-runtime TypeScript, JavaScript, and declaration
 artifacts, and shall expose the compiled runtime through the public semver-stable
 `exports['./captain/playbook']` subpath.
-The package shall also ship the authored CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT sources `reference/sdlc/code.md`, `reference/sdlc/review.md`, `reference/sdlc/decide.md`, `reference/sdlc/dev.md`, `reference/sdlc/branch.md`, `reference/sdlc/pr.md`, and `reference/sdlc/inspect.md` beside their compiled artifacts, so a host can display or recompile the bundled playbooks from source.
+The package shall also ship the authored CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT sources at `reference/<id>/playbooks/<id>/<id>.md` beside their compiled artifacts, so a host can display or recompile the bundled playbooks from source.
 The package shall also ship the `docs/` guides the README delegates to, so
 an installed copy resolves its own links to the version it shipped with
 rather than to whatever the repository currently documents.
@@ -600,7 +600,9 @@ unless all of the following hold of it:
   declares that dependency as one;
 - every dependency the manifest declares as a local path names one
   that travels with the package: an archive beneath the package root,
-  never a linked directory and never a path climbing out of it;
+  never a linked directory and never a path climbing out of it, except
+  the package itself as exactly the development dependency
+  `"@sublang/playbook": "link:."` ([DR-125](../decisions/125-reference-playbooks-are-spec-packages.md));
 - `@sublang/cligent` satisfies [[release-14](release.md#release-14)]
   in the committed pair itself — its permitted stable caret range or exact coordinated candidate in the committed
   manifest and a concrete resolved version in the committed importer —
@@ -620,13 +622,15 @@ lockfile that both name a sibling checkout agree with each other
 perfectly: the frozen install then *succeeds*, printing the linked
 package at version `0.0.0` and leaving a dangling symlink behind, and
 the packed tarball carries `link:` into the published manifest, where
-it fails every consumer with `EUNSUPPORTEDPROTOCOL`. A resolution
-outside its declared range is likewise no disagreement pnpm reports —
+it fails every consumer with `EUNSUPPORTEDPROTOCOL`.
+The admitted link to the package itself does no such harm, because no
+installer installs a published package's development dependencies.
+A resolution outside its declared range is likewise no disagreement pnpm reports —
 it trusts the recorded resolution, installs the forbidden version, and
 exits `0`, leaving the surface the range was raised to require simply
 absent. The damage lands past every gate that reports one.
 
-Nothing here may be asserted by path or by spelling. The override path
+Apart from that one link, nothing here may be asserted by path or by spelling. The override path
 is contributor-adjustable, so an assertion naming
 `pnpm-workspace.yaml.example`'s default would pass a deeper or
 absolute checkout that breaks the clean install identically, and a
@@ -696,7 +700,7 @@ The test suite shall fail unless every published compiler asset resolves through
 #### release-18
 
 
-The test suite shall fail unless `npm pack --dry-run` lists the `@sublang/playbook/runtime`, `@sublang/playbook/xstate-runtime`, `@sublang/playbook/session-store`, and `@sublang/playbook/host-capabilities` `.js` and `.d.ts` artifacts — including the `xstate-playbook-runtime` factory siblings backing the engine subpath and the internal `accepted-outcome` and `script-output` `.ts`, `.js`, and `.d.ts` siblings — and exactly the declared `slc/*` assets among the packed contents, plus the authored Captain, CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT sources, every `docs/*.md` guide the README links to, each workflow's GEARS, FSM, and linked-runtime `.ts`, `.js`, and `.d.ts` artifacts, and the CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT registry `.ts`, `.js`, and `.d.ts` artifacts under `reference/sdlc/<id>.playbook/`.
+The test suite shall fail unless `npm pack --dry-run` lists the `@sublang/playbook/runtime`, `@sublang/playbook/xstate-runtime`, `@sublang/playbook/session-store`, and `@sublang/playbook/host-capabilities` `.js` and `.d.ts` artifacts — including the `xstate-playbook-runtime` factory siblings backing the engine subpath and the internal `accepted-outcome` and `script-output` `.ts`, `.js`, and `.d.ts` siblings — and exactly the declared `slc/*` assets among the packed contents, plus the authored Captain, CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT sources, every `docs/*.md` guide the README links to, each workflow's GEARS, FSM, and linked-runtime `.ts`, `.js`, and `.d.ts` artifacts, and the CODE, REVIEW, DECIDE, DEV, BRANCH, PR, and INSPECT registry `.ts`, `.js`, and `.d.ts` artifacts under `reference/<id>/playbooks/<id>/<id>.playbook/`.
 Generated verification support shall remain canonical repository content but need not be packed (verifying [[release-15](#release-15)], [[release-16](#release-16)], [[release-20](#release-20)], [[release-33](#release-33)], and [[release-34](#release-34)]).
 The suite shall further fail unless every packed Markdown file is link-closed over the packed file list: each relative target and reference-definition destination resolves to a packed file or a directory containing packed files, and a fragment on a packed Markdown target names an anchor that file renders (verifying [[release-20](#release-20)]).
 The closure's two escape hatches shall themselves be verified against the repository tree: a packed SLC definition's exempt relative citation into `specs/` shall name an existing repository file whose fragment, when present, that file renders, and every living-pointer URL in a packed Markdown file shall name this repository's `main` branch, use `blob/main` for an existing file or `tree/main` for an existing directory, and — on a Markdown file target — name an anchor that file renders (verifying [[release-20](#release-20)]).

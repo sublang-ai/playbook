@@ -1,4 +1,4 @@
-import type { DevContext, PlaybookInput, PlayerInput, devMachine } from './dev.fsm.js';
+import type { DevContext, PlaybookInput, PlayerInput, devMachine } from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 export type TransitionGuard = (args: {
     context: DevContext;
     event: unknown;

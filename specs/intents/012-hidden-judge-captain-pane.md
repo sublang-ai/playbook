@@ -31,7 +31,7 @@ This lands as **one commit**: the spec reconciliation (DR-007 + PBRT amendments)
 - [x] [`specs/packages/playbook-runtime.md`](../packages/playbook-runtime.md) — playbook-runtime-14 (two `emitStatus` lines, full-question telemetry retained) and playbook-runtime-15 (judge calls run hidden).
 - [x] [`specs/packages/playbook-runtime.md`](../packages/playbook-runtime.md) — playbook-runtime-20 (two-line assertion), playbook-runtime-21 (every `callCaptain` passes `{ visibility: 'hidden' }`), and new playbook-runtime-32 (gated end-to-end no-JSON-on-pane test).
 - [x] `code.tmux-play.ts` — `callJudge` passes `{ visibility: 'hidden' }`; temporary `@sublang/cligent/tmux-play` augmentation added with a `TODO(cligent-bump)` marker; siblings recompiled.
-- [x] [`code.playbook.ts`](../../reference/sdlc/code.playbook/code.playbook.ts) — `awaitBossReply` entry emits the full-question captain-speech line then the rider-less marker; siblings recompiled.
+- [x] [`code.playbook.ts`](../../reference/code/playbooks/code/code.playbook/code.playbook.ts) — `awaitBossReply` entry emits the full-question captain-speech line then the rider-less marker; siblings recompiled.
 - [x] `code.tmux-play.test.ts` — asserts every `callCaptain` passes `{ visibility: 'hidden' }`; adds the gated `describe.skipIf(!CLIGENT_SUPPORTS_HIDDEN_CAPTAIN)` integration test.
 - [x] [`code.playbook.test.ts`](../../reference/sdlc/code.playbook/code.playbook.test.ts) — asserts the two `awaitBossReply` lines (full-question chat + rider-less marker) and that telemetry still carries the full question.
 

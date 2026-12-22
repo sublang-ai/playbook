@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { prMachine, type PrContext } from './pr.fsm.js';
+import { prMachine, type PrContext } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import { runScript } from './fixtures/run-script.js';
 import { enumerateScriptStates } from './pr.fsm.introspect.js';
 

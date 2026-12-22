@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 // `dev.playbook.d.ts`, not on a structural assignability check (which
 // a same-shaped local redefinition would also pass).
 const dts = readFileSync(
-  fileURLToPath(new URL('./dev.playbook.d.ts', import.meta.url)),
+  fileURLToPath(new URL('../../dev/playbooks/dev/dev.playbook/dev.playbook.d.ts', import.meta.url)),
   'utf8',
 );
 

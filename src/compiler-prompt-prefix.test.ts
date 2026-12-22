@@ -28,7 +28,7 @@ const workflows = [
 ] as const;
 
 function reference(id: string): { source: string; gears: string } {
-  const base = new URL(`../reference/sdlc/${id}`, import.meta.url);
+  const base = new URL(`../reference/${id}/playbooks/${id}/${id}`, import.meta.url);
   return {
     source: readFileSync(new URL(`${base.href}.md`), 'utf8'),
     gears: readFileSync(new URL(`${base.href}.playbook/${id}.gears.md`), 'utf8'),

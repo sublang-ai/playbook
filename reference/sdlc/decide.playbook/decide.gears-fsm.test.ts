@@ -16,8 +16,8 @@ import {
   type DecideContext,
   type PlayerInput,
   type PlaybookInput,
-} from './decide.fsm.js';
-import decideRegistry, { validateDecideOptions } from './decide.registry.js';
+} from '../../decide/playbooks/decide/decide.playbook/decide.fsm.js';
+import decideRegistry, { validateDecideOptions } from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
 
 interface RawInvoke {
   src?: unknown;
@@ -52,9 +52,9 @@ interface TransitionFixture {
   event: unknown;
 }
 
-const sourceText = readFileSync(new URL('../decide.md', import.meta.url), 'utf8');
+const sourceText = readFileSync(new URL('../../decide/playbooks/decide/decide.md', import.meta.url), 'utf8');
 const gearsText = readFileSync(
-  new URL('./decide.gears.md', import.meta.url),
+  new URL('../../decide/playbooks/decide/decide.playbook/decide.gears.md', import.meta.url),
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the

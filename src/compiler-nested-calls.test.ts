@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
 const text2gears = readFileSync(
@@ -12,6 +12,15 @@ const gears2fsm = readFileSync(
   new URL('../slc/gears2fsm.md', import.meta.url),
   'utf8',
 );
+
+// The Captain and every reference playbook package.
+const reference = new URL('../reference/', import.meta.url);
+const maintainedGears = [
+  'sdlc/captain.playbook/captain.gears.md',
+  ...readdirSync(reference)
+    .filter((id) => existsSync(new URL(`${id}/meta.yaml`, reference)))
+    .map((id) => `${id}/playbooks/${id}/${id}.playbook/${id}.gears.md`),
+];
 
 it('defines exact nested call syntax without sequencing inside the verb phrase', () => {
   expect(text2gears).toContain(
@@ -28,13 +37,10 @@ it('defines exact nested call syntax without sequencing inside the verb phrase',
   );
   // Every maintained nested call ends at its target: no word stands between
   // the target and the colon.
-  for (const name of ['branch', 'captain', 'code', 'decide', 'dev', 'inspect', 'pr', 'review']) {
-    const gears = readFileSync(
-      new URL(`../reference/sdlc/${name}.playbook/${name}.gears.md`, import.meta.url),
-      'utf8',
-    );
+  for (const path of maintainedGears) {
+    const gears = readFileSync(new URL(path, reference), 'utf8');
     for (const line of gears.split('\n').filter((l) => l.includes('Captain shall call playbook'))) {
-      expect(line, name).toMatch(/Captain shall call playbook (?:`[^`]+`|selected by `[^`]+`):$/);
+      expect(line, path).toMatch(/Captain shall call playbook (?:`[^`]+`|selected by `[^`]+`):$/);
     }
   }
   expect(text2gears).toContain('`Captain shall call playbook <playbook-id>:`');
@@ -72,7 +78,7 @@ it('joins the paths that share one nested call in one item, as the maintained DE
     'text2gears shall emit one action item whose one `When` clause lists the entry paths and shall state each path\'s continuation as a requirement item citing it',
   );
   const gears = readFileSync(
-    new URL('../reference/sdlc/dev.playbook/dev.gears.md', import.meta.url),
+    new URL('../reference/dev/playbooks/dev/dev.playbook/dev.gears.md', import.meta.url),
     'utf8',
   );
   const sections = gears
@@ -116,27 +122,20 @@ it('joins the paths that share one nested call in one item, as the maintained DE
 });
 
 it('keeps every maintained nested-call target immediately before its colon', () => {
-  const root = new URL('../reference/sdlc/', import.meta.url);
-  const workflows = readdirSync(root)
-    .filter((name) => name.endsWith('.playbook'))
-    .sort();
-  for (const directory of workflows) {
-    const name = directory.slice(0, -'.playbook'.length);
-    const gears = readFileSync(
-      new URL(`${directory}/${name}.gears.md`, root),
-      'utf8',
-    );
+  expect(maintainedGears).toHaveLength(8);
+  for (const path of maintainedGears) {
+    const gears = readFileSync(new URL(path, reference), 'utf8');
     const clauses = gears.split('\n').filter((line) =>
       /Captain shall\b.*\bcall playbook\b/.test(line),
     );
     for (const line of clauses) {
-      expect(line, `${directory}: ${line}`).toMatch(
+      expect(line, `${path}: ${line}`).toMatch(
         /Captain shall call playbook (?:`[^`\n]+`|selected by `[^`\n]+`):$/,
       );
     }
   }
   const code = readFileSync(
-    new URL('code.playbook/code.gears.md', root),
+    new URL('code/playbooks/code/code.playbook/code.gears.md', reference),
     'utf8',
   );
   expect(code).toContain(
