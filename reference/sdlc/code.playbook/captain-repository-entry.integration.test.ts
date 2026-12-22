@@ -10,12 +10,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEvent, type AgentOptions } from '@sublang/cligent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import branch from '../branch.playbook/branch.registry.js';
-import decide from '../decide.playbook/decide.registry.js';
-import dev from '../dev.playbook/dev.registry.js';
-import inspect from '../inspect.playbook/inspect.registry.js';
-import pr from '../pr.playbook/pr.registry.js';
-import review from '../review.playbook/review.registry.js';
+import branch from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
+import decide from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
+import dev from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
+import inspect from '../../inspect/playbooks/inspect/inspect.playbook/inspect.registry.js';
+import pr from '../../pr/playbooks/pr/pr.playbook/pr.registry.js';
+import review from '../../review/playbooks/review/review.playbook/review.registry.js';
 import {
   createManagedInteractiveLifecycle,
   MANAGED_INTERACTIVE_PAYLOAD_KIND,
@@ -29,7 +29,7 @@ import {
 } from './bin/launch-config.js';
 import { runPlaybookCli } from './bin/playbook.js';
 import { captainOptionsFromConfig, executionConfigFromPlan } from './bin/run.js';
-import code from './code.registry.js';
+import code from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { setupDeliveryRemote } from './fixtures/dev-delivery-github.mjs';
 import { AFTER_PR_MARKER, wrapPrDeliveryRegistry, type PrDeliveryFaultScenario } from './test-support/pr-delivery-faults.js';
 import { preparePrDeliveryScenario, type PrDeliveryPath } from './test-support/pr-delivery-scenario.js';
@@ -119,12 +119,12 @@ async function repositoryEntryFixture(
   }
 
   const modules = hooks.configuredModules ? {} : Object.fromEntries(ids.map((id) => [
-    id, fileURLToPath(new URL(`../${id}.playbook/${id}.registry.js`, import.meta.url)),
+    id, fileURLToPath(new URL(`../../${id}/playbooks/${id}/${id}.playbook/${id}.registry.js`, import.meta.url)),
   ]));
   const imports = new Map(ids.map((id) => [
     hooks.configuredModules
       ? `@sublang/playbook/${id}/registry`
-      : new URL(`../${id}.playbook/${id}.registry.js`, import.meta.url).href,
+      : new URL(`../../${id}/playbooks/${id}/${id}.playbook/${id}.registry.js`, import.meta.url).href,
     id,
   ]));
   const loaded: string[] = [];

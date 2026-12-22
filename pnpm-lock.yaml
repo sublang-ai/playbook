@@ -33,6 +33,9 @@ importers:
         specifier: ^2.9.0
         version: 2.9.0
     devDependencies:
+      '@sublang/playbook':
+        specifier: link:.
+        version: 'link:'
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19

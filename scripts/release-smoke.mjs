@@ -2944,22 +2944,19 @@ function stepCompiledFidelity(state) {
 
   const workflows = ['code', 'review', 'decide', 'dev', 'branch', 'pr', 'inspect'];
   for (const id of workflows) {
+    const directory = join(state.packedPackage, 'reference', id, 'playbooks', id);
     run(process.execPath, [
       join(repoRoot, 'scripts', 'check-slc-source-gears.mjs'),
-      join(state.packedPackage, 'reference', 'sdlc', `${id}.md`),
-      join(
-        state.packedPackage,
-        'reference',
-        'sdlc',
-        `${id}.playbook`,
-        `${id}.gears.md`,
-      ),
+      join(directory, `${id}.md`),
+      join(directory, `${id}.playbook`, `${id}.gears.md`),
     ]);
   }
 
-  const artifactDirectories = ['captain', ...workflows].map((id) =>
-    `reference/sdlc/${id}.playbook`,
-  );
+  // INSPECT's generated suites sit in its package; the others beside the engine.
+  const artifactDirectories = [
+    ...['captain', ...workflows].map((id) => `reference/sdlc/${id}.playbook`),
+    ...workflows.map((id) => `reference/${id}/playbooks/${id}/${id}.playbook`),
+  ];
   const suites = run(process.execPath, [
     join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs'),
     'run',

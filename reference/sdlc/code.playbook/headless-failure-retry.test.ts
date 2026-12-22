@@ -17,7 +17,7 @@ import {
   type AgentOptions,
 } from '@sublang/cligent';
 import { describe, expect, it } from 'vitest';
-import codePlaybookRegistryEntry from './code.registry.js';
+import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import type {
   PlaybookRuntime,
   PlaybookRuntimeSnapshot,

@@ -15,19 +15,19 @@ import {
   codeMachine,
   concurrentRoleSets,
   type CodeContext,
-} from './code.fsm.js';
+} from '../../code/playbooks/code/code.playbook/code.fsm.js';
 import {
   enumerateNestedPlaybookStates,
   enumeratePlayerStates,
 } from './code.fsm.introspect.js';
-import { codePlaybookRegistryEntry } from './code.registry.js';
+import { codePlaybookRegistryEntry } from '../../code/playbooks/code/code.playbook/code.registry.js';
 
 const source = readFileSync(
-  fileURLToPath(new URL('../code.md', import.meta.url)),
+  fileURLToPath(new URL('../../code/playbooks/code/code.md', import.meta.url)),
   'utf8',
 );
 const gearsText = readFileSync(
-  fileURLToPath(new URL('./code.gears.md', import.meta.url)),
+  fileURLToPath(new URL('../../code/playbooks/code/code.playbook/code.gears.md', import.meta.url)),
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the

@@ -417,7 +417,13 @@ describe("runtime dependency specifiers (RELEASE-19)", () => {
           // out of it resolves to something no consumer and no CI runner has.
           // Declaring it in tracked config does not make it portable.
           const declaresLocalPath = LOCAL_PROTOCOL.test(range);
-          if (declaresLocalPath) {
+          // The checkout's development link to itself leaves nothing: it is
+          // this package, and no consumer installs a development dependency.
+          const linksItself =
+            group === "devDependencies" &&
+            name === committedPkg.name &&
+            range === "link:.";
+          if (declaresLocalPath && !linksItself) {
             const target = range.slice(range.indexOf(":") + 1);
             expect(
               range.startsWith("file:") &&
@@ -842,7 +848,7 @@ describe("artifact schema cutover (RELEASE-15)", () => {
       /"?artifactSchema"?:\s*2|SchemaV2|RegistryEntryV2/;
 
     for (const id of BUNDLED_WORKFLOW_IDS) {
-      const base = `reference/sdlc/${id}.playbook/`;
+      const base = `reference/${id}/playbooks/${id}/${id}.playbook/`;
       const runtimeSource = readFileSync(
         join(repoRoot, `${base}${id}.playbook.ts`),
         "utf8",
@@ -928,9 +934,10 @@ describe("packed tarball contents (RELEASE-18)", () => {
         (f: { path: string }) => f.path,
       );
       const requiredWorkflowArtifacts = BUNDLED_WORKFLOW_IDS.flatMap((id) => [
-        `reference/sdlc/${id}.md`,
+        `reference/${id}/playbooks/${id}/${id}.md`,
         ...REQUIRED_WORKFLOW_ARTIFACT_SUFFIXES.map(
-          (suffix) => `reference/sdlc/${id}.playbook/${id}.${suffix}`,
+          (suffix) =>
+            `reference/${id}/playbooks/${id}/${id}.playbook/${id}.${suffix}`,
         ),
       ]);
       for (const artifact of [
@@ -1259,12 +1266,12 @@ describe("public CLI and registry surface (RELEASE-21)", () => {
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   ) as { bin: Record<string, string>; exports: Record<string, unknown> };
   const CODE_BASE = "reference/sdlc/code.playbook/";
-  const REVIEW_BASE = "reference/sdlc/review.playbook/";
-  const DECIDE_BASE = "reference/sdlc/decide.playbook/";
-  const DEV_BASE = "reference/sdlc/dev.playbook/";
-  const BRANCH_BASE = "reference/sdlc/branch.playbook/";
-  const PR_BASE = "reference/sdlc/pr.playbook/";
-  const INSPECT_BASE = "reference/sdlc/inspect.playbook/";
+  const REVIEW_BASE = "reference/review/playbooks/review/review.playbook/";
+  const DECIDE_BASE = "reference/decide/playbooks/decide/decide.playbook/";
+  const DEV_BASE = "reference/dev/playbooks/dev/dev.playbook/";
+  const BRANCH_BASE = "reference/branch/playbooks/branch/branch.playbook/";
+  const PR_BASE = "reference/pr/playbooks/pr/pr.playbook/";
+  const INSPECT_BASE = "reference/inspect/playbooks/inspect/inspect.playbook/";
 
   it("declares the playbook bin and registry exports, not the retired surfaces", () => {
     expect(manifest.bin).toEqual({
@@ -3313,8 +3320,8 @@ void inspectCapabilities;
         `${CODE_BASE}seed-config.js`,
         `${CODE_BASE}seed-config.d.ts`,
         `${CODE_BASE}bin/private-paths.js`,
-        `${CODE_BASE}code.registry.js`,
-        `${CODE_BASE}code.registry.d.ts`,
+        "reference/code/playbooks/code/code.playbook/code.registry.js",
+        "reference/code/playbooks/code/code.playbook/code.registry.d.ts",
         `${REVIEW_BASE}review.playbook.js`,
         `${REVIEW_BASE}review.playbook.d.ts`,
         `${REVIEW_BASE}review.registry.js`,

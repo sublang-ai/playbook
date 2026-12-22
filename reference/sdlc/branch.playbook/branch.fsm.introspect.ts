@@ -6,7 +6,7 @@ import type {
   PlayerInput,
   ScriptInput,
   branchMachine,
-} from './branch.fsm.js';
+} from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 
 export type TransitionGuard = (args: {
   context: BranchContext;

@@ -34,14 +34,14 @@ import createPlaybookRuntime, {
   type PlaybookRuntimeSnapshot,
   type PlaybookSession,
   type PlayerResult,
-} from './pr.playbook.js';
-import { prMachine } from './pr.fsm.js';
+} from '../../pr/playbooks/pr/pr.playbook/pr.playbook.js';
+import { prMachine } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import { createPrCaller } from './fixtures/pr-caller.js';
 import prPlaybookRegistryEntry, {
   prCopyPasteGuardNames,
   prStateCountLabels,
   validatePrOptions,
-} from './pr.registry.js';
+} from '../../pr/playbooks/pr/pr.playbook/pr.registry.js';
 import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
 
 // Every test drives the real linked runtime against a fresh temporary Git

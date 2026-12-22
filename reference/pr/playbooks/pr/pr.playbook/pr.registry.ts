@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import type { PlaybookHostConstructionCapabilities } from '../code.playbook/playbook-captain.js';
-// Consumers resolve the public declaration without type-checking SLC's
-// source-only FSM import under their own compiler options.
-import type { PlaybookHostCapabilities, PlaybookRuntime } from '@sublang/playbook/pr/playbook';
+import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
+import type { PlaybookHostCapabilities, PlaybookRuntime } from './pr.playbook.js';
 import createPlaybookRuntime from './pr.playbook.js';
 
 export interface PlaybookSummaryPolicy {

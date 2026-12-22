@@ -11,7 +11,7 @@ import {
   type AgentEvent,
 } from '@sublang/cligent';
 import { expect, it } from 'vitest';
-import decide from '../decide.playbook/decide.registry.js';
+import decide from '../../decide/playbooks/decide/decide.playbook/decide.registry.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { executionConfigFromPlan } from './bin/run.js';

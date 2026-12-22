@@ -198,7 +198,7 @@ it('settles the Captain construction rejection as the prefixed setup diagnostic'
     new URL('./bin/playbook.js', import.meta.url).href
   );
   const { default: codePlaybookRegistryEntry } = await import(
-    './code.registry.js'
+    '../../code/playbooks/code/code.playbook/code.registry.js'
   );
   const dir = await mkdtemp(join(tmpdir(), 'playbook-skew-'));
   tempDirs.push(dir);

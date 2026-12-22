@@ -14,7 +14,7 @@ import {
   type PrContext,
   type ScriptInput,
   type ScriptOutput,
-} from './pr.fsm.js';
+} from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 
 interface RawInvoke {
   onDone?: RawTransition | readonly RawTransition[];

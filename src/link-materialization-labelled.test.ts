@@ -54,7 +54,8 @@ function literal(node: ts.Node): any {
   throw new Error('fixture metadata is not JSON literal');
 }
 function fixture(name: 'code' | 'dev' | 'decide', specific: Record<string, unknown>) {
-  const originalDir = join(packageRoot, `reference/sdlc/${name}.playbook`);
+  const originalDir = join(packageRoot, `reference/${name}/playbooks/${name}/${name}.playbook`);
+  const suiteDir = join(packageRoot, `reference/sdlc/${name}.playbook`);
   const module = ts.createSourceFile('fixture.ts', readFileSync(join(originalDir, `${name}.playbook.ts`), 'utf8'), ts.ScriptTarget.Latest, true);
   const declaration = module.statements.flatMap((s) => ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []).find((d) => d.name.getText(module) === 'runtimeSpec')!;
   const spec = (declaration.initializer as ts.SatisfiesExpression).expression as ts.ObjectLiteralExpression;
@@ -81,7 +82,7 @@ function fixture(name: 'code' | 'dev' | 'decide', specific: Record<string, unkno
     ...specific,
   };
   const emit = (value = descriptor) => spawnSync(process.execPath, [join(packageRoot, 'slc/materialize-link.mjs'), '--fsm', fsm, '--out', output], { cwd: root, input: JSON.stringify(value), encoding: 'utf8' });
-  return { originalDir, fsm, source, output, descriptor, emit };
+  return { originalDir, suiteDir, fsm, source, output, descriptor, emit };
 }
 const runResults = { options: { runResults: { type: 'string', required: false } }, inputMapping: { runResults: 'runResults' } };
 const code = fixture('code', {
@@ -188,18 +189,18 @@ it('passes maintained CODE/DEV real-Git and nested-boundary suites with only the
       .replace(`'./${name}.playbook.js'`, JSON.stringify(value.output))
       .replace(`type ${name === 'code' ? 'Code' : 'Dev'}PlaybookHostCapabilities`, `type PlaybookHostCapabilities as ${name === 'code' ? 'Code' : 'Dev'}PlaybookHostCapabilities`);
     writeFileSync(join(root, `${name}.registry.ts`), registry);
-    // A suite that reads its bundle's GEARS beside itself finds the same text.
-    writeFileSync(join(root, `${name}.gears.md`), readFileSync(join(value.originalDir, `${name}.gears.md`)));
     for (const suite of ['playbook', 'prompt-contract']) {
-      const testPath = join(value.originalDir, `${name}.${suite}.test.ts`);
+      const testPath = join(value.suiteDir, `${name}.${suite}.test.ts`);
       const text = readFileSync(testPath, 'utf8').replace(/from (['"])(\.[^'"]+)\1/g, (_match, _quote, specifier: string) => {
-        let target = specifier === `./${name}.playbook.js` ? value.output
-          : specifier === `./${name}.registry.js` ? join(root, `${name}.registry.ts`)
-            : resolve(value.originalDir, specifier);
+        let target = resolve(value.suiteDir, specifier);
+        if (target === join(value.originalDir, `${name}.playbook.js`)) target = value.output;
+        if (target === join(value.originalDir, `${name}.registry.js`)) target = join(root, `${name}.registry.ts`);
         if (target.endsWith('.js') && existsSync(target.slice(0, -3) + '.ts')) target = target.slice(0, -3) + '.ts';
         return `from ${JSON.stringify(target)}`;
       });
-      writeFileSync(join(root, `${name}.${suite}.acceptance.test.ts`), text);
+      if (suite === 'playbook') expect(text).toContain(`from ${JSON.stringify(value.output)}`);
+      // A suite that reads a file relative to itself still finds it.
+      writeFileSync(join(root, `${name}.${suite}.acceptance.test.ts`), text.replaceAll('import.meta.url', JSON.stringify(pathToFileURL(testPath).href)));
     }
   }
   await runMaterializedSuites(180_000);
@@ -226,9 +227,10 @@ it('passes the maintained DECIDE parallel-proposal suite with only its factory w
   `], { cwd: root, encoding: 'utf8' });
   expect(probe.status, probe.stderr + probe.stdout).toBe(0);
   // Every maintained assertion runs unchanged against the emitted module.
-  const testPath = join(decide.originalDir, 'decide.playbook.test.ts');
+  const testPath = join(decide.suiteDir, 'decide.playbook.test.ts');
   const text = readFileSync(testPath, 'utf8').replace(/from (['"])(\.[^'"]+)\1/g, (_match, _quote, specifier: string) => {
-    let target = specifier === './decide.playbook.ts' ? decide.output : resolve(decide.originalDir, specifier);
+    let target = resolve(decide.suiteDir, specifier);
+    if (target === join(decide.originalDir, 'decide.playbook.ts')) target = decide.output;
     if (target.endsWith('.js') && existsSync(target.slice(0, -3) + '.ts')) target = target.slice(0, -3) + '.ts';
     return `from ${JSON.stringify(target)}`;
   });

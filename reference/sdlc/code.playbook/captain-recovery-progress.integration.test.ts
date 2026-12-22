@@ -16,8 +16,8 @@ import {
   PLAYER_FOLLOW_UP_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
 import { runPlaybookCli } from './bin/playbook.js';
-import code from './code.registry.js';
-import review from '../review.playbook/review.registry.js';
+import code from '../../code/playbooks/code/code.playbook/code.registry.js';
+import review from '../../review/playbooks/review/review.playbook/review.registry.js';
 import { createSessionStore, isUncertainTurnDiscardable, type SessionRecovery } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { executionConfigFromPlan, restoreInterruptedProgress } from './bin/run.js';

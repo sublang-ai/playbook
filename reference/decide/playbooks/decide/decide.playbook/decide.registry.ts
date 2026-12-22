@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
 
-import type { PlaybookHostConstructionCapabilities } from '../code.playbook/playbook-captain.js';
 import createPlaybookRuntime, {
   type PlaybookHostCapabilities,
   type PlaybookRuntime,
-} from './dev.playbook.js';
+} from './decide.playbook.js';
+import type { PlaybookHostConstructionCapabilities } from '@sublang/playbook/playbook-captain';
 
 export interface PlaybookSummaryPolicy {
   stateCountLabels: Readonly<Record<string, string>>;
@@ -16,11 +16,11 @@ export interface PlaybookSummaryPolicy {
   ): string;
 }
 
-export type DevOptions = Readonly<Record<string, never>>;
+export type DecideOptions = Readonly<Record<string, never>>;
 
-export interface DevPlaybookRegistryEntry {
-  id: 'dev';
-  command: 'dev';
+export interface DecidePlaybookRegistryEntry {
+  id: 'decide';
+  command: 'decide';
   intent: string;
   artifactSchema: 3;
   runtimeProfile: {
@@ -30,32 +30,25 @@ export interface DevPlaybookRegistryEntry {
       readonly runtimeAbi: number;
     };
   };
-  requiredRoleIds: readonly ['analyst'];
-  concurrentRoleSets: readonly [];
+  requiredRoleIds: readonly ['coder', 'reviewer'];
+  concurrentRoleSets: readonly [readonly ['coder', 'reviewer']];
+  readonly repositoryEntry: Readonly<{ synthesizeCommit: 'new-work' }>;
   summaryPolicy: PlaybookSummaryPolicy;
-  validateOptions(optionSlice: unknown): DevOptions;
+  validateOptions(optionSlice: unknown): DecideOptions;
   // The linked module types live authority as opaque (link-materialization);
   // the Captain entry binds its own construction capabilities here.
   createRuntime(
-    options: DevOptions,
+    options: DecideOptions,
     hostCapabilities: PlaybookHostConstructionCapabilities &
       PlaybookHostCapabilities,
   ): PlaybookRuntime;
 }
 
-// CODE and DECIDE own and label the rounds of the paths DEV starts. DEV's
-// suspended call states only delegate to those children and must not
-// double-count their rounds; only the Analyst planning rounds are DEV's own.
-export const devStateCountLabels = {
-  planAnalysis: 'planning round',
+export const decideStateCountLabels = {
+  independentProposals: 'proposal round',
 } as const;
 
-export const devCopyPasteGuardNames = [
-  'code',
-  'decideThenCode',
-  'codeViaPullRequest',
-  'decideThenCodeViaPullRequest',
-] as const;
+export const decideCopyPasteGuardNames = ['proposed'] as const;
 
 function countNoun(
   count: number,
@@ -65,7 +58,7 @@ function countNoun(
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-export function devSavedCountsLine(
+export function decideSavedCountsLine(
   counts: { interruptions: number; copyPastes: number },
   rounds: number,
 ): string {
@@ -76,48 +69,51 @@ export function devSavedCountsLine(
     countNoun(counts.copyPastes, 'copy-paste'),
     'across',
     countNoun(rounds, 'round'),
-    'of planning.',
+    'of proposals/reviews.',
   ].join(' ');
 }
 
-export const devSummaryPolicy: PlaybookSummaryPolicy = {
-  stateCountLabels: devStateCountLabels,
-  copyPasteGuardNames: devCopyPasteGuardNames,
-  savedCountsLine: devSavedCountsLine,
+export const decideSummaryPolicy: PlaybookSummaryPolicy = {
+  stateCountLabels: decideStateCountLabels,
+  copyPasteGuardNames: decideCopyPasteGuardNames,
+  savedCountsLine: decideSavedCountsLine,
 };
 
-export function validateDevOptions(optionSlice: unknown): DevOptions {
+export function validateDecideOptions(optionSlice: unknown): DecideOptions {
   if (optionSlice === undefined) return Object.freeze({});
   if (
     optionSlice === null ||
     typeof optionSlice !== 'object' ||
     Array.isArray(optionSlice)
   ) {
-    throw new Error('captain.options.playbooks.dev.options must be an object');
+    throw new Error(
+      'captain.options.playbooks.decide.options must be an object',
+    );
   }
   const keys = Object.keys(optionSlice);
   if (keys.length > 0) {
     throw new Error(
-      `Unknown config field captain.options.playbooks.dev.options.${keys[0]}`,
+      `Unknown config field captain.options.playbooks.decide.options.${keys[0]}`,
     );
   }
   return Object.freeze({});
 }
 
-export const devPlaybookRegistryEntry: DevPlaybookRegistryEntry = {
-  id: 'dev',
-  command: 'dev',
+export const decidePlaybookRegistryEntry: DecidePlaybookRegistryEntry = {
+  id: 'decide',
+  command: 'decide',
   intent:
-    'carry a development request through any needed design decision, an intent record, verified implementation and review, then merge through a pull request by default unless Boss asks for local work or the repository has no remote',
+    'synthesize independent Coder and Reviewer proposals into one design commit and review it against the topic and any stated use',
   artifactSchema: 3,
   runtimeProfile: Object.freeze({
     kind: 'shared-factory',
     compat: createPlaybookRuntime.compat,
   }),
-  requiredRoleIds: ['analyst'],
-  concurrentRoleSets: [],
-  summaryPolicy: devSummaryPolicy,
-  validateOptions: validateDevOptions,
+  requiredRoleIds: ['coder', 'reviewer'],
+  concurrentRoleSets: [['coder', 'reviewer']],
+  repositoryEntry: Object.freeze({ synthesizeCommit: 'new-work' }),
+  summaryPolicy: decideSummaryPolicy,
+  validateOptions: validateDecideOptions,
   createRuntime(options, hostCapabilities) {
     return createPlaybookRuntime({
       configuredOptions: options,
@@ -126,4 +122,4 @@ export const devPlaybookRegistryEntry: DevPlaybookRegistryEntry = {
   },
 };
 
-export default devPlaybookRegistryEntry;
+export default decidePlaybookRegistryEntry;

@@ -19,7 +19,7 @@ import {
   createXStatePlaybookRuntime,
   PLAYER_FOLLOW_UP_INSTRUCTION,
 } from '../../../src/xstate-runtime.js';
-import codePlaybookRegistryEntry from './code.registry.js';
+import codePlaybookRegistryEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { createSessionStore } from './session-store.js';
 import { openSessionHost } from './session-host.js';
 import { createRepositoryEffectCoordinator } from './bin/repository-effects.js';

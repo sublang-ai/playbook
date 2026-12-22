@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+format: 2
+registry: https://spex.sublang.ai
+packages:
+  sublang/branch:
+    path: branch
+  sublang/code:
+    path: code
+  sublang/decide:
+    path: decide
+  sublang/dev:
+    path: dev
+  sublang/inspect:
+    path: inspect
+  sublang/pr:
+    path: pr
+  sublang/review:
+    path: review

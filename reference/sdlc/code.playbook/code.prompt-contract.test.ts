@@ -13,9 +13,9 @@ import {
   codeMachine,
   type CodeContext,
   type PlayerInput,
-} from './code.fsm.js';
+} from '../../code/playbooks/code/code.playbook/code.fsm.js';
 import { enumeratePlayerStates } from './code.fsm.introspect.js';
-import { _internal } from './code.playbook.js';
+import { _internal } from '../../code/playbooks/code/code.playbook/code.playbook.js';
 
 const { composePlayerPrompt } = _internal;
 const promptIdentity = (roleId: string): string =>
@@ -24,7 +24,7 @@ const RETIRED_COMMIT_RESPONSE_INSTRUCTION =
   'Report it as exactly one final-response line beginning `Commit: `, followed only by the exact commit identity.';
 
 const gearsItems = parseGearsContract(
-  readFileSync(fileURLToPath(new URL('./code.gears.md', import.meta.url)), 'utf8'),
+  readFileSync(fileURLToPath(new URL('../../code/playbooks/code/code.playbook/code.gears.md', import.meta.url)), 'utf8'),
 );
 
 const ACTUAL_CONTEXT: CodeContext = {

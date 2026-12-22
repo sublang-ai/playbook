@@ -6,13 +6,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { getInitialSnapshot, type AnyStateMachine } from "xstate";
-import { codeMachine } from "../reference/sdlc/code.playbook/code.fsm.js";
-import { reviewMachine } from "../reference/sdlc/review.playbook/review.fsm.js";
-import { decideMachine } from "../reference/sdlc/decide.playbook/decide.fsm.js";
-import { devMachine } from "../reference/sdlc/dev.playbook/dev.fsm.js";
-import { branchMachine } from "../reference/sdlc/branch.playbook/branch.fsm.js";
-import { prMachine } from "../reference/sdlc/pr.playbook/pr.fsm.js";
-import { inspectMachine } from "../reference/sdlc/inspect.playbook/inspect.fsm.js";
+import { codeMachine } from "../reference/code/playbooks/code/code.playbook/code.fsm.js";
+import { reviewMachine } from "../reference/review/playbooks/review/review.playbook/review.fsm.js";
+import { decideMachine } from "../reference/decide/playbooks/decide/decide.playbook/decide.fsm.js";
+import { devMachine } from "../reference/dev/playbooks/dev/dev.playbook/dev.fsm.js";
+import { branchMachine } from "../reference/branch/playbooks/branch/branch.playbook/branch.fsm.js";
+import { prMachine } from "../reference/pr/playbooks/pr/pr.playbook/pr.fsm.js";
+import { inspectMachine } from "../reference/inspect/playbooks/inspect/inspect.playbook/inspect.fsm.js";
 import { defaultExtractRequiredFields } from "./xstate-playbook-runtime.js";
 import {
   gearsItemBodies,
@@ -89,11 +89,11 @@ it("keeps retained result copies derived while preserving exhaustive producer fi
   expect(definition).toContain(
     "When the Source explicitly retains a copy of a result under a different context name for a later input, that copy is derived. Declare the original property exactly once on each producing outcome, including receipt-owned properties. State the assignment to the retained name as a requirement citing the producer. Never add the copy as a second result field. Preserve a Source-declared exhaustive field set even when later placeholders name copies, selected values or history built from those fields.",
   );
-  const source = readFileSync(new URL("../reference/sdlc/pr.md", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../reference/pr/playbooks/pr/pr.md", import.meta.url), "utf8");
   expect(source).toContain("The following opening outcome fields are exhaustive.");
   expect(source).toContain("keep the initial `publishedHead` as `originalEvaluatedRevision` and the complete `coderOutput` as `openingReport`");
   expect(source).toContain("Copy it into the internal `diagnosis` context field for later inputs. Neither that field nor the remedy or repair history adds any output property.");
-  const gears = readFileSync(new URL("../reference/sdlc/pr.playbook/pr.gears.md", import.meta.url), "utf8");
+  const gears = readFileSync(new URL("../reference/pr/playbooks/pr/pr.playbook/pr.gears.md", import.meta.url), "utf8");
   const actions = parseGearsContract(gears);
   const opening = actions.find(({ id }) => id === "pr-1")!;
   const common = ["coderOutput", "pullRequest", "pullRequestUrl", "pullRequestRepository", "pullRequestBase", "deliveryBranch", "publishedHead"];
@@ -140,7 +140,7 @@ it("keeps both complete check waits separate when their outcomes are shared", ()
     "Two behaviors that Source states separately, each with its own trigger and its own authored prompt fragment, are two action items even where the fragments are the same text: every authored fragment is carried at least as many times as Source authors it, and each behavior keeps the outcomes Source gives it.",
   );
   const gears = readFileSync(
-    new URL("../reference/sdlc/pr.playbook/pr.gears.md", import.meta.url),
+    new URL("../reference/pr/playbooks/pr/pr.playbook/pr.gears.md", import.meta.url),
     "utf8",
   );
   const items = parseGearsContract(gears);
@@ -149,7 +149,7 @@ it("keeps both complete check waits separate when their outcomes are shared", ()
   );
   expect(waits.map((item) => item.id)).toEqual(["pr-2", "pr-5"]);
   const source = readFileSync(
-    new URL("../reference/sdlc/pr.md", import.meta.url),
+    new URL("../reference/pr/playbooks/pr/pr.md", import.meta.url),
     "utf8",
   );
   const sourceLines = source.split("\n");
@@ -466,7 +466,7 @@ it("keeps a created commit under latestCommit while the Source reads it through 
     ["decide", "<decide-commit>"],
   ] as const) {
     const gears = readFileSync(
-      new URL(`../reference/sdlc/${workflow}.playbook/${workflow}.gears.md`, import.meta.url),
+      new URL(`../reference/${workflow}/playbooks/${workflow}/${workflow}.playbook/${workflow}.gears.md`, import.meta.url),
       "utf8",
     );
     expect(gears).toContain("`latestCommit: <commit identity>`");
@@ -510,7 +510,7 @@ it("marks every accepted governed arm so the runtime publishes the outcome", () 
   );
   for (const workflow of ["code", "review", "decide", "dev", "branch", "pr"]) {
     const fsm = readFileSync(
-      new URL(`../reference/sdlc/${workflow}.playbook/${workflow}.fsm.ts`, import.meta.url),
+      new URL(`../reference/${workflow}/playbooks/${workflow}/${workflow}.playbook/${workflow}.fsm.ts`, import.meta.url),
       "utf8",
     );
     expect(fsm, `${workflow} declares the marker action`).toContain("'playbook.acceptedOutcome':");

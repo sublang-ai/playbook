@@ -1,4 +1,4 @@
-import type { PlaybookInput, PlayerInput, PrContext, ScriptInput, prMachine } from './pr.fsm.js';
+import type { PlaybookInput, PlayerInput, PrContext, ScriptInput, prMachine } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 export type TransitionGuard = (args: {
     context: PrContext;
     event: unknown;

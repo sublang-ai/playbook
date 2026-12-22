@@ -7,7 +7,8 @@
 
 Planned on `reference-spec-packages` at `44f8ce0c` (2026-12-22).
 DECIDE recorded the design in `5a2af9be` and resolved review in `6f5f8852` and `44f8ce0c`.
-Task 1 is pending.
+Task 1 is implemented and verified; Coder's work is complete.
+Independent review, the pull request and the merge are pending.
 Boss approved moving the human-owned Sources under `reference/sdlc` with their text unchanged.
 Delivery is authorized through one PR to `sublang-ai/playbook` targeting `main`, merged on green, with no issue to close, no release and no version change.
 The PR text describes only the change, with no tool or session footer.
@@ -20,13 +21,13 @@ Publishing them and dropping them from the npm package come later.
 
 ## Deliverables
 
-- [ ] Seven packages under `reference/<id>/`, with no second maintained copy of any file.
-- [ ] Captain, playbook behavior and prompts, names, and the npm package's exports and commands unchanged.
-- [ ] One package check in CI, passing for all seven.
+- [x] Seven packages under `reference/<id>/`, with no second maintained copy of any file.
+- [x] Captain, playbook behavior and prompts, names, and the npm package's exports and commands unchanged.
+- [x] One package check in CI, passing for all seven.
 
 ## Tasks
 
-1. [ ] **Move the seven playbooks into their packages and add the check.** In one commit:
+1. [x] **Move the seven playbooks into their packages and add the check.** In one commit:
 
    | Obligation | Work |
    | --- | --- |

@@ -1,4 +1,4 @@
-import type { CodeContext, PlaybookInput, PlayerInput, codeMachine } from './code.fsm.js';
+import type { CodeContext, PlaybookInput, PlayerInput, codeMachine } from '../../code/playbooks/code/code.playbook/code.fsm.js';
 export type TransitionGuard = (args: {
     context: CodeContext;
     event: unknown;

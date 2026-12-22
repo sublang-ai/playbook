@@ -16,20 +16,20 @@ import {
   branchMachine,
   concurrentRoleSets,
   type BranchContext,
-} from './branch.fsm.js';
+} from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 import {
   enumeratePlayerStates,
   enumerateRootEvents,
   enumerateScriptStates,
 } from './branch.fsm.introspect.js';
-import branchRegistry from './branch.registry.js';
+import branchRegistry from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
 
 const source = readFileSync(
-  fileURLToPath(new URL('../branch.md', import.meta.url)),
+  fileURLToPath(new URL('../../branch/playbooks/branch/branch.md', import.meta.url)),
   'utf8',
 );
 const gearsText = readFileSync(
-  fileURLToPath(new URL('./branch.gears.md', import.meta.url)),
+  fileURLToPath(new URL('../../branch/playbooks/branch/branch.playbook/branch.gears.md', import.meta.url)),
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the

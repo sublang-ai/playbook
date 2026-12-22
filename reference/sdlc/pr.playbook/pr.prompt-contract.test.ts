@@ -3,9 +3,9 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { prMachine, type PrContext, type PlayerInput } from './pr.fsm.js';
+import { prMachine, type PrContext, type PlayerInput } from '../../pr/playbooks/pr/pr.playbook/pr.fsm.js';
 import { enumeratePlayerStates } from './pr.fsm.introspect.js';
-import { _internal } from './pr.playbook.js';
+import { _internal } from '../../pr/playbooks/pr/pr.playbook/pr.playbook.js';
 
 const { composePlayerPrompt } = _internal;
 

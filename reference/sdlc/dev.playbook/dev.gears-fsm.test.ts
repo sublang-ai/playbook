@@ -16,20 +16,20 @@ import {
   concurrentRoleSets,
   devMachine,
   type DevContext,
-} from './dev.fsm.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 import {
   enumerateNestedPlaybookStates,
   enumeratePlayerStates,
   enumerateRootEvents,
 } from './dev.fsm.introspect.js';
-import devRegistry from './dev.registry.js';
+import devRegistry from '../../dev/playbooks/dev/dev.playbook/dev.registry.js';
 
 const source = readFileSync(
-  fileURLToPath(new URL('../dev.md', import.meta.url)),
+  fileURLToPath(new URL('../../dev/playbooks/dev/dev.md', import.meta.url)),
   'utf8',
 );
 const gearsText = readFileSync(
-  fileURLToPath(new URL('./dev.gears.md', import.meta.url)),
+  fileURLToPath(new URL('../../dev/playbooks/dev/dev.playbook/dev.gears.md', import.meta.url)),
   'utf8',
 );
 // DR-108: the action items are the ones a machine state cites; the

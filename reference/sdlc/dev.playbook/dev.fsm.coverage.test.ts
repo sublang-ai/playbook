@@ -13,7 +13,7 @@ import {
   type PlaybookInput,
   type PlayerInput,
   type PlayerOutput,
-} from './dev.fsm.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 
 interface RawInvoke {
   onDone?: RawTransition | readonly RawTransition[];

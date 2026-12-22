@@ -13,8 +13,8 @@ import { createXStatePlaybookRuntime, RUNTIME_ABI } from '../../../src/xstate-ru
 import { createSessionStore } from '../code.playbook/session-store.js';
 import { openSessionHost, executionConfigFromPlan, loadLaunchPlan } from '../code.playbook/session-host.js';
 import type { PlaybookCaptainRegistryEntry } from '../code.playbook/playbook-captain.js';
-import type { PlaybookSession } from './inspect.playbook.js';
-import registry from './inspect.registry.js';
+import type { PlaybookSession } from '../../inspect/playbooks/inspect/inspect.playbook/inspect.playbook.js';
+import registry from '../../inspect/playbooks/inspect/inspect.playbook/inspect.registry.js';
 import { assertWorkflowTerminal } from '../../../scripts/test-support/workflow-contracts.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGNQCt0NRAwQCgAfIgTJbJMJcQAAAABJRU5ErkJggg==', 'base64');

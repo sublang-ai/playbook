@@ -12,7 +12,7 @@
 // interprets the FSM data the artifact already carries.
 //
 // The machinery is hoisted from the reference CODE artifact
-// (reference/sdlc/code.playbook/code.playbook.ts) verbatim where possible;
+// (reference/code/playbooks/code/code.playbook/code.playbook.ts) verbatim where possible;
 // its behavior tests are the equivalence proof. Do not change observable
 // behavior here without consulting those suites.
 import { spawn } from 'node:child_process';

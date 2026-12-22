@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The seven playbooks have new file paths inside the package.** BRANCH, CODE, DECIDE, DEV, INSPECT, PR and REVIEW now ship under `reference/<id>/playbooks/<id>/`, each developed there as the Spex package `sublang/<id>`. The package's exports, commands and playbook behavior are unchanged. Code that opened `reference/sdlc/<id>.md` or `reference/sdlc/<id>.playbook/<id>.*` by path must use the new path.
+
 ## [21.0.0] - 2026-12-13
 
 ### Added
@@ -1045,7 +1049,7 @@ The [19.1.0-rc.8 release notes](https://github.com/sublang-ai/playbook/releases/
 
 - **DISCUSS initial commits no longer let a prose summary masquerade as `reviewScope`.** The live release smoke exposed a real Committer adjudication failure: its optional `reviewScope` result metadata named the field but not its domain, so the judge returned `"Only the spec/documentation file was committed…"` and the runtime correctly rejected it instead of entering spec review. The source and compiled result contract now give the hidden adjudicator the exact `specItems | decisionRecords | mixed` choices while preserving fail-closed validation ([[playbook-runtime-48](https://github.com/sublang-ai/playbook/blob/v5.0.0/specs/packages/playbook-runtime.md#playbook-runtime-48)], [[playbook-runtime-49](https://github.com/sublang-ai/playbook/blob/v5.0.0/specs/packages/playbook-runtime.md#playbook-runtime-49)]).
 
-- **The CODE Committer prompt now cites the packages-layout git spec.** The commit prompt in [`reference/sdlc/code.md`](reference/sdlc/code.md) (CODE-18/CODE-19) pointed at the legacy `specs/dev/git.md`; current packages-layout specs trees keep git conventions at `specs/packages/git.md`, so committer agents wasted turns hunting for a nonexistent file — sometimes searching outside the project. The prompt now cites the current path, then the legacy `specs/dev/git.md` — still the layout shipped by supported legacy scaffolds, including the pinned `@sublang/spex` 0.3 line — and only when neither git-conventions spec exists falls back to the repository's existing commit conventions without searching elsewhere. The GEARS and FSM artifacts are recompiled in lockstep.
+- **The CODE Committer prompt now cites the packages-layout git spec.** The commit prompt in [`reference/sdlc/code.md`](reference/code/playbooks/code/code.md) (CODE-18/CODE-19) pointed at the legacy `specs/dev/git.md`; current packages-layout specs trees keep git conventions at `specs/packages/git.md`, so committer agents wasted turns hunting for a nonexistent file — sometimes searching outside the project. The prompt now cites the current path, then the legacy `specs/dev/git.md` — still the layout shipped by supported legacy scaffolds, including the pinned `@sublang/spex` 0.3 line — and only when neither git-conventions spec exists falls back to the repository's existing commit conventions without searching elsewhere. The GEARS and FSM artifacts are recompiled in lockstep.
 
 ## [2.0.0] - 2026-07-20
 

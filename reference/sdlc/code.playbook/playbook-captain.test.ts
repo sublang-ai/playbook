@@ -57,8 +57,8 @@ import {
 import {
   codePlaybookRegistryEntry,
   codeSavedCountsLine,
-} from './code.registry.js';
-import { branchPlaybookRegistryEntry } from '../branch.playbook/branch.registry.js';
+} from '../../code/playbooks/code/code.playbook/code.registry.js';
+import { branchPlaybookRegistryEntry } from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
 import type { RepositoryEntryResult } from './host-capabilities.js';
 
 type CaptainCallOptions = Parameters<CaptainContext['callCaptain']>[1];

@@ -5,7 +5,7 @@ export { isUltracodeSupported } from './ultracode.js';
 import type { Effort, ModelDiscovery, PermissionPolicy } from '@sublang/cligent';
 import type { JsonValue, PlaybookEffectLedger, PlaybookEffectLedgerCommandBatch, PlaybookDeliveryRecord, PlaybookControlAction, PlaybookFailureCause, PlaybookRuntime, PlaybookRuntimeSnapshot, PlaybookStepRecord } from '@sublang/playbook/runtime';
 import { type CaptainControllerPort } from '../captain.playbook/captain.playbook.js';
-import type { PlaybookSummaryPolicy } from './code.registry.js';
+import type { PlaybookSummaryPolicy } from '../../code/playbooks/code/code.playbook/code.registry.js';
 import type { Attachment } from '@sublang/cligent';
 import type { SessionAssetRef } from './session-assets.js';
 import { type DeliveryProjection, type ReportedEvidence } from './ledger-facts.js';

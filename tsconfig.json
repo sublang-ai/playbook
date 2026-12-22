@@ -12,7 +12,7 @@
     // targets — TS5055). This is compile-time only; emitted specifiers and
     // the published `exports` map downstream consumers resolve are unchanged.
     "paths": {
-      "@sublang/playbook/pr/playbook": ["./reference/sdlc/pr.playbook/pr.playbook.ts"],
+      "@sublang/playbook/playbook-captain": ["./reference/sdlc/code.playbook/playbook-captain.ts"],
       "@sublang/playbook/runtime": ["./src/runtime.ts"],
       "@sublang/playbook/xstate-runtime": ["./src/xstate-runtime.ts"]
     },
@@ -28,6 +28,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/*.ts", "reference/sdlc/captain.playbook/*.ts", "reference/sdlc/code.playbook/*.ts", "reference/sdlc/review.playbook/*.ts", "reference/sdlc/decide.playbook/*.ts", "reference/sdlc/dev.playbook/*.ts", "reference/sdlc/branch.playbook/*.ts", "reference/sdlc/pr.playbook/*.ts", "reference/sdlc/inspect.playbook/*.ts"],
+  "include": ["src/*.ts", "reference/sdlc/captain.playbook/*.ts", "reference/sdlc/code.playbook/*.ts", "reference/code/playbooks/code/code.playbook/*.ts", "reference/review/playbooks/review/review.playbook/*.ts", "reference/decide/playbooks/decide/decide.playbook/*.ts", "reference/dev/playbooks/dev/dev.playbook/*.ts", "reference/branch/playbooks/branch/branch.playbook/*.ts", "reference/pr/playbooks/pr/pr.playbook/*.ts", "reference/inspect/playbooks/inspect/inspect.playbook/*.ts", "reference/sdlc/dev.playbook/*.ts", "reference/sdlc/branch.playbook/*.ts", "reference/sdlc/pr.playbook/*.ts"],
   "exclude": ["**/*.test.ts", "vitest.config.ts", "node_modules"]
 }

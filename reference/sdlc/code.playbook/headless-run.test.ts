@@ -6066,7 +6066,7 @@ describe('pre-existing changes carried by a real commit (DR-062)', () => {
     CarriedChangesAdapter.calls = [];
     CarriedChangesAdapter.commits = 0;
     const codePlaybookRegistryEntry = (
-      await import(new URL('./code.registry.js', import.meta.url).href)
+      await import(new URL('../../code/playbooks/code/code.playbook/code.registry.js', import.meta.url).href)
     ).default;
     const reviewEntry = approvingReviewEntry(repositoryCwd);
     const inputs: string[] = [];
@@ -6219,7 +6219,7 @@ describe('a parked failure explains itself (DR-063)', () => {
     ResidualCommitAdapter.repositoryCwd = repositoryCwd;
     ResidualCommitAdapter.calls = [];
     const codePlaybookRegistryEntry = (
-      await import(new URL('./code.registry.js', import.meta.url).href)
+      await import(new URL('../../code/playbooks/code/code.playbook/code.registry.js', import.meta.url).href)
     ).default;
     const reviewEntry = approvingReviewEntry(repositoryCwd);
     const inputs: string[] = [];

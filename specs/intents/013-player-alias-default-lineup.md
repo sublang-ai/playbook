@@ -100,7 +100,7 @@ and DR-004 §2 (Addendum A2):
 - [x] `reference/sdlc/code.playbook/playbook-code.config.template.yaml` — `layout` (Task 3, done), model lineup (Task 4, done), Committer alias (Task 6, done).
 - [x] `reference/sdlc/code.playbook/bin/playbook-code.js` — `layout` pass-through (Task 3, done) + alias resolution (Task 5) in the composer.
 - [x] `reference/sdlc/code.playbook/code.tmux-play.ts` (+ `.js`) — alias option validation/threading.
-- [x] [`reference/sdlc/code.playbook/code.fsm.ts`](../../reference/sdlc/code.playbook/code.fsm.ts) (+ `.js`/`.d.ts`) and [`code.playbook.ts`](../../reference/sdlc/code.playbook/code.playbook.ts) (+ `.js`) — `resolvePlayerId` honors the configured alias.
+- [x] [`reference/sdlc/code.playbook/code.fsm.ts`](../../reference/code/playbooks/code/code.playbook/code.fsm.ts) (+ `.js`/`.d.ts`) and [`code.playbook.ts`](../../reference/code/playbooks/code/code.playbook/code.playbook.ts) (+ `.js`) — `resolvePlayerId` honors the configured alias.
 - [x] Tests: `playbook-code.test.ts`, `code.tmux-play.test.ts`, `code.playbook.test.ts`, and the gears/prompt conformance suites.
 
 ## Tasks

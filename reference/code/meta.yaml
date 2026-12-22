@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 SubLang International <https://sublang.ai>
+
+format: 3
+org: sublang
+name: code
+version: 1.0.0
+description: Implements and verifies a coding request, then gets it reviewed.
+license: Apache-2.0
+dependencies:
+  sublang/review: ^1.0.0
+main:
+  - playbooks/code

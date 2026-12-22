@@ -173,7 +173,8 @@ it.each(['captain', 'code', 'review'])('copies only the action items of the main
   // DR-108: requirement and test items carry no blockquote and no
   // `Captain shall`, so they contribute no constant; the four section
   // headings close items and contribute nothing either.
-  const gears = readFileSync(join(root, `reference/sdlc/${name}.playbook/${name}.gears.md`), 'utf8');
+  const home = name === 'captain' ? 'sdlc' : `${name}/playbooks/${name}`;
+  const gears = readFileSync(join(root, `reference/${home}/${name}.playbook/${name}.gears.md`), 'utf8');
   const actions = gears.split(/^(?=### )/m).slice(1).flatMap((section) => {
     const [heading, ...body] = section.split('\n');
     const statement = body.find((line) => line.trim() !== '') ?? '';

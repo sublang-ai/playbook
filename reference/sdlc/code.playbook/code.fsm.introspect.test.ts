@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { codeMachine, type CodeContext } from './code.fsm.js';
+import { codeMachine, type CodeContext } from '../../code/playbooks/code/code.playbook/code.fsm.js';
 import {
   enumerateAwaitBossReply,
   enumerateNestedPlaybookStates,

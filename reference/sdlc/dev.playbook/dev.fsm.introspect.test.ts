@@ -7,7 +7,7 @@ import {
   devMachine,
   renderDiscussionExchange,
   type DevContext,
-} from './dev.fsm.js';
+} from '../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
 import {
   enumerateAwaitBossReply,
   enumerateNestedPlaybookStates,

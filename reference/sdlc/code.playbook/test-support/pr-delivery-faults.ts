@@ -4,9 +4,9 @@
 import { createMachine } from 'xstate';
 import type { PlaybookRuntime, PlaybookSession } from '@sublang/playbook/runtime';
 import { createXStatePlaybookRuntime } from '@sublang/playbook/xstate-runtime';
-import { authoredChildResult, devMachine } from '../../dev.playbook/dev.fsm.js';
-import devRuntime, { _internal as devLink, validateOptions } from '../../dev.playbook/dev.playbook.js';
-import type { DevPlaybookRegistryEntry } from '../../dev.playbook/dev.registry.js';
+import { authoredChildResult, devMachine } from '../../../dev/playbooks/dev/dev.playbook/dev.fsm.js';
+import devRuntime, { _internal as devLink, validateOptions } from '../../../dev/playbooks/dev/dev.playbook/dev.playbook.js';
+import type { DevPlaybookRegistryEntry } from '../../../dev/playbooks/dev/dev.playbook/dev.registry.js';
 import type { PlaybookCaptainRegistryEntry } from '../playbook-captain.js';
 
 type CallerScenario = 'caller-stop' | 'unrelayed-stop' | 'caller-open';

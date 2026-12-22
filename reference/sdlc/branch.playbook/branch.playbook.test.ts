@@ -13,11 +13,11 @@ import { assertPlaybookEffectLedger, attachPlaybookFailureCause, emptyPlaybookEf
 import createPlaybookRuntime, {
   type PlaybookPorts, type PlaybookRuntime, type PlaybookRuntimeSnapshot,
   type PlaybookSession, type PlayerResult,
-} from './branch.playbook.js';
-import { branchMachine } from './branch.fsm.js';
+} from '../../branch/playbooks/branch/branch.playbook/branch.playbook.js';
+import { branchMachine } from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 import branchPlaybookRegistryEntry, {
   branchCopyPasteGuardNames, branchStateCountLabels, validateBranchOptions,
-} from './branch.registry.js';
+} from '../../branch/playbooks/branch/branch.playbook/branch.registry.js';
 import { createRepositoryEffectCapabilities } from '../code.playbook/bin/repository-effects.js';
 
 vi.setConfig({ testTimeout: 60_000 });

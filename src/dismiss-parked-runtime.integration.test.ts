@@ -14,7 +14,7 @@
 // `createXStatePlaybookRuntime` and the shell was never exercised. These
 // cases use the real factory.
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { assign, createMachine } from 'xstate';
 import { describe, expect, it } from 'vitest';
 
@@ -26,6 +26,7 @@ import type {
   PlayerRunResult,
 } from '@sublang/cligent/tmux-play';
 import type { PlaybookRuntime } from './runtime.js';
+import { referencePlaybookModules } from './test-support/reference-modules.ts';
 import { emptyPlaybookEffectLedger } from './xstate-runtime.js';
 import {
   createXStatePlaybookRuntime,
@@ -562,18 +563,9 @@ describe('leaf telemetry mirrored during disposal (shell guard)', () => {
 function runtimeSourcesBuildingActors(): Array<[string, string]> {
   const root = new URL('../', import.meta.url);
   const candidates = ['src/xstate-playbook-runtime.ts'];
-  const artifacts = readdirSync(new URL('reference/sdlc/', root), {
-    withFileTypes: true,
-  });
-  for (const artifact of artifacts) {
-    if (!artifact.isDirectory() || !artifact.name.endsWith('.playbook')) {
-      continue;
-    }
-    const dir = `reference/sdlc/${artifact.name}/`;
-    for (const file of readdirSync(new URL(dir, root))) {
-      if (file.endsWith('.playbook.ts')) candidates.push(`${dir}${file}`);
-    }
-  }
+  const artifacts = referencePlaybookModules();
+  expect(artifacts).toHaveLength(8);
+  candidates.push(...artifacts);
   return candidates
     .map(
       (path) =>

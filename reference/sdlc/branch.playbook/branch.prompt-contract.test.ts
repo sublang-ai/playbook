@@ -10,9 +10,9 @@ import {
   branchMachine,
   type BranchContext,
   type PlayerInput,
-} from './branch.fsm.js';
+} from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 import { enumeratePlayerStates } from './branch.fsm.introspect.js';
-import { _internal } from './branch.playbook.js';
+import { _internal } from '../../branch/playbooks/branch/branch.playbook/branch.playbook.js';
 
 // BRANCH declares no prompt-identity placeholder, so the lookup is never read.
 const promptIdentity = (roleId: string): string => roleId;
@@ -21,7 +21,7 @@ const composePlayerPrompt = (input: PlayerInput, resuming?: boolean): string =>
 
 const gearsItem = parseGearsContract(
   readFileSync(
-    fileURLToPath(new URL('./branch.gears.md', import.meta.url)),
+    fileURLToPath(new URL('../../branch/playbooks/branch/branch.playbook/branch.gears.md', import.meta.url)),
     'utf8',
   ),
 ).find(({ id }) => id === 'branch-1');

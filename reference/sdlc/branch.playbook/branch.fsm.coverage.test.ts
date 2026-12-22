@@ -12,7 +12,7 @@ import {
   type PlayerOutput,
   type ScriptInput,
   type ScriptOutput,
-} from './branch.fsm.js';
+} from '../../branch/playbooks/branch/branch.playbook/branch.fsm.js';
 
 interface RawInvoke {
   onDone?: RawTransition | readonly RawTransition[];
