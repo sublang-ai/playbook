@@ -600,7 +600,9 @@ unless all of the following hold of it:
   declares that dependency as one;
 - every dependency the manifest declares as a local path names one
   that travels with the package: an archive beneath the package root,
-  never a linked directory and never a path climbing out of it;
+  never a linked directory and never a path climbing out of it, except
+  the package itself as exactly the development dependency
+  `"@sublang/playbook": "link:."` ([DR-125](../decisions/125-reference-playbooks-are-spec-packages.md));
 - `@sublang/cligent` satisfies [[release-14](release.md#release-14)]
   in the committed pair itself — its permitted stable caret range or exact coordinated candidate in the committed
   manifest and a concrete resolved version in the committed importer —
@@ -620,13 +622,15 @@ lockfile that both name a sibling checkout agree with each other
 perfectly: the frozen install then *succeeds*, printing the linked
 package at version `0.0.0` and leaving a dangling symlink behind, and
 the packed tarball carries `link:` into the published manifest, where
-it fails every consumer with `EUNSUPPORTEDPROTOCOL`. A resolution
-outside its declared range is likewise no disagreement pnpm reports —
+it fails every consumer with `EUNSUPPORTEDPROTOCOL`.
+The admitted link to the package itself does no such harm, because no
+installer installs a published package's development dependencies.
+A resolution outside its declared range is likewise no disagreement pnpm reports —
 it trusts the recorded resolution, installs the forbidden version, and
 exits `0`, leaving the surface the range was raised to require simply
 absent. The damage lands past every gate that reports one.
 
-Nothing here may be asserted by path or by spelling. The override path
+Apart from that one link, nothing here may be asserted by path or by spelling. The override path
 is contributor-adjustable, so an assertion naming
 `pnpm-workspace.yaml.example`'s default would pass a deeper or
 absolute checkout that breaks the clean install identically, and a

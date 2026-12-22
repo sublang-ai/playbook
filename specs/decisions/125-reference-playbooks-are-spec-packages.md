@@ -17,13 +17,18 @@ Spex format 3 fixes the package layout and publishes every file in the folder ex
 ## Decision
 
 Each of the seven moves to its own package folder, `reference/<id>/`, holding the only maintained copy of its source and compiled module [[reference-packages-1](../packages/reference-packages.md#reference-packages-1)].
-The frozen compile records under `reference/compilation-evidence/` stay as history.
-The folder holds only what an installer needs, so nothing filters or copies files before publishing [[reference-packages-2](../packages/reference-packages.md#reference-packages-2)].
+Beyond what an installer needs, the repository keeps in it only the checks SLC generates, which Spex omits, so publishing needs no filter or copy [[reference-packages-2](../packages/reference-packages.md#reference-packages-2)].
 
-`reference/sdlc/` stays the engine's own directory: the Captain, the host files under `code.playbook/`, and the hand-written tests and fixtures of all seven.
+`reference/sdlc/` stays the engine's own directory: the Captain, the host files under `code.playbook/`, and the seven's hand-written tests, test helpers and fixtures now there.
 Moving the seven out separates them from the engine without moving the engine or its public targets.
+The frozen compile records under `reference/compilation-evidence/` stay as history.
 
-Package modules use the engine only through its public exports [[reference-packages-3](../packages/reference-packages.md#reference-packages-3)].
+Package modules run their own compiled files and use the engine only through its public exports [[reference-packages-3](../packages/reference-packages.md#reference-packages-3)].
+
+Each package carries its own `package.json`, without which its modules fail to load in a CommonJS project.
+That file ends Node's self-reference to the root package, so the root manifest links the checkout to itself with the development dependency `"@sublang/playbook": "link:."` [[reference-packages-6](../packages/reference-packages.md#reference-packages-6)].
+The committed-dependency guard admits that one link, because it names the package itself and no consumer installs it [[release-19](../packages/release.md#release-19)].
+A script that made the link on install would add tooling and leave the checkout broken where install scripts are off.
 
 The committed Spex manifest is `reference/spex.yaml`, and publishing commands run from `reference/` [[reference-packages-4](../packages/reference-packages.md#reference-packages-4)].
 A manifest at the repository root would make Spex IDE load these working copies in every session on this repository, and it refuses them today.
@@ -33,10 +38,10 @@ Publishing the packages, dropping the seven from the npm package and renaming `r
 ## Consequences
 
 - Behavior, prompts, names and the npm package's exports and commands stay the same.
-- File paths inside the npm package change. Spex IDE and SLC read some of the old paths, so their updates must accompany the npm release that carries this move.
+- The npm package ships the same files, CODE's introspection helper included, but the seven's sources and compiled files change path. Spex IDE and SLC read some of the old paths, so their updates must accompany the npm release that carries this move.
 - Spex IDE accepts a project's playbook only when its module exports `spexRegistryContract`, which these do not. It must accept them before publication is useful there.
 - `spex publish` run from the repository root does not find the packages.
-- The checkout must resolve `@sublang/playbook` to itself, because a package's own `package.json` ends Node's self-reference to the root package.
+- npm can no longer install from this Git repository or inside a checkout, because it refuses a `link:` development dependency. Development already uses pnpm, and installing the published package is unaffected.
 
 ## References
 
