@@ -56,7 +56,7 @@ type NamingDecision = BranchEvidence & {
   readonly deliveryRepository: string;
   readonly deliveryBase: string;
 } & (
-  | { readonly guard: 'newBranch'; readonly issueNumber: string }
+  | { readonly guard: 'newBranch'; readonly issueNumber: string | number }
   | { readonly guard: 'continueBranch' }
 );
 
@@ -132,7 +132,7 @@ const CREATE_BRANCH_PROMPT = [
 
 const CREATE_BRANCH_RESULTS = {
   newBranch:
-    "Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <decimal string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
+    "Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <nonnegative JSON safe integer or nonempty ASCII decimal digit string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
   continueBranch:
     "Coder identifies an explicit request from Boss to continue on a named existing branch. A mention, a checkout or a collision alone is insufficient. Output shall include `branch: <exact name requested by Boss>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
   refused:
@@ -305,6 +305,12 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+function isIssueNumber(value: unknown): value is string | number {
+  return typeof value === 'number'
+    ? Number.isSafeInteger(value) && value >= 0
+    : typeof value === 'string' && /^[0-9]+$/.test(value);
+}
+
 /**
  * Narrows an unknown event's `output` structurally to the declared `player`
  * contract. Output missing a field its guard requires narrows to `undefined`.
@@ -324,7 +330,7 @@ function playerOutputOf(event: unknown): PlayerOutput | undefined {
       !isNonEmptyString(deliveryRemote) || !isNonEmptyString(deliveryRepository) ||
       !isNonEmptyString(deliveryBase)) return undefined;
   const pins = { branch, issueSummary, baseRevision, deliveryRemote, deliveryRepository, deliveryBase };
-  if (output.guard === 'newBranch' && isNonEmptyString(output.issueNumber)) {
+  if (output.guard === 'newBranch' && isIssueNumber(output.issueNumber)) {
     return { guard: 'newBranch', ...pins, issueNumber: output.issueNumber };
   }
   if (output.guard === 'continueBranch') return { guard: 'continueBranch', ...pins };
@@ -479,7 +485,9 @@ const machineSetup = setup({
         deliveryRemote: output.deliveryRemote,
         deliveryRepository: output.deliveryRepository,
         deliveryBase: output.deliveryBase,
-        issueNumber: output.guard === 'newBranch' ? output.issueNumber : undefined,
+        issueNumber: output.guard === 'newBranch'
+          ? String(output.issueNumber).replace(/^0+(?=[0-9])/, '')
+          : undefined,
         pendingBossQuestion: undefined,
         bossReply: undefined,
       };

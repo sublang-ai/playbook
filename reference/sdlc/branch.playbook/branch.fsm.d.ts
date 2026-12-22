@@ -49,7 +49,7 @@ type NamingDecision = BranchEvidence & {
     readonly deliveryBase: string;
 } & ({
     readonly guard: 'newBranch';
-    readonly issueNumber: string;
+    readonly issueNumber: string | number;
 } | {
     readonly guard: 'continueBranch';
 });

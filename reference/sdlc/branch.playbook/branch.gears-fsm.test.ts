@@ -240,8 +240,16 @@ describe('BRANCH Source, GEARS, and FSM agreement', () => {
         }
       }
     }
-    for (const issueNumber of [undefined, '', '  ']) {
-      expect(guards.isNewBranch({ context: CONTEXT, event: done({ ...fresh, issueNumber }) }, undefined)).toBe(false);
+    const acceptsIssueNumber = (issueNumber: unknown) =>
+      guards.isNewBranch({ context: CONTEXT, event: done({ ...fresh, issueNumber }) }, undefined);
+    for (const value of [0, 12, Number.MAX_SAFE_INTEGER, '0', '12', '000', '0012']) {
+      expect(acceptsIssueNumber(value), JSON.stringify(value)).toBe(true);
+    }
+    for (const value of [
+      undefined, null, false, true, [12], -1, 1.5, Number.MAX_SAFE_INTEGER + 1,
+      '', '  ', 'twelve', '-1', '+12', '1.5', '1e2', ' 12', '12 ', '00１２',
+    ]) {
+      expect(acceptsIssueNumber(value), JSON.stringify(value)).toBe(false);
     }
   });
 

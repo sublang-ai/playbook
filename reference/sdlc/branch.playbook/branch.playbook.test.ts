@@ -332,10 +332,13 @@ describe('linked BRANCH runtime', () => {
     expect(() => linkedRuntime(host, { extra: true })).toThrow(/runtime options.extra is not declared/);
   });
 
-  it.each([false, true])('preserves clean/dirty Git through both new naming forms and exact continuation (dirty=%s)', async (dirty) => {
+  it.each([
+    { dirty: false, representation: 'numeric', issueNumber: 12, noIssue: 0 },
+    { dirty: true, representation: 'padded decimal', issueNumber: '0012', noIssue: '000' },
+  ])('preserves clean/dirty Git through both new naming forms and exact continuation (issue numbers=$representation)', async ({ dirty, issueNumber, noIssue }) => {
     for (const mode of ['issue', 'request', 'continue'] as const) {
       const branch = mode === 'issue' ? BRANCH_NAME : mode === 'request' ? 'jitter-cli-retries' : "feature/retry's;$()";
-      const candidate = mode === 'continue' ? continuation(branch) : { ...NEW_BRANCH, branch, issueNumber: mode === 'issue' ? '12' : '0' };
+      const candidate = mode === 'continue' ? continuation(branch) : { ...NEW_BRANCH, branch, issueNumber: mode === 'issue' ? issueNumber : noIssue };
       const host = await harness({ dirty, judges: [candidate] });
       if (mode === 'continue') await git(host.repo, 'switch', '--quiet', '-c', branch);
       const before = await projection(host);
@@ -355,6 +358,11 @@ describe('linked BRANCH runtime', () => {
       expect(host.effectLedger.snapshot().boundaries[0]).toMatchObject({ semanticCandidate: candidate, physicalReceipt: { after: { head: host.baseCommit } } });
       expect(host.effectLedger.snapshot().logicalOperations).toEqual([]);
       expect(scripts(host).map(({ stateId, exitStatus }) => ({ stateId, exitStatus }))).toEqual(mode === 'continue' ? [{ stateId: 'checkContinuation', exitStatus: 0 }] : [{ stateId: 'checkNewBranch', exitStatus: 0 }, { stateId: 'switchNewBranch', exitStatus: 0 }]);
+      if (mode !== 'continue') {
+        for (const { command } of scripts(host)) {
+          expect(command).toMatch(mode === 'issue' ? / '12'$/ : / '0'$/);
+        }
+      }
       const commands = await host.commands();
       expect(commands.every(({ cwd }) => cwd === host.repo)).toBe(true);
       expect(commands.filter(({ tool }) => tool === 'gh').map(({ args }) => args)).toContainEqual(['auth', 'status', '--hostname', 'github.com']);
@@ -435,7 +443,7 @@ describe('linked BRANCH runtime', () => {
 
   const refusalCases = [
     'authentication', 'repository lookup', 'repository mismatch', 'push mismatch', 'base mismatch',
-    'missing default', 'HEAD drift', 'invalid literal', 'invalid issue number', 'invalid issue name', 'invalid request name',
+    'missing default', 'HEAD drift', 'invalid literal', 'invalid issue name', 'invalid request name',
     'local collision', 'remote collision', 'remote lookup', 'current branch collision',
     'missing continuation', 'different continuation', 'detached continuation', 'default continuation',
   ] as const;
@@ -443,7 +451,6 @@ describe('linked BRANCH runtime', () => {
     const isContinuation = obstacle.includes('continuation');
     let candidate: Record<string, string> = isContinuation ? continuation() : { ...NEW_BRANCH };
     if (obstacle === 'invalid literal') candidate.branch = 'issue-12-bad..ref';
-    if (obstacle === 'invalid issue number') candidate.issueNumber = 'twelve';
     if (obstacle === 'invalid issue name') candidate.branch = 'issue-13-other';
     if (obstacle === 'invalid request name') candidate = { ...NEW_BRANCH, issueNumber: '0', branch: 'Feature/retry' };
     if (obstacle === 'base mismatch') candidate.deliveryBase = 'stable';
@@ -569,9 +576,10 @@ describe('linked BRANCH runtime', () => {
 
   it.each([
     { ...NEW_BRANCH, baseRevision: 'deadbeef' },
-    { ...NEW_BRANCH, issueNumber: 12 },
+    { ...NEW_BRANCH, issueNumber: -1 },
+    { ...NEW_BRANCH, issueNumber: 'twelve' },
     { ...continuation(), issueNumber: '12' },
-  ])('rejects undeclared candidate authority without starting scripts (%j)', async (candidate) => {
+  ])('rejects invalid candidate authority with one correction and no scripts (%j)', async (candidate) => {
     const host = await harness({ judges: [candidate, candidate] });
     const runtime = linkedRuntime(host);
     await runtime.init(rootSession(host.ports));

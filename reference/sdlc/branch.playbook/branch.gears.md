@@ -62,7 +62,7 @@ When the caller gives the request [[branch-2](#branch-2)] or Boss answers Coder'
 > > Original request: <caller-input>
 
 Results:
-- `newBranch`: Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <decimal string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.
+- `newBranch`: Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <nonnegative JSON safe integer or nonempty ASCII decimal digit string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.
 - `continueBranch`: Coder identifies an explicit request from Boss to continue on a named existing branch. A mention, a checkout or a collision alone is insufficient. Output shall include `branch: <exact name requested by Boss>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.
 - `refused`: Coder reports the reason for refusal, such as a missing or unreadable issue or a conflicting destination. Output shall include `coderOutput: <verbatim final text>`.
 
@@ -220,6 +220,7 @@ When Boss answers Coder's question, `branch` shall resume the naming decision [[
 ### branch-7
 
 `branch` shall take the entry revision from the accepted naming decision's unchanged repository receipt [[branch-1](#branch-1)].
+For a new branch, retain the issue number as an unpadded decimal string for both scripts [[branch-14](#branch-14)] [[branch-15](#branch-15)].
 
 ### branch-8
 

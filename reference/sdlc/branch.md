@@ -31,6 +31,7 @@ Accept only a choice, refusal or question affirmatively supported by Coder's rep
 For a question resume the same naming decision with Boss's answer.
 For refusal return Coder's complete report and stop.
 For either choice retain the name, summary and destination, taking the entry revision solely from the matching unchanged repository receipt.
+For a new branch accept `issueNumber` as a nonnegative JSON safe integer or a nonempty string of ASCII decimal digits. Store its unpadded decimal string for both scripts, with `0` denoting no issue.
 
 Captain performs these mechanical steps without another agent call.
 Each step runs a fixed command in the worktree with retained values bound as single-quoted literals.

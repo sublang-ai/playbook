@@ -21,7 +21,7 @@ const CREATE_BRANCH_PROMPT = [
     "> Original request: <caller-input>",
 ].join('\n');
 const CREATE_BRANCH_RESULTS = {
-    newBranch: "Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <decimal string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
+    newBranch: "Coder proposes a fresh branch with a short kebab-case slug, prefixed by issue-N- for issue N. Output shall include `branch: <exact proposed name>`, `issueNumber: <nonnegative JSON safe integer or nonempty ASCII decimal digit string, 0 without an issue>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
     continueBranch: "Coder identifies an explicit request from Boss to continue on a named existing branch. A mention, a checkout or a collision alone is insufficient. Output shall include `branch: <exact name requested by Boss>`, `baseRevision: <entry revision from repository authority>`, `issueSummary: <concise issue and comment or request summary>`, `deliveryRemote: <Git remote name>`, `deliveryRepository: <HOST/OWNER/REPO>`, and `deliveryBase: <requested default branch or :default when unspecified>`.",
     refused: "Coder reports the reason for refusal, such as a missing or unreadable issue or a conflicting destination. Output shall include `coderOutput: <verbatim final text>`.",
     needsBossReply: "The acting agent's prose surfaces a clarifying question for Boss that the agent cannot answer alone. Output shall include `question: <verbatim question text from the acting agent's prose>`.",
@@ -166,6 +166,11 @@ function isRecord(value) {
 function isNonEmptyString(value) {
     return typeof value === 'string' && value.trim().length > 0;
 }
+function isIssueNumber(value) {
+    return typeof value === 'number'
+        ? Number.isSafeInteger(value) && value >= 0
+        : typeof value === 'string' && /^[0-9]+$/.test(value);
+}
 /**
  * Narrows an unknown event's `output` structurally to the declared `player`
  * contract. Output missing a field its guard requires narrows to `undefined`.
@@ -187,7 +192,7 @@ function playerOutputOf(event) {
         !isNonEmptyString(deliveryBase))
         return undefined;
     const pins = { branch, issueSummary, baseRevision, deliveryRemote, deliveryRepository, deliveryBase };
-    if (output.guard === 'newBranch' && isNonEmptyString(output.issueNumber)) {
+    if (output.guard === 'newBranch' && isIssueNumber(output.issueNumber)) {
         return { guard: 'newBranch', ...pins, issueNumber: output.issueNumber };
     }
     if (output.guard === 'continueBranch')
@@ -305,7 +310,9 @@ const machineSetup = setup({
                 deliveryRemote: output.deliveryRemote,
                 deliveryRepository: output.deliveryRepository,
                 deliveryBase: output.deliveryBase,
-                issueNumber: output.guard === 'newBranch' ? output.issueNumber : undefined,
+                issueNumber: output.guard === 'newBranch'
+                    ? String(output.issueNumber).replace(/^0+(?=[0-9])/, '')
+                    : undefined,
                 pendingBossQuestion: undefined,
                 bossReply: undefined,
             };
