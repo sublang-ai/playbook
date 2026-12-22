@@ -121,13 +121,16 @@ describe('CODE player prompt composition', () => {
     expect(firstPhase).toBeDefined();
     const prompt = composePlayerPrompt(firstPhase!.getInput(ACTUAL_CONTEXT), promptIdentity);
     expect(prompt).toContain('For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.');
+    expect(prompt).toContain('use the fewest tasks the request needs, size each to one commit');
     expect(prompt).toContain('Name the required checks in Verification as runnable commands or reproducible procedures.');
   });
 
-  it('delivers verification and pre-existing change instructions in both phases', () => {
+  it('delivers scope, simplicity, verification and pre-existing change instructions in both phases', () => {
     for (const state of enumeratePlayerStates(codeMachine)) {
       const prompt = composePlayerPrompt(state.getInput(ACTUAL_CONTEXT), promptIdentity);
       for (const requirement of [
+        'The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.',
+        'Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.',
         "Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them",
         'ask one question naming the affected paths and the alternatives before acting on them',
         'For a direct change, run the applicable checks or explain why none applies. For the final IR task, execute every test named in Verification, including prose procedures and assertions.',

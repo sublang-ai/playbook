@@ -31,7 +31,7 @@ Treat standalone documentation or status maintenance that does not implement an 
 Do not invent or reopen an IR task, claim unperformed work complete, or infer an owner decision.
 
 For a new change, create an IR whenever the request requires one, even for a single task. Otherwise implement a one-commit change directly and create an IR for a larger change.
-When creating an IR, add it under @specs/intents, size each task to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.
+When creating an IR, add it under @specs/intents, use the fewest tasks the request needs, size each to one commit, and leave implementation to the task phases. Name the required checks in Verification as runnable commands or reproducible procedures.
 For a direct change, update the affected specs and keep @specs/map.md accurate.
 Plan affected spec updates before, with, or after their corresponding code changes, either as standalone IR tasks or as explicit work within related tasks.
 
@@ -62,7 +62,8 @@ The earlier phases of this intent await the one REVIEW that follows its final ta
 At the start of *every* phase, Captain shall append the following instruction:
 
 ```markdown
-Keep to the original intent and follow what it asks.
+The original request is both the goal and the limit. Unrequested work is a defect, just like missing work.
+Choose the simplest solution that reliably does what was asked. If a design keeps needing exceptions or patches, replace it instead of adding another.
 Preserve unrelated staged, unstaged and untracked changes. Build on Boss's changes where the task requires them and name the paths your commit carries. If scope is genuinely unclear, ask one question naming the affected paths and the alternatives before acting on them.
 
 In a new IR, record the requested obligations and their task assignments. Settle each obligation due in this implementation phase. Record the correction's location or evidence that it already holds in the phase commit, and report each disposition in your final output.

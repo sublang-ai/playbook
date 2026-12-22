@@ -1232,7 +1232,7 @@ describe('DECIDE parallel proposals and nested REVIEW', () => {
       'Run the role-mapping check before using the design to compare deployment options.',
     ].join('\n');
     const simplicityInstruction = [
-      'Prefer the simplest design that reliably meets the request.',
+      'Choose the simplest design that reliably meets the request, and design nothing beyond it.',
       'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
     ].join('\n');
     const proposalResults = {
@@ -1349,7 +1349,7 @@ describe('DECIDE parallel proposals and nested REVIEW', () => {
     expect(playerCalls[2].prompt).toContain(
       "Synthesize your independent proposal with Reviewer's proposal below.",
     );
-    expect(playerCalls[2].prompt).not.toContain(simplicityInstruction);
+    expect(playerCalls[2].prompt.split(simplicityInstruction)).toHaveLength(2);
     expect(playerCalls[2].prompt).toContain(
       'Credit every AI that contributed to this commit: Coder GPT-5.6 Sol and Reviewer Claude Opus 5, whose proposal it carries.',
     );

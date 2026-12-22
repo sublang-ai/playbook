@@ -6,7 +6,7 @@
 ## Status
 
 Planned on `simple-solutions-within-original-intent` at `d4577130` (2026-12-21).
-Task 1 is unfinished.
+Task 1 stated both rules in the five playbooks, their specs and their tests, which completes Coder's work.
 Independent review of the whole delivery and the pull request remain pending.
 Boss approved editing the human-owned Sources under `reference/sdlc` for this change.
 Delivery is authorized through one PR to `sublang-ai/playbook` targeting `main`, merged on green, with no issue to close, no release and no version change.
@@ -23,12 +23,12 @@ Every prompt already quotes the original request, so only the instructions besid
 
 ## Deliverables
 
-- [ ] The DEV, DECIDE, CODE, REVIEW and PR prompts carry the obligations in Task 1.
-- [ ] Specs, Sources, GEARS, FSMs and tests agree and pass the checks below.
+- [x] The DEV, DECIDE, CODE, REVIEW and PR prompts carry the obligations in Task 1.
+- [x] Specs, Sources, GEARS, FSMs and tests agree and pass the checks below.
 
 ## Tasks
 
-1. [ ] **State both rules in the five playbooks.** In one commit, update the Sources, their compiled `gears.md`, `fsm.ts` and `fsm.js`, the specs and the affected tests:
+1. [x] **State both rules in the five playbooks.** In one commit, update the Sources, their compiled `gears.md`, `fsm.ts` and `fsm.js`, the specs and the affected tests:
 
    | Prompt | Obligation |
    | --- | --- |

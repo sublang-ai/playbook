@@ -64,6 +64,7 @@ When Boss replies to the presented response [[dev-13](#dev-13)], `dev` shall res
 When a caller starts `dev` with its development request [[dev-7](#dev-7)] or the session Captain resumes `dev` with a Boss reply [[dev-14](#dev-14)], Captain shall relay the development request, relevant discussion context, and any relevant run results to Analyst in quotes (`>`), along with the planning instruction:
 
 > Plan which playbooks run for this request. The called playbooks do the work.
+> The original request is both the goal and the limit. The plan and its note add no work to it.
 > Read the specs and inspect the repository only as far as the routing choice requires.
 > Do not change files or commit while planning or discussing the request.
 > If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.

@@ -477,6 +477,7 @@ describe('REVIEW GEARS to FSM compilation', () => {
       expect(input.prompt).toContain('Use the request and Git history to establish the committed scope.');
       expect(input.prompt).toContain('ask Boss one specific question before reporting a result');
       expect(input.prompt).toContain('Evaluate the cumulative scope against the requested intent and criteria.');
+      expect(input.prompt).toContain('Work beyond the requested intent and needless complexity in design, code or tests are findings, just like missing work. No finding may ask for work beyond the request.');
       expect(input.prompt).toContain('A fix or rebuttal settles a finding only when evidence resolves it.');
       expect(input.prompt).toContain('A finding with no stated use or no evidence supporting deferral blocks readiness.');
       expect(input.prompt).toContain('Missing, failed or stale evidence, including a pass that depended on uncommitted inputs, is a blocking finding.');
@@ -498,7 +499,6 @@ describe('REVIEW GEARS to FSM compilation', () => {
         'organization',
         '@specs/map.md accuracy',
         '@specs/meta.md conformance',
-        'Avoid unnecessary complexity in code and tests.',
         'Flag fundamental design flaws when postponing the fix would cost more.',
       ]) {
         expect(prompt).toContain(check);
@@ -506,6 +506,13 @@ describe('REVIEW GEARS to FSM compilation', () => {
       expect(prompt).not.toMatch(/specs\/(?:user|dev|test)\b/);
     },
   );
+
+  it('asks Coder for the simplest root-cause fix within the request', () => {
+    const { prompt } = states.fixFindings!.invoke!.input!({ context });
+    expect(prompt).toContain('Rebut any that asks for work beyond it.');
+    expect(prompt).toContain('Fix the root cause of every accepted finding in the simplest reliable way');
+    expect(prompt).toContain('If fixes keep adding exceptions or patches, replace the design instead.');
+  });
 
   it('requires Coder to refresh and record required verification affected by a review fix', () => {
     const input = states.fixFindings!.invoke!.input!({ context });

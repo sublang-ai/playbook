@@ -68,7 +68,16 @@ Where a REVIEW prompt asks Reviewer to assess affected specs, the prompt shall r
 
 #### playbook-68
 
-When DECIDE requests its two independent proposals [[playbook-22](#playbook-22)], the instruction shared by both roles shall ask for the simplest reliable design and for replacement of designs that need an exception for each caller or case [DR-118](../decisions/118-review-at-the-round-bound.md).
+Each prompt below shall carry its listed instruction on simplicity and scope, with the original request as both the goal and the limit [DR-118](../decisions/118-review-at-the-round-bound.md):
+
+| Prompt | Required instruction |
+| --- | --- |
+| DEV planning [[playbook-52](#playbook-52)] | The plan and its note add no work to the request. |
+| DECIDE's two proposals, in one instruction shared by both roles, and its synthesis [[playbook-22](#playbook-22)] | Choose the simplest reliable design, design nothing beyond the request, and replace a design that needs an exception for each caller or case. |
+| Every CODE phase [[playbook-20](#playbook-20)] | Unrequested work is a defect, just like missing work. Choose the simplest reliable solution and replace a design that keeps needing exceptions or patches. A new IR uses the fewest tasks the request needs. |
+| Every REVIEW Reviewer round [[playbook-21](#playbook-21)] | Work beyond the requested intent and needless complexity are findings. No finding asks for work beyond the request. |
+| REVIEW's Coder disposition [[playbook-62](#playbook-62)] | Rebut a finding that asks for work beyond the request. Fix each root cause in the simplest reliable way and replace the design when fixes keep adding exceptions or patches. |
+| PR check diagnosis and its coding request [[playbook-46](#playbook-46)] | Choose the simplest remedy that reliably fixes the cause within the original request. |
 
 #### playbook-52
 
@@ -598,7 +607,7 @@ When the REVIEW prompt-contract suite runs, it shall fail if an affected-spec re
 
 #### playbook-69
 
-When the DECIDE integration suite captures the two independent proposal calls, it shall verify that both receive the shared instruction to prefer the simplest reliable design and remove case-specific exceptions [[playbook-68](#playbook-68)].
+When the DEV, DECIDE, CODE, REVIEW and PR suites compose or capture the prompts that carry the simplicity and scope instructions, they shall verify that each contains its required instruction and that both DECIDE proposals receive the same one [[playbook-68](#playbook-68)].
 
 #### playbook-53
 

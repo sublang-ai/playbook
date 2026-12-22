@@ -49,7 +49,7 @@ Parallel group: independent-proposals
 When the caller gives a topic [[decide-5](#decide-5)] or a Boss interrupt restarts the parallel proposal pair with a new topic [[decide-9](#decide-9)], Captain shall relay the complete topic to Coder in quotes and prompt Coder:
 
 > Propose a concise design and identify the necessary spec items or DRs.
-> Prefer the simplest design that reliably meets the request.
+> Choose the simplest design that reliably meets the request, and design nothing beyond it.
 > If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
 > Consult @specs/map.md and @specs/meta.md as needed.
 > Do not change any files.
@@ -66,7 +66,7 @@ Parallel group: independent-proposals
 When the caller gives a topic [[decide-5](#decide-5)] or a Boss interrupt restarts the parallel proposal pair with a new topic [[decide-9](#decide-9)], Captain shall relay the complete topic to Reviewer in quotes and prompt Reviewer:
 
 > Propose a concise design and identify the necessary spec items or DRs.
-> Prefer the simplest design that reliably meets the request.
+> Choose the simplest design that reliably meets the request, and design nothing beyond it.
 > If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
 > Consult @specs/map.md and @specs/meta.md as needed.
 > Do not change any files.
@@ -81,7 +81,9 @@ Results:
 When both proposals are complete [[decide-1](#decide-1)] [[decide-2](#decide-2)], Captain shall relay the complete topic and Reviewer's complete proposal to Coder under their own labels in quotes and prompt Coder:
 
 > Synthesize your independent proposal with Reviewer's proposal below.
-> Use the sound, essential parts to write the DRs and spec items the topic requires.
+> Use the sound, essential parts to write only the DRs and spec items the topic requires.
+> Choose the simplest design that reliably meets the request, and design nothing beyond it.
+> If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
 > Follow @specs/meta.md and update @specs/map.md when needed.
 > Do not change code or implement the design.
 >

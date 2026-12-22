@@ -333,7 +333,7 @@ When either check wait exits nonzero [[pr-2](#pr-2)] [[pr-5](#pr-5)], Captain sh
 > Diagnose the check wait on the pinned pull request and published head. Preserve HEAD, the index, and the working tree.
 > First check GitHub for an exact intervening merge of this delivery. If merged, report it immediately for independent confirmation without starting a repair. Otherwise check standing requests, queue entries and withdrawal history for this head. Report incompatible or lost acceptance, or acceptance still unverifiable after six consecutive failed reads in the wait, as blocked. Never repair a nonrequired failure alone while compatible acceptance stands.
 > Inspect GitHub's current check results and logs for that exact commit. Confirm the open pull request number, URL, base and head repositories and branches, and the matching attached local branch and HEAD. Consult the opening verification report and prior repairs.
-> Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.
+> Report the failing check, its repository cause, and a concrete new remedy when the evidence supports a repair on this checkout. Choose the simplest remedy that reliably fixes the cause within the original request. Compare the remedy with earlier attempts and explain what new evidence warrants trying it.
 > Report pending same-head checks or a cleared transient cause only with evidence that another wait can progress. Otherwise report the blocker, including mismatched pins, unavailable evidence, an external requirement, or an exhausted remedy. Name the check when known.
 >
 > > Original request: <caller-input>
@@ -368,7 +368,7 @@ When diagnosis identifies a supported repair [[pr-40](#pr-40)] [[pr-62](#pr-62)]
 > > Published head: <published-head>
 > > Prior repairs: <repair-history>
 > > Diagnosis: <diagnosis>
-> > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.
+> > Coding request: Reconfirm the pinned pull request, attached delivery branch and published HEAD before changing files, including after suspension. Fix only the diagnosed repository cause, in the simplest reliable way within the original request. Preserve the original IR reference and Verification obligations. Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision. Run all original and repair verification checks at that revision, including checks whose inputs changed during review. Return the canonical clean CODE result for that revision.
 
 ### pr-4
 
