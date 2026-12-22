@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-08).
+Accepted (2026-12-08); revised (2026-12-22).
 Amends [DR-009](009-generic-playbook-cli-and-registry.md), [DR-036](036-coherent-abort-settlement.md), [DR-044](044-dev-planning-workflow.md), [DR-046](046-public-worktree-host-capabilities.md), [DR-050](050-pull-request-delivery.md), [DR-061](061-dev-analyst-plans-the-path.md), [DR-063](063-failures-explain-themselves.md), [DR-102](102-code-reviews-the-intent-once.md).
 Amended by [DR-118](118-review-at-the-round-bound.md), [DR-122](122-pr-follows-github.md).
 
@@ -15,6 +15,7 @@ Boss wants to state a goal and audit the result of a development run.
 Ordinary requests ended locally, CODE could finish without executing all the tests in the intent record, and a PR stopped after one unsuccessful repair.
 The first attempt at this change stopped at BRANCH because the Spex IDE had created three untracked files in the project.
 Switching to a new branch at the same commit would have preserved all three.
+Requiring an intent record for every change later gave a one-line fix a record that only repeated its request and tests, with an extra commit and agent turn.
 
 ## Decision
 
@@ -30,10 +31,10 @@ Discussion alone authorizes no repository change.
 
 ### Intent and verification
 
-On both delivery paths CODE creates or continues an IR, even for one task.
-Standalone CODE keeps its direct path for a one-commit change.
-Before completing implementation, the Coder fixes failures and records passing results for every test the IR's Verification names, using inputs that represent the committed change without depending on unrelated local edits.
-The final phase commit identifies the IR and records the checks.
+On both delivery paths CODE's own rule decides whether the change carries an IR, and DEV adds no requirement for one.
+CODE continues an existing unfinished IR, creates one when the request asks for one or the work needs several commits, and otherwise implements the change directly.
+Before completing implementation, the Coder fixes failures and records passing results for every required check, including every test an IR's Verification names, using inputs that represent the committed change without depending on unrelated local edits.
+The final phase commit records the checks and identifies the IR where there is one.
 DEV requests one final review through CODE of the entire authorized delivery, including any design and review-fix commits as well as CODE's implementation.
 A review fix that changes test inputs requires fresh evidence within that REVIEW, so the passing results cover the exact revision delivered.
 DEV requests DECIDE's independent design review for the next implementation task and permits that task to take on remaining nonblocking corrections whose intent is settled under [DR-118](118-review-at-the-round-bound.md).
