@@ -92,8 +92,11 @@ describe('hosted release workflow', () => {
     expect(
       steps
         .filter(({ uses }) => uses?.startsWith('actions/download-artifact@'))
-        .map((step) => step.with?.name),
-    ).toEqual(['npm-package', 'release-notes']);
+        .map((step) => step.with),
+    ).toEqual([
+      { name: 'npm-package', path: '${{ runner.temp }}/npm-package' },
+      { name: 'release-notes', path: '${{ runner.temp }}/release-notes' },
+    ]);
     expect(
       steps.find(({ run }) => run?.includes('sha256sum'))?.env,
     ).toEqual({
@@ -106,7 +109,10 @@ describe('hosted release workflow', () => {
     );
     const kept = full.jobs.package.steps.at(-1);
     expect(kept.uses).toMatch(/^actions\/upload-artifact@/);
-    expect(kept.with.name).toBe('npm-package');
+    expect(kept.with).toMatchObject({
+      name: 'npm-package',
+      path: '${{ runner.temp }}/npm-package/package.tgz',
+    });
   });
 
   it('gives write access and OIDC to the publishing job alone', () => {

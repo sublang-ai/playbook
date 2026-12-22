@@ -9,6 +9,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -78,6 +79,7 @@ type Step = Record<string, unknown> & {
   if?: unknown;
   uses?: string;
   run?: string;
+  with?: Record<string, unknown>;
 };
 type Job = Record<string, unknown> & {
   name?: string;
@@ -94,6 +96,14 @@ const readWorkflow = (name: string): Workflow =>
 /** The commands a job runs, in order. */
 const commands = (job: Job): string[] =>
   (job.steps ?? []).flatMap((step) => (step.run === undefined ? [] : [step.run]));
+
+/** Where a job runs: its runner and the Node version it sets up. */
+const platform = (job: Job): unknown[] => [
+  job['runs-on'],
+  ...(job.steps ?? [])
+    .filter((step) => step.uses?.startsWith('actions/setup-node@'))
+    .map((step) => step.with?.['node-version']),
+];
 
 /** Every place a job or step may be skipped, or may fail unnoticed. */
 const loopholes = (workflow: Workflow): string[] =>
@@ -133,6 +143,7 @@ describe('merge gate (release-44)', () => {
       Object.entries(workflow.jobs).map(([id, job]) => job.name ?? id),
     ).toEqual(['checks']);
     expect(workflow.jobs.checks.strategy).toBeUndefined();
+    expect(platform(workflow.jobs.checks)).toEqual(['ubuntu-latest', 22]);
     expect(loopholes(workflow)).toEqual([]);
   });
 
@@ -150,6 +161,7 @@ describe('merge gate (release-44)', () => {
       command.includes('git status --porcelain --untracked-files=all'),
     );
     expect(unchanged).toBe(run.indexOf('pnpm build') + 1);
+    expect(run[unchanged]).toMatch(/^\s*exit 1$/m);
     expect(scripts['test:merge']).toBe(
       'vitest run --config vitest.merge.config.ts',
     );
@@ -244,6 +256,12 @@ describe('full checks (release-57)', () => {
       uses: './.github/workflows/ci.yml',
     });
     expect(Object.keys(readWorkflow('ci.yml').on)).toContain('workflow_call');
+    // A check in another such workflow would gate merging only.
+    expect(
+      readdirSync(join(root, '.github/workflows')).filter((name) =>
+        ['pull_request', 'push'].some((event) => event in readWorkflow(name).on),
+      ),
+    ).toEqual(['ci.yml']);
   });
 
   it('let no job be skipped or fail unnoticed', () => {
@@ -263,15 +281,21 @@ describe('full checks (release-57)', () => {
     ]);
 
     expect(test.strategy?.matrix).toEqual({ 'node-version': [20, 22] });
+    expect(platform(test)).toEqual([
+      'ubuntu-latest',
+      '${{ matrix.node-version }}',
+    ]);
     expect(commands(test)).toEqual(
       expect.arrayContaining(['pnpm test', 'pnpm build']),
     );
 
-    expect(commands(pack).join('\n')).toMatch(
-      /npm pack [\s\S]*node scripts\/smoke-sdk-installation\.mjs /,
-    );
+    expect(platform(pack)).toEqual(['ubuntu-latest', 22]);
+    expect(commands(pack)).toEqual([
+      expect.stringMatching(/^npm pack /m),
+      'node scripts/smoke-sdk-installation.mjs "$RUNNER_TEMP/npm-package/package.tgz"',
+    ]);
 
-    expect(windows['runs-on']).toBe('windows-latest');
+    expect(platform(windows)).toEqual(['windows-latest', '22.19.0']);
     const native = [
       'windows-storage',
       'private-paths',
@@ -284,8 +308,8 @@ describe('full checks (release-57)', () => {
     expect(
       commands(windows)
         .filter((command) => command.startsWith('pnpm exec vitest run '))
-        .flatMap((command) => command.split(/\s+/).slice(4)),
-    ).toEqual(expect.arrayContaining(native));
+        .flatMap((command) => command.trim().split(/\s+/).slice(4)),
+    ).toEqual(native);
   });
 
   it('run every test file, those the merge checks leave out included', () => {

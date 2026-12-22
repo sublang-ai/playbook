@@ -713,14 +713,14 @@ The test suite shall fail unless the effective `pnpm test` lifecycle, in `pretes
 
 #### release-44
 
-When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the workflow's only job is `checks`, with no condition or tolerated failure [[release-40](#release-40)], that the job runs the headers, lint, build, unchanged-output and fast test steps [[release-55](#release-55)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
+When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the workflow's only job is `checks`, with no condition or tolerated failure [[release-40](#release-40)], that the job runs the headers, lint, build, unchanged-output and fast test steps on Linux and Node 22 [[release-55](#release-55)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
 
 #### release-57
 
 When the full-checks audit reads the workflows and lists the test files each configuration selects, it shall fail unless the full checks contain the merge checks and all they skip [[release-56](#release-56)]:
 
-- the full-checks workflow calls the merge-check workflow whole, and neither workflow has a condition or tolerated failure that could let a check be skipped, the upload of smoke receipts aside;
-- it runs `pnpm test` and the build on both Node versions, the package smoke and every native Windows test file;
+- the full-checks workflow calls the merge-check workflow whole, no other workflow starts from a pull request or a push, and neither workflow has a condition or tolerated failure that could let a check be skipped, the upload of smoke receipts aside;
+- it runs `pnpm test` and the build on both Node versions, the package smoke on the tarball it keeps, and every native Windows test file, each on the platform and Node version stated;
 - `pnpm test` selects every test file of the source and reference-playbook folders;
 - the files the merge checks select and the files `vitest.merge.config.ts` names are together exactly those files, with none in both [[release-55](#release-55)].
 
