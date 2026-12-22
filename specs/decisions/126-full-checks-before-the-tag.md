@@ -19,7 +19,7 @@ The owner directed that merging need only minimal checks, that a release run the
 
 ## Decision
 
-- **Merge checks** are one job, `checks`, on one Linux runner and one Node version: license headers, spec lint, build, unchanged build output and the fast test files.
+- **Merge checks** are one job, `checks`, on one Linux runner and one Node version: license headers, spec lint, build, unchanged build output, the reference playbook packages and the fast test files.
   A push to `main` runs the same job.
 - A test file belongs to the merge checks unless one list names it.
   A file joins the list when it takes ten seconds or more on the hosted runner, so a new file is checked before merging by default.

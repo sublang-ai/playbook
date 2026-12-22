@@ -145,6 +145,7 @@ When a pull request's head or `main` changes, the CI workflow shall run the merg
 
 - the license headers and `spex lint`;
 - the build, which must leave every committed file unchanged and add none, so the `.js` and `.d.ts` siblings match their sources;
+- the check that every reference playbook is a complete spec package [[reference-packages-1](reference-packages.md#reference-packages-1)] [[reference-packages-2](reference-packages.md#reference-packages-2)] whose publication preview succeeds [[reference-packages-4](reference-packages.md#reference-packages-4)] and which loads [[reference-packages-3](reference-packages.md#reference-packages-3)];
 - every test file of the normal test configuration except those that `vitest.merge.config.ts` names, which take ten seconds or more in a hosted run of `pnpm test`.
 
 #### release-56
@@ -713,7 +714,7 @@ The test suite shall fail unless the effective `pnpm test` lifecycle, in `pretes
 
 #### release-44
 
-When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the workflow's only job is `checks`, with no condition or tolerated failure [[release-40](#release-40)], that the job runs the headers, lint, build, unchanged-output and fast test steps on Linux and Node 22 [[release-55](#release-55)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
+When the merge-gate audit reads the CI workflow and runs the pre-push check over a tree holding a conflict marker, it shall assert that the workflow's concurrency groups a pull request's runs by its number and cancels the run in progress for a pull request and not for a push to `main` [[release-41](#release-41)], that the workflow's only job is `checks`, with no condition or tolerated failure [[release-40](#release-40)], that the job runs the headers, lint, build, unchanged-output, reference-package and fast test steps on Linux and Node 22 [[release-55](#release-55)], and that `npm run prepush` refuses that tree, naming the file [[release-42](#release-42)].
 
 #### release-57
 

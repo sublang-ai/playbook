@@ -154,6 +154,7 @@ describe('merge gate (release-44)', () => {
         'bash scripts/check-spdx.sh',
         'pnpm exec spex lint',
         'pnpm build',
+        'node scripts/check-reference-packages.mjs',
         'pnpm test:merge',
       ]),
     );
@@ -315,7 +316,8 @@ describe('full checks (release-57)', () => {
   it('run every test file, those the merge checks leave out included', () => {
     const tracked = execFileSync(
       'git',
-      ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'reference/sdlc'],
+      // Compilation evidence is a frozen record, not a suite.
+      ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'reference', ':!reference/compilation-evidence'],
       { cwd: root, encoding: 'utf8' },
     )
       .split('\n')
