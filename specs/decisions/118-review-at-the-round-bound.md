@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-12-09); revised (2026-12-10).
+Accepted (2026-12-09); revised (2026-12-21).
 Amends [DR-004](004-link-code-fsm-to-playbook-runtime.md), [DR-035](035-truthful-terminal-meaning.md), [DR-045](045-unchanged-receipt-revision-authority.md), [DR-048](048-typed-terminal-outcomes.md), [DR-050](050-pull-request-delivery.md), [DR-102](102-code-reviews-the-intent-once.md), [DR-116](116-end-to-end-development.md).
 
 ## Context
@@ -56,12 +56,12 @@ DEV requires one clean final assessment of the entire authorized delivery, inclu
 For publication DEV supplies this CODE result as its sole review evidence, with the scope reviewed and the exact candidate revision.
 PR applies the same scope, revision and verification requirements on every entry and after a repair.
 
-DECIDE gives both independent proposers one shared instruction.
+Two rules govern the prompts that plan, design, implement, review and repair a change, each prompt stating what its step needs under [[playbook-68](../packages/playbook.md#playbook-68)].
 
-> Prefer the simplest design that reliably meets the request.
-> If each caller or case needs its own exception, replace the underlying design and remove the exceptions.
+- Choose the simplest solution that reliably does what was asked, and replace a design that keeps needing exceptions or patches.
+- The original request is the limit on scope as well as the goal. Unrequested work is a defect, just like missing work, and no review finding may ask for it.
 
-The synthesis prompt already selects essential proposals, and the Reviewer and review-fix prompts already address unnecessary complexity and root causes.
+DECIDE gives both independent proposers one shared instruction and repeats it for the synthesis that writes the design.
 
 ## Consequences
 

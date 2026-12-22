@@ -2096,6 +2096,7 @@ describe('linked PR runtime', () => {
         PULL_REQUEST_URL, BRANCH, originalHead, codeCommit, ORIGINAL_IR, VERIFICATION_RESULT,
       ]) expect(text).toContain(evidence);
       expect(text).toContain('Require clean independent review of the full proposed delivery from the merge base with the pinned target branch through the final repaired revision.');
+      expect(text).toContain('Fix only the diagnosed repository cause, in the simplest reliable way within the original request.');
       expect(text).toContain('Preserve the original IR reference and Verification obligations.');
       expect(text).toContain('Run all original and repair verification checks at that revision, including checks whose inputs changed during review.');
     }

@@ -178,6 +178,7 @@ export type DevEvent =
 // DEV-1: the item's blockquote, verbatim, with the outer GEARS marker removed.
 const PLAN_ANALYSIS_PROMPT = [
   'Plan which playbooks run for this request. The called playbooks do the work.',
+  'The original request is both the goal and the limit. The plan and its note add no work to it.',
   'Read the specs and inspect the repository only as far as the routing choice requires.',
   'Do not change files or commit while planning or discussing the request.',
   'If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.',

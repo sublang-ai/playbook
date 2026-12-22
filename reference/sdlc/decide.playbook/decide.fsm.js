@@ -27,7 +27,7 @@ const NEEDS_BOSS_REPLY_DESCRIPTION = "The acting agent's prose surfaces a clarif
 /** Shared by DECIDE-1 and DECIDE-2; `<caller-topic>` is carried as `callerTopic`. */
 const INDEPENDENT_PROPOSAL_PROMPT = [
     'Propose a concise design and identify the necessary spec items or DRs.',
-    'Prefer the simplest design that reliably meets the request.',
+    'Choose the simplest design that reliably meets the request, and design nothing beyond it.',
     'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
     'Consult @specs/map.md and @specs/meta.md as needed.',
     'Do not change any files.',
@@ -43,7 +43,9 @@ const INDEPENDENT_PROPOSAL_PROMPT = [
  */
 const SYNTHESIZE_COMMIT_PROMPT = [
     "Synthesize your independent proposal with Reviewer's proposal below.",
-    'Use the sound, essential parts to write the DRs and spec items the topic requires.',
+    'Use the sound, essential parts to write only the DRs and spec items the topic requires.',
+    'Choose the simplest design that reliably meets the request, and design nothing beyond it.',
+    'If each caller or case needs its own exception, replace the underlying design and remove the exceptions.',
     'Follow @specs/meta.md and update @specs/map.md when needed.',
     'Do not change code or implement the design.',
     '',

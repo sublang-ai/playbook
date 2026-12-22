@@ -20,6 +20,7 @@ At the start of `dev` and after each Boss reply, Captain shall relay the develop
 
 ```markdown
 Plan which playbooks run for this request. The called playbooks do the work.
+The original request is both the goal and the limit. The plan and its note add no work to it.
 Read the specs and inspect the repository only as far as the routing choice requires.
 Do not change files or commit while planning or discussing the request.
 If the request names a GitHub issue, read the issue and its comments with `gh issue view --comments` and the issue number.

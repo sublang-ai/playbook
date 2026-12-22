@@ -202,7 +202,8 @@ describe('DEV player prompt composition', () => {
       '\n\n> Original request: Plan the request.\n> Prior discussion: Analyst question: Narrow or broad?\n> Boss reply: Narrow.\n> Run results: tests passed',
     )).toBe(true);
     expect(expected.startsWith(
-      'Plan which playbooks run for this request. The called playbooks do the work.\n',
+      'Plan which playbooks run for this request. The called playbooks do the work.\n'
+        + 'The original request is both the goal and the limit. The plan and its note add no work to it.\n',
     )).toBe(true);
   });
 

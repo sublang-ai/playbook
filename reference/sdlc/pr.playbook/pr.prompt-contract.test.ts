@@ -134,6 +134,7 @@ describe('PR player prompt composition', () => {
       expect(prompt).toContain(evidence);
     }
     expect(prompt).not.toContain(context.reviewedFixHead);
+    expect(prompt).toContain('Choose the simplest remedy that reliably fixes the cause within the original request.');
     expect(prompt).toMatch(/pending|transient/i);
     expect(prompt).toMatch(/prior (?:repair|attempt)/i);
     expect(prompt).toMatch(/external requirement/i);
