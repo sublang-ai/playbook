@@ -161,13 +161,15 @@ while IFS= read -r f; do
 
   block="$(extract_first_comment_block "$f" || true)"
 
-  if [[ -z "$block" ]] || ! printf '%s\n' "$block" | grep -q "SPDX-FileCopyrightText"; then
+  # Match in the shell: under pipefail, a `grep -q` that stops reading early
+  # can fail its writer and report a present header as missing.
+  if [[ "$block" != *SPDX-FileCopyrightText* ]]; then
     missing_copyright+=("$f")
     continue
   fi
 
   if [[ "$license_present" -eq 1 ]]; then
-    if ! printf '%s\n' "$block" | grep -q "SPDX-License-Identifier"; then
+    if [[ "$block" != *SPDX-License-Identifier* ]]; then
       missing_license+=("$f")
     fi
   fi
