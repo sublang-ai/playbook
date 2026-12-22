@@ -28,7 +28,7 @@ Waiting for green before asking for auto-merge also left a published change depe
   Every new publication and merge request still requires the clean review and verification of [DR-116](116-end-to-end-development.md).
 - Ask GitHub for auto-merge immediately on each confirmed publication where it can enforce the required conditions [[1]].
   Supply the expected head and honor the same method and queue rules as for a checked merge [[2]].
-  GitHub gates an accepted request on its required reviews and checks, including the full gate for this repository under [DR-095](095-merge-on-green.md).
+  GitHub gates an accepted request on its required reviews and checks, including this repository's gate under [DR-095](095-merge-on-green.md).
   Without acceptance, keep the existing check and merge path.
 - Observe a compatible pending request through outstanding checks, reviews and base updates.
   Recognize the exact merge during waits and diagnosis and before reporting any failure of checks, repair or repair publication.
