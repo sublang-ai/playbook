@@ -793,10 +793,18 @@ describe('the cligent release-capability guard', () => {
     expect(result.unproven.map(member => member.id)).toContain('getAgentRuntimeReadiness runtime verdicts');
   });
 
+  it('accepts a model resolver that returns the primary model alone', () => {
+    const root = scratch();
+    const result = check(fixtureCligent(root, {
+      defaultModelsRuntime: "export function defaultAgentModels() { return { model: 'primary' }; }",
+    }), root);
+    expect(result.unproven).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
   it.each([
     ['missing model resolver', { defaultModelsRuntime: '' }],
-    ['empty model pair', { defaultModelsRuntime: 'export function defaultAgentModels() { return {}; }' }],
-    ['missing child model', { defaultModelsRuntime: "export function defaultAgentModels() { return { model: 'primary' }; }" }],
+    ['no primary model', { defaultModelsRuntime: 'export function defaultAgentModels() { return {}; }' }],
     ['missing Ultracode capability', { ultracodeSupportRuntime: '' }],
     ['Claude incorrectly unsupported', { ultracodeSupportRuntime: 'export function isUltracodeSupported() { return false; }' }],
     ['Codex incorrectly supported', { ultracodeSupportRuntime: 'export function isUltracodeSupported() { return true; }' }],
