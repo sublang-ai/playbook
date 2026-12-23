@@ -98,9 +98,9 @@ describe('managed interactive cross-front durability (PBCLI-50/56)', () => {
       effort: 'high',
     });
     expect(effect).not.toHaveProperty('resume');
-    // DR-076: tuning A names no subagent field, so the Claude player
-    // delegates by default and leaves each subagent's effort to itself.
-    expect(effect).toMatchObject({ subagentModel: 'inherit' });
+    // DR-127: tuning A names no subagent field, so the Claude player's call
+    // carries none.
+    expect(effect.subagentModel).toBeUndefined();
     expect(effect.subagentEffort).toBeUndefined();
     const visible = await first.waitFor('reply-visible');
     expect(visible.durableState).toBe('settled');
@@ -823,9 +823,8 @@ async function expectLeaseOwner(
 }
 
 function configText(tuning: 'a' | 'b') {
-  // Tuning B pins subagent models and efforts that A leaves to the default
-  // (DR-076: `inherit`, the agent choosing each effort), so a reopen under B
-  // proves they are tuning rather than structure.
+  // Tuning B pins subagent models and efforts that A leaves unset (DR-127), so
+  // a reopen under B proves they are tuning rather than structure.
   const settings =
     tuning === 'a'
       ? {

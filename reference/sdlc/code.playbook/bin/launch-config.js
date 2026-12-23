@@ -30,7 +30,10 @@ import {
 } from "yaml";
 import { ultracodeForCall } from "../ultracode.js";
 import { captureRegistryRepositoryEntry } from "../registry-repository-entry.js";
-import { defaultAgentModels } from "@sublang/cligent";
+import {
+  assertSubagentModelSupported,
+  defaultAgentModels,
+} from "@sublang/cligent";
 import { loadTmuxPlayConfig } from "@sublang/cligent/tmux-play";
 import {
   defaultCaptainSessionsDir,
@@ -555,7 +558,7 @@ async function normalizeSelectedLaunchPlanDataOnlyWith(
     ? "captain"
     : `workflowCaptains.${scopedWorkflowId}`;
   let captain = scopedWorkflowId === undefined
-    ? resolveDelegationDefault(resolveAgent(top.captain, captainPath, ["from", "options"]))
+    ? resolveDelegation(resolveAgent(top.captain, captainPath, ["from", "options"]))
     : resolveExecutionCaptain(top.workflowCaptains?.[scopedWorkflowId], captainPath);
   const suppliedModules = resolveSuppliedModules(
     modules,
@@ -680,7 +683,7 @@ async function normalizeSelectedLaunchPlanDataOnlyWith(
     players: [
       ...expectedMembers.playerIds.map((id) => ({
         id,
-        ...resolveDelegationDefault(configuredAgents.get(id)),
+        ...resolveDelegation(configuredAgents.get(id)),
       })),
       ...tuningChecks.map(({ id, agent }) => ({ id, ...agent })),
     ],
@@ -848,7 +851,7 @@ function resolveExecutionCaptain(value, path) {
   ) {
     throw new Error(`${path} must specify an adapter and a model`);
   }
-  return resolveDelegationDefault(config);
+  return config;
 }
 
 function rejectConfiguredHostCapabilities(value, path) {
@@ -948,7 +951,7 @@ async function normalizeLaunchPlanWith(
     selectedMembers === undefined ? new Set(ids) : currentPlaybookIds,
   );
 
-  let captain = resolveDelegationDefault(
+  let captain = resolveDelegation(
     resolveAgent(top.captain, "captain", ["from", "options"]),
   );
   if (
@@ -1111,7 +1114,7 @@ async function normalizeLaunchPlanWith(
     players: [
       ...allPlayerIds.map((id) => ({
         id,
-        ...resolveDelegationDefault(configuredAgents.get(id)),
+        ...resolveDelegation(configuredAgents.get(id)),
       })),
       ...tuningChecks.map(({ id, agent }) => ({ id, ...agent })),
     ],
@@ -1732,9 +1735,10 @@ export function selectSeedLineup(env = process.env, home = homedir(), modelEnv, 
   const ready = SEED_ADAPTERS.filter(
     adapter => checkReadiness([adapter], env, home).failingAdapters.length === 0,
   );
+  // DR-127: only the primary model is read; a subagent model is the user's choice.
   const models = (adapter) => ({
     adapter,
-    ...defaultAgentModels(adapter, modelEnv ?? env, modelHome ?? (modelEnv === undefined ? home : undefined)),
+    model: defaultAgentModels(adapter, modelEnv ?? env, modelHome ?? (modelEnv === undefined ? home : undefined)).model,
   });
   const lineup = models(ready[0] ?? SEED_ADAPTERS[0]);
   return {
@@ -1746,7 +1750,7 @@ export function selectSeedLineup(env = process.env, home = homedir(), modelEnv, 
 
 /**
  * The template supplies structure and comments. Only rewrite it where
- * the selected adapters and their runtime model fields differ.
+ * the selected adapters and their primary models differ.
  */
 function seedTextForLineup(template, { lineup, reviewer }) {
   const doc = parseYamlDocument(template);
@@ -1762,7 +1766,7 @@ function seedTextForLineup(template, { lineup, reviewer }) {
   for (const path of agentPaths) {
     const second = path[1] === SECOND_ADAPTER_PLAYER && reviewer !== lineup;
     const entry = second ? reviewer : lineup;
-    for (const field of ["adapter", "model", "subagentModel"]) {
+    for (const field of ["adapter", "model"]) {
       const key = [...path, field];
       if (doc.getIn(key) === entry[field]) continue;
       changed = true;
@@ -2451,16 +2455,25 @@ function resolveRoleBinding(value, path) {
   };
 }
 
-// Resolve both fields together so an explicit Codex effort can request
-// inheritance, while a block or binding's explicit Off is never re-enabled.
+function servesSubagentModel(adapter) {
+  try {
+    assertSubagentModelSupported(adapter);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// PBCLI-8 (DR-127): nothing chosen sends nothing. An effort alone selects
+// `inherit` where Cligent serves a subagent model, since Cligent refuses an
+// effort without one; an explicit Off is never re-enabled.
 function delegationFields(agent, binding = {}) {
   if (agent.subagentEffort === false) throw new Error("subagentEffort must be an effort string; false is allowed only on role bindings");
   const model = binding.subagentModel === undefined ? agent.subagentModel : binding.subagentModel;
   // Only role bindings accept false as a reset. Pass the block value through
   // to Cligent so its agent schema can reject a malformed effort.
   const effort = binding.subagentEffort === false ? undefined : (binding.subagentEffort ?? agent.subagentEffort);
-  const effortOnly = agent.adapter === "codex" && effort !== undefined && effort !== false;
-  const inherit = model === undefined && (agent.adapter === "claude" || effortOnly);
+  const inherit = model === undefined && effort !== undefined && servesSubagentModel(agent.adapter);
   const effectiveModel = inherit ? "inherit" : model;
   return {
     ...(effectiveModel !== false && effectiveModel !== undefined ? { subagentModel: effectiveModel } : {}),
@@ -2468,7 +2481,7 @@ function delegationFields(agent, binding = {}) {
   };
 }
 
-function resolveDelegationDefault(agent, binding) {
+function resolveDelegation(agent, binding) {
   const { subagentModel, subagentEffort, ...rest } = agent;
   return { ...rest, ...delegationFields(agent, binding) };
 }
@@ -2484,7 +2497,7 @@ function applyTuningOverrides(agent, binding) {
   }
   if (binding.fastMode !== undefined) effective.fastMode = binding.fastMode;
   if (binding.ultracode !== undefined) effective.ultracode = binding.ultracode;
-  return resolveDelegationDefault(effective, binding);
+  return resolveDelegation(effective, binding);
 }
 
 function sessionAgentFromHostAgent(agent, path, defaultSkills) {

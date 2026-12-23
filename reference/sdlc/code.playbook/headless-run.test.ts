@@ -3749,8 +3749,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         (candidate: any) => candidate.id === playerId,
       );
       player.adapter = 'opencode';
-      // Drop the Claude delegation default (DR-076) so only fast mode speaks.
-      clearSubagentTuning(player, execution.catalog.code.roles.coder);
       execution.catalog.code.roles.coder.fastMode = fastMode;
 
       const prepareRegistryModule = vi.fn();
@@ -3786,7 +3784,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         (candidate: any) => candidate.id === playerId,
       );
       player.adapter = 'opencode';
-      clearSubagentTuning(player, execution.catalog.code.roles.coder);
       if (where === 'player') player.subagentModel = 'frozen-subagents';
       else execution.catalog.code.roles.coder.subagentModel = 'frozen-subagents';
 
@@ -3808,11 +3805,11 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       createLogicalSessionId: () => firstId,
     });
     expect(first.result.code).toBe(0);
-    // DR-076: the recorded Claude player delegates by default.
+    // DR-127: the recorded Claude player, untuned, carries no subagent model.
     expect(
       first.result.record.lastAppliedExecutionProjection.catalog.code.roles
-        .coder.subagentModel,
-    ).toBe('inherit');
+        .coder,
+    ).not.toHaveProperty('subagentModel');
 
     for (const where of ['captain', 'player', 'role'] as const) {
       const structural = JSON.parse(
@@ -3834,7 +3831,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
       if (where === 'captain') {
         structural.captain.adapter = 'opencode';
         execution.captain.adapter = 'opencode';
-        clearSubagentTuning(execution.captain);
         execution.captain.effort = { kind: 'provider-default' };
       } else {
         structural.players.find(
@@ -3843,7 +3839,6 @@ describe('durable Captain continuation (PBCLI-24)', () => {
         player.adapter = 'opencode';
         player.effort = { kind: 'provider-default' };
         execution.catalog.code.roles.coder.effort = { kind: 'provider-default' };
-        clearSubagentTuning(player, execution.catalog.code.roles.coder);
       }
       target.subagentEffort = 'high';
 
@@ -6276,10 +6271,3 @@ describe('a parked failure explains itself (DR-063)', () => {
     expect(out.stdout).toContain('▸ Stop /code');
   });
 });
-
-function clearSubagentTuning(...records: any[]): void {
-  for (const record of records) {
-    delete record.subagentModel;
-    delete record.subagentEffort;
-  }
-}

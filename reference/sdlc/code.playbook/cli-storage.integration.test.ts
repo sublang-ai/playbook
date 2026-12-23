@@ -85,8 +85,9 @@ describe('real CLI over an application-owned home',()=>{
     const started=await f.invoke(['run','--json','Start on the mixed seed.'],both);expect(started.code,started.stderr).toBe(0);
     const seeded=await readFile(join(f.spex,'config','playbook.config.yaml'),'utf8');
     const lineup = parse(seeded);
-    expect(lineup.players['dev.reviewer']).toMatchObject({ adapter: 'codex', model: 'gpt-6-astra', subagentModel: 'gpt-6.1-sol' });
-    expect(lineup.players['dev.coder']).toMatchObject({ adapter: 'claude', model: 'claude-fable-5-2', subagentModel: 'claude-opus-5-5' });
+    expect(lineup.players['dev.reviewer']).toMatchObject({ adapter: 'codex', model: 'gpt-6-astra' });
+    expect(lineup.players['dev.coder']).toMatchObject({ adapter: 'claude', model: 'claude-fable-5-2' });
+    for(const agent of [lineup.captain,...Object.values(lineup.players)])expect(agent).not.toHaveProperty('subagentModel');
     const id=JSON.parse(started.stdout).sessionId;expect(id).not.toBe(f.id);
     const continued=await f.invoke(['run','--session',id,'--json','Continue on the mixed seed.'],both);
     expect(continued.code,continued.stderr).toBe(0);expect(JSON.parse(continued.stdout)).toEqual({sessionId:id,reply:'Portable CLI answer.'});

@@ -1460,8 +1460,7 @@ if (getNativeSkillSupport('playbook-unlisted-adapter') !== undefined) {
   const modelTuningRunner = join(root, 'provider-model-tuning.mjs');
   writeFileSync(modelTuningRunner, `import { defaultAgentModels, isUltracodeSupported } from '@sublang/cligent';
 import { loadTmuxPlayConfig } from '${CLIGENT_RELEASE_SPECIFIER}';
-const pair = defaultAgentModels('codex', {}, undefined);
-if (!pair?.model || !pair?.subagentModel) throw new Error('official Codex route lacks model pair');
+if (!defaultAgentModels('codex', {}, undefined)?.model) throw new Error('official Codex route lacks a primary model');
 if (!isUltracodeSupported('claude') || isUltracodeSupported('codex')) throw new Error('invalid Ultracode adapter boundary');
 for (const ultracode of [true, false]) {
  const loaded = await loadTmuxPlayConfig({ configPath: process.argv[ultracode ? 2 : 3] });

@@ -443,14 +443,11 @@ describe('shared launch-config plan (PBCLI-47)', () => {
       {
         id: 'dev.reviewer',
         adapter: 'claude',
-        // DR-076: a Claude agent delegates by default.
-        subagentModel: 'inherit',
         instruction: 'Review carefully.',
       },
     ]);
     expect(launchConfig.projectHostAgent(plan.players[1].agent)).toEqual({
       adapter: 'claude',
-      subagentModel: 'inherit',
       instruction: 'Review carefully.',
     });
     expect(tmux.layout).not.toHaveProperty('columnWeights');
@@ -2358,7 +2355,7 @@ describe('adapter-scoped subagent model', () => {
   });
 });
 
-describe('subagent effort and the delegation default (DR-076)', () => {
+describe('subagent effort and the unset subagent model (DR-076, DR-127)', () => {
   const load = {
     loadModule: moduleLoader({
       'mod://code': entry('code', ['coder', 'reviewer', 'tester']),
@@ -2375,20 +2372,19 @@ describe('subagent effort and the delegation default (DR-076)', () => {
     };
   }
 
-  it('resolves delegation defaults from the installed adapter capability and honors false', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'playbook-delegation-default-'));
+  it.each(['claude', 'codex', 'opencode'])('sends no subagent tuning for a %s agent that sets neither field', async (adapter) => {
+    const root = await mkdtemp(join(tmpdir(), 'playbook-delegation-unset-'));
     tempDirs.push(root);
     const configPath = join(root, 'playbook.config.yaml');
     const source = [
-      'captain: claude',
+      `captain: ${adapter}`,
       'players:',
-      '  dev.coder: claude',
-      '  dev.reviewer: codex',
-      '  dev.tester: { adapter: claude, subagentModel: false }',
+      `  dev.coder: ${adapter}`,
+      `  dev.tester: { adapter: ${adapter}, subagentModel: false }`,
       'playbooks:',
       '  code:',
       '    from: mod://code',
-      '    roles: { coder: dev.coder, reviewer: dev.reviewer, tester: dev.tester }',
+      '    roles: { coder: dev.coder, reviewer: { player: dev.coder, effort: high }, tester: dev.tester }',
       '',
     ].join('\n');
     await writeFile(configPath, source, 'utf8');
@@ -2398,40 +2394,16 @@ describe('subagent effort and the delegation default (DR-076)', () => {
       ...load,
     });
 
-    expect(plan.captain.subagentModel).toBe('inherit');
-    const agents = Object.fromEntries(
-      plan.players.map((player: any) => [player.id, player.agent]),
-    );
-    expect(agents['dev.coder'].subagentModel).toBe('inherit');
-    expect(agents['dev.reviewer'].subagentModel).toBeUndefined();
-    expect(agents['dev.tester']).not.toHaveProperty('subagentModel');
-    expect(plan.catalog.code.roles.coder.subagentModel).toBe('inherit');
-    expect(plan.catalog.code.roles.reviewer.subagentModel).toBeUndefined();
-    expect(plan.catalog.code.roles.tester).not.toHaveProperty('subagentModel');
-
-    // Both front ends receive the resolved default.
+    // Neither the plan nor what either front end receives names a setting.
     const tmux: any = launchConfig.projectTmuxConfig(plan);
-    expect(tmux.captain.subagentModel).toBe('inherit');
-    expect(
-      tmux.players.find((player: any) => player.id === 'dev.coder')
-        .subagentModel,
-    ).toBe('inherit');
-    expect(
-      tmux.players.find((player: any) => player.id === 'dev.tester'),
-    ).not.toHaveProperty('subagentModel');
+    for (const value of [plan, tmux, executionConfigFromPlan(plan)]) {
+      expect(JSON.stringify(value)).not.toContain('subagent');
+    }
     await expect(launchConfig.normalizeHostConfig(tmux)).resolves.toMatchObject(
-      { captain: { subagentModel: 'inherit' } },
+      { captain: { adapter } },
     );
-    const execution: any = executionConfigFromPlan(plan);
-    expect(execution.captain.subagentModel).toBe('inherit');
-    expect(execution.catalog.code.roles.coder.subagentModel).toBe('inherit');
-    expect(execution.catalog.code.roles.reviewer.subagentModel).toBeUndefined();
-
-    // The config file is never rewritten, and structure carries no default.
+    // The config file is never rewritten.
     expect(await readFile(configPath, 'utf8')).toBe(source);
-    expect(JSON.stringify(structuralProjection(plan))).not.toContain(
-      'subagent',
-    );
   });
 
   it.each(['claude', 'codex'])('carries %s subagent tuning through both front ends and role overrides', async (adapter) => {
@@ -2457,10 +2429,10 @@ describe('subagent effort and the delegation default (DR-076)', () => {
     expect(JSON.stringify(structuralProjection(plan))).not.toContain('subagent');
   });
 
-  it('keeps plain Codex untuned while explicit block and role efforts inherit the parent', async () => {
+  it.each(['claude', 'codex'])('keeps plain %s untuned while block and role efforts alone select inherit', async (adapter) => {
     const plan: any = await launchConfig.normalizeLaunchPlan({
-      captain: { adapter: 'codex', subagentEffort: 'low' },
-      players: { 'dev.coder': 'codex' },
+      captain: { adapter, subagentEffort: 'low' },
+      players: { 'dev.coder': adapter },
       playbooks: { code: { from: 'mod://code', roles: {
         coder: { player: 'dev.coder', subagentEffort: 'high' }, reviewer: 'dev.coder', tester: 'dev.coder',
       } } },
@@ -2483,12 +2455,15 @@ describe('subagent effort and the delegation default (DR-076)', () => {
     expect(loadModule).not.toHaveBeenCalled();
   });
 
-  it('accepts an explicit inherit on a block and a binding', async () => {
+  it.each([
+    ['claude', 'claude-haiku-4-5'],
+    ['codex', 'gpt-6.1-sol'],
+  ])('passes a chosen inherit and a chosen model through on %s', async (adapter, chosen) => {
     const plan: any = await launchConfig.normalizeLaunchPlan(
       {
-        captain: { adapter: 'claude', subagentModel: 'inherit' },
+        captain: { adapter, subagentModel: 'inherit' },
         players: {
-          'dev.coder': { adapter: 'claude', subagentModel: 'claude-haiku-4-5' },
+          'dev.coder': { adapter, subagentModel: chosen },
         },
         playbooks: {
           code: {
@@ -2505,17 +2480,15 @@ describe('subagent effort and the delegation default (DR-076)', () => {
     );
     expect(plan.captain.subagentModel).toBe('inherit');
     expect(plan.catalog.code.roles.coder.subagentModel).toBe('inherit');
-    expect(plan.catalog.code.roles.reviewer.subagentModel).toBe(
-      'claude-haiku-4-5',
-    );
+    expect(plan.catalog.code.roles.reviewer.subagentModel).toBe(chosen);
   });
 
   it('composes block and binding subagent efforts, and erases them from structure', async () => {
     const plan: any = await launchConfig.normalizeLaunchPlan(
       effortConfig({
         coder: { player: 'dev.coder', subagentEffort: 'high' },
-        // `false` selects the provider default — the agent chooses — over
-        // the pinned player value.
+        // `false` clears the player's effort; with no subagent model set
+        // either, nothing is left to send.
         reviewer: { player: 'dev.coder', subagentEffort: false },
         tester: 'dev.coder',
       }),
@@ -2531,7 +2504,7 @@ describe('subagent effort and the delegation default (DR-076)', () => {
       subagentModel: 'inherit',
       subagentEffort: 'high',
     });
-    expect(plan.catalog.code.roles.reviewer.subagentModel).toBe('inherit');
+    expect(plan.catalog.code.roles.reviewer).not.toHaveProperty('subagentModel');
     expect(plan.catalog.code.roles.reviewer).not.toHaveProperty(
       'subagentEffort',
     );
@@ -2710,11 +2683,11 @@ describe('subagent effort and the delegation default (DR-076)', () => {
   );
 
   it.each([
-    [
-      'beside a block that switched delegation off',
-      { adapter: 'claude', subagentModel: false, subagentEffort: 'high' },
-      /subagentEffort for adapter "claude" requires subagentModel/,
-    ],
+    ...['claude', 'codex'].map((adapter) => [
+      `beside a ${adapter} block that switched delegation off`,
+      { adapter, subagentModel: false, subagentEffort: 'high' },
+      new RegExp(`subagentEffort for adapter "${adapter}" requires subagentModel`),
+    ] as const),
     [
       'at the orchestration effort',
       { adapter: 'claude', subagentEffort: 'ultracode' },

@@ -144,8 +144,6 @@ describe('playbook launcher — composition (PBCLI-14)', () => {
           playerId: 'dev.reviewer',
           model: { kind: 'provider-default' },
           effort: { kind: 'provider-default' },
-          // DR-076: delegation defaults follow the installed adapter capability.
-          subagentModel: 'inherit',
         },
       },
       options: { committer: 'coder' },
@@ -154,7 +152,7 @@ describe('playbook launcher — composition (PBCLI-14)', () => {
     expect(config.players).toEqual([
       { id: 'dev.coder', adapter: 'codex', model: 'm-agent',
       },
-      { id: 'dev.reviewer', adapter: 'claude', subagentModel: 'inherit' },
+      { id: 'dev.reviewer', adapter: 'claude' },
     ]);
     // Launcher owns initialVisible (first playbook's generated players);
     // user window field carried through.
@@ -839,8 +837,8 @@ describe('playbook launcher — validation (PBCLI-15)', () => {
   });
 });
 
-const claudePins = { model: 'claude-fable-5-2', subagentModel: 'claude-opus-5-5' };
-const codexPins = { model: 'gpt-6-astra', subagentModel: 'gpt-6.1-sol' };
+const claudePins = { model: 'claude-fable-5-2' };
+const codexPins = { model: 'gpt-6-astra' };
 
 describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
   // PBCLI-11 / DR-053: the seeded lineup follows the credentials the seed can
@@ -966,10 +964,12 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       const seeded = seedConfigText({ env, homeDir: home });
       expect(seeded.text).toBe(written);
       const parsed = parseYaml(seeded.text);
-      for (const agent of [parsed.captain, ...Object.values(parsed.players)] as { adapter: string; model: string; subagentModel?: string }[]) {
+      for (const agent of [parsed.captain, ...Object.values(parsed.players)] as { adapter: string; model: string }[]) {
         const expected = agent.adapter === 'claude' ? claudePins : codexPins;
         expect(agent.model).toBe(expected.model);
-        expect(agent.subagentModel).toBe(expected.subagentModel);
+        // DR-127: the installed Cligent may return a child model; none is seeded.
+        expect(agent).not.toHaveProperty('subagentModel');
+        expect(agent).not.toHaveProperty('subagentEffort');
       }
       expect(seeded.anyReady).toBe(Object.keys(env).length > 0);
     }
@@ -1073,8 +1073,8 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
       // cligent's protected auto mode.
       permissions: { mode: 'auto' },
     });
-    // The seeded child pin survives composition and role inheritance.
-    expect(composed.captain.subagentModel).toBe(claudePins.subagentModel);
+    // DR-127: an untouched seed composes no subagent model.
+    expect(composed.captain).not.toHaveProperty('subagentModel');
     expect(composed.players).toEqual([
       {
         id: 'dev.coder',
@@ -1112,7 +1112,6 @@ describe('playbook launcher — seeding and launch (PBCLI-13)', () => {
           // back to the provider's.
           model: { kind: 'value', value: claudePins.model },
           effort: { kind: 'value', value: 'medium' },
-          subagentModel: claudePins.subagentModel,
         },
       },
       options: {},
@@ -1922,8 +1921,13 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
       'false selects provider-default model/effort/subagentModel/\n' +
         '    subagentEffort',
     );
-    expect(stdout.text()).toContain('a Claude agent delegates by default');
-    expect(stdout.text()).toContain('inherit (its own model)');
+    expect(stdout.text()).toContain(
+      'with neither subagentModel nor subagentEffort set, no delegation\n' +
+        '    setting is sent',
+    );
+    expect(stdout.text()).toContain(
+      'subagentEffort alone selects inherit on claude and codex',
+    );
     expect(stdout.text()).toContain('fastMode false is a literal disabled request');
     expect(stdout.text()).toContain('distinct ids stay isolated');
     expect(stdout.text()).toContain('equal ids share one conversation within a root job');
