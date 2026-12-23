@@ -4,7 +4,7 @@
 format: 3
 org: sublang
 name: dev
-version: 1.0.0
+version: 1.0.1
 description: Carries a development request from planning through design, code and review to a merged pull request.
 license: Apache-2.0
 dependencies:
