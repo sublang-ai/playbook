@@ -461,7 +461,7 @@ function failedTerminalChild(
 }
 
 const CHILD_FAILURE_DESCRIPTION =
-  "DEV ended by relaying a child playbook's authored abort, failure, or result that did not prove the required success.";
+  'DEV stopped because a playbook it called was aborted, failed, or did not return the result DEV needs. DEV needs CODE to finish with a clean review: findings that review leaves open stop DEV even when they permit the stated use.';
 
 async function runReviewedDevelopment(
   viaPullRequest: boolean,
@@ -981,9 +981,7 @@ describe('linked DEV runtime', () => {
     expect(result.outcome).toBe('terminal');
     expect(
       result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(
-      "DEV ended by relaying a child playbook's authored abort, failure, or result that did not prove the required success.",
-    );
+    ).toBe(CHILD_FAILURE_DESCRIPTION);
     expect(result.outcome === 'terminal' ? result.output : undefined).toEqual({
       status: 'child-failed',
       childResult: {
@@ -1039,9 +1037,7 @@ describe('linked DEV runtime', () => {
     });
     expect(
       result.outcome === 'terminal' ? result.stateDescription : undefined,
-    ).toBe(
-      "DEV ended by relaying a child playbook's authored abort, failure, or result that did not prove the required success.",
-    );
+    ).toBe(CHILD_FAILURE_DESCRIPTION);
     expect(runtime.describeDelivery!().record.milestones).toEqual([]);
     await runtime.dispose();
   });

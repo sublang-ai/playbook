@@ -95,7 +95,7 @@ const STATE_DESCRIPTIONS = {
     failed: 'DEV failed outside a child result contract and waits for a new development request.',
     discussionComplete: 'After a Boss reply, the planning discussion concluded with no child call or repository change.',
     done: "The selected development path completed with its final child playbook's successful result.",
-    reportedChildFailure: "DEV ended by relaying a child playbook's authored abort, failure, or result that did not prove the required success.",
+    reportedChildFailure: 'DEV stopped because a playbook it called was aborted, failed, or did not return the result DEV needs. DEV needs CODE to finish with a clean review: findings that review leaves open stop DEV even when they permit the stated use.',
 };
 function playbookMeta(stateId) {
     return {

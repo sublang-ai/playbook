@@ -769,7 +769,12 @@ describe('DEV Source, GEARS, and FSM agreement', () => {
       'no child call or repository change',
     );
     expect(states.done?.description).toContain('successful result');
-    expect(states.reportedChildFailure?.description).toContain('relaying');
+    for (const reason of [
+      'was aborted, failed, or did not return the result DEV needs',
+      'DEV needs CODE to finish with a clean review',
+    ]) {
+      expect(states.reportedChildFailure?.description).toContain(reason);
+    }
     expect(states.reportedChildFailure?.description).not.toContain(
       'successful result',
     );

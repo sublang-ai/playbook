@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The seven playbooks have new file paths inside the package.** BRANCH, CODE, DECIDE, DEV, INSPECT, PR and REVIEW now ship under `reference/<id>/playbooks/<id>/`, each developed there as the Spex package `sublang/<id>`. The package's exports, commands and playbook behavior are unchanged. Code that opened `reference/sdlc/<id>.md` or `reference/sdlc/<id>.playbook/<id>.*` by path must use the new path.
 - **DEV no longer requires an intent record (IR) for every change.** CODE's own rule decides: it implements a one-commit change directly, creates an IR when you ask for one or the work needs several commits, and continues an unfinished IR. DEV's catalog description changed with it, so a saved session that includes DEV cannot reopen after the upgrade. Finish those jobs with 21.0.0 first. [DR-116](specs/decisions/116-end-to-end-development.md)
+- When DEV stops because of a playbook it called, its ending now says why it can stop, including that CODE must finish with a clean review, so findings left open stop DEV even when they permit the stated use.
 - Merging requires one fast job, `checks`. A release is started by dispatching the release workflow with its tag: it runs the full checks on that commit, creates the tag only after they pass, and publishes the tarball they checked. Pushing a tag no longer starts a release. [DR-126](specs/decisions/126-full-checks-before-the-tag.md)
 
 ## [21.0.0] - 2026-12-13
