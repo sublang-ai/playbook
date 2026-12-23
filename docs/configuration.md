@@ -76,7 +76,7 @@ credentials (an API key in the environment, or `~/.claude` / `~/.codex`):
 | Codex only | every agent on Codex |
 | both | `dev.reviewer` on Codex, every other agent on Claude |
 
-On official services, Cligent’s model defaults select Claude Fable 5.2 with Opus 5.5 children or GPT-6 Astra with GPT-6.1 Sol children. Cligent takes account of provider overrides in the supplied environment, local Claude user settings, and local Codex `config.toml`. A custom route keeps its provider’s models. For Claude project or managed settings, an embedding host can supply its resolved environment.
+On official services, Cligent’s model defaults select Claude Fable 5.2 or GPT-6 Astra. The seed names no subagent model or subagent effort, so delegated work follows each runtime’s own defaults until you set one. Cligent takes account of provider overrides in the supplied environment, local Claude user settings, and local Codex `config.toml`. A custom route keeps its provider’s models. For Claude project or managed settings, an embedding host can supply its resolved environment.
 
 Every agent runs at `medium` effort, except a `dev.reviewer` seeded on Codex
 beside Claude agents, which runs at `high`. Credentials do not prove SDK availability or remaining quota; launch
@@ -91,7 +91,6 @@ The example below shows an official Claude setup with Cligent’s model defaults
 captain:
   adapter: claude
   model: claude-fable-5-2
-  subagentModel: claude-opus-5-5
   effort: medium
   permissions:
     mode: auto # protected auto mode for the Claude Captain
@@ -100,7 +99,6 @@ players:
   dev.coder:
     adapter: claude
     model: claude-fable-5-2
-    subagentModel: claude-opus-5-5
     effort: medium
     permissions:
       mode: auto # protected auto mode for the Claude Coder
@@ -108,7 +106,6 @@ players:
   dev.reviewer:
     adapter: claude
     model: claude-fable-5-2
-    subagentModel: claude-opus-5-5
     effort: medium
     permissions:
       mode: auto # protected auto mode for the Claude Reviewer
@@ -116,7 +113,6 @@ players:
   dev.analyst:
     adapter: claude
     model: claude-fable-5-2
-    subagentModel: claude-opus-5-5
     effort: medium
     permissions:
       mode: auto # protected auto mode for the Claude Analyst
@@ -124,7 +120,6 @@ players:
   inspect.inspector:
     adapter: claude
     model: claude-fable-5-2
-    subagentModel: claude-opus-5-5
     effort: medium
     permissions:
       mode: auto
@@ -226,29 +221,44 @@ its player's setting unless it supplies `true` or `false`. Enabling it requires
 an adapter for which Cligent reports Ultracode support. Other adapters accept explicit `false` and reject `true`. Legacy `effort: ultracode` remains
 supported.
 
-`subagentModel` selects the model for delegated work —
-`inherit` names the agent's own, a model name pins another, and `false` on a
-`captain` or `players.<player-id>` block switches delegation off — and tells
+`subagentModel` selects the model for delegated work and tells
 the agent to hand well-defined, fine-grained tasks to its subagents while
 keeping the deep thinking, reasoning, and design work itself, without lowering
-the quality of what it delivers
+the quality of what it delivers. `inherit` names the agent's own model and a
+model name pins another
 ([DR-075](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/075-subagent-model-is-tuning.md)).
+With neither `subagentModel` nor `subagentEffort` set, Playbook sends no
+delegation setting on any adapter: the agent receives no delegation
+instruction, and its runtime delegates by its own defaults. Set
+`subagentModel: inherit` to have an agent delegate on its own model, as Claude
+agents did by default in earlier releases. An existing config
+is never rewritten, so a `subagentModel` already in your file stays in effect
+([DR-127](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/127-a-subagent-model-is-the-users-choice.md)).
+`subagentModel: false` is an explicit off, with the same effect as setting
+neither field. Use it on a role binding to clear the player's value, or in a
+`--with` overlay to clear the base config's value. `false` beside a
+`subagentEffort` is refused, so where the player or base config also sets a
+`subagentEffort`, clear that too: `subagentEffort: false` on a role binding,
+or remove the line from an agent block.
 `subagentEffort`, any effort the adapter accepts other than `ultracode`, pins
-the effort the agent's delegated work runs at; left unset, the agent chooses an
-effort per task. On Claude, a pinned effort governs Cligent's `delegate`
+the effort the agent's delegated work runs at. Set without a `subagentModel`,
+it selects `inherit` on Claude and Codex. With a `subagentModel` and no
+`subagentEffort`, the agent chooses an effort per task. On Claude, a pinned
+effort governs Cligent's `delegate`
 subagent and the `general-purpose` one it replaces, while an unpinned agent's
 choice runs through `delegate-<effort>` subagents and a call naming no type
 runs `general-purpose` at `medium`; `Explore` and `Plan` are never replaced and
 keep the agent's own effort
 ([Cligent DR-029](https://github.com/sublang-ai/cligent/blob/main/specs/decisions/029-subagent-effort.md)).
+With neither field set, a Claude agent's subagents run at its own effort unless
+their own definition sets one.
 When Claude delegation is available, Cligent requests foreground subagents.
 In the seeded `auto` permission mode, this also disables background commands
 for that query. Players wait for and verify the work they start.
 On Codex, these fields set native subagent defaults.
 `subagentEffort` accepts `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
 Explicit spawn settings and custom role definitions follow the model and history rules of the native spawn tool.
-When a user config omits the child model, Claude requests `inherit`. Codex leaves delegation to the runtime unless a child model or effort is explicitly selected. Tool-free Captain control calls carry neither child setting
-([DR-076](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/076-subagents-delegate-by-default.md)).
+Tool-free Captain control calls carry neither setting.
 
 
 ## Sharing, isolation, and concurrency

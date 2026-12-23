@@ -22,7 +22,7 @@ This record changes [DR-053](053-seeding-picks-a-ready-adapter.md) in two scopes
 
 ## Decision
 
-- Where both `claude` and `codex` are ready, the seed shall set only `dev.reviewer` to the second adapter (`codex`, with the models Cligent selects under [DR-105](105-runtime-owned-seed-and-delegation.md) and the `.git` writable-path grant every codex agent takes); the Captain and every other player keep the first adapter, as written in the template.
+- Where both `claude` and `codex` are ready, the seed shall set only `dev.reviewer` to the second adapter (`codex`, with the primary model Cligent selects under [DR-105](105-runtime-owned-seed-and-delegation.md) and the `.git` writable-path grant every codex agent takes); the Captain and every other player keep the first adapter, as written in the template.
   Where only one adapter is ready, or none, the seed is unchanged: every agent on that adapter, or the template with its notice.
 - The second-adapter Reviewer takes effort `high` ([DR-099](099-seeds-run-at-medium-effort.md)); beyond that, only the adapter, model, and writable-path grant change, so the template still supplies structure, comments, and efforts.
 - Readiness stays credentials alone, checked synchronously before the file is written; no runtime probe, model call, or quota check takes part.

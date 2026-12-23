@@ -7,7 +7,7 @@
 
 Accepted.
 Amends [DR-044](044-dev-planning-workflow.md).
-Amended by [DR-074](074-seeds-name-the-latest-models.md), [DR-096](096-a-second-adapter-reviews.md), [DR-097](097-readiness-reads-each-agents-token-forms.md), [DR-099](099-seeds-run-at-medium-effort.md), [DR-105](105-runtime-owned-seed-and-delegation.md), [DR-120](120-playbook-installs-the-agent-sdks.md).
+Amended by [DR-074](074-seeds-name-the-latest-models.md), [DR-096](096-a-second-adapter-reviews.md), [DR-097](097-readiness-reads-each-agents-token-forms.md), [DR-099](099-seeds-run-at-medium-effort.md), [DR-105](105-runtime-owned-seed-and-delegation.md), [DR-120](120-playbook-installs-the-agent-sdks.md), [DR-127](127-a-subagent-model-is-the-users-choice.md).
 
 ## Context
 
@@ -25,7 +25,7 @@ Credential presence establishes neither provider access nor runtime readiness.
 - Runtime probes, including Cligent runtime preflight, shall take no part in seeding. Credential checks remain shared with the launcher, so file creation stays synchronous and selection is independent of the installed runtimes.
 - Where several adapters have present credentials, one fixed documented order decides, highest first, so the same machine seeds the same file twice.
 - Where no adapter has present credentials, seeding shall write the documented default lineup and say on stderr that no adapter probed ready and what it wrote, leaving a config the user can edit.
-- Each selected adapter seeds the primary and child models Cligent returns for the effective provider, an empty result leaving both model fields unset ([DR-105](105-runtime-owned-seed-and-delegation.md)); a seeded model remains tunable in place [[playbook-cli-6](../packages/playbook-cli.md#playbook-cli-6)].
+- Each selected adapter seeds the primary model Cligent returns for the effective provider, an empty result leaving the model unset ([DR-105](105-runtime-owned-seed-and-delegation.md)), and no subagent model ([DR-127](127-a-subagent-model-is-the-users-choice.md)); a seeded model remains tunable in place [[playbook-cli-6](../packages/playbook-cli.md#playbook-cli-6)].
 - The default seeded effort is `medium` ([DR-099](099-seeds-run-at-medium-effort.md)).
 - Where both adapters have present credentials, only `dev.reviewer` seeds on the second adapter, at effort `high`, so a different adapter reviews ([DR-096](096-a-second-adapter-reviews.md), [DR-099](099-seeds-run-at-medium-effort.md)).
 - The bundled template stays the one source of the starter's structure, comments, and documented default lineup. Selection rewrites only the seeded agents' settings, so the comments a reader needs survive the seed.

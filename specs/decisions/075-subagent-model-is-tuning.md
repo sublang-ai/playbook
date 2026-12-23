@@ -7,7 +7,7 @@
 
 Accepted (2026-09-30).
 Amends [DR-021](021-inline-agent-settings.md), [DR-032](032-explicit-roles-session-players.md).
-Amended by [DR-076](076-subagents-delegate-by-default.md), [DR-105](105-runtime-owned-seed-and-delegation.md).
+Amended by [DR-076](076-subagents-delegate-by-default.md), [DR-105](105-runtime-owned-seed-and-delegation.md), [DR-127](127-a-subagent-model-is-the-users-choice.md).
 
 ## Context
 
@@ -41,9 +41,9 @@ The shell forms cligent's atomic complete-call settings with `subagentModel` tak
 The structural projection, the shell's fixed-agent snapshot, and the drift check that compares a reopen against the stored structure exclude `subagentModel` as they exclude `model`, `effort`, and `fastMode`, so a compatible change applies on the next provider call.
 The execution projection, the shell snapshot's session agents, and the retained role bindings accept it as an optional string; a validator that lists the accepted keys lists it.
 
-### 4. The seed takes Cligent's child model
+### 4. The seed names no subagent model
 
-The seed carries the child model Cligent returns for each selected adapter and provider ([DR-105](105-runtime-owned-seed-and-delegation.md)); no example turns the field on by default, and the documentation shows it once, in the role-binding form, with what it does.
+The seed carries no subagent model ([DR-127](127-a-subagent-model-is-the-users-choice.md)); no example turns the field on by default, and the documentation shows it once, in the role-binding form, with what it does.
 
 ## Consequences
 
