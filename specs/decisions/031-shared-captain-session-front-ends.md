@@ -7,7 +7,7 @@
 
 Accepted (2026-08-11).
 Amends [DR-010](010-playbook-session-tracing-and-resume.md), [DR-015](015-per-run-agent-tuning.md), [DR-024](024-runtime-engine-provisioning.md).
-Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-041](041-working-directory-aware-continuation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-049](049-portable-session-contract.md), [DR-073](073-durable-step-progress.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
+Amended by [DR-032](032-explicit-roles-session-players.md), [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-041](041-working-directory-aware-continuation.md), [DR-042](042-shared-session-store-and-replay-stream.md), [DR-049](049-portable-session-contract.md), [DR-073](073-durable-step-progress.md), [DR-119](119-player-conversations-belong-to-the-root-call.md), [DR-129](129-a-headless-turn-can-require-success.md).
 
 ## Context
 
@@ -37,7 +37,7 @@ Under [DR-032](032-explicit-roles-session-players.md), ordinary continuation sha
 `playbook run [input]` shall create a logical Captain session and submit the exact argument text, or stdin when the argument is absent, through the same Boss-turn boundary as the Captain pane.
 Registered commands, natural-language routing, validation, nested playbook calls, action settlement, recovery, and reply presentation shall therefore have the same semantics in both front ends.
 Plain stdout shall contain exactly the one Boss-visible `captain_reply` accepted for that turn, buffered until the turn and its durable hand-off succeed.
-Operational status and diagnostics shall use stderr, and JSON mode shall expose the session id and that same reply without exposing hidden control calls, player output, telemetry, or internal identifiers.
+Operational status and diagnostics shall use stderr, and JSON mode shall expose the session id and that same reply without exposing hidden control calls, player output, telemetry, or internal identifiers; under `--require-success` it also names the turn's result ([DR-129](129-a-headless-turn-can-require-success.md)).
 
 ### 4. Durable complete sessions
 

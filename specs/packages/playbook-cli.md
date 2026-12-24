@@ -165,7 +165,7 @@ The command shall use whitespace only to reject empty input and shall never trim
 The command shall drain omitted positional input from stdin before config preparation, registry import, credential readiness, or SDK readiness, so a producer such as `spex scaffold --update` cannot deadlock behind a full pipe.
 The argument list shall support a `--` end-of-options terminator, after which a single flag-shaped value is Boss text; more than one positional, an empty input, an unknown option, or a retired run-only option shall print a diagnostic and exit `1` with no stdout.
 After one settled Boss turn, plain stdout shall contain exactly the one non-empty Boss-visible `captain_reply` plus one line feed, while statuses and diagnostics use stderr and telemetry topics use stderr only under `--verbose`.
-With `--json`, stdout shall instead contain exactly one object with keys `sessionId` and `reply`, followed by one line feed; it shall expose no outcome envelope, hidden control result, player output, telemetry payload, or internal Captain or playbook identifier.
+With `--json`, stdout shall instead contain exactly one object with keys `sessionId` and `reply`, and `result` only under `--require-success` [[playbook-cli-121](#playbook-cli-121)], followed by one line feed; it shall expose no other outcome envelope, hidden control result, player output, telemetry payload, or internal Captain or playbook identifier.
 Config, preparation, import, and host-construction failures shall print a `playbook run:` diagnostic and exit `1`; readiness shall print its complete prefixed credential and SDK report per [[playbook-cli-40](#playbook-cli-40)] and exit `1`.
 A started-turn, reply-cardinality, snapshot, settled-record, or lease-release failure before presentation shall keep stdout empty, print a diagnostic, and exit `2`; presentation shall be one awaited buffered write only after the settled record is durable and the exclusive lease is durably retired, and a write failure shall be diagnosed with exit `2` without retrying the reply.
 `playbook run --help` and `playbook run -h` shall print the resolved config path and current grammar to stdout, exit `0`, and shall not read stdin, seed or read config, prepare or import a registry, run readiness, or create a host.
@@ -173,6 +173,23 @@ A started-turn, reply-cardinality, snapshot, settled-record, or lease-release fa
 #### playbook-cli-44
 
 Where REVIEW is enabled with explicit `coder` and `reviewer` role bindings, when the user invokes `playbook run "/review <request>"`, the shared Captain shall run REVIEW as a root engagement and print Captain's grounded reply without requiring CODE or DECIDE to be active.
+
+#### playbook-cli-121
+
+Where the user passes `--require-success` to `playbook run`, for a new, continued or `--retry-uncertain` turn, the command shall exit by the result that the shell established for the turn it settled [[playbook-captain-106](playbook-captain.md#playbook-captain-106)] ([DR-129](../decisions/129-a-headless-turn-can-require-success.md)), the first matching row holding:
+
+| Order | Condition | Exit | `result` |
+| --- | --- | --- | --- |
+| 1 | The command, host, saved record or output failed, or a signal ended the process [[playbook-cli-18](#playbook-cli-18)] [[playbook-cli-23](#playbook-cli-23)] | `1`, `2` or the signal, as without the option | none, with stdout as without the option |
+| 2 | The shell reads `succeeded` | `0` | `succeeded` |
+| 3 | The shell reads `waiting` | `3` | `waiting` |
+| 4 | The shell reads `not-succeeded`, or reads no result | `4` | `not-succeeded` |
+
+- The command shall print the reply on exits `0`, `3` and `4` alike, and with `--json` shall print exactly one object with the keys `sessionId`, `reply` and `result`, in that order.
+- `result` shall carry only the word above: no playbook id, state id, control result or player output.
+- The command shall derive the result from nothing else, the trace included, and shall write it to no session record.
+- With `--discard-uncertain`, which presents no turn, the option shall be refused with a diagnostic, exit `1`, empty stdout and an unchanged session.
+- Without the option, a settled and presented turn shall exit `0` whatever the shell's result, with the output of [[playbook-cli-18](#playbook-cli-18)].
 
 #### playbook-cli-19
 
@@ -202,13 +219,13 @@ After restoration and before retry marking, ordinary turn marking, or Boss work,
 Before launcher validation, registry preparation or import, readiness, or host normalization, the command shall project that current config to the stored playbook ids, Captain, and players referenced by the stored catalog; take each stored playbook's module from its supplied module, else its current `from`, else its stored canonical module, where the module so taken — the supplied one, else a present `from` — must equal the stored module and a present `from` beside a supplied module is checked for form only ([DR-083](../decisions/083-module-locations-supplied-at-launch.md)); require every retained manifest, effective command, runtime option, required role, concurrent role set under [[playbook-captain-5](playbook-captain.md#playbook-captain-5)], exact role-to-player id, adapter, instruction, and permission to match; and perform no work for additional current playbooks or their additional players.
 When a retained playbook no longer matches its recorded manifest identity, the refusal shall name the playbook and tell Boss to finish the job with the original version and definitions before upgrading or start a new job.
 The command shall use current normalized model, effort, optional fast mode, optional Ultracode, optional subagent model, and optional subagent effort for the stored identities; settings rejection shall fail without fresh fallback, while missing or definitively rejected continuity follows the shared hint/reset contract [[session-storage-6](session-storage.md#session-storage-6)] [[session-storage-8](session-storage.md#session-storage-8)].
-`--json`, `--verbose`, the one-input grammar, output-channel rules, and readiness gate shall apply as on a new turn.
+`--json`, `--verbose`, `--require-success` [[playbook-cli-121](#playbook-cli-121)], the one-input grammar, output-channel rules, and readiness gate shall apply as on a new turn.
 An uncertain record shall never be continued automatically.
 Before registry preparation or import, shell restoration, hint consumption or repository reconciliation, continuation shall validate the shared replay/context boundary and path compatibility [[session-storage-4](session-storage.md#session-storage-4)] [[session-storage-9](session-storage.md#session-storage-9)].
 The command shall exit `1` before host or agent work and print `playbook run --session <id> --retry-uncertain`, explaining that retry restores and reports without running work; it shall also print `playbook run --session <id> --discard-uncertain` only when the shared discard predicate of [[recovery-18](recovery.md#recovery-18)] allows the attempt, explaining that discard abandons the attempted turn, and otherwise explain why discard is unavailable.
 Both recovery flags shall require one explicit `--session <id>`, be mutually exclusive, reject positional input, and never read stdin.
 Retry shall restore and report the interrupted attempt under [[recovery-27](recovery.md#recovery-27)], reusing its exact input and attempted settings only for admission and history, incrementing the attempt durably before reporting, and applying no current config or overlays; it shall run no work until a later explicit Boss choice.
-Discard shall run no config, preparation, import, readiness, host, or agent work and shall reject an attempt the shared discard predicate of [[recovery-18](recovery.md#recovery-18)] does not allow, so an extended ledger never loses effect evidence; otherwise it shall either restore the exact prior settled boundary or durably delete a compatible pre-turn-zero never-settled fresh session, and because discard presents no turn it shall also reject the inert `--json`, `--verbose`, and `--no-provision` flags.
+Discard shall run no config, preparation, import, readiness, host, or agent work and shall reject an attempt the shared discard predicate of [[recovery-18](recovery.md#recovery-18)] does not allow, so an extended ledger never loses effect evidence; otherwise it shall either restore the exact prior settled boundary or durably delete a compatible pre-turn-zero never-settled fresh session, and because discard presents no turn it shall also reject the inert `--json`, `--verbose`, and `--no-provision` flags and `--require-success` [[playbook-cli-121](#playbook-cli-121)].
 The retired `resume <session-id>`, `--last`, and runtime-only snapshot formats shall not select a shared Captain session.
 An explicitly selected shell snapshot schema `1` or runtime snapshot schema `1` or `2` shall receive an incompatible-player-identity diagnostic rather than an inferred conversion to its respective schema version `4`.
 An explicitly selected session in an earlier storage format, a schema 7 or 8 root or a schema 2–6 record, shall receive no inferred conversion and shall reject before registry construction or governed work as unsupported [[session-persistence-5](session-persistence.md#session-persistence-5)].
@@ -1427,6 +1444,20 @@ When the CLI suite exercises help, listing, and managed grammar, it shall fail u
 #### playbook-cli-21
 
 When the integration suite exercises `playbook run` through the actual `createPlaybookCaptainShell` and actual no-presenter cligent runtime with deterministic adapters and synthetic configured registries, the suite shall fail unless one positional and verbatim stdin each enter one exact Captain Boss turn; `/code` completes nested REVIEW and resumes the same Coder token only because both role maps bind that role to one player id; statuses stay on stderr and telemetry appears only under `--verbose`; plain and JSON stdout carry only the one Captain reply in their exact formats; the public session id differs from internal UUIDs; no tmux process or presenter is created; and the settled record of a turn whose reply carried a commit's line names that evidence in its snapshot's `reportedEvidence` (verifying [[playbook-cli-18](#playbook-cli-18)], [[playbook-cli-19](#playbook-cli-19)], [[playbook-cli-20](#playbook-cli-20)]).
+
+#### playbook-cli-122
+
+When the integration suite runs the `playbook run` command over the real Captain shell with scripted agents and synthetic workflows, it shall verify the exit status, the JSON object and the saved record of these turns:
+
+| Turn | Required observation |
+| --- | --- |
+| A new, a continued and a restored turn whose shell result is each of `succeeded`, `waiting` and `not-succeeded`, under `--require-success` | Exits `0`, `3` and `4`, and `--json` prints exactly `sessionId`, `reply` and the matching `result` [[playbook-cli-121](#playbook-cli-121)]. |
+| The same outcomes without the option | Exit `0`, and `--json` prints exactly `sessionId` and `reply` [[playbook-cli-18](#playbook-cli-18)] [[playbook-cli-121](#playbook-cli-121)]. |
+| Plain output under the option | Exactly the reply and one line feed on every settled exit [[playbook-cli-121](#playbook-cli-121)]. |
+| The session record of a turn run with the option and of the same turn run without it | The same members, neither naming a result [[playbook-cli-121](#playbook-cli-121)]. |
+| Under the option, an argument error, a turn the caller aborts while its run waits, a failed session write, and a failed reply write | Exits `1`, `2`, `2` and `2` as without the option, with no `result` printed [[playbook-cli-121](#playbook-cli-121)]. |
+| `--require-success` with `--discard-uncertain`, in either order | A diagnostic naming both, exit `1`, empty stdout and an unchanged session [[playbook-cli-22](#playbook-cli-22)] [[playbook-cli-121](#playbook-cli-121)]. |
+| `--help` | The option and its exit statuses are listed [[playbook-cli-18](#playbook-cli-18)]. |
 
 #### playbook-cli-120
 
