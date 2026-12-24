@@ -16,6 +16,7 @@ import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
 import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { runPlaybookCli } from './bin/playbook.js';
 import { installRetainedGenerationsForLaunch, restoreInterruptedProgress } from './bin/run.js';
+import { _internal } from './playbook-captain.js';
 import { createSessionStore } from './session-store.js';
 import {
   closeId,
@@ -43,7 +44,7 @@ function registryEntry(id: string, factory: any, roles: string[]) {
 }
 
 /** One player step whose judged outcome picks the final state or the wait. */
-const flowEntry = registryEntry('flow', createXStatePlaybookRuntime(createMachine({
+const flowFactory = createXStatePlaybookRuntime(createMachine({
   initial: 'ready',
   context: { task: '' } as any,
   states: {
@@ -92,7 +93,16 @@ const flowEntry = registryEntry('flow', createXStatePlaybookRuntime(createMachin
     undeclared: { fields: {}, repositoryDisposition: 'unchanged' },
     needsBossReply: { fields: { question: 'presentation' }, repositoryDisposition: 'unchanged' },
   } } },
-} as any), ['worker']);
+} as any);
+const flowEntry = registryEntry('flow', flowFactory, ['worker']);
+/** The same step, counted by a policy that cannot state its counts. */
+const countedEntry = {
+  ...registryEntry('counted', flowFactory, ['worker']),
+  summaryPolicy: {
+    copyPasteGuardNames: [], stateCountLabels: { work: 'work round' },
+    savedCountsLine: () => { throw new Error('the fixture cannot state its counts'); },
+  },
+};
 
 /** A caller that finishes in success however its child ended, unless its task says otherwise. */
 const outerFactory = createXStatePlaybookRuntime(createMachine({
@@ -136,7 +146,7 @@ const stuckEntry = registryEntry('stuck', Object.assign((options: any) => {
 
 const codeModule = '@sublang/playbook/code/registry';
 const loadModule = async (specifier: string) => {
-  const entries: Record<string, unknown> = { 'mod://flow': flowEntry, 'mod://outer': outerEntry, 'mod://strict': strictEntry, 'mod://stuck': stuckEntry, [codeModule]: codeEntry };
+  const entries: Record<string, unknown> = { 'mod://flow': flowEntry, 'mod://counted': countedEntry, 'mod://outer': outerEntry, 'mod://strict': strictEntry, 'mod://stuck': stuckEntry, [codeModule]: codeEntry };
   if (!(specifier in entries)) throw new Error(`no module ${specifier}`);
   return { default: entries[specifier] };
 };
@@ -196,7 +206,7 @@ async function open(dir: string) {
     'captain: { adapter: claude, model: fixture }',
     'players:', '  worker: { adapter: claude, model: fixture }',
     'playbooks:',
-    '  flow: { from: "mod://flow", roles: { worker: worker } }',
+    ...['flow', 'counted'].map((id) => `  ${id}: { from: "mod://${id}", roles: { worker: worker } }`),
     ...['outer', 'strict', 'stuck'].map((id) => `  ${id}: { from: "mod://${id}", roles: {} }`),
     `  code: { from: "${codeModule}", roles: { coder: worker } }`,
     '',
@@ -209,9 +219,12 @@ async function open(dir: string) {
     onPlayer: async () => {},
     onClosing: async () => {},
     questionId: 'q-1',
+    /** Answer the player's question from the task Boss already gave. */
+    automatic: false,
     commits: 0,
   };
   let task: Task = 'finish';
+  let answered = false;
   class Adapter {
     readonly agent = 'claude-code';
     async isAvailable() { return true; }
@@ -220,7 +233,10 @@ async function open(dir: string) {
         status: 'success', resumeToken: 'fixture', usage: { toolUses: 0 }, durationMs: 1, ...payload,
       } as any, 'fixture');
       if (prompt.includes('Check whether existing instructions already answer')) {
-        yield done({ result: '{"instructionIndex":null}' });
+        answered = script.automatic;
+        yield done({ result: JSON.stringify({ instructionIndex: answered ? 0 : null }) });
+      } else if (prompt.startsWith(_internal.INVESTIGATION_INSTRUCTION[0]!)) {
+        yield done({ result: '' });
       } else if (prompt.includes('Classify the following Boss message')) {
         yield done({ result: JSON.stringify({ type: 'BOSS_REPLY', questionId: script.questionId }) });
       } else if (prompt.includes('Select exactly one action from the closed set')) {
@@ -239,7 +255,7 @@ async function open(dir: string) {
       } else {
         // Boss's answer where the call carries one, else the task itself.
         const words = [...prompt.matchAll(/please-(\w+)/g)].map(([, word]) => word as Task);
-        task = words.find((word) => word !== 'ask') ?? 'ask';
+        task = answered ? 'finish' : words.find((word) => word !== 'ask') ?? 'ask';
         await script.onPlayer();
         if (task === 'finish') {
           await writeFile(join(cwd, 'tracked.txt'), `work ${++script.commits}\n`);
@@ -422,29 +438,75 @@ describe.each(modes)('the result of a settled turn $mode', ({ required }) => {
 });
 
 describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
+  const closingOf = (input: string) => async (box: Awaited<ReturnType<typeof open>>) =>
+    box.interrupted(['--require-success', input], (mark) => { box.script.onClosing = mark; });
   const completionOf = (task: string) => async (box: Awaited<ReturnType<typeof open>>) => box.interrupted(
-    [`/flow ${task}`],
+    ['--require-success', `/flow ${task}`],
     (mark) => box.observeProgress(async (change, save) => {
       await save(change);
       if (change.step?.kind === 'completion') await mark();
     }),
   );
+  /** A success end whose saved position is not the one the shell gave. */
+  const endingWith = (position: (snapshot: any, runId: string) => unknown) => async (box: Awaited<ReturnType<typeof open>>) =>
+    box.interrupted(['--require-success', '/flow please-finish'], (mark) => {
+      let runId: string | undefined;
+      box.script.onClosing = mark;
+      return box.observeProgress(async (change, save) => {
+        if (change.step?.kind === 'completion') runId = change.step.runtimeSessionId;
+        await save(runId && change.snapshot ? { ...change, snapshot: position(change.snapshot, runId) } : change);
+      });
+    });
   it.each([
-    ['records a success end, its commit accepted', completionOf('please-finish'), 'succeeded'],
+    ['records a success end beside no position', endingWith(() => null), 'not-succeeded'],
+    ['records a success end beside a position that never issued its run', endingWith((snapshot, runId) => (
+      { ...snapshot, issuedSessionIds: snapshot.issuedSessionIds.filter((id: string) => id !== runId) })), 'not-succeeded'],
+    ['confirms a success end, its commit accepted, at the closing reply', closingOf('/flow please-finish'), 'succeeded', 0],
+    ['confirms a success end, after the closing reply and before the turn is saved', async (box) =>
+      box.interrupted(['--require-success', '/flow please-finish'], (mark) => {
+        const store = createSessionStore({ sessionsDir: box.sessionsDir });
+        return { sessionStore: { ...store, async acquire(id: string) {
+          const lease = await store.acquire(id);
+          return { ...lease, async settle(change: any) { await mark(); return lease.settle(change); } };
+        } } };
+      }), 'succeeded', 0],
+    ['confirms a success end whose question was answered from the task', async (box) => {
+      box.script.automatic = true;
+      return closingOf('/flow please-ask')(box);
+    }, 'succeeded', 0],
+    ['records a success end not yet confirmed', completionOf('please-finish'), 'not-succeeded', 0],
+    ['records a success end whose confirmation could not be saved', async (box) =>
+      box.interrupted(['--require-success', '/flow please-finish'], (mark) => {
+        box.script.onClosing = mark;
+        return box.observeProgress(async (change, save) => {
+          if (change.confirmedCompletionId) throw new Error('disk full');
+          await save(change);
+        });
+      }), 'not-succeeded', 0],
+    ['records a success end of an attempt run without the option', async (box) =>
+      box.interrupted(['/flow please-finish'], (mark) => { box.script.onClosing = mark; }), 'not-succeeded', 0],
     ['records a success end beside a failed switch', async (box) => {
       const { sessionId } = await box.turn(false, ['/stuck please-finish then-wait'], 'waiting');
       return box.interrupted(['--require-success', '--session', sessionId, '/flow please-finish'], (mark) => { box.script.onClosing = mark; });
     }, 'not-succeeded', 4],
-    ['records a success end after a failed handoff', async (box) =>
-      box.interrupted(['--require-success', '/strict please-finish'], (mark) => { box.script.onClosing = mark; }), 'not-succeeded', 4],
-    // Nothing saved tells these from the two above.
-    ['records a success end after a clean switch', async (box) => {
+    ['records a success end beside a failed switch, its question answered from the task', async (box) => {
+      const { sessionId } = await box.turn(false, ['/stuck please-finish then-wait'], 'waiting');
+      box.script.automatic = true;
+      return box.interrupted(['--require-success', '--session', sessionId, '/flow please-ask'], (mark) => { box.script.onClosing = mark; });
+    }, 'not-succeeded', 4],
+    ['records a success end whose counts could not be stated', closingOf('/counted please-finish'), 'not-succeeded', 4],
+    ['holds a waiting run whose investigation failed', async (box) => {
+      const { sessionId } = await box.turn(false, ['/flow please-ask'], 'waiting');
+      box.script.decision = { action: 'runtime', actionId: 'investigate:1' };
+      return box.interrupted(['--require-success', '--session', sessionId, 'What is it doing?'], (mark) => { box.script.onClosing = mark; });
+    }, 'not-succeeded', 4],
+    ['records a success end after a failed handoff', closingOf('/strict please-finish'), 'not-succeeded', 4],
+    ['confirms a success end after a clean switch', async (box) => {
       const { sessionId } = await box.turn(false, ['/outer please-finish then-wait'], 'waiting');
       return box.interrupted(['--require-success', '--session', sessionId, '/flow please-finish'], (mark) => { box.script.onClosing = mark; });
-    }, 'not-succeeded', 0],
-    ['records a success end after a clean nested call', async (box) =>
-      box.interrupted(['--require-success', '/outer please-finish'], (mark) => { box.script.onClosing = mark; }), 'not-succeeded', 0],
-    ['records the success end of a run that waited, at the closing reply', async (box) => {
+    }, 'succeeded', 0],
+    ['confirms a success end after a clean nested call', closingOf('/outer please-finish'), 'succeeded', 0],
+    ['confirms the success end of a run that waited, at the closing reply', async (box) => {
       const { sessionId } = await box.turn(false, ['/flow please-ask'], 'waiting');
       box.script.decision = { action: 'deliver' };
       return box.interrupted(['--require-success', '--session', sessionId, 'please-finish'], (mark) => { box.script.onClosing = mark; });
@@ -481,6 +543,8 @@ describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
       if (live !== undefined) expect(code).toBe(live);
       const killed = await read(sessionsDir, sessionId);
       expect(killed.state).toBe('uncertain');
+      const { steps = [], confirmedCompletionId } = killed.uncertain!.progress ?? {};
+      expect(confirmedCompletionId).toBe(result === 'succeeded' ? steps.at(-1)!.id : undefined);
       expect(restoreInterruptedProgress(killed, killed.effectLedger).report.attempt)
         .toBe(result === 'succeeded' ? 'succeeded' : _name.includes('never processed') ? 'unprocessed' : undefined);
       box.script.onDecision = box.script.onPlayer = async () => { throw new Error('a restored turn runs no work'); };
@@ -488,26 +552,25 @@ describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
       expect(printed.reply).toContain('no work was repeated');
       const record = await read(sessionsDir, sessionId);
       expect(record.state).toBe('settled');
+      expect(JSON.stringify(record)).not.toContain('confirmedCompletionId');
       if (_name.includes('never processed')) expect(record.snapshot.pendingBossQuestions).toHaveLength(1);
     }),
   );
 });
 
 describe('the option itself', () => {
-  it('prints exactly the reply and one line feed on every settled exit', async () => {
+  it.each([['/flow please-finish', 0], ['/flow please-ask', 3], ['/flow please-break', 4], ['Hello?', 4]] as const)('prints exactly the reply and one line feed after %s, which exits %i', async (input, code) => {
     const hashes = (text: string) => text.replace(/\b[0-9a-f]{7,64}\b/g, '<hash>');
-    for (const [input, code] of [['/flow please-finish', 0], ['/flow please-ask', 3], ['/flow please-break', 4], ['Hello?', 4]] as const) {
-      const printed: string[] = [];
-      for (const flags of [['--json'], ['--require-success'], []]) {
-        await fixture(async ({ cli }) => {
-          const ran = await cli([input, ...flags]);
-          expect(ran.code, ran.stderr).toBe(flags.includes('--require-success') ? code : 0);
-          printed.push(hashes(flags.includes('--json') ? `${JSON.parse(ran.stdout).reply}\n` : ran.stdout));
-        });
-      }
-      expect(printed[0]).toContain(reply);
-      expect(printed.slice(1)).toEqual([printed[0], printed[0]]);
+    const printed: string[] = [];
+    for (const flags of [['--json'], ['--require-success'], []]) {
+      await fixture(async ({ cli }) => {
+        const ran = await cli([input, ...flags]);
+        expect(ran.code, ran.stderr).toBe(flags.includes('--require-success') ? code : 0);
+        printed.push(hashes(flags.includes('--json') ? `${JSON.parse(ran.stdout).reply}\n` : ran.stdout));
+      });
     }
+    expect(printed[0]).toContain(reply);
+    expect(printed.slice(1)).toEqual([printed[0], printed[0]]);
   });
 
   it('reads a shell that establishes no result as not succeeded', () => fixture(async ({ cli }) => {
@@ -520,6 +583,24 @@ describe('the option itself', () => {
     const plain = await cli(['--json', '/flow please-finish'], silent);
     expect([plain.code, Object.keys(JSON.parse(plain.stdout))], plain.stderr).toEqual([0, ['sessionId', 'reply']]);
   }));
+
+  it('saves its confirmation for an interrupted turn alone, and nothing else', async () => {
+    const written = async (flags: string[]) => {
+      const changes: string[][] = [];
+      await fixture(async ({ cli, observeProgress }) => {
+        await cli([...flags, '--json', '/flow please-finish'], observeProgress(async (change, save) => {
+          changes.push([...Object.keys(change), change.step?.kind].filter(Boolean));
+          await save(change);
+        }));
+      });
+      return changes;
+    };
+    const plain = await written([]);
+    expect(plain.flat()).toContain('completion');
+    const confirming = await written(['--require-success']);
+    expect(confirming.filter(([key]) => key === 'confirmedCompletionId')).toHaveLength(1);
+    expect(confirming.filter(([key]) => key !== 'confirmedCompletionId')).toEqual(plain);
+  });
 
   it('saves no result: a record is the one the same turn leaves without the option', async () => {
     const saved = async (flags: string[], input: string) => {

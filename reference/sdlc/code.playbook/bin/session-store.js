@@ -3164,11 +3164,14 @@ async function createLease({
 
   const recordProgress = (value) => runExclusive(async () => {
     const change = requireRecord(snapshotJsonValue(value, 'Captain progress change'), 'Captain progress change');
-    exactOptionalKeys(change, [], ['snapshot', 'step', 'priorDelivery'], 'Captain progress change');
+    exactOptionalKeys(change, [], ['snapshot', 'step', 'priorDelivery', 'confirmedCompletionId'], 'Captain progress change');
     const writesSnapshot = Object.hasOwn(change, 'snapshot');
     const hasPriorDelivery = Object.hasOwn(change, 'priorDelivery');
     if (hasPriorDelivery && (!writesSnapshot || change.snapshot !== null)) {
       throw new Error('Captain progress priorDelivery requires snapshot: null');
+    }
+    if (Object.hasOwn(change, 'confirmedCompletionId') && Object.keys(change).length !== 1) {
+      throw new Error('Captain progress confirmedCompletionId is a write of its own');
     }
     await assertOwnerUnchecked();
     const prior = await readRecord(sessionId, { missing: 'undefined' });
@@ -3176,6 +3179,10 @@ async function createLease({
       throw new Error('Saving progress requires an active uncertain turn');
     }
     const progress = structuredClone(prior.uncertain.progress ?? { snapshot: null, steps: [], positionStepId: null });
+    // recovery-18: a confirmation outlives the turn's closing position, and no
+    // further step or run.
+    if (change.step !== undefined || (writesSnapshot && change.snapshot?.mode !== 'chat')) delete progress.confirmedCompletionId;
+    if (Object.hasOwn(change, 'confirmedCompletionId')) progress.confirmedCompletionId = change.confirmedCompletionId;
     const newStepStart = change.step && !Object.hasOwn(change.step, 'result') && !progress.steps.some(({ id }) => id === change.step.id);
     if (writesSnapshot) {
       if (change.snapshot !== null && !isDeepStrictEqual(change.snapshot.effectLedger, prior.effectLedger)) {
@@ -3766,7 +3773,7 @@ function validateCanonicalCaptainSessionRecord(
     );
     if (uncertain.progress !== undefined) {
       const progress = requireRecord(uncertain.progress, 'Captain progress');
-      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId', 'priorDelivery'], 'Captain progress');
+      exactOptionalKeys(progress, ['snapshot', 'steps'], ['positionStepId', 'priorDelivery', 'confirmedCompletionId'], 'Captain progress');
       if (Object.hasOwn(progress, 'priorDelivery')) {
         if (progress.snapshot !== null) {
           throw new Error('Captain progress priorDelivery requires snapshot: null');
@@ -3873,6 +3880,15 @@ function validateCanonicalCaptainSessionRecord(
           throw new Error('Saved progress must retain the settled controller and current work');
         }
 
+      }
+      if (Object.hasOwn(progress, 'confirmedCompletionId')) {
+        const completion = progress.steps.findLast((step) => step.kind === 'completion');
+        if (completion === undefined || completion.id !== progress.confirmedCompletionId || completion.result.terminalOutcome?.kind !== 'success') {
+          throw new Error('Captain progress confirmedCompletionId must name the last completed root, ended in success');
+        }
+        if (progress.snapshot?.mode !== 'chat' || progress.snapshot.frames?.length || !progress.snapshot.issuedSessionIds.includes(completion.runtimeSessionId)) {
+          throw new Error('Captain progress confirmedCompletionId requires a saved chat position that issued its root');
+        }
       }
     }
     if (uncertain.baseUpdatedAt === null) {

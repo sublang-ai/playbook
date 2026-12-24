@@ -73,13 +73,15 @@ export interface ProgressChange {
             playerId: string;
         };
     };
+    /** The saved completion of the root whose success this turn's finished action confirms, written by itself. */
+    confirmedCompletionId?: string;
 }
 export interface InterruptedReport {
     text: string;
     /**
      * recovery-27: what the interrupted record shows and the restored position
-     * does not: its message was never processed, or its root ended at a success
-     * terminal with no ground to think that the turn's action failed.
+     * does not: its message was never processed, or its saved progress confirms
+     * that its root ended in success.
      */
     attempt?: 'unprocessed' | 'succeeded';
     delivery?: DeliveryProjection;
@@ -331,6 +333,12 @@ export interface PlaybookCaptainShell extends Captain {
      * and saved nowhere; `undefined` where no turn settled.
      */
     describeTurnResult?(): PlaybookCaptainTurnResult | undefined;
+    /**
+     * Ask the next nonempty Boss turn to save, before its closing reply, the
+     * confirmation that lets the report of that turn read as succeeded, should
+     * the process be lost. It changes no result and is saved nowhere itself.
+     */
+    requireTurnSuccess?(): void;
     /**
      * Select one currently advertised runtime action as the next Boss turn's
      * decision and return that turn's Boss text, which the host submits through

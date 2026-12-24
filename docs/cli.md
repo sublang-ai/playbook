@@ -246,7 +246,7 @@ also the key `result`, names the first of these that holds:
 | Exit | `result` | The turn |
 | --- | --- | --- |
 | `1`, `2` or a signal | none | the command, session record or output failed, as without the option |
-| `4` | `not-succeeded` | its action was refused, failed or aborted; the run did not accept your message; repository work is unresolved or a player's call is held; or an interrupted message never ran, or its position was lost with no record that the run ended |
+| `4` | `not-succeeded` | its action was refused, failed or aborted; the run did not accept your message; repository work is unresolved or a player's call is held; or, for an interrupted turn, its message never ran, its investigation failed, or its position was lost with no record that the run ended |
 | `0` | `succeeded` | the run you started ended in success, or was closed as delivered |
 | `3` | `waiting` | a run is still engaged with no failure and waits for your answer or next message |
 | `4` | `not-succeeded` | anything else: the run ended in failure, stopped on a failure or was given up, or no run was engaged |
@@ -266,13 +266,16 @@ esac
 - A playbook called by another decides nothing by itself: only the end of the
   run you started counts.
 - A run that already delivered and then stopped exits `4` while it stays stopped.
-- With `--retry-uncertain` the saved progress decides. An interrupted run that
-  had already ended in success exits `0` only when nothing else in that turn
-  could have failed unseen. If the turn also switched away from another run, or
-  the run called another playbook, as `/code`, `/decide` and `/dev` do, it exits
-  `4`; the reply says that the run finished.
+- Pass the option on the first attempt too, not only with `--retry-uncertain`. A
+  turn run under it saves a confirmation once its run has ended in success and
+  the turn's action has finished, just before the closing reply. If the process
+  is lost after that, `--retry-uncertain` exits `0`. If it is lost earlier, or
+  the interrupted attempt ran without the option, it exits `4` even when the
+  run had finished; the reply says so.
+- Upgrade every host that shares a session store together. An older Playbook
+  refuses an interrupted session that holds this confirmation.
 - `--discard-uncertain` presents no turn and refuses the option.
-- The result is not saved in the session.
+- The settled session holds neither the result nor the confirmation.
 
 ([[playbook-cli-121](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-cli.md#playbook-cli-121)],
 [DR-129](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/129-a-headless-turn-can-require-success.md)).

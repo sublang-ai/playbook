@@ -51,27 +51,38 @@ Two designs were weighed.
   | Order | Exit | Result | The turn |
   | --- | --- | --- | --- |
   | 1 | `1`, `2` or a signal | none | The command, the host, the saved record or the output failed, or a signal ended the process, as today. |
-  | 2 | `4` | `not-succeeded` | The turn's action was refused, failed or was aborted and settled, or the run did not accept Boss's words. An effect stands unresolved or a call is held. An interrupted message never ran, or a position was lost with no record that the run ended. |
-  | 3 | `0` | `succeeded` | The root run ended at a success terminal in this turn, or closed as delivered ([DR-117](117-close-a-delivered-run.md)). For a restored turn, the saved progress records that end and gives no ground to think that the turn's action failed. |
+  | 2 | `4` | `not-succeeded` | The turn's action was refused, failed or was aborted and settled, or the run did not accept Boss's words. An effect stands unresolved or a call is held. An interrupted message never ran, a position was lost with no record that the run ended, or the interrupted turn's investigation failed. |
+  | 3 | `0` | `succeeded` | The root run ended at a success terminal in this turn, or closed as delivered ([DR-117](117-close-a-delivered-run.md)). For a restored turn, the saved progress confirms that end. |
   | 4 | `3` | `waiting` | A run stays engaged with no failure, waiting for Boss's answer or next instruction. A turn that only reports on it leaves it so. |
   | 5 | `4` | `not-succeeded` | Anything else: a failure terminal, a final state that declares no kind, a run parked on a failure, a run Boss gave up ([DR-052](052-host-selected-give-up.md)), or talk with no run engaged. |
 
 - A root run that ended keeps its end where an abort arrives with it ([DR-036](036-coherent-abort-settlement.md)), before this rule is applied.
 - **A nested call's failure is its caller's to handle.**
   Only the root run's end decides the result ([DR-048](048-typed-terminal-outcomes.md)).
-- **A restored turn claims success only without doubt.**
-  The saved progress records a root's end and no failure met beside it: that a run switched away from did not close, or that a nested call did not return cleanly.
-  A restored turn that ended a root after either therefore exits `4`, though it may have succeeded.
-  Saving those failures would change what a session holds without the option, so nothing is added.
+- **A failure beside the root's end stays the turn's.**
+  A run that did not close when Boss switched away from it or when it returned to its caller, and a child's delivery that its caller rejected, still fail the turn after automatic recovery finishes the root.
+  A player's stop that automatic recovery repairs does not.
+- **A restored turn claims success only on a saved confirmation.**
+  A root's end is saved before the turn's action has finished ([DR-073](073-durable-step-progress.md)), so that record alone does not say that the action succeeded.
+  A turn run under the option therefore saves one more fact with its uncertain progress, `confirmedCompletionId`, which names the record of the root's successful end.
+  The shell saves it after the action has finished with nothing in row 2 against it, and before the closing reply.
+  Every row above still applies to the restored turn.
+- **No confirmation is no success.**
+  A process lost before that save, a save that fails, and an attempt run without the option leave none.
+  A report of such an attempt exits `4` under the option, though the run may have succeeded.
+- **The confirmation lasts as long as the uncertain attempt.**
+  Settling or discarding the attempt drops it, and an attempt run without the option saves what it saved before.
+  An earlier host refuses an uncertain record that holds it, so hosts that share a store upgrade together ([DR-049](049-portable-session-contract.md)).
 - `--require-success` is refused with `--discard-uncertain`, which presents no turn.
 - **`--json` names the same result.**
   Under the option the object gains the key `result` beside `sessionId` and `reply`, with the value `succeeded`, `waiting` or `not-succeeded`.
   It carries no playbook id, state id, control result or player output.
 - **The shell establishes the result once, for the turn it settles.**
   It alone sees the root run's terminal kind and what a held call still owes.
-  The command reads that value and derives nothing from the trace.
+  The command tells the shell that the turn requires success, reads that value and derives nothing from the trace.
 - **The result is not saved.**
-  It describes the turn that just settled, and the saved record keeps its form ([DR-049](049-portable-session-contract.md)).
+  It describes the turn that just settled.
+  A settled record keeps its form and holds neither the result, the confirmation nor the option ([DR-049](049-portable-session-contract.md)).
 
 ## Consequences
 

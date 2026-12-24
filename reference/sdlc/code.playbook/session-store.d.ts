@@ -148,6 +148,8 @@ export interface SessionProgressChange {
   readonly step?: SessionStep;
   /** Loss attribution for a write with an explicit null snapshot. */
   readonly priorDelivery?: SessionPriorDelivery;
+  /** Confirms the last saved completion's success; the only member of its write. */
+  readonly confirmedCompletionId?: string;
 }
 export interface SessionRecovery {
   readonly schemaVersion: 6;
@@ -177,6 +179,7 @@ export interface SessionRecovery {
       readonly steps: readonly SessionStep[];
       readonly positionStepId?: string | null;
       readonly priorDelivery?: SessionPriorDelivery;
+      readonly confirmedCompletionId?: string;
     };
   };
 }

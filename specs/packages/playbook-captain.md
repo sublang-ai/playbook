@@ -1321,15 +1321,17 @@ When the first `exportSettlement()` after a nonempty Boss turn returns a settlem
 | Order | The turn | Result |
 | --- | --- | --- |
 | 1 | It threw, or its signal is aborted at that export | `undefined` |
-| 2 | Its action was refused, failed, or was aborted and settled; the runtime did not accept the last Boss input the turn gave it; its settlement lists an unresolved effect [[playbook-captain-58](#playbook-captain-58)]; a call is held [[call-continuation-3](call-continuation.md#call-continuation-3)]; or it reports an interrupted message that was not processed [[recovery-27](recovery.md#recovery-27)] | `not-succeeded` |
-| 3 | A root run ended in it at a terminal of kind `success` [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)], closed in it as delivered [[playbook-captain-99](#playbook-captain-99)], or, for a report of an interrupted turn, is reported by the host as ended at such a terminal with no ground in the saved progress to think that the turn's action failed [[recovery-27](recovery.md#recovery-27)] | `succeeded` |
+| 2 | Its action was refused, failed, or was aborted and settled; the runtime did not accept the last Boss input the turn gave it [[recovery-29](recovery.md#recovery-29)]; its settlement lists an unresolved effect [[playbook-captain-58](#playbook-captain-58)]; a call is held [[call-continuation-3](call-continuation.md#call-continuation-3)]; or it reports an interrupted turn whose message was not processed or whose investigation failed [[recovery-27](recovery.md#recovery-27)] | `not-succeeded` |
+| 3 | A root run ended in it at a terminal of kind `success` [[playbook-runtime-83](playbook-runtime.md#playbook-runtime-83)], closed in it as delivered [[playbook-captain-99](#playbook-captain-99)], or, for a report of an interrupted turn, is confirmed by the saved progress as having ended at such a terminal, no run being engaged [[recovery-27](recovery.md#recovery-27)] | `succeeded` |
 | 4 | A run stays engaged and its leaf is not parked on a failure, whether or not the turn moved it | `waiting` |
 | 5 | Anything else: a root ended at a terminal of kind `failure` or of no declared kind, a run parked on a failure, a run given up [[playbook-captain-63](#playbook-captain-63)] or dismissed, a position lost with no record that the run ended, or talk with no run engaged | `not-succeeded` |
 
 - A root that reached its terminal as an abort arrived with it counts as ended [[playbook-runtime-13](playbook-runtime.md#playbook-runtime-13)].
 - A nested run's end, failure or dismissal decides nothing by itself; the rows read where the root stands after its caller handled it [[playbook-captain-29](#playbook-captain-29)].
 - A leaf is parked on a failure where its state id is the reserved `failed` or, for a runtime that omits the state id, where `failed` is its only active state id.
+- A failed close of a run that the turn dismissed or switched from, or of a nested run that returned to its caller, and a child's delivery that its caller rejected, are failures of the turn's action whatever its automatic recovery achieves afterwards [[recovery-14](recovery.md#recovery-14)]; a player stop that the recovery repairs is not.
 - The result shall enter no settlement, snapshot, journal, progress record, telemetry, trace or reply.
+- Where the host called `requireTurnSuccess()` before a turn, and the turn's action, its automatic recovery included, has finished with rows 2 and 3 giving `succeeded` by a root's end whose completion is saved, the shell shall save that completion's id as `confirmedCompletionId` [[recovery-18](recovery.md#recovery-18)] before the closing reply. The setting holds for the next nonempty Boss turn alone, is rejected during a turn and is saved nowhere. A failed save changes neither the action's result nor the turn's.
 - Before a turn's first settlement export, after a turn whose first export returned `undefined`, whatever a later export returns, and after restore, `describeTurnResult()` shall return `undefined`.
 
 ### Retained generation resumption
@@ -2364,17 +2366,19 @@ When the integration suite drives turns through the real shell with scripted age
 | A refused start with no run engaged, and a refused switch and a refused start while another run waits | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 | Boss input that the runtime does not accept, on a start and to a waiting run | `not-succeeded`, and `waiting` for a later turn of talk [[playbook-captain-106](#playbook-captain-106)] |
 | A decision call that fails while a run waits, and an ended run whose closing reply falls back | `waiting` and `succeeded` [[playbook-captain-106](#playbook-captain-106)] |
-| A root that ends at a terminal of kind `success` after a failed close of the run it switched from, and after it rejected its child's delivery | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
+| A root that ends at a terminal of kind `success` after a failed close of the run it switched from, alone and with its question then answered automatically, after it rejected its child's delivery, and where its counts could not be stated | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 | A failure parked under the sole active state id with no state id, then talk about it, live and restored | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
+| A failed investigation of a waiting run | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 | A held call whose settlement lists no unresolved effect | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 | A turn that leaves an unresolved effect | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 | A nested child that ends at a failure terminal while its caller continues to a success terminal | `succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 | A nested child that ends at a success terminal while its caller ends at a terminal of kind `failure` or none, or waits | `not-succeeded`, `not-succeeded` and `waiting` [[playbook-captain-106](#playbook-captain-106)] |
 | A give-up of a waiting run and of a parked run, a dismissal of a waiting run, and a stopped run closed as delivered | `not-succeeded` for the first three and `succeeded` for the close [[playbook-captain-106](#playbook-captain-106)] |
 | A turn aborted while its run waits, one aborted as its root ends, and one whose first settlement export returns nothing before a later one succeeds | `undefined`, with the root's end kept [[playbook-captain-106](#playbook-captain-106)] |
+| A root that ends in success with the turn set to require success, and in the next turn without the setting | One confirmation, naming the first root's completion and saved before its closing reply; the setting is refused during a turn [[playbook-captain-106](#playbook-captain-106)] |
 | Consecutive turns of one live shell | Each its own result, and `undefined` while the next turn runs [[playbook-captain-106](#playbook-captain-106)] |
 | Talk with no run engaged, after a run that succeeded in an earlier turn too | `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
-| A restored turn whose progress records a success end, a success end beside a failed action, a failure end, a position that waits, an unprocessed message to a waiting run, or a lost position | `succeeded`, `not-succeeded`, `not-succeeded`, `waiting`, `not-succeeded` and `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
+| A restored turn whose progress confirms a success end, records one without confirming it, records a failure end, a position that waits, a waiting run whose investigation failed, an unprocessed message to a waiting run, or a lost position | `succeeded`, `not-succeeded`, `not-succeeded`, `waiting`, `not-succeeded`, `not-succeeded` and `not-succeeded` [[playbook-captain-106](#playbook-captain-106)] |
 
 #### playbook-captain-48
 

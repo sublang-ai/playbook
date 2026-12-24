@@ -203,13 +203,15 @@ export interface ProgressChange {
     playbookId: string;
     workerEvidence?: { boundaryId: string; playerId: string };
   };
+  /** The saved completion of the root whose success this turn's finished action confirms, written by itself. */
+  confirmedCompletionId?: string;
 }
 export interface InterruptedReport {
   text: string;
   /**
    * recovery-27: what the interrupted record shows and the restored position
-   * does not: its message was never processed, or its root ended at a success
-   * terminal with no ground to think that the turn's action failed.
+   * does not: its message was never processed, or its saved progress confirms
+   * that its root ended in success.
    */
   attempt?: 'unprocessed' | 'succeeded';
   delivery?: DeliveryProjection;
@@ -533,6 +535,12 @@ export interface PlaybookCaptainShell extends Captain {
    * and saved nowhere; `undefined` where no turn settled.
    */
   describeTurnResult?(): PlaybookCaptainTurnResult | undefined;
+  /**
+   * Ask the next nonempty Boss turn to save, before its closing reply, the
+   * confirmation that lets the report of that turn read as succeeded, should
+   * the process be lost. It changes no result and is saved nowhere itself.
+   */
+  requireTurnSuccess?(): void;
   /**
    * Select one currently advertised runtime action as the next Boss turn's
    * decision and return that turn's Boss text, which the host submits through
@@ -927,6 +935,12 @@ interface ActiveTurn {
   readonly interruptedReport?: InterruptedReport;
   /** playbook-captain-106: a root run ended at a success terminal in this turn. */
   rootSucceeded?: true;
+  /** The saved completion of that root. */
+  completionId?: string;
+  /** playbook-captain-106: the host asked this turn to confirm its success. */
+  readonly requiresSuccess: boolean;
+  /** playbook-captain-106: a failure that no later step of the turn makes good. */
+  lastingFailure?: true;
   /** playbook-captain-106: the runtime did not accept the last Boss input given to it. */
   inputRefused?: boolean;
   readonly progressBase?: PlaybookCaptainShellSnapshot;
@@ -5381,6 +5395,7 @@ export function createPlaybookCaptainShell(
   const onTurnAttachments = deps.onTurnAttachments;
   const presentTerminalOutputFor = deps.presentTerminalOutputFor;
   let nextTurnAttachments: readonly SessionAssetRef[] = [];
+  let nextTurnRequiresSuccess = false;
   let pendingAttachments: readonly SessionAssetRef[] = [];
   const mergeAttachments = (...groups: readonly (readonly SessionAssetRef[])[]) => [...new Map(groups.flat().map((reference) => [reference.assetId, reference])).values()];
   const attachmentPaths = async (references: readonly SessionAssetRef[] | undefined, signal: AbortSignal) => {
@@ -5728,6 +5743,7 @@ export function createPlaybookCaptainShell(
       // The caller rejected the evidence. Preserve the child's own result
       // and route it normally, with the rejection as a separate diagnostic.
       runFailureFacts?.push(stateFailure(`delivery handoff from ${frameLabel(frame)}`, failureOf(error)));
+      if (activeTurn) activeTurn.lastingFailure = true;
     }
   }
 
@@ -8015,6 +8031,7 @@ export function createPlaybookCaptainShell(
             stateFailure(`cleanup after ${frameLabel(child)}`, failureOf(error)),
           );
         }
+        if (activeTurn) activeTurn.lastingFailure = true;
         effectiveResult = {
           status: context.signal.aborted ? 'aborted' : 'error',
           playbookId: child.entry.id,
@@ -8140,7 +8157,10 @@ export function createPlaybookCaptainShell(
         if (activeTurn && result.terminal?.kind === 'success') activeTurn.rootSucceeded = true;
         await runEffect(() => disposeStack('final', result.terminal?.kind === 'failure'));
         if (activeTurn && terminalText !== undefined) activeTurn.terminalText = terminalText;
-        try { await saveProgress(undefined, { id: randomUUID(), kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed', runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, result: snapshotJsonValue({ state: result.state, retention, ...(description === undefined ? {} : { description }), ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }) }) }, false); }
+        const completionId = randomUUID();
+        try { await saveProgress(undefined, { id: completionId, kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed', runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, result: snapshotJsonValue({ state: result.state, retention, ...(description === undefined ? {} : { description }), ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }) }) }, false);
+          if (activeTurn?.rootSucceeded) activeTurn.completionId = completionId;
+        }
         catch { /* The last acknowledged step result remains available. */ }
       }
       return;
@@ -10223,6 +10243,7 @@ export function createPlaybookCaptainShell(
     } catch (error) {
       // A failing dispose never resurrects the engagement (DR-029).
       facts.push(stateFailure(`dismissing ${label}`, failureOf(error)));
+      if (activeTurn) activeTurn.lastingFailure = true;
       return true;
     }
   };
@@ -10716,6 +10737,21 @@ export function createPlaybookCaptainShell(
     try { await saveProgress(undefined, undefined, false); } catch { /* The last acknowledged step remains authoritative. */ }
   };
 
+  /**
+   * playbook-captain-106 / recovery-18: the root's end was saved before the
+   * turn's action finished. Only now, with nothing against it, may a report of
+   * this turn read as succeeded; without the save it does not.
+   */
+  const confirmCompletion = async (
+    turn: ActiveTurn,
+    unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[],
+  ): Promise<void> => {
+    const { completionId } = turn;
+    if (!turn.requiresSuccess || completionId === undefined || !recordProgress ||
+        establishTurnResult(turn, unresolvedEffects) !== 'succeeded') return;
+    try { await recordProgress({ confirmedCompletionId: completionId }); } catch { /* An absent confirmation claims no success. */ }
+  };
+
   const settleSelection = async (
     selection: CaptainControllerSelection,
     signal: AbortSignal,
@@ -10811,6 +10847,7 @@ export function createPlaybookCaptainShell(
       }
       const finalized = await finalizeSettlement(settlement);
       await saveStoppedProgress();
+      if (turn && !automaticRecovery && !signal.aborted) await confirmCompletion(turn, finalized.unresolvedEffects);
       return finalized;
     } catch (error) {
       if (turn?.presentationError === error) throw error;
@@ -12919,9 +12956,11 @@ export function createPlaybookCaptainShell(
     if (
       status === 'rejected' ||
       status === 'failed' ||
+      turn.lastingFailure === true ||
       turn.inputRefused === true ||
       unresolvedEffects.length > 0 ||
       attempt === 'unprocessed' ||
+      turn.interruptedReport?.investigation?.failure !== undefined ||
       // A held call and a parked failure both leave the leaf at a stop, where
       // no root can have ended.
       leafAtStop() ||
@@ -12929,7 +12968,7 @@ export function createPlaybookCaptainShell(
     ) {
       return 'not-succeeded';
     }
-    if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || attempt === 'succeeded') {
+    if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || (attempt === 'succeeded' && rootFrame() === undefined)) {
       return 'succeeded';
     }
     return leafFrame() !== undefined && mode === 'engaged.parked'
@@ -13409,8 +13448,18 @@ export function createPlaybookCaptainShell(
     describeShellActions: advertisedShellActions,
 
     submitShellAction: selectShellAction,
-    selectInterruptedReport(input, report) {
+    requireTurnSuccess() {
+      if (activeTurn || activeTurnHostCalls) throw new Error('A Captain turn is already active');
+      nextTurnRequiresSuccess = true;
+    },
+    selectInterruptedReport(input, value) {
+      if (lifecycle !== 'ready' || terminallyDisposed) {
+        throw new Error('An interruption report requires an initialized or restored Captain shell that is ready');
+      }
       if (activeTurn) throw new Error('A Captain turn is already active');
+      // Taken whole and by value: what the host does with its report later
+      // changes nothing of this turn.
+      let report = structuredClone(value);
       if ((!input.trim() && nextTurnAttachments.length === 0) || !report.text.trim()) throw new Error('Interruption report requires its recorded input and explanation');
       if (report.delivery !== undefined) {
         const captured = snapshotJsonValue(report.delivery, 'Interrupted report delivery');
@@ -13420,9 +13469,6 @@ export function createPlaybookCaptainShell(
         }
         report = { ...report, delivery: captured as unknown as DeliveryProjection };
       }
-      // Taken by value: what the host does with its report later changes
-      // nothing of this turn's result.
-      report = { ...report };
       const { attempt } = report;
       if (attempt !== undefined && attempt !== 'unprocessed' && attempt !== 'succeeded') {
         throw new TypeError('Interrupted report attempt must be "unprocessed" or "succeeded"');
@@ -13487,6 +13533,8 @@ export function createPlaybookCaptainShell(
       const attachments = nextTurnAttachments;
       nextTurnAttachments = [];
       if (turn.prompt.trim().length === 0 && attachments.length === 0) return;
+      const requiresSuccess = nextTurnRequiresSuccess;
+      nextTurnRequiresSuccess = false;
       const progressBase = exportShellSnapshot();
       settledTurnUnresolvedEffects = undefined;
       retainedGenerationInstallationClosed = true;
@@ -13518,6 +13566,7 @@ export function createPlaybookCaptainShell(
         decided === undefined ? resolveCommandTurn(turn.prompt) : undefined;
       activeTurn = {
         attachments,
+        requiresSuccess,
         workerReports: new Map(),
         workerStepStarts: new Map(),
         spentAllowance: new Map(),
