@@ -1527,6 +1527,7 @@ export async function installRetainedGenerationsForLaunch({
   onFreshRecord,
   onLegacyRecord,
   onInvalidRecord,
+  mayAdoptFrom,
   retainedGenerations,
   reconcileRepositoryEffects,
 }) {
@@ -1539,6 +1540,7 @@ export async function installRetainedGenerationsForLaunch({
       ...freshBoundary,
       onLegacyRecord,
       onInvalidRecord,
+      ...(mayAdoptFrom === undefined ? {} : { mayAdoptFrom }),
     });
     authoritative = record.retainedGenerations ?? {};
     reported = record.snapshot.reportedEvidence;

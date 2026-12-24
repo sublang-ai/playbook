@@ -461,6 +461,45 @@ The controller owns uncertainty, reconciliation, settlement and lease release;
 observers receive presentation events or exact appended envelopes through
 `onStoredRecord`. Keep the controller open for successive turns.
 
+A fresh session takes over the unfinished runs of the newest settled session in
+the same working directory, which rewrites that session's manifest. If your
+store also holds sessions that another computer owns, such as copies synced
+with Git, pass `mayAdoptFrom` to say which ones it may take over:
+
+```ts
+const fresh = await openSessionHost({
+  store: shared,
+  mode: 'new',
+  cwd,
+  config,
+  mayAdoptFrom: (sessionId) => isOwnedHere(sessionId),
+});
+```
+
+Return or resolve `true` to admit the session or `false` to skip it for the next
+older one. Without the option every session is admitted, as in the CLI.
+
+- The store asks before it takes a lease, and again about the chosen session
+  while holding that session's lease. It waits for the answer each time, so
+  settle promptly and do not call the lease being opened, which would wait
+  forever.
+- It asks about every unreadable session in the store, whatever its working
+  directory. Return `false` for a session you do not recognize rather than throw.
+  Admitting an unreadable session leaves the fresh one empty.
+- A session refused at the first question is neither leased nor changed. One
+  admitted and then refused keeps its unfinished runs and the fresh session
+  starts empty, but it was leased, which may have repaired a torn end of its
+  replay log or marked the log incomplete.
+- If the callback throws, rejects or returns anything but a boolean,
+  `openSessionHost()` rejects and nothing is taken over. The fresh session is not
+  created, but its replay folder may remain; remove it with
+  `store.delete(freshId)`. Pass your own `sessionId` so that you know the id.
+
+`driveHeadlessCaptainTurn()` does not take this option. Playbook 21.0.0 and
+earlier ignore it without an error, so require a later version before relying on
+it
+([session-storage-28](https://github.com/sublang-ai/playbook/blob/main/specs/packages/session-storage.md#session-storage-28)).
+
 `loadLaunchPlan()` and `normalizeLaunchPlan()` accept an optional `modules`
 option, a read-only record from playbook id to module specifier. A host that
 keeps each playbook installed somewhere of its own hands the module locations

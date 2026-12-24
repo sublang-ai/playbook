@@ -252,6 +252,12 @@ export interface SessionFreshBoundary {
   readonly context?: SessionContext;
   readonly onLegacyRecord?: (record: any) => void | Promise<void>;
   readonly onInvalidRecord?: (record: any) => void | Promise<void>;
+  /**
+   * Whether this fresh session may take over the unfinished runs of `sessionId`. Omit it to admit every session.
+   * May be asked about any unreadable session, in any working directory, and is awaited while the chosen session's
+   * lease is held: answer `false` rather than throw, and do not call this lease.
+   */
+  readonly mayAdoptFrom?: (sessionId: string) => boolean | Promise<boolean>;
 }
 export interface PlaybookSessionLifecycle extends PlaybookSessionLease {
   importAsset(input: AssetImport): Promise<SessionAssetRef>;

@@ -44,6 +44,7 @@ export declare function installRetainedGenerationsForLaunch(options: {
   onFreshRecord?: (record: SessionRecovery | undefined) => void;
   onLegacyRecord?: (record: any) => void | Promise<void>;
   onInvalidRecord?: (record: any) => void | Promise<void>;
+  mayAdoptFrom?: SessionFreshBoundary['mayAdoptFrom'];
   retainedGenerations?: Readonly<Record<string, any>>;
   reconcileRepositoryEffects?: () => Promise<PlaybookEffectLedger>;
 }): Promise<Readonly<Record<string, any>>>;
@@ -80,6 +81,21 @@ export interface OpenSessionHostOptions {
   readonly onStoredRecord?: (record: ReplayStreamEntry, status: ReplayStreamStatus) => void | Promise<void>;
   readonly onCheckpoint?: (record: SessionRecovery) => void | Promise<void>;
   readonly onIncomplete?: () => void | Promise<void>;
+  /**
+   * Whether a fresh session may take over the unfinished runs of `sessionId`,
+   * which rewrites that session. Omit it to admit every session.
+   *
+   * Asked before a session is leased; one refused then is not changed and the
+   * next older one is asked about. Asked again, and awaited, while the chosen
+   * session's lease is held: settle promptly and do not call the lease being
+   * opened. A refusal then leaves the fresh session empty.
+   *
+   * It may be asked about any unreadable session in the store, in any working
+   * directory: answer `false` rather than throw. A throw, a rejection or any
+   * answer but a boolean fails the opening with nothing taken over; what is
+   * left of the fresh session goes with `store.delete(sessionId)`.
+   */
+  readonly mayAdoptFrom?: SessionFreshBoundary['mayAdoptFrom'];
   readonly graphs?: readonly { playbookId: string; graph: SessionGraph | null }[];
   readonly initialVisible?: readonly string[];
   readonly [key: string]: any;

@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A host can say which sessions a fresh one may take over.** Opening a fresh session moves the unfinished runs of the newest settled session in the same working directory into it, which rewrites that session, even one that another computer owns and that is only synced here. Pass `mayAdoptFrom(sessionId)` to `openSessionHost` and return `false` to skip a session and leave its files unchanged. Without the option nothing changes, and the CLI behaves as before. Version 21.0.0 ignores the option without an error. [Embedding guide](docs/embedding.md#sharing-the-cli-session-store)
+
 ### Changed
 
 - **The seven playbooks have new file paths inside the package.** BRANCH, CODE, DECIDE, DEV, INSPECT, PR and REVIEW now ship under `reference/<id>/playbooks/<id>/`, each developed there as the Spex package `sublang/<id>`. The package's exports, commands and playbook behavior are unchanged. Code that opened `reference/sdlc/<id>.md` or `reference/sdlc/<id>.playbook/<id>.*` by path must use the new path.

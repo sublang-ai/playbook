@@ -11,6 +11,8 @@ const RECOVERY_REOPEN = "This controller stopped with an uncertain turn. Dispose
 
 /** Own one session lease and the same durable turn transaction as the CLIs. */
 export async function openSessionHost(options) {
+  // session-storage-28: refused here, an unusable choice leaves nothing behind.
+  if (options.mayAdoptFrom !== undefined && typeof options.mayAdoptFrom !== 'function') throw new TypeError('mayAdoptFrom must be a function');
   const store = options.store ?? createCaptainSessionStore({ sessionsDir: options.sessionsDir });
   const sessionId = options.sessionId ?? randomUUID();
   const loadModule = options.loadModule ?? ((specifier) => import(specifier));
@@ -45,7 +47,7 @@ export async function openSessionHost(options) {
       },
     };
     created = await createCaptainSessionHost({ ...options, config, sessionId, cwd, sessionLease: lease, loadModule, observers: [observe], restoreSnapshot: record?.snapshot, reconcileUncertainTurnReplay: retryPending });
-    await installRetainedGenerationsForLaunch({ lease, shell: created.shell, ...(record === undefined ? { freshBoundary: { cwd, structuralProjection: structure, executionProjection: config, snapshot: created.snapshot } } : {}), retainedGenerations: record?.retainedGenerations ?? {}, reconcileRepositoryEffects: created.reconcileRepositoryEffects });
+    await installRetainedGenerationsForLaunch({ lease, shell: created.shell, mayAdoptFrom: options.mayAdoptFrom, ...(record === undefined ? { freshBoundary: { cwd, structuralProjection: structure, executionProjection: config, snapshot: created.snapshot } } : {}), retainedGenerations: record?.retainedGenerations ?? {}, reconcileRepositoryEffects: created.reconcileRepositoryEffects });
     record = await lease.read();
     await replay.flushStoredRecords();
     const assertIdle = () => {
