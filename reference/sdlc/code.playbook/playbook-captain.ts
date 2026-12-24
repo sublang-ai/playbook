@@ -1881,6 +1881,11 @@ interface OutcomeReport {
   progressPhrase: string;
   progressRounds: number;
   savedLine?: string;
+  /**
+   * playbook-captain-106: the counted work rejected with no value, so nothing
+   * above says that it failed. A repair replaces the report, and this with it.
+   */
+  valuelessRejection?: true;
 }
 
 type ControllerSettlementDraft = Omit<
@@ -7238,6 +7243,15 @@ export function createPlaybookCaptainShell(
     },
   });
 
+  /**
+   * playbook-captain-106: a rejection may carry no value. Where the shell
+   * reports a failure by its value, such a one goes unreported, to Boss and to
+   * a caller alike; the turn's result still counts it.
+   */
+  const countValuelessRejection = (error: unknown): void => {
+    if (error === undefined && activeTurn) activeTurn.lastingFailure = true;
+  };
+
   // CAPTAIN-22: before dispatching to a playbook, request tmux-play
   // visibility for that playbook's explicitly bound session players. A pane
   // reconciliation failure is display-only in tmux-play and does not
@@ -7625,6 +7639,10 @@ export function createPlaybookCaptainShell(
       try {
         await frame.runtime.dispose();
       } catch (error) {
+        // playbook-captain-106: however its caller takes the call's result, and
+        // whatever the rejection carries, a run that failed to close is the
+        // turn's failure.
+        if (activeTurn && frames.includes(frame)) activeTurn.lastingFailure = true;
         disposeError = error;
       }
       await drainHostCalls(frame.inFlightHostCalls);
@@ -7666,6 +7684,7 @@ export function createPlaybookCaptainShell(
           }
           pendingChildParents.delete(frame);
         } else if (frames.includes(frame)) {
+          if (activeTurn) activeTurn.lastingFailure = true;
           const stackError = new Error(
             'nested playbook stack changed during frame removal',
           );
@@ -7678,12 +7697,7 @@ export function createPlaybookCaptainShell(
                 );
         }
       }
-      if (removalError !== undefined) {
-        // playbook-captain-106: however its caller takes the call's result, a
-        // child that failed to close is the turn's failure.
-        if (activeTurn && frame.parent) activeTurn.lastingFailure = true;
-        throw removalError;
-      }
+      if (removalError !== undefined) throw removalError;
     })();
     frame.removal = { reason, promise: operation };
     return { claimed: true, reason, promise: operation };
@@ -7752,6 +7766,7 @@ export function createPlaybookCaptainShell(
     try {
       await requireSession().emitStatus(message);
     } catch (error) {
+      countValuelessRejection(error);
       cleanupError =
         cleanupError === undefined
           ? error
@@ -8444,9 +8459,11 @@ export function createPlaybookCaptainShell(
     if (activeTurn && activeTurnSummary) activeTurn.countedSummary = activeTurnSummary;
     let result: T | undefined;
     let error: unknown;
+    let rejected = false;
     try {
       result = await execute();
     } catch (caught) {
+      rejected = true;
       error = caught;
     } finally {
       activeTurnSummary = undefined;
@@ -8467,6 +8484,7 @@ export function createPlaybookCaptainShell(
         ...(policy && activity > 0
           ? { savedLine: policy.savedCountsLine(counts, progressRounds) }
           : {}),
+        ...(rejected && error === undefined ? { valuelessRejection: true as const } : {}),
       },
     };
   };
@@ -9171,6 +9189,7 @@ export function createPlaybookCaptainShell(
         name: 'Error',
         message: String(error),
       };
+      countValuelessRejection(error);
       if (turn) {
         turn.presentationError = error;
         turn.outcomePending = false;
@@ -10482,11 +10501,13 @@ export function createPlaybookCaptainShell(
       // at the operation itself; a boundary drawn around the whole sequence
       // would file this frame's shell work as an effect too.
       let accepted = false;
+      // playbook-captain-106: refused until accepted, a rejection included.
+      if (activeTurn) activeTurn.inputRefused = true;
       const result = await driveFrame(frame, text, context, context.signal, () => {
         accepted = true;
+        if (activeTurn) activeTurn.inputRefused = false;
         onDriven?.();
       });
-      if (activeTurn) activeTurn.inputRefused = !accepted;
       if (!accepted) activeTurn?.settlementFacts.push(`The playbook did not accept the Boss text; no delivery is confirmed.`);
       await processFrameResult(frame, result, context);
     } catch (error) {
@@ -10856,7 +10877,10 @@ export function createPlaybookCaptainShell(
       if (turn && !automaticRecovery && !signal.aborted) await confirmCompletion(turn, finalized.unresolvedEffects);
       return finalized;
     } catch (error) {
-      if (turn?.presentationError === error) throw error;
+      if (turn?.presentationError === error) {
+        countValuelessRejection(error);
+        throw error;
+      }
       const aborted = signal.aborted || activeContext?.signal.aborted === true;
       const failure = failureOf(error);
       if (aborted) {
@@ -12966,6 +12990,7 @@ export function createPlaybookCaptainShell(
       status === 'failed' ||
       turn.lastingFailure === true ||
       turn.inputRefused === true ||
+      turn.report?.valuelessRejection === true ||
       unresolvedEffects.length > 0 ||
       (turn.interruptedReport !== undefined && !confirmed) ||
       // A held call and a parked failure both leave the leaf at a stop, where

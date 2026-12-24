@@ -10,7 +10,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEvent } from '@sublang/cligent';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { assign, createMachine } from 'xstate';
 import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
 import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
@@ -138,17 +138,29 @@ const strictEntry = registryEntry('strict', Object.assign((options: any) => ({
   ...(outerFactory as any)(options),
   acceptChildDelivery: () => { throw new Error('the fixture refuses the delivery'); },
 }), { compat: COMPAT }), []);
+/** What a fixture that cannot do its work rejects with; a rejection may carry no value at all. */
+const rejection: { value: unknown } = { value: undefined };
+beforeEach(() => { rejection.value = new Error('the fixture cannot do that'); });
+const valueless = [['nothing', undefined], ['false', false]] as const;
 /** The same caller, and the same player step, whose run cannot be closed. */
 const unclosable = (factory: any) => Object.assign((options: any) => {
   const runtime = factory(options);
-  return { ...runtime, dispose: async () => { await runtime.dispose(); throw new Error('the fixture cannot close'); } };
+  return { ...runtime, dispose: async () => { await runtime.dispose(); throw rejection.value; } };
 }, { compat: COMPAT });
+/** The same player step, whose run rejects the words that ask it to. */
+const mutinousEntry = registryEntry('mutinous', Object.assign((options: any) => {
+  const runtime = (flowFactory as any)(options);
+  return { ...runtime, handleBossInput: async (input: any) => {
+    if (input.text.includes('please-reject')) throw rejection.value;
+    return runtime.handleBossInput(input);
+  } };
+}, { compat: COMPAT }), ['worker']);
 const stuckEntry = registryEntry('stuck', unclosable(outerFactory), []);
 const stuckFlowEntry = registryEntry('stuckflow', unclosable(flowFactory), ['worker']);
 
 const codeModule = '@sublang/playbook/code/registry';
 const loadModule = async (specifier: string) => {
-  const entries: Record<string, unknown> = { 'mod://flow': flowEntry, 'mod://counted': countedEntry, 'mod://outer': outerEntry, 'mod://strict': strictEntry, 'mod://stuck': stuckEntry, 'mod://stuckflow': stuckFlowEntry, [codeModule]: codeEntry };
+  const entries: Record<string, unknown> = { 'mod://flow': flowEntry, 'mod://counted': countedEntry, 'mod://outer': outerEntry, 'mod://strict': strictEntry, 'mod://stuck': stuckEntry, 'mod://stuckflow': stuckFlowEntry, 'mod://mutinous': mutinousEntry, [codeModule]: codeEntry };
   if (!(specifier in entries)) throw new Error(`no module ${specifier}`);
   return { default: entries[specifier] };
 };
@@ -208,7 +220,7 @@ async function open(dir: string) {
     'captain: { adapter: claude, model: fixture }',
     'players:', '  worker: { adapter: claude, model: fixture }',
     'playbooks:',
-    ...['flow', 'counted', 'stuckflow'].map((id) => `  ${id}: { from: "mod://${id}", roles: { worker: worker } }`),
+    ...['flow', 'counted', 'stuckflow', 'mutinous'].map((id) => `  ${id}: { from: "mod://${id}", roles: { worker: worker } }`),
     ...['outer', 'strict', 'stuck'].map((id) => `  ${id}: { from: "mod://${id}", roles: {} }`),
     `  code: { from: "${codeModule}", roles: { coder: worker } }`,
     '',
@@ -418,6 +430,32 @@ describe.each(modes)('the result of a settled turn $mode', ({ required }) => {
     await turn(required, ['--session', sessionId, 'please-finish'], 'not-succeeded');
   }));
 
+  describe.each(valueless)('counts a failure that rejects with %s', (_name, value) => {
+    beforeEach(() => { rejection.value = value; });
+
+    it('as a run closes, its child returning at once or from a wait too', () => fixture(async ({ turn, script }) => {
+      await turn(required, ['/stuck please-finish'], 'not-succeeded');
+      await turn(required, ['/outer please-finish stuck-child'], 'not-succeeded');
+      const child = await turn(required, ['/outer please-ask stuck-child'], 'waiting');
+      script.decision = { action: 'deliver' };
+      await turn(required, ['--session', child.sessionId, 'please-finish'], 'not-succeeded');
+    }));
+
+    it.each(['please-finish', 'please-ask'])('as a run closes on a switch to one told %s', (next) => fixture(async ({ turn }) => {
+      const { sessionId } = await turn(required, ['/stuck please-finish then-wait'], 'waiting');
+      await turn(required, ['--session', sessionId, `/flow ${next}`], 'not-succeeded');
+    }));
+
+    it('as a new run or one that waits takes Boss\'s words', () => fixture(async ({ turn, script }) => {
+      await turn(required, ['/mutinous please-reject'], 'not-succeeded');
+      const waiting = await turn(required, ['/mutinous please-ask'], 'waiting');
+      script.decision = { action: 'deliver' };
+      await turn(required, ['--session', waiting.sessionId, 'please-reject'], 'not-succeeded');
+      script.decision = { action: 'respond', text: reply };
+      await turn(required, ['--session', waiting.sessionId, 'Where does it stand?'], 'waiting');
+    }));
+  });
+
   it.each(['please-ask', 'please-break'])('reads a give-up of a run after %s', (task) => fixture(async ({ turn, sessionsDir }) => {
     const { sessionId } = await turn(required, [`/flow ${task}`], task === 'please-ask' ? 'waiting' : 'not-succeeded');
     await turn(required, ['--session', sessionId, 'Stop /flow'], 'not-succeeded', {}, { actionId: 'give-up', text: 'Stop /flow' });
@@ -524,6 +562,26 @@ describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
       box.script.decision = { action: 'deliver' };
       return box.interrupted(['--require-success', '--session', sessionId, 'please-finish'], (mark) => { box.script.onClosing = mark; });
     }, 'not-succeeded', 4],
+    ...valueless.flatMap(([name, value]) => {
+      const rejecting = (interrupt: (box: Awaited<ReturnType<typeof open>>) => Promise<unknown>) => async (box: Awaited<ReturnType<typeof open>>) => {
+        rejection.value = value;
+        return interrupt(box);
+      };
+      const later = (first: string, second: string, decision?: object) => rejecting(async (box) => {
+        const { sessionId } = await box.turn(false, [first], 'waiting');
+        if (decision) box.script.decision = decision as Record<string, unknown>;
+        return box.interrupted(['--require-success', '--session', sessionId, second], (mark) => { box.script.onClosing = mark; });
+      });
+      return [
+        [`records a success end whose close rejected with ${name}`, rejecting(closingOf('/stuck please-finish')), 'not-succeeded', 4],
+        [`records a success end after its child, returning at once, rejected its close with ${name}`, rejecting(closingOf('/outer please-finish stuck-child')), 'not-succeeded', 4],
+        [`records a success end after its child, returning from a wait, rejected its close with ${name}`, later('/outer please-ask stuck-child', 'please-finish', { action: 'deliver' }), 'not-succeeded', 4],
+        [`records a success end after a switch whose close rejected with ${name}`, later('/stuck please-finish then-wait', '/flow please-finish'), 'not-succeeded', 4],
+        [`holds a waiting run after a switch whose close rejected with ${name}`, later('/stuck please-finish then-wait', '/flow please-ask'), 'not-succeeded', 4],
+        [`follows a new run that rejected Boss's words with ${name}`, rejecting(closingOf('/mutinous please-reject')), 'not-succeeded', 4],
+        [`holds a run that rejected Boss's words with ${name}`, later('/mutinous please-ask', 'please-reject', { action: 'deliver' }), 'not-succeeded', 4],
+      ];
+    }),
     ['records a success end after a failed handoff', closingOf('/strict please-finish'), 'not-succeeded', 4],
     ['confirms a success end after a clean switch', async (box) => {
       const { sessionId } = await box.turn(false, ['/outer please-finish then-wait'], 'waiting');
@@ -722,13 +780,24 @@ describe('the option itself', () => {
     expect(await read(sessionsDir, sessionId)).toEqual(before);
   }));
 
+  it.each([['an error', new Error('The lease stayed.')], ...valueless])('prints no result where the session\'s release rejects with %s', (_what, value) => fixture(async ({ cli, sessionsDir }) => {
+    const store = createSessionStore({ sessionsDir });
+    const ran = await cli(['--require-success', '--json', '/flow please-finish'], {
+      sessionStore: { ...store, async acquire(id: string) {
+        const lease = await store.acquire(id);
+        return { ...lease, async release() { await lease.release(); throw value; } };
+      } },
+    });
+    expect([ran.code, ran.stdout], ran.stderr).toEqual([2, '']);
+  }));
+
   it('is listed in the help with its exits', () => fixture(async ({ cli }) => {
     const { code, stdout } = await cli(['--help']);
     expect(code).toBe(0);
     const [, listed] = /--require-success\n([\s\S]*?)\n  --verbose/.exec(stdout)!;
     expect(listed!.replace(/\s+/g, ' ').trim()).toBe(
       'exit 0 only when the turn\'s run ended in success, 3 when a run waits for your next message, ' +
-      'and 4 for any other settled turn; --json also prints "result"',
+      'and 4 for any other settled turn; --json also prints "result"; with --retry-uncertain it exits 0 or 4, never 3',
     );
   }));
 });

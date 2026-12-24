@@ -70,7 +70,7 @@ Two designs were weighed.
 - **A settled report of an interrupted turn exits `0` or `4`, never `3`.**
   Without the confirmation nothing establishes that the interrupted action ended well: a failed close or a failed count leaves the same healthy waiting run as a clean start.
   Such a report exits `4` whatever position it restored, though the run may have succeeded or may wait.
-  The next turn on a healthy waiting run reads it by the rule above and exits `3`.
+  A later live turn is read by the rule above, and exits `3` where it leaves the run waiting without a failure.
 - **Recovery goes by the valid confirmation found in storage.**
   A process lost before the save, a save that fails before it replaces the record, and an attempt run without the option leave none.
   A save that reports a failure after it replaced the record leaves one, and it holds.

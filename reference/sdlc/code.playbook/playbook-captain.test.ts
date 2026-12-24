@@ -19020,6 +19020,43 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
     return shell;
   };
 
+  /** A run that calls /docs with Boss's words, and ends in success however that call ends. */
+  const calling = (resumed: ResumeHook = async () => success()) => {
+    const returned: string[] = [];
+    const code = fakeCodeEntry(async (runtime, input) => {
+      const child = await runtime.ports!.callPlaybook({ callId: 'code:docs', playbookId: 'docs', text: input.text }, input.signal);
+      if (child.state === 'settled') {
+        returned.push(child.result.status);
+        return success();
+      }
+      const call = { callId: 'code:docs', playbookId: 'docs', childSessionId: child.childSessionId };
+      const state = playbookState('child', { tags: ['playbook.suspended'] });
+      runtime.snapshot = runtimeSnapshot('code', state, { turn: 1, suspendedCall: { ...call, stateId: 'child', text: input.text } });
+      return { ...suspendedResult(call), state };
+    }, undefined, undefined, async (runtime, input) => {
+      returned.push(input.result.status);
+      return resumed(runtime, input);
+    });
+    return { code, returned };
+  };
+  /** What a host saves of a turn, and the report the next process makes of it. */
+  const savedProgress = () => {
+    const progress: { snapshot: unknown; steps: { id: string }[]; positionStepId: null; confirmedCompletionId?: string } = { snapshot: null, steps: [], positionStepId: null };
+    return {
+      progress,
+      recordProgress: (async (change) => {
+        if (change.step) delete progress.confirmedCompletionId;
+        if (change.confirmedCompletionId) progress.confirmedCompletionId = change.confirmedCompletionId;
+        if (change.snapshot !== undefined) progress.snapshot = change.snapshot;
+        if (change.step) progress.steps.push(change.step);
+      }) as NonNullable<PlaybookCaptainDeps['recordProgress']>,
+      reportOf: (snapshot: PlaybookCaptainShellSnapshot, killed: typeof progress) => restoreInterruptedProgress({
+        state: 'uncertain', snapshot, effectLedger: snapshot.effectLedger, uncertain: { progress: killed },
+        structuralProjection: { catalog: { code: { command: 'code' }, docs: { command: 'docs' } } },
+      }, snapshot.effectLedger).report,
+    };
+  };
+
   it('reads each of the consecutive turns of one live shell by itself', async () => {
     const shell = await opened(fakeCodeEntry(obeys('code')));
     const seen: unknown[] = [];
@@ -19096,13 +19133,8 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
       async () => { if (kind === 'failed switch' || kind === 'failed child') throw new Error('The old run could not be closed.'); },
       async (runtime) => { Object.assign(runtime, { describeDelivery: () => ({ record: { scopeId: '40000000-0000-4000-8000-000000000001', milestones: [], boundaryIds: [] } }) }); });
     if (kind === 'failed counts') code.entry.summaryPolicy = { ...code.entry.summaryPolicy!, savedCountsLine: () => { throw new Error('The counts are unknown.'); } };
-    const progress: { snapshot: unknown; steps: { id: string }[]; positionStepId: null; confirmedCompletionId?: string } = { snapshot: null, steps: [], positionStepId: null };
-    const shell = makeShell([code, docs, fakePlaybookEntry('more', 'more', obeys('more'))], { recordProgress: async (change) => {
-      if (change.step) delete progress.confirmedCompletionId;
-      if (change.confirmedCompletionId) progress.confirmedCompletionId = change.confirmedCompletionId;
-      if (change.snapshot !== undefined) progress.snapshot = change.snapshot;
-      if (change.step) progress.steps.push(change.step);
-    } });
+    const { progress, recordProgress, reportOf } = savedProgress();
+    const shell = makeShell([code, docs, fakePlaybookEntry('more', 'more', obeys('more'))], { recordProgress });
     await shell.init!(stubSession().session);
     try {
       if (kind.includes('switch')) await settle(shell, '/docs wait');
@@ -19117,10 +19149,7 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
       expect(result).toBe(kind.startsWith('failed') ? 'not-succeeded' : 'succeeded');
       expect(killed!.steps).toMatchObject([{ kind: 'completion', result: { terminalOutcome: { kind: 'success' } } }]);
       expect(killed!.confirmedCompletionId).toBe('attempt' in evidence ? killed!.steps[0]!.id : undefined);
-      const { report } = restoreInterruptedProgress({
-        state: 'uncertain', snapshot, effectLedger: snapshot.effectLedger, uncertain: { progress: killed },
-        structuralProjection: { catalog: { code: { command: 'code' }, docs: { command: 'docs' } } },
-      }, snapshot.effectLedger);
+      const report = reportOf(snapshot, killed!);
       expect('attempt' in report ? { attempt: report.attempt } : {}).toEqual(evidence);
       expect(report.text).toContain('/code finished.');
       // The setting was that turn's alone.
@@ -19145,6 +19174,120 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
     try {
       expect(await settle(shell, '/code go')).toBe(result);
       expect(returned).toMatchObject({ status: 'ok', terminal: { kind: 'success' } });
+    } finally { await shell.dispose!(); }
+  });
+
+  // An immediate return hands the failed line to the caller as its call's
+  // failure; a resumed return leaves it with the shell's own action. A failure
+  // of no value reaches neither the caller nor Boss, so it is the turn's.
+  it.each([
+    ['at once', 'an error', new Error('The line could not be shown.'), 'error', 'succeeded'],
+    ['from a wait', 'an error', new Error('The line could not be shown.'), 'error', 'not-succeeded'],
+    ['at once', 'no value', undefined, 'ok', 'not-succeeded'],
+    ['from a wait', 'no value', undefined, 'ok', 'not-succeeded'],
+  ] as const)('reads a child\'s return %s whose line fails with %s, its caller ending in success', async (when, _what, value, told, result) => {
+    const later = when === 'from a wait';
+    const { code, returned } = calling();
+    const { progress, recordProgress, reportOf } = savedProgress();
+    const shell = makeShell([code, fakePlaybookEntry('docs', 'docs', obeys('docs'))], { recordProgress });
+    const session = stubSession();
+    const { emitStatus } = session.session;
+    session.session.emitStatus = async (message, data) => {
+      if (message === '◇ /docs returned to /code') throw value;
+      await emitStatus(message, data);
+    };
+    await shell.init!(session.session);
+    try {
+      if (later) expect(await settle(shell, '/code wait')).toBe('waiting');
+      const snapshot = shell.exportSnapshot()!;
+      progress.steps = [];
+      let killed: typeof progress | undefined;
+      shell.requireTurnSuccess!();
+      expect(await settle(shell, later ? 'finish' : '/code finish', stubContext([], (prompt) => {
+        if (isClosingReplyPrompt(prompt)) killed = structuredClone(progress);
+      }))).toBe(result);
+      expect(returned).toEqual([told]);
+      expect(killed!.steps.at(-1)).toMatchObject({ kind: 'completion' });
+      expect(reportOf(snapshot, killed!).attempt).toBe(result === 'succeeded' ? 'succeeded' : undefined);
+    } finally { await shell.dispose!(); }
+  });
+
+  it.each([
+    ['an error', new Error('The words were not read.')],
+    ['no value', undefined],
+  ])('reads words a nested run rejected with %s, its caller ending in success', async (_what, value) => {
+    const { code, returned } = calling();
+    const docs = fakePlaybookEntry('docs', 'docs', async (runtime, input) => {
+      if (input.text === 'wait') return park(runtime, 'docs');
+      throw value;
+    });
+    const shell = await opened(code, docs);
+    try {
+      expect(await settle(shell, '/code wait')).toBe('waiting');
+      expect(await settle(shell, 'finish')).toBe('not-succeeded');
+      expect(returned).toEqual(['error']);
+      expect(shell.exportSnapshot()!.mode).toBe('chat');
+    } finally { await shell.dispose!(); }
+  });
+
+  it('counts a reply rejected with no value, and a caller that so rejects the return of a dismissed child', async () => {
+    const { code } = calling(async (runtime) => {
+      const { state } = park(runtime, 'code');
+      runtime.describe = () => ({ state, pendingQuestions: [], actions: [] });
+      throw undefined;
+    });
+    const shell = await opened(code, fakePlaybookEntry('docs', 'docs', obeys('docs')));
+    try {
+      const mute = stubContext();
+      mute.context.emitReply = async () => { throw undefined; };
+      expect(await settle(shell, '/code finish', mute)).toBe('not-succeeded');
+      expect(await settle(shell, '/code wait')).toBe('waiting');
+      expect(await settle(shell, 'Stop that part.', stubContext([captainJson({ action: 'dismiss' })]))).toBe('not-succeeded');
+      expect(await settle(shell, 'Where is it?', stubContext(talk))).toBe('waiting');
+    } finally { await shell.dispose!(); }
+  });
+
+  // The caller breaks off beside its child's stop; the shell then repairs that
+  // stop, the child ends, and the caller goes on to its own success.
+  it.each([
+    ['an error', new Error('The caller broke off.')],
+    ['no value', undefined],
+  ])('lets automatic recovery make good a run that rejects with %s', async (_what, value) => {
+    const { code } = calling();
+    const createRuntime = code.entry.createRuntime;
+    code.entry.createRuntime = (options, host) => {
+      const runtime = createRuntime(options, host) as FakeRuntime;
+      const handle = runtime.handleBossInput.bind(runtime);
+      runtime.handleBossInput = async (input) => {
+        (input as { onAccepted?: () => void }).onAccepted?.();
+        await handle(input);
+        throw value;
+      };
+      return runtime;
+    };
+    const applied: string[] = [];
+    const docs = fakePlaybookEntry('docs', 'docs', obeys('docs'), undefined, async (runtime) => {
+      runtime.describe = () => ({
+        state: runtime.snapshot?.state ?? playbookState('ready'), pendingQuestions: [], actions: [{ id: 'retry', label: 'Retry' }],
+        recovery: { prompt: 'Prepare the step.', continuation: { kind: 'runtime', actionId: 'retry' } },
+      });
+      runtime.apply = async ({ actionId }) => {
+        applied.push(actionId);
+        return { disposition: 'executed', run: success() };
+      };
+    });
+    const capable = (entry: typeof docs.entry) => {
+      const capabilities = fakeHostCapabilities(entry, 'default-code-lease');
+      return { ...capabilities, repository: { ...capabilities.repository, acquire: vi.fn(async () => ({ assertOwner: async () => {}, release: async () => {} })) } };
+    };
+    const shell = makeShell([code, docs], {
+      abortPreparation: () => {},
+      hostCapabilities: { code: capable(code.entry), docs: capable(docs.entry) } as PlaybookCaptainDeps['hostCapabilities'],
+    });
+    await shell.init!(stubSession().session);
+    try {
+      expect(await settle(shell, '/code break', stubContext([captainJson({ status: 'ready', summary: 'The step can run again.' })]))).toBe('succeeded');
+      expect(applied).toEqual(['retry']);
     } finally { await shell.dispose!(); }
   });
 
@@ -19310,7 +19453,7 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
       ...(operation === 'restore' ? { restoredSession: true } : {}),
       readRunRecord: async () => {
         try { select(); } catch (error) { refused ??= error; }
-        return [];
+        return { entries: [] };
       },
     });
     const select = () => shell.selectInterruptedReport!('continue', { text: 'The run stopped.', attempt: 'succeeded', effects: [] });

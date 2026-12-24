@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No agent gets a subagent model you did not choose.** A new config names a primary model for each agent and no `subagentModel`, so it no longer delegates to the cheaper model earlier releases seeded; set `subagentModel` to a model name, such as `claude-opus-5-5` on Claude or `gpt-6.1-sol` on Codex, to delegate to one. With neither `subagentModel` nor `subagentEffort` set, Playbook sends no delegation setting on Claude, Codex or OpenCode: the agent receives no delegation instruction and its runtime delegates by its own defaults. An existing Claude agent that sets neither field therefore no longer gets Playbook's delegation setting: it no longer receives the instruction, its subagents are no longer forced onto its own model, and they run at its own effort again unless their own definition sets one. Set `subagentModel: inherit` to restore the earlier behavior. A `subagentEffort` set without a `subagentModel` selects `inherit` on Claude and Codex. Existing config files are not rewritten, so a `subagentModel` already in a file stays in effect, including one an earlier release seeded; remove the line to stop sending it. Hosts that share a config with an older Playbook treat Claude agents that set neither field differently until both upgrade. [DR-127](specs/decisions/127-a-subagent-model-is-the-users-choice.md)
 - Merging requires one fast job, `checks`. A release is started by dispatching the release workflow with its tag: it runs the full checks on that commit, creates the tag only after they pass, and publishes the tarball they checked. Pushing a tag no longer starts a release. [DR-126](specs/decisions/126-full-checks-before-the-tag.md)
 
+### Fixed
+
+- `playbook run` no longer exits `0` when an embedding host's own session store rejects the release of its lease without an error value. It exits `2`, as it already did for a rejection with an error. The command's own store is unaffected.
+
 ## [21.0.0] - 2026-12-13
 
 ### Added

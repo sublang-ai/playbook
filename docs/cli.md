@@ -272,7 +272,7 @@ esac
   is lost after that, `--retry-uncertain` exits `0`. Without a valid
   confirmation in the saved session, it exits `4`, whatever position it
   restores: the run may have finished, or may be waiting for you. Read the
-  reply. The next turn on a run that waits exits `3` again.
+  reply. A later turn that leaves the run waiting without a failure exits `3`.
 - If a close as delivered is interrupted before settlement, recovery restores
   the previous stopped run and does not claim success.
 - Upgrade every host that shares a session store together. An older Playbook

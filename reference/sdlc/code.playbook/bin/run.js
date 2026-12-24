@@ -2080,7 +2080,8 @@ async function releaseLease(lease) {
     return undefined;
   } catch (error) {
     await reportHeadlessReplay(replayChannel);
-    return error;
+    // Every caller reads a failed release by its value, so it always has one.
+    return error ?? new Error(`the release rejected with ${error}`);
   }
 }
 
@@ -2242,7 +2243,8 @@ function runHelpText(userConfigPath) {
     "  --require-success",
     "                   exit 0 only when the turn's run ended in success, 3",
     "                   when a run waits for your next message, and 4 for any",
-    '                   other settled turn; --json also prints "result"',
+    '                   other settled turn; --json also prints "result";',
+    "                   with --retry-uncertain it exits 0 or 4, never 3",
     "  --verbose        print Captain telemetry topics to stderr",
     "  -h, --help       print this help without reading input or config",
     "",
