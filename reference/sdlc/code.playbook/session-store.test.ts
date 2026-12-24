@@ -7334,19 +7334,20 @@ describe('the confirmed completion in the progress journal (recovery-18, DR-129)
   const ended = completion('60000000-0000-4000-8000-0000000000c1', 'success');
   const confirmed = { confirmedCompletionId: ended.id };
 
-  async function beginEndingTurn() {
+  async function beginEndingTurn(change: object = {}) {
     const { sessionsDir } = await fixtureDir();
     const lease = await fixedStore(sessionsDir, tokenO).acquire(sessionId);
     const execution = executionProjection();
-    const baseline = await lease.initializeSettledWithPredecessor(freshBoundary(execution));
+    const boundary = freshBoundary(execution);
+    const baseline = await lease.initializeSettledWithPredecessor({ ...boundary, snapshot: { ...boundary.snapshot, ...change } });
     await lease.beginTurn({ input: 'finish', attemptId: attempt1, attemptedExecutionProjection: execution });
     const position = { ...baseline.snapshot, issuedSessionIds: [...baseline.snapshot.issuedSessionIds, frameRuntimeId] };
     const progress = async () => (await lease.read()).uncertain.progress;
     return { sessionsDir, lease, baseline, execution, position, progress };
   }
 
-  it('keeps it across a closing position, a reopen and a retry, and drops it at a further step or run and at settlement', async () => {
-    const { sessionsDir, lease, execution, position, progress } = await beginEndingTurn();
+  it('keeps it across a closing position, and drops it at a further step or run', async () => {
+    const { lease, position, progress } = await beginEndingTurn();
     await lease.recordProgress({ snapshot: position, step: ended });
     const before = await progress();
     expect(before).toEqual({ snapshot: position, positionStepId: null, steps: [ended] });
@@ -7360,15 +7361,29 @@ describe('the confirmed completion in the progress journal (recovery-18, DR-129)
     expect(await progress()).toEqual({ ...before, snapshot: null });
     await lease.recordProgress({ snapshot: position });
     await lease.recordProgress(confirmed);
+    const reached = await progress();
     const later = { id: '60000000-0000-4000-8000-0000000000c4', kind: 'script', stateId: 'validate', runtimeSessionId: frameRuntimeId, playbookId: 'code' };
     await lease.recordProgress({ snapshot: position, step: later });
     expect(await progress()).toEqual({ ...before, positionStepId: later.id, steps: [ended, later] });
+    // With that step unfinished, or finished after the root, it holds no more.
+    await expect(lease.recordProgress(confirmed)).rejects.toThrow(/must name the last step/);
+    await lease.recordProgress({ snapshot: position, step: { ...later, result: { status: 'ok' } } });
+    await expect(lease.recordProgress(confirmed)).rejects.toThrow(/must name the last step/);
+    await lease.release();
+    expect(reached).toEqual({ ...before, ...confirmed });
+  });
+
+  it('keeps it across a reopen and a retry, and drops it at settlement', async () => {
+    const { sessionsDir, lease, execution, position, progress } = await beginEndingTurn();
+    await lease.recordProgress({ snapshot: position, step: ended });
     await lease.recordProgress(confirmed);
+    const saved = await progress();
+    expect(saved).toMatchObject(confirmed);
     await lease.release();
 
     const reopened = await fixedStore(sessionsDir, tokenN).acquire(sessionId);
     await reopened.beginRetry({ expectedAttemptId: attempt1, nextAttemptId: attempt2 });
-    expect((await reopened.read()).uncertain.progress).toMatchObject({ steps: [ended, later], ...confirmed });
+    expect((await reopened.read()).uncertain.progress).toEqual(saved);
     const settled = await reopened.settle({
       attemptId: attempt2, unresolvedEffects: [],
       snapshot: { ...shellSnapshot(execution, 1), issuedSessionIds: position.issuedSessionIds },
@@ -7377,18 +7392,60 @@ describe('the confirmed completion in the progress journal (recovery-18, DR-129)
     await reopened.release();
   });
 
+  it('takes it only for the root its attempt continued or started', async () => {
+    const chat = shellSnapshot();
+    const issued = [captainRuntimeId, frameRuntimeId];
+    for (const [change, runtimeSessionId, accepted] of [
+      [{}, frameRuntimeId, true],
+      [engagedSnapshot(), frameRuntimeId, true],
+      // A run that ended in an earlier turn, and the Captain, are neither.
+      [{ issuedSessionIds: issued }, frameRuntimeId, false],
+      [{}, captainRuntimeId, false],
+    ] as const) {
+      const { lease } = await beginEndingTurn(change);
+      await lease.recordProgress({ snapshot: { ...chat, issuedSessionIds: issued }, step: { ...ended, runtimeSessionId } });
+      const write = lease.recordProgress(confirmed);
+      if (accepted) await write;
+      else await expect(write).rejects.toThrow(/its attempt continued or started/);
+      await lease.release();
+    }
+  });
+
+  // DR-129: hosts that share a store upgrade together. This release also
+  // refuses the `reportedEvidence` that snapshots gained later, so the records
+  // compared here omit it, as the current validator still allows.
+  it('is refused by the validator of an earlier release, which takes the same record without it', async () => {
+    const earlier = await import(new URL('../../../node_modules/playbook-v20/reference/sdlc/code.playbook/bin/session-store.js', import.meta.url).href);
+    const { lease, position } = await beginEndingTurn();
+    await lease.recordProgress({ snapshot: position, step: ended });
+    const older = async () => {
+      const record = structuredClone(await lease.read());
+      delete record.snapshot.reportedEvidence;
+      delete record.uncertain.progress.snapshot.reportedEvidence;
+      validateCaptainSessionRecord(record);
+      return record;
+    };
+    const plain = await older();
+    expect(earlier.validateCaptainSessionRecord(plain)).toEqual(plain);
+    await lease.recordProgress(confirmed);
+    const marked = await older();
+    expect(marked.uncertain.progress).toEqual({ ...plain.uncertain.progress, ...confirmed });
+    expect(() => earlier.validateCaptainSessionRecord(marked)).toThrow('Captain progress has unknown field "confirmedCompletionId"');
+    await lease.release();
+  });
+
   it('refuses it beside another change, for another step or outcome, and without the position that ended the root', async () => {
     const { lease, baseline, position, progress } = await beginEndingTurn();
-    await expect(lease.recordProgress(confirmed)).rejects.toThrow(/last completed root/);
+    await expect(lease.recordProgress(confirmed)).rejects.toThrow(/must name the last step/);
     await expect(lease.recordProgress({ snapshot: position, step: ended, ...confirmed })).rejects.toThrow(/a write of its own/);
-    for (const [snapshot, reason] of [[null, /saved chat position/], [baseline.snapshot, /issued its root/]] as const) {
+    for (const [snapshot, reason] of [[null, /saved chat position/], [baseline.snapshot, /continued or started/]] as const) {
       await lease.recordProgress({ snapshot, step: ended });
       await expect(lease.recordProgress(confirmed)).rejects.toThrow(reason);
     }
     await lease.recordProgress({ snapshot: position });
     const saved = await progress();
     for (const confirmedCompletionId of [null, 'not-a-uuid', '60000000-0000-4000-8000-0000000000c9']) {
-      await expect(lease.recordProgress({ confirmedCompletionId } as any)).rejects.toThrow(/last completed root/);
+      await expect(lease.recordProgress({ confirmedCompletionId } as any)).rejects.toThrow(/must name the last step/);
     }
     expect(await progress()).toEqual(saved);
     // Only the last root that ended counts, and only its success.
@@ -7396,7 +7453,7 @@ describe('the confirmed completion in the progress journal (recovery-18, DR-129)
       const other = completion(`60000000-0000-4000-8000-0000000000${id}`, kind);
       await lease.recordProgress({ snapshot: position, step: other });
       for (const step of [ended, other]) {
-        await expect(lease.recordProgress({ confirmedCompletionId: step.id })).rejects.toThrow(/last completed root/);
+        await expect(lease.recordProgress({ confirmedCompletionId: step.id })).rejects.toThrow(/must name the last step/);
       }
     }
     await lease.release();

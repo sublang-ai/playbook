@@ -209,11 +209,11 @@ export interface ProgressChange {
 export interface InterruptedReport {
   text: string;
   /**
-   * recovery-27: what the interrupted record shows and the restored position
-   * does not: its message was never processed, or its saved progress confirms
-   * that its root ended in success.
+   * recovery-27: the interrupted attempt's saved progress confirms that its
+   * root ended in success. A report without it never reads as succeeded or
+   * waiting.
    */
-  attempt?: 'unprocessed' | 'succeeded';
+  attempt?: 'succeeded';
   delivery?: DeliveryProjection;
   /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
   investigation?: { readonly rootSessionId: string; readonly diagnosis?: string; readonly failure?: string };
@@ -5396,6 +5396,8 @@ export function createPlaybookCaptainShell(
   const presentTerminalOutputFor = deps.presentTerminalOutputFor;
   let nextTurnAttachments: readonly SessionAssetRef[] = [];
   let nextTurnRequiresSuccess = false;
+  /** `init` or `restore` has done its last work, the run record's read included. */
+  let setupReturned = false;
   let pendingAttachments: readonly SessionAssetRef[] = [];
   const mergeAttachments = (...groups: readonly (readonly SessionAssetRef[])[]) => [...new Map(groups.flat().map((reference) => [reference.assetId, reference])).values()];
   const attachmentPaths = async (references: readonly SessionAssetRef[] | undefined, signal: AbortSignal) => {
@@ -7676,7 +7678,12 @@ export function createPlaybookCaptainShell(
                 );
         }
       }
-      if (removalError !== undefined) throw removalError;
+      if (removalError !== undefined) {
+        // playbook-captain-106: however its caller takes the call's result, a
+        // child that failed to close is the turn's failure.
+        if (activeTurn && frame.parent) activeTurn.lastingFailure = true;
+        throw removalError;
+      }
     })();
     frame.removal = { reason, promise: operation };
     return { claimed: true, reason, promise: operation };
@@ -8031,7 +8038,6 @@ export function createPlaybookCaptainShell(
             stateFailure(`cleanup after ${frameLabel(child)}`, failureOf(error)),
           );
         }
-        if (activeTurn) activeTurn.lastingFailure = true;
         effectiveResult = {
           status: context.signal.aborted ? 'aborted' : 'error',
           playbookId: child.entry.id,
@@ -12952,15 +12958,16 @@ export function createPlaybookCaptainShell(
     unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[],
   ): PlaybookCaptainTurnResult => {
     const status = turn.report?.status;
-    const attempt = turn.interruptedReport?.attempt;
+    // recovery-27: the saved progress keeps no failure of the interrupted
+    // action, so its report reads as succeeded where confirmed, else as not.
+    const confirmed = turn.interruptedReport?.attempt === 'succeeded' && rootFrame() === undefined;
     if (
       status === 'rejected' ||
       status === 'failed' ||
       turn.lastingFailure === true ||
       turn.inputRefused === true ||
       unresolvedEffects.length > 0 ||
-      attempt === 'unprocessed' ||
-      turn.interruptedReport?.investigation?.failure !== undefined ||
+      (turn.interruptedReport !== undefined && !confirmed) ||
       // A held call and a parked failure both leave the leaf at a stop, where
       // no root can have ended.
       leafAtStop() ||
@@ -12968,7 +12975,7 @@ export function createPlaybookCaptainShell(
     ) {
       return 'not-succeeded';
     }
-    if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || (attempt === 'succeeded' && rootFrame() === undefined)) {
+    if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || confirmed) {
       return 'succeeded';
     }
     return leafFrame() !== undefined && mode === 'engaged.parked'
@@ -13295,6 +13302,7 @@ export function createPlaybookCaptainShell(
     }
     // troubleshooting-6: the restored shell reads the record it reaches.
     await foldRunRecord();
+    setupReturned = true;
   };
 
   const installRetainedGenerations = async (
@@ -13429,6 +13437,7 @@ export function createPlaybookCaptainShell(
       }
       // troubleshooting-6: the installed shell reads the record it reaches.
       await foldRunRecord();
+      setupReturned = true;
     },
 
     exportSnapshot: exportShellSnapshot,
@@ -13453,7 +13462,7 @@ export function createPlaybookCaptainShell(
       nextTurnRequiresSuccess = true;
     },
     selectInterruptedReport(input, value) {
-      if (lifecycle !== 'ready' || terminallyDisposed) {
+      if (!setupReturned || lifecycle !== 'ready' || terminallyDisposed) {
         throw new Error('An interruption report requires an initialized or restored Captain shell that is ready');
       }
       if (activeTurn) throw new Error('A Captain turn is already active');
@@ -13470,8 +13479,8 @@ export function createPlaybookCaptainShell(
         report = { ...report, delivery: captured as unknown as DeliveryProjection };
       }
       const { attempt } = report;
-      if (attempt !== undefined && attempt !== 'unprocessed' && attempt !== 'succeeded') {
-        throw new TypeError('Interrupted report attempt must be "unprocessed" or "succeeded"');
+      if (attempt !== undefined && attempt !== 'succeeded') {
+        throw new TypeError('Interrupted report attempt must be "succeeded"');
       }
       if (attempt === 'succeeded' && (mode !== 'chat' || rootFrame() !== undefined)) {
         throw new TypeError('Interrupted report attempt "succeeded" requires that no run stands in the restored position');

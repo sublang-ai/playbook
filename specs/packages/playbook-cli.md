@@ -189,6 +189,7 @@ Where the user passes `--require-success` to `playbook run`, for a new, continue
 - `result` shall carry only the word above: no playbook id, state id, control result or player output.
 - The command shall require success of the shell for that turn before it submits the turn's input [[playbook-captain-106](playbook-captain.md#playbook-captain-106)].
 - The command shall derive the result from nothing else, the trace included, and shall write neither it nor the option to a session record.
+- A settled `--retry-uncertain` turn shall exit `0` or `4`, never `3`: it reports an attempt whose success is confirmed or is not [[recovery-27](recovery.md#recovery-27)].
 - With `--discard-uncertain`, which presents no turn, the option shall be refused with a diagnostic, exit `1`, empty stdout and an unchanged session.
 - `playbook run --help` shall list the option with its exits `0`, `3` and `4` and the added `result` key.
 - Without the option, a settled and presented turn shall exit `0` whatever the shell's result, with the output of [[playbook-cli-18](#playbook-cli-18)].
@@ -1453,7 +1454,7 @@ When the integration suite runs the `playbook run` command over the real Captain
 
 | Turn | Required observation |
 | --- | --- |
-| A new, a continued and a restored turn whose shell result is each of `succeeded`, `waiting` and `not-succeeded`, under `--require-success` | Exits `0`, `3` and `4`, and `--json` prints exactly `sessionId`, `reply` and the matching `result` [[playbook-cli-121](#playbook-cli-121)]. |
+| A new and a continued turn whose shell result is each of `succeeded`, `waiting` and `not-succeeded`, and a restored turn whose result is each of `succeeded` and `not-succeeded`, under `--require-success` | Exits `0`, `3` and `4` by that result, and `--json` prints exactly `sessionId`, `reply` and the matching `result` [[playbook-cli-121](#playbook-cli-121)]. |
 | The same outcomes without the option | Exit `0`, and `--json` prints exactly `sessionId` and `reply` [[playbook-cli-18](#playbook-cli-18)] [[playbook-cli-121](#playbook-cli-121)]. |
 | Plain output under the option | Exactly the reply that `--json` names and one line feed on every settled exit [[playbook-cli-18](#playbook-cli-18)] [[playbook-cli-121](#playbook-cli-121)]. |
 | The session record of a turn run with the option and of the same turn run without it | Settled, the same members, neither naming a result or a confirmation. Interrupted at the closing reply, `confirmedCompletionId` under the option alone [[playbook-cli-121](#playbook-cli-121)]. |

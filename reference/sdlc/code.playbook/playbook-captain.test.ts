@@ -19078,10 +19078,11 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
     ['a switch from a run that failed to close', 'failed switch', {}],
     ['a clean nested call', 'nested', { attempt: 'succeeded' }],
     ['a nested call whose delivery its caller refused', 'failed handoff', {}],
+    ['a nested call whose child failed to close', 'failed child', {}],
     ['a root whose counts could not be stated', 'failed counts', {}],
   ] as const)('gives the reporting turn of %s its evidence', async (_name, kind, evidence) => {
     const code = fakeCodeEntry(async (runtime, input) => {
-      if (kind === 'nested' || kind === 'failed handoff') {
+      if (kind === 'nested' || kind === 'failed handoff' || kind === 'failed child') {
         await runtime.ports!.callPlaybook({ callId: 'code:docs', playbookId: 'docs', text: 'finish' }, input.signal);
       }
       if (kind === 'failed counts') {
@@ -19092,7 +19093,7 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
       if (kind === 'failed handoff') Object.assign(runtime, { acceptChildDelivery: () => { throw new Error('The delivery does not match.'); } });
     });
     const docs = fakePlaybookEntry('docs', 'docs', obeys('docs'),
-      async () => { if (kind === 'failed switch') throw new Error('The old run could not be closed.'); },
+      async () => { if (kind === 'failed switch' || kind === 'failed child') throw new Error('The old run could not be closed.'); },
       async (runtime) => { Object.assign(runtime, { describeDelivery: () => ({ record: { scopeId: '40000000-0000-4000-8000-000000000001', milestones: [], boundaryIds: [] } }) }); });
     if (kind === 'failed counts') code.entry.summaryPolicy = { ...code.entry.summaryPolicy!, savedCountsLine: () => { throw new Error('The counts are unknown.'); } };
     const progress: { snapshot: unknown; steps: { id: string }[]; positionStepId: null; confirmedCompletionId?: string } = { snapshot: null, steps: [], positionStepId: null };
@@ -19251,12 +19252,17 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
       shell.exportSettlement();
       expect(shell.describeTurnResult!()).toBe('not-succeeded');
       shell.selectInterruptedReport!('again', report);
-      report.attempt = 'unprocessed';
+      delete report.attempt;
       expect(await settle(shell, 'again')).toBe('succeeded');
 
       expect(await settle(shell, '/code wait')).toBe('waiting');
       expect(() => shell.selectInterruptedReport!('more', { ...report, attempt: 'succeeded' })).toThrow(/no run stands/);
       expect(() => shell.selectInterruptedReport!('more', { ...report, attempt: 'done' as never })).toThrow(/attempt/);
+      // Nothing establishes how the interrupted action ended, so its report
+      // never reads the healthy run it restored. The next turn does.
+      shell.selectInterruptedReport!('more', report);
+      expect(await settle(shell, 'more')).toBe('not-succeeded');
+      expect(await settle(shell, 'Where is it?', stubContext(talk))).toBe('waiting');
     } finally { await shell.dispose!(); }
   });
 
@@ -19293,6 +19299,28 @@ describe('the result of a settled turn (playbook-captain-106)', () => {
       expect(select).toThrow(/no run stands/);
       expect(await settle(restored, 'continue', stubContext(talk))).toBe('waiting');
     } finally { await restoring; await restored.dispose!(); }
+  });
+
+  it.each(['init', 'restore'] as const)('takes no interruption report during the last read of %s', async (operation) => {
+    const settled = await opened(fakeCodeEntry(obeys('code')));
+    const saved = JSON.parse(JSON.stringify(settled.exportSnapshot())) as PlaybookCaptainShellSnapshot;
+    await settled.dispose!();
+    let refused: unknown;
+    const shell: ReturnType<typeof makeShell> = makeShell(fakeCodeEntry(obeys('code')), {
+      ...(operation === 'restore' ? { restoredSession: true } : {}),
+      readRunRecord: async () => {
+        try { select(); } catch (error) { refused ??= error; }
+        return [];
+      },
+    });
+    const select = () => shell.selectInterruptedReport!('continue', { text: 'The run stopped.', attempt: 'succeeded', effects: [] });
+    try {
+      if (operation === 'init') await shell.init!(stubSession().session);
+      else await shell.restore(stubSession([{ id: 'code-coder', adapter: 'claude' }, { id: 'code-reviewer', adapter: 'codex' }]).session, saved);
+      expect(refused).toMatchObject({ message: expect.stringContaining('ready') });
+      select();
+      expect(await settle(shell, 'continue')).toBe('succeeded');
+    } finally { await shell.dispose!(); }
   });
 });
 

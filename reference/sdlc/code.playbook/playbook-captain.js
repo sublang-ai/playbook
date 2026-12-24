@@ -3202,6 +3202,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     const presentTerminalOutputFor = deps.presentTerminalOutputFor;
     let nextTurnAttachments = [];
     let nextTurnRequiresSuccess = false;
+    /** `init` or `restore` has done its last work, the run record's read included. */
+    let setupReturned = false;
     let pendingAttachments = [];
     const mergeAttachments = (...groups) => [...new Map(groups.flat().map((reference) => [reference.assetId, reference])).values()];
     const attachmentPaths = async (references, signal) => {
@@ -5051,8 +5053,13 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                             : new AggregateError([removalError, stackError], 'nested playbook frame removal failed');
                 }
             }
-            if (removalError !== undefined)
+            if (removalError !== undefined) {
+                // playbook-captain-106: however its caller takes the call's result, a
+                // child that failed to close is the turn's failure.
+                if (activeTurn && frame.parent)
+                    activeTurn.lastingFailure = true;
                 throw removalError;
+            }
         })();
         frame.removal = { reason, promise: operation };
         return { claimed: true, reason, promise: operation };
@@ -5368,8 +5375,6 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 if (runFailureFacts) {
                     runFailureFacts.push(stateFailure(`cleanup after ${frameLabel(child)}`, failureOf(error)));
                 }
-                if (activeTurn)
-                    activeTurn.lastingFailure = true;
                 effectiveResult = {
                     status: context.signal.aborted ? 'aborted' : 'error',
                     playbookId: child.entry.id,
@@ -9629,21 +9634,22 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     /** playbook-captain-106: the first matching row decides. */
     const establishTurnResult = (turn, unresolvedEffects) => {
         const status = turn.report?.status;
-        const attempt = turn.interruptedReport?.attempt;
+        // recovery-27: the saved progress keeps no failure of the interrupted
+        // action, so its report reads as succeeded where confirmed, else as not.
+        const confirmed = turn.interruptedReport?.attempt === 'succeeded' && rootFrame() === undefined;
         if (status === 'rejected' ||
             status === 'failed' ||
             turn.lastingFailure === true ||
             turn.inputRefused === true ||
             unresolvedEffects.length > 0 ||
-            attempt === 'unprocessed' ||
-            turn.interruptedReport?.investigation?.failure !== undefined ||
+            (turn.interruptedReport !== undefined && !confirmed) ||
             // A held call and a parked failure both leave the leaf at a stop, where
             // no root can have ended.
             leafAtStop() ||
             leafParkedOnFailure()) {
             return 'not-succeeded';
         }
-        if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || (attempt === 'succeeded' && rootFrame() === undefined)) {
+        if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || confirmed) {
             return 'succeeded';
         }
         return leafFrame() !== undefined && mode === 'engaged.parked'
@@ -9921,6 +9927,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         // troubleshooting-6: the restored shell reads the record it reaches.
         await foldRunRecord();
+        setupReturned = true;
     };
     const installRetainedGenerations = async (generations, reported) => {
         if (lifecycle !== 'ready' || terminallyDisposed) {
@@ -10032,6 +10039,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             }
             // troubleshooting-6: the installed shell reads the record it reaches.
             await foldRunRecord();
+            setupReturned = true;
         },
         exportSnapshot: exportShellSnapshot,
         exportSettlement,
@@ -10049,7 +10057,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             nextTurnRequiresSuccess = true;
         },
         selectInterruptedReport(input, value) {
-            if (lifecycle !== 'ready' || terminallyDisposed) {
+            if (!setupReturned || lifecycle !== 'ready' || terminallyDisposed) {
                 throw new Error('An interruption report requires an initialized or restored Captain shell that is ready');
             }
             if (activeTurn)
@@ -10068,8 +10076,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 report = { ...report, delivery: captured };
             }
             const { attempt } = report;
-            if (attempt !== undefined && attempt !== 'unprocessed' && attempt !== 'succeeded') {
-                throw new TypeError('Interrupted report attempt must be "unprocessed" or "succeeded"');
+            if (attempt !== undefined && attempt !== 'succeeded') {
+                throw new TypeError('Interrupted report attempt must be "succeeded"');
             }
             if (attempt === 'succeeded' && (mode !== 'chat' || rootFrame() !== undefined)) {
                 throw new TypeError('Interrupted report attempt "succeeded" requires that no run stands in the restored position');

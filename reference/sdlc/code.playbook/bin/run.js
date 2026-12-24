@@ -1130,7 +1130,7 @@ export function restoreInterruptedProgress(record, ledger) {
   const report = {
     // recovery-27: a completion alone was saved before its turn's action had
     // finished. Only its confirmation, which the store checked, claims success.
-    ...(noWork ? { attempt: 'unprocessed' } : progress?.confirmedCompletionId === undefined ? {} : { attempt: 'succeeded' }),
+    ...(progress?.confirmedCompletionId === undefined ? {} : { attempt: 'succeeded' }),
     ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
     effects: projectUnresolvedEffects(current, [

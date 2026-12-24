@@ -246,7 +246,7 @@ also the key `result`, names the first of these that holds:
 | Exit | `result` | The turn |
 | --- | --- | --- |
 | `1`, `2` or a signal | none | the command, session record or output failed, as without the option |
-| `4` | `not-succeeded` | its action was refused, failed or aborted; the run did not accept your message; repository work is unresolved or a player's call is held; or, for an interrupted turn, its message never ran, its investigation failed, or its position was lost with no record that the run ended |
+| `4` | `not-succeeded` | its action was refused, failed or aborted; the run did not accept your message; repository work is unresolved or a player's call is held; or it reports an interrupted turn whose success was not confirmed |
 | `0` | `succeeded` | the run you started ended in success, or was closed as delivered |
 | `3` | `waiting` | a run is still engaged with no failure and waits for your answer or next message |
 | `4` | `not-succeeded` | anything else: the run ended in failure, stopped on a failure or was given up, or no run was engaged |
@@ -269,9 +269,12 @@ esac
 - Pass the option on the first attempt too, not only with `--retry-uncertain`. A
   turn run under it saves a confirmation once its run has ended in success and
   the turn's action has finished, just before the closing reply. If the process
-  is lost after that, `--retry-uncertain` exits `0`. If it is lost earlier, or
-  the interrupted attempt ran without the option, it exits `4` even when the
-  run had finished; the reply says so.
+  is lost after that, `--retry-uncertain` exits `0`. Without a valid
+  confirmation in the saved session, it exits `4`, whatever position it
+  restores: the run may have finished, or may be waiting for you. Read the
+  reply. The next turn on a run that waits exits `3` again.
+- If a close as delivered is interrupted before settlement, recovery restores
+  the previous stopped run and does not claim success.
 - Upgrade every host that shares a session store together. An older Playbook
   refuses an interrupted session that holds this confirmation.
 - `--discard-uncertain` presents no turn and refuses the option.

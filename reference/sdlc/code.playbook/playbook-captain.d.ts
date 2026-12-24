@@ -79,11 +79,11 @@ export interface ProgressChange {
 export interface InterruptedReport {
     text: string;
     /**
-     * recovery-27: what the interrupted record shows and the restored position
-     * does not: its message was never processed, or its saved progress confirms
-     * that its root ended in success.
+     * recovery-27: the interrupted attempt's saved progress confirms that its
+     * root ended in success. A report without it never reads as succeeded or
+     * waiting.
      */
-    attempt?: 'unprocessed' | 'succeeded';
+    attempt?: 'succeeded';
     delivery?: DeliveryProjection;
     /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
     investigation?: {

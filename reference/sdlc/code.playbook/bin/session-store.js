@@ -3882,12 +3882,20 @@ function validateCanonicalCaptainSessionRecord(
 
       }
       if (Object.hasOwn(progress, 'confirmedCompletionId')) {
-        const completion = progress.steps.findLast((step) => step.kind === 'completion');
-        if (completion === undefined || completion.id !== progress.confirmedCompletionId || completion.result.terminalOutcome?.kind !== 'success') {
-          throw new Error('Captain progress confirmedCompletionId must name the last completed root, ended in success');
+        const completion = progress.steps.at(-1);
+        if (completion?.kind !== 'completion' || completion.id !== progress.confirmedCompletionId || completion.result.terminalOutcome?.kind !== 'success') {
+          throw new Error('Captain progress confirmedCompletionId must name the last step, a completed root that ended in success');
         }
-        if (progress.snapshot?.mode !== 'chat' || progress.snapshot.frames?.length || !progress.snapshot.issuedSessionIds.includes(completion.runtimeSessionId)) {
-          throw new Error('Captain progress confirmedCompletionId requires a saved chat position that issued its root');
+        const position = progress.snapshot;
+        if (position?.mode !== 'chat' || position.frames?.length || progress.positionStepId != null) {
+          throw new Error('Captain progress confirmedCompletionId requires a saved chat position with no unfinished step');
+        }
+        // The attempt ended the root it found engaged or one it started itself;
+        // the pre-turn snapshot had issued every earlier run and the Captain.
+        const root = completion.runtimeSessionId;
+        if (!position.issuedSessionIds.includes(root) ||
+            (root !== snapshot.frames?.[0]?.sessionId && snapshot.issuedSessionIds.includes(root))) {
+          throw new Error('Captain progress confirmedCompletionId requires the root of a run that its attempt continued or started');
         }
       }
     }
