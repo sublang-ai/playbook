@@ -206,6 +206,12 @@ export interface ProgressChange {
 }
 export interface InterruptedReport {
   text: string;
+  /**
+   * recovery-27: what the interrupted record shows and the restored position
+   * does not: its message was never processed, or its root ended at a success
+   * terminal.
+   */
+  attempt?: 'unprocessed' | 'succeeded';
   delivery?: DeliveryProjection;
   /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
   investigation?: { readonly rootSessionId: string; readonly diagnosis?: string; readonly failure?: string };
@@ -493,6 +499,9 @@ export interface PlaybookCaptainSettlement {
   readonly unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[];
 }
 
+/** Where the work of one settled Boss turn stands (playbook-captain-106). */
+type PlaybookCaptainTurnResult = 'succeeded' | 'waiting' | 'not-succeeded';
+
 /** tmux and headless front ends share this one durable Captain shell API. */
 export interface PlaybookCaptainShell extends Captain {
   /** Bind already-owned evidence to the next visible Boss turn without changing its text. */
@@ -519,6 +528,11 @@ export interface PlaybookCaptainShell extends Captain {
   describeRuntimeActions?(): readonly PlaybookControlAction[];
   /** The active root's scoped proof, folded over its currently owned calls. */
   describeRootDelivery?(): PlaybookDeliveryRecord | undefined;
+  /**
+   * The settled turn's result, established once at its first settlement export
+   * and saved nowhere; `undefined` where no turn settled.
+   */
+  describeTurnResult?(): PlaybookCaptainTurnResult | undefined;
   /**
    * Select one currently advertised runtime action as the next Boss turn's
    * decision and return that turn's Boss text, which the host submits through
@@ -911,6 +925,8 @@ interface ActiveTurn {
   startedEngagement?: boolean;
   countedSummary?: ActiveTurnSummary;
   readonly interruptedReport?: InterruptedReport;
+  /** playbook-captain-106: a root run ended at a success terminal in this turn. */
+  rootSucceeded?: true;
   readonly progressBase?: PlaybookCaptainShellSnapshot;
   readonly preTurnScopes?: readonly SavedDeliveryScope[];
   /** Pre-turn scopes handed back to this still-live caller during the attempt. */
@@ -5392,6 +5408,10 @@ export function createPlaybookCaptainShell(
         readonly evidence: readonly LedgerFactEvidence[];
       }
     | undefined;
+  // playbook-captain-106: the settled turn whose result its first complete
+  // settlement export establishes, and that result until the next turn.
+  let resultTurn: ActiveTurn | undefined;
+  let turnResult: PlaybookCaptainTurnResult | undefined;
   deps = {};
   const buildCurrentEnablements = async (): Promise<BuiltRegistry> => {
     const hostCapabilities = pendingHostCapabilities;
@@ -8115,6 +8135,7 @@ export function createPlaybookCaptainShell(
             terminalText = text;
           }
         }
+        if (activeTurn && result.terminal?.kind === 'success') activeTurn.rootSucceeded = true;
         await runEffect(() => disposeStack('final', result.terminal?.kind === 'failure'));
         if (activeTurn && terminalText !== undefined) activeTurn.terminalText = terminalText;
         try { await saveProgress(undefined, { id: randomUUID(), kind: 'completion', stateId: result.state.stateId ?? result.terminal?.stateId ?? 'completed', runtimeSessionId: frame.sessionId, playbookId: frame.entry.id, result: snapshotJsonValue({ state: result.state, retention, ...(description === undefined ? {} : { description }), ...(result.terminal === undefined ? {} : { terminalOutcome: result.terminal }) }) }, false); }
@@ -12876,6 +12897,32 @@ export function createPlaybookCaptainShell(
       });
   };
 
+  /** playbook-captain-106: the first matching row decides. */
+  const establishTurnResult = (
+    turn: ActiveTurn,
+    unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[],
+  ): PlaybookCaptainTurnResult => {
+    const status = turn.report?.status;
+    const attempt = turn.interruptedReport?.attempt;
+    if (
+      status === 'rejected' ||
+      status === 'failed' ||
+      unresolvedEffects.length > 0 ||
+      attempt === 'unprocessed' ||
+      // A held call and a parked failure both leave the leaf at a stop, where
+      // no root can have ended.
+      leafAtStop()
+    ) {
+      return 'not-succeeded';
+    }
+    if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || attempt === 'succeeded') {
+      return 'succeeded';
+    }
+    return leafFrame() !== undefined && mode === 'engaged.parked'
+      ? 'waiting'
+      : 'not-succeeded';
+  };
+
   const exportSettlement = (): PlaybookCaptainSettlement | undefined => {
     if (!retentionSettlementReady || abandonmentSettlementUnsafe) {
       return undefined;
@@ -12886,6 +12933,9 @@ export function createPlaybookCaptainShell(
     // agrees, and the shell goes on from it.
     const decision = settlementDecision;
     settlementDecision = undefined;
+    if (decision !== undefined && (!decision.returned || decision.signal.aborted)) {
+      resultTurn = undefined;
+    }
     if (
       decision !== undefined &&
       decision.returned &&
@@ -12907,7 +12957,7 @@ export function createPlaybookCaptainShell(
     try { updates = captureRetentionUpdates(snapshot); } catch { return undefined; }
     for (const update of updates) applyRetentionUpdateToCatalog(update);
     releaseUnusedJobs([]);
-    return snapshotJsonValue(
+    const settlement = snapshotJsonValue(
       {
         snapshot,
         retentionUpdates: updates,
@@ -12915,6 +12965,11 @@ export function createPlaybookCaptainShell(
       },
       'Captain settlement',
     ) as unknown as PlaybookCaptainSettlement;
+    if (resultTurn !== undefined) {
+      turnResult = establishTurnResult(resultTurn, unresolvedEffects);
+      resultTurn = undefined;
+    }
+    return settlement;
   };
 
   const verifyRestoredRuntime = (
@@ -13335,6 +13390,7 @@ export function createPlaybookCaptainShell(
     installRetainedGenerations,
 
     describeRootDelivery: () => disposing ? disposingDelivery : foldFrameDelivery(0),
+    describeTurnResult: () => turnResult,
     describeRuntimeActions: advertisedRuntimeActions,
 
     submitRuntimeAction: selectRuntimeAction,
@@ -13405,6 +13461,8 @@ export function createPlaybookCaptainShell(
       closeSettlement = undefined;
       abandonmentSettlementUnsafe = false;
       settlementDecision = undefined;
+      resultTurn = undefined;
+      turnResult = undefined;
       const attachments = nextTurnAttachments;
       nextTurnAttachments = [];
       if (turn.prompt.trim().length === 0 && attachments.length === 0) return;
@@ -13605,6 +13663,7 @@ export function createPlaybookCaptainShell(
           returned,
           evidence: settlingTurn.carriedEvidence ?? [],
         };
+        resultTurn = settlingTurn;
         retentionSettlementReady = true;
       }
     },

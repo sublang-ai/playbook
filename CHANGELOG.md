@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`playbook run --require-success` tells a script whether the work succeeded.** With the option the command exits `0` only when the run ended in success or was closed as delivered, `3` when a run waits for your answer or next message, and `4` for any other completed turn, and `--json` adds the same answer as `result`: `succeeded`, `waiting` or `not-succeeded`. Without it the exit statuses and output are unchanged. Embedding hosts can read the same value from the Captain shell's optional `describeTurnResult`. [DR-129](specs/decisions/129-a-headless-turn-can-require-success.md), [CLI guide](docs/cli.md#requiring-success)
 - **A host can say which sessions a fresh one may take over.** Opening a fresh session moves the unfinished runs of the newest settled session in the same working directory into it, which rewrites that session, even one that another computer owns and that is only synced here. Pass `mayAdoptFrom(sessionId)` to `openSessionHost` and return `false` to skip a session and leave its files unchanged. Without the option nothing changes, and the CLI behaves as before. Version 21.0.0 ignores the option without an error. [Embedding guide](docs/embedding.md#sharing-the-cli-session-store)
 
 ### Changed

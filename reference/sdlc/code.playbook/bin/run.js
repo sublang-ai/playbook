@@ -72,6 +72,8 @@ import {
 } from "./session-store.js";
 
 const EXIT = { ok: 0, argument: 1, turn: 2 };
+// playbook-cli-121: how a settled turn exits under `--require-success`.
+const RESULT_EXIT = { succeeded: 0, waiting: 3, 'not-succeeded': 4 };
 const UUID_PATTERN = SESSION_ID_PATTERN;
 const HEADLESS_REPLAY_CHANNELS = new WeakMap();
 class HeadlessHostSetupError extends Error {
@@ -750,6 +752,12 @@ export async function runPlaybookRun(options = {}) {
     return { code: EXIT.turn, sessionId, record: durableRecord };
   }
 
+  // playbook-cli-121: the shell alone establishes the result; a shell that
+  // gave none has established no success.
+  const result = args.requireSuccess
+    ? settled.result ?? 'not-succeeded'
+    : undefined;
+
   // Durable hand-off transfers semantic ownership to the logical session.
   // Process exit owns ephemeral transport teardown; semantic disposal here
   // would end the session that `--continue` must restore.
@@ -757,6 +765,7 @@ export async function runPlaybookRun(options = {}) {
     await presentHeadlessCaptainTurn(settled, {
       stdout,
       json: args.json,
+      result,
     });
   } catch (error) {
     await writeStream(
@@ -766,9 +775,10 @@ export async function runPlaybookRun(options = {}) {
     return { code: EXIT.turn };
   }
   return {
-    code: EXIT.ok,
+    code: result === undefined ? EXIT.ok : RESULT_EXIT[result],
     sessionId,
     reply: settled.reply,
+    ...(result === undefined ? {} : { result }),
     snapshot: settled.snapshot,
     config: settled.config,
     cwd: settled.cwd,
@@ -896,6 +906,7 @@ export async function driveHeadlessCaptainTurn({
       snapshot,
       unresolvedEffects,
       retentionUpdates,
+      result: shell.describeTurnResult?.(),
       config: cloneJson(config),
       cwd,
       uncertainRecord,
@@ -1113,6 +1124,8 @@ export function restoreInterruptedProgress(record, ledger) {
   // outcome later investigations of that run read.
   const investigated = steps.findLast((step) => step.kind === 'investigation' && step.result !== undefined);
   const report = {
+    ...(noWork ? { attempt: 'unprocessed' }
+      : completion?.result.terminalOutcome?.kind === 'success' && !saved?.frames?.length ? { attempt: 'succeeded' } : {}),
     ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
     effects: projectUnresolvedEffects(current, [
@@ -1815,11 +1828,11 @@ export function captainOptionsFromConfig(config) {
 
 export async function presentHeadlessCaptainTurn(
   { sessionId, reply },
-  { stdout, json = false },
+  { stdout, json = false, result },
 ) {
   await writeStream(
     stdout,
-    `${json ? JSON.stringify({ sessionId, reply }) : reply}\n`,
+    `${json ? JSON.stringify({ sessionId, reply, ...(result === undefined ? {} : { result }) }) : reply}\n`,
   );
 }
 
@@ -1830,6 +1843,7 @@ export function parseRunArgs(argv) {
     modulePairs: [],
     noProvision: false,
     json: false,
+    requireSuccess: false,
     verbose: false,
     continue: false,
     sessionId: undefined,
@@ -1848,6 +1862,7 @@ export function parseRunArgs(argv) {
     }
     if (arg === "--help" || arg === "-h") parsed.help = true;
     else if (arg === "--json") parsed.json = true;
+    else if (arg === "--require-success") parsed.requireSuccess = true;
     else if (arg === "--verbose") parsed.verbose = true;
     else if (arg === "--no-provision") parsed.noProvision = true;
     else if (arg === "--retry-uncertain") {
@@ -1952,6 +1967,11 @@ export function parseRunArgs(argv) {
   ) {
     throw new Error(
       "--discard-uncertain does not accept --json, --verbose, or --no-provision",
+    );
+  }
+  if (parsed.discardUncertain && parsed.requireSuccess) {
+    throw new Error(
+      "--discard-uncertain does not accept --require-success; it presents no turn",
     );
   }
   if (
@@ -2170,11 +2190,13 @@ function runHelpText(userConfigPath) {
   return [
     "Usage:",
     "  playbook run [--with <path>]... [--module <id>=<specifier>]...",
-    "               [--no-provision] [--json] [--verbose] [--] [input]",
+    "               [--no-provision] [--json] [--require-success]",
+    "               [--verbose] [--] [input]",
     "  playbook run (--continue | --session <id>) [--with <path>]...",
     "               [--module <id>=<specifier>]... [--no-provision] [--json]",
-    "               [--verbose] [--] [reply]",
+    "               [--require-success] [--verbose] [--] [reply]",
     "  playbook run --session <id> --retry-uncertain [--no-provision]",
+    "               [--json] [--require-success] [--verbose]",
     "  playbook run --session <id> --discard-uncertain",
     "",
     "  [input]  one exact Boss message; read verbatim from stdin when omitted",
@@ -2212,6 +2234,10 @@ function runHelpText(userConfigPath) {
     "  --retry-uncertain restore and report interrupted work without running it",
     "  --discard-uncertain discard only an attempt with no recorded work",
     '  --json           print exactly {"sessionId", "reply"}',
+    "  --require-success",
+    "                   exit 0 only when the turn's run ended in success, 3",
+    "                   when a run waits for your next message, and 4 for any",
+    '                   other settled turn; --json also prints "result"',
     "  --verbose        print Captain telemetry topics to stderr",
     "  -h, --help       print this help without reading input or config",
     "",

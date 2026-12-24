@@ -86,7 +86,7 @@ playbook --session 4f2c0000-0000-4000-8000-000000009ab1
 playbook run --session 4f2c0000-0000-4000-8000-000000009ab1 "continue"
 ```
 
-`playbook run` prints the one Boss-visible Captain reply to stdout and operational status to stderr; CODE and DECIDE can complete their nested REVIEW calls there too.
+`playbook run` prints the one Boss-visible Captain reply to stdout and operational status to stderr; CODE and DECIDE can complete their nested REVIEW calls there too. It exits `0` for any turn it completes and prints; pass `--require-success` to exit `0` only when the work succeeded, `3` when a run waits for your next message, and `4` otherwise ([details](docs/cli.md#requiring-success)).
 
 If a step fails or needs preparation before your answer, ask Captain to fix the prerequisite and resume; see [Preparing a stopped step](docs/cli.md#preparing-a-stopped-step).
 

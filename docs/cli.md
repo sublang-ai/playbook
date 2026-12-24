@@ -212,14 +212,16 @@ When `[input]` is absent, stdin is read to EOF as verbatim UTF-8 text.
 Use `--` before one flag-shaped input. Plain stdout is exactly the one
 Boss-visible Captain reply plus a line feed; status and diagnostics use
 stderr, and `--verbose` adds only telemetry topic names to stderr.
-`--json` instead prints exactly `{"sessionId":"…","reply":"…"}`.
+`--json` instead prints exactly `{"sessionId":"…","reply":"…"}`; only
+`--require-success` adds a `result` key.
 
 | Flag | Meaning |
 | --- | --- |
 | `--with <path>` | overlay current config for a fresh session or compatible ordinary reopen; repeatable |
 | `--module <id>=<specifier>` | supply playbook `<id>`'s registry module ahead of its `playbooks.<id>.from`; repeatable, one per id; a relative path resolves against the current directory |
 | `--no-provision` | do not create missing engine links for configured filesystem registries |
-| `--json` | print exactly one `sessionId` / `reply` object |
+| `--json` | print exactly one `sessionId` / `reply` object, with `result` under `--require-success` |
+| `--require-success` | exit by whether the turn's work succeeded; see [Requiring success](#requiring-success) |
 | `--verbose` | add Captain telemetry topic names to stderr |
 | `--continue` | continue the newest Captain session stored for this working directory, or the reported global fallback |
 | `--session <id>` | continue one durable Captain session explicitly |
@@ -230,10 +232,49 @@ stderr, and `--verbose` adds only telemetry topic names to stderr.
 
 Exit `0` means the Captain turn and its durable hand-off were presented,
 even when the selected action reported rejection or failure through the
-Captain reply. Argument, config, catalog, readiness, or pre-turn setup errors
+Captain reply; pass `--require-success` to tell those apart. Argument, config, catalog, readiness, or pre-turn setup errors
 exit `1`; a started-turn, persistence, lease-release, or presentation failure
 exits `2` with stdout empty. SIGINT, SIGTERM, and SIGHUP withhold stdout, preserve uncertainty unless stopped recovery can save its current work, and are re-raised after lease retirement
 ([[playbook-cli-18](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-cli.md#playbook-cli-18)]).
+
+### Requiring success
+
+Pass `--require-success` when a script or a CI job must know whether the work
+succeeded. The reply is printed as usual, and the exit status, with `--json`
+also the key `result`, names the first of these that holds:
+
+| Exit | `result` | The turn |
+| --- | --- | --- |
+| `1`, `2` or a signal | none | the command, session record or output failed, as without the option |
+| `4` | `not-succeeded` | its action was refused, failed or aborted; repository work is unresolved or a player's call is held; or an interrupted message never ran or its position was lost |
+| `0` | `succeeded` | the run you started ended in success, or was closed as delivered |
+| `3` | `waiting` | a run is still engaged with no failure and waits for your answer or next message |
+| `4` | `not-succeeded` | anything else: the run ended in failure, stopped on a failure or was given up, or no run was engaged |
+
+```sh
+playbook run --require-success --json "/code implement the approved specification"
+case $? in
+  0) echo "succeeded" ;;
+  3) echo "waiting: answer with playbook run --require-success --continue" ;;
+  4) echo "not succeeded: read the reply" ;;
+  *) echo "the command itself failed" ;;
+esac
+```
+
+- The option reads this turn only. Plain talk with no run engaged exits `4`,
+  even after a run that succeeded in an earlier turn.
+- A playbook called by another decides nothing by itself: only the end of the
+  run you started counts.
+- A run that already delivered and then stopped exits `4` while it stays stopped.
+- With `--retry-uncertain` the saved progress decides. An interrupted run that
+  had already ended in success exits `0`.
+- `--discard-uncertain` presents no turn and refuses the option.
+- The result is not saved in the session.
+
+([[playbook-cli-121](https://github.com/sublang-ai/playbook/blob/main/specs/packages/playbook-cli.md#playbook-cli-121)],
+[DR-129](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/129-a-headless-turn-can-require-success.md)).
+
+### Removed options
 
 The former positional `<from>`, `resume`, `--player`, `--captain`,
 `--option`, `--cwd`, `--last`, run-only `--config`, and top-level `run:`

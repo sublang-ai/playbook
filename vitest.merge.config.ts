@@ -24,6 +24,7 @@ export const fullChecksOnly = [
   'reference/sdlc/code.playbook/code-intent-review.integration.test.ts',
   'reference/sdlc/code.playbook/code.playbook.test.ts',
   'reference/sdlc/code.playbook/durable-progress.integration.test.ts',
+  'reference/sdlc/code.playbook/headless-require-success.integration.test.ts',
   'reference/sdlc/code.playbook/headless-run.test.ts',
   'reference/sdlc/code.playbook/host-close-delivered.integration.test.ts',
   'reference/sdlc/code.playbook/ledger-reports.integration.test.ts',

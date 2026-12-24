@@ -3226,6 +3226,10 @@ export function createPlaybookCaptainShell(options, deps = {}) {
     // CAPTAIN-46: a restored shell takes no transferred reported evidence.
     let restoredShell = false;
     let settlementDecision;
+    // playbook-captain-106: the settled turn whose result its first complete
+    // settlement export establishes, and that result until the next turn.
+    let resultTurn;
+    let turnResult;
     deps = {};
     const buildCurrentEnablements = async () => {
         const hostCapabilities = pendingHostCapabilities;
@@ -5468,6 +5472,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         terminalText = text;
                     }
                 }
+                if (activeTurn && result.terminal?.kind === 'success')
+                    activeTurn.rootSucceeded = true;
                 await runEffect(() => disposeStack('final', result.terminal?.kind === 'failure'));
                 if (activeTurn && terminalText !== undefined)
                     activeTurn.terminalText = terminalText;
@@ -9580,6 +9586,26 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 : update;
         });
     };
+    /** playbook-captain-106: the first matching row decides. */
+    const establishTurnResult = (turn, unresolvedEffects) => {
+        const status = turn.report?.status;
+        const attempt = turn.interruptedReport?.attempt;
+        if (status === 'rejected' ||
+            status === 'failed' ||
+            unresolvedEffects.length > 0 ||
+            attempt === 'unprocessed' ||
+            // A held call and a parked failure both leave the leaf at a stop, where
+            // no root can have ended.
+            leafAtStop()) {
+            return 'not-succeeded';
+        }
+        if (turn.rootSucceeded || (turn.hostClose && status === 'ok') || attempt === 'succeeded') {
+            return 'succeeded';
+        }
+        return leafFrame() !== undefined && mode === 'engaged.parked'
+            ? 'waiting'
+            : 'not-succeeded';
+    };
     const exportSettlement = () => {
         if (!retentionSettlementReady || abandonmentSettlementUnsafe) {
             return undefined;
@@ -9590,6 +9616,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         // agrees, and the shell goes on from it.
         const decision = settlementDecision;
         settlementDecision = undefined;
+        if (decision !== undefined && (!decision.returned || decision.signal.aborted)) {
+            resultTurn = undefined;
+        }
         if (decision !== undefined &&
             decision.returned &&
             !decision.signal.aborted &&
@@ -9617,11 +9646,16 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         for (const update of updates)
             applyRetentionUpdateToCatalog(update);
         releaseUnusedJobs([]);
-        return snapshotJsonValue({
+        const settlement = snapshotJsonValue({
             snapshot,
             retentionUpdates: updates,
             unresolvedEffects,
         }, 'Captain settlement');
+        if (resultTurn !== undefined) {
+            turnResult = establishTurnResult(resultTurn, unresolvedEffects);
+            resultTurn = undefined;
+        }
+        return settlement;
     };
     const verifyRestoredRuntime = (runtime, expected, playbookId, frameSessionId) => {
         const actual = runtime.exportSnapshot?.();
@@ -9962,6 +9996,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         restore: restoreShellSnapshot,
         installRetainedGenerations,
         describeRootDelivery: () => disposing ? disposingDelivery : foldFrameDelivery(0),
+        describeTurnResult: () => turnResult,
         describeRuntimeActions: advertisedRuntimeActions,
         submitRuntimeAction: selectRuntimeAction,
         describeShellActions: advertisedShellActions,
@@ -10023,6 +10058,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             closeSettlement = undefined;
             abandonmentSettlementUnsafe = false;
             settlementDecision = undefined;
+            resultTurn = undefined;
+            turnResult = undefined;
             const attachments = nextTurnAttachments;
             nextTurnAttachments = [];
             if (turn.prompt.trim().length === 0 && attachments.length === 0)
@@ -10213,6 +10250,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     returned,
                     evidence: settlingTurn.carriedEvidence ?? [],
                 };
+                resultTurn = settlingTurn;
                 retentionSettlementReady = true;
             }
         },

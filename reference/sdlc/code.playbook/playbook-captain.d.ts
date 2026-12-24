@@ -76,6 +76,12 @@ export interface ProgressChange {
 }
 export interface InterruptedReport {
     text: string;
+    /**
+     * recovery-27: what the interrupted record shows and the restored position
+     * does not: its message was never processed, or its root ended at a success
+     * terminal.
+     */
+    attempt?: 'unprocessed' | 'succeeded';
     delivery?: DeliveryProjection;
     /** troubleshooting-10: the result the interrupted turn's investigation saved, by the run it investigated. */
     investigation?: {
@@ -300,6 +306,8 @@ export interface PlaybookCaptainSettlement {
     readonly retentionUpdates: readonly PlaybookCaptainRetentionUpdate[];
     readonly unresolvedEffects: readonly PlaybookCaptainUnresolvedEffect[];
 }
+/** Where the work of one settled Boss turn stands (playbook-captain-106). */
+type PlaybookCaptainTurnResult = 'succeeded' | 'waiting' | 'not-succeeded';
 /** tmux and headless front ends share this one durable Captain shell API. */
 export interface PlaybookCaptainShell extends Captain {
     /** Bind already-owned evidence to the next visible Boss turn without changing its text. */
@@ -318,6 +326,11 @@ export interface PlaybookCaptainShell extends Captain {
     describeRuntimeActions?(): readonly PlaybookControlAction[];
     /** The active root's scoped proof, folded over its currently owned calls. */
     describeRootDelivery?(): PlaybookDeliveryRecord | undefined;
+    /**
+     * The settled turn's result, established once at its first settlement export
+     * and saved nowhere; `undefined` where no turn settled.
+     */
+    describeTurnResult?(): PlaybookCaptainTurnResult | undefined;
     /**
      * Select one currently advertised runtime action as the next Boss turn's
      * decision and return that turn's Boss text, which the host submits through
