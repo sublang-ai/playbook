@@ -867,13 +867,13 @@ export function createCaptainSessionStore(options = {}) {
 
   const scanAdoptionPredecessor = async (
     target,
-    { onLegacyRecord, onInvalidRecord } = {},
+    { onLegacyRecord, onInvalidRecord, mayAdoptFrom = async () => true } = {},
   ) => {
     let orderingUnproved = false;
     const legacyOrderingBoundaries = [];
     const observeInvalid = async (record) => {
-      orderingUnproved = true;
       await onInvalidRecord?.(record);
+      if (await mayAdoptFrom(record.sessionId)) orderingUnproved = true;
     };
     const records = await listRecords({
       onLegacyRecord,
@@ -901,7 +901,14 @@ export function createCaptainSessionStore(options = {}) {
           candidate.cwd === target.cwd,
       ),
     ]);
-    const newestBoundary = orderedBoundaries[0];
+    // A session the host refuses takes no part in the order, whatever its
+    // state, so the newest one it admits is the predecessor.
+    let newestBoundary;
+    for (const boundary of orderedBoundaries) {
+      if (!(await mayAdoptFrom(boundary.sessionId))) continue;
+      newestBoundary = boundary;
+      break;
+    }
     const candidate =
       orderingUnproved || newestBoundary === undefined
         ? undefined
@@ -2314,6 +2321,7 @@ async function createLease({
   const initializeSettledWithPredecessor = (options = {}) =>
     runExclusive(async () => {
       const target = freshSettledRecord(options);
+      const mayAdoptFrom = checkedAdoptionChoice(options.mayAdoptFrom);
       if (options.context !== undefined) await recordContext(options.context);
       await assertOwnerUnchecked();
       if (
@@ -2336,7 +2344,10 @@ async function createLease({
           await observer(record);
         };
       };
+      // The scan is repeated while the source lease is held, so the host's
+      // answer is asked again for the session this one would rewrite.
       const predecessorScanOptions = {
+        mayAdoptFrom,
         onLegacyRecord: reportOnce(
           options.onLegacyRecord,
           'legacy-record',
@@ -3308,6 +3319,22 @@ async function createLease({
     assertOwner,
     release,
   });
+}
+
+// session-storage-28: only an exact `true` admits a session and only an exact
+// `false` skips it. Any other answer fails the launch before a record changes.
+function checkedAdoptionChoice(mayAdoptFrom) {
+  if (mayAdoptFrom === undefined) return undefined;
+  if (typeof mayAdoptFrom !== 'function') {
+    throw new TypeError('mayAdoptFrom must be a function');
+  }
+  return async (sessionId) => {
+    const answer = await mayAdoptFrom(sessionId);
+    if (typeof answer !== 'boolean') {
+      throw new TypeError('mayAdoptFrom must return a boolean');
+    }
+    return answer;
+  };
 }
 
 export function validateCaptainSessionExecutionProjection(

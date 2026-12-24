@@ -240,6 +240,18 @@ Where an embedding host supplies `approvalHandler` to the public create/open ses
 The callback shall remain an ephemeral dependency, absent from execution/structural configuration, snapshots and model prompts; native approval events shall pass through ordinary replay recording [[session-storage-3](#session-storage-3)], with no pending request restored from history; handler rejections and invalid decisions shall preserve the adapter's error classification rather than become ordinary host denials.
 When the controller is disposed, its approval scope shall abort pending callback signals and resolve their waits to denial before draining active work and releasing its lease [[session-storage-11](#session-storage-11)], ignoring late answers and denying later requests in the closed scope, per [DR-078](../decisions/078-live-tool-approval-forwarding.md).
 
+### session-storage-28
+
+When a fresh session selects the session whose retained generations it takes over [[playbook-cli-53](playbook-cli.md#playbook-cli-53)], the store shall select only a session that the embedding host admits through the optional `mayAdoptFrom(sessionId)` of the public session-host facade ([DR-038](../decisions/038-universal-run-resumption.md)):
+
+- the host admits a session by an answer that is or resolves to `true`, and admits every session, as in both CLIs, when it supplies no choice;
+- the store asks before it takes a lease on the session, and asks again under that lease before it changes a record;
+- the store asks about every unreadable session, whose working directory it cannot know;
+- a session refused before selection takes no part in it, whatever its state: the store takes no lease on it, changes none of its files and considers the next older session;
+- a selected session refused under its lease is declined, and the fresh session starts empty without considering an older one;
+- a choice that throws, rejects or gives any answer but a boolean fails the opening with nothing taken over and the fresh session absent, any replay files begun for it being removed by its deletion [[session-storage-12](#session-storage-12)];
+- a choice that is not a function fails the opening before any lease.
+
 ## Internal Behavior
 
 ### session-storage-13
@@ -311,6 +323,16 @@ Where the host runs on native Windows at the declared Node minimum, real-storage
 - a sessions directory and a session file granted read and execute, then reopened, leased and read, are admitted, and the machine identity's directory and file granted the same, read again from disk, still yield the published identity [[session-storage-26](#session-storage-26)];
 - a session file granted modify refuses opening, and its bytes are unchanged [[session-storage-26](#session-storage-26)].
 
+### session-storage-29
+
+When the integration suite opens fresh sessions through the public session-host facade over a real store holding settled sessions with a stopped run in the same working directory, it shall verify ([integration checks](../../reference/sdlc/code.playbook/fresh-session-adoption.integration.test.ts)):
+
+- without a choice, the fresh session takes the newest session's run and that session's manifest changes [[session-storage-28](#session-storage-28)];
+- with the newest refused, every file of it is unchanged and no lease was taken on it, while the fresh session takes the run of the next older admitted one, each asked for again under the source lease [[session-storage-28](#session-storage-28)];
+- a refused history-only or unreadable session blocks no older admitted one, though either blocks it when admitted [[session-storage-28](#session-storage-28)];
+- a refusal or failure under the source lease changes no record, the refusal starting the fresh session empty and the failure leaving it absent with only files that its deletion removes [[session-storage-28](#session-storage-28)], [[session-storage-12](#session-storage-12)];
+- each invalid answer fails the opening with no file of the other session changed and the fresh session absent, and a choice that is no function fails it before the fresh session is leased [[session-storage-28](#session-storage-28)];
+- a choice given with the fresh boundary of a launch is honored like one given beside it [[session-storage-28](#session-storage-28)].
 
 ## References
 

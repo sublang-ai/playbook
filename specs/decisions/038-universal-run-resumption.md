@@ -5,7 +5,7 @@
 
 ## Status
 
-Accepted (2026-08-27).
+Accepted (2026-08-27); revised (2026-12-24).
 Amends [DR-034](034-durable-failure-retry-continuity.md).
 Amended by [DR-040](040-outcome-authority-effect-reconciliation.md), [DR-073](073-durable-step-progress.md), [DR-112](112-the-captain-troubleshoots-a-stopped-run.md), [DR-117](117-close-a-delivered-run.md), [DR-119](119-player-conversations-belong-to-the-root-call.md).
 
@@ -40,6 +40,9 @@ Resumption is a machine property synthesized below GEARS; authored sources conti
 
 3. **A retained generation may cross sessions under an exact structural envelope and single-transfer ownership.**
    A fresh session's launch may adopt the retained generation from its predecessor: the newest settled session record with the same working directory, read under the store's lease discipline; adoption moves the generation into the adopting record and clears it at the source in the same guarded exchange, so no generation is adopted twice.
+   A store may hold sessions another computer owns, and adoption rewrites the predecessor, so an embedding host may supply the choice of which sessions a fresh one adopts from.
+   The host knows the owner and the store does not: the store selects among the admitted sessions as if the others were absent, asks again under the predecessor's lease, and fails the launch rather than guess when the choice gives no answer.
+   Without a choice every session is admitted, as in both CLIs.
    The fresh target remains absent until that exchange deliberately publishes either an empty turn-zero boundary when adoption is unavailable or declined, or the transferred generation after its source clear; a fatal failure while target publication is definitively absent leaves no target boundary to shadow the predecessor, while a target whose complete visibility may already have occurred follows the store's existing no-rollback durability posture.
    A newest predecessor proved to have a live lease declines adoption for that launch without falling through to older work or blocking the fresh session, while ambiguous ownership remains fail-closed.
    A fully validated nonresumable record preserves a trustworthy ordering boundary: only a settled same-working-directory boundary participates, a newest such boundary declines adoption without falling through, and an older or different-directory boundary does not prevent adoption from a newer resumable predecessor.
