@@ -178,7 +178,7 @@ When explicit uncertain retry opens an interrupted attempt, the shared host shal
 - admit the recorded attempt and report through the shell without a Captain decision, player, script or preparation call, and without writing progress; the Captain conversation shall catch up on its next ordinary turn;
 - report changed boundaries and logical operations in ledger order, counting logical chains once, through the bounded evidence projection [[playbook-captain-58](playbook-captain.md#playbook-captain-58)];
 - derive completed roots, unfinished calls, preparation and selected answers from the journal, stating of a selected answer that is the attempt's last step while the ledger still binds the question under the session that owns its run's effects, an adopted run's source, that it did not reach the player, and either that the question is pending again, where the restored position holds it, or that the restored run no longer holds its question, the published controls saying what Boss may do, leaving commits and carried Boss edits to the lines the shell adds to the report [[playbook-captain-97](playbook-captain.md#playbook-captain-97)]; preserve complete pending questions and validate no host-written evidence as model prose;
-- tell the shell, as evidence for the reporting turn's result [[playbook-captain-106](playbook-captain.md#playbook-captain-106)], when the interrupted message was not processed and when the last completion record is of a root that ended at a terminal of kind `success` and no run stands in the restored position;
+- tell the shell, as evidence for the reporting turn's result [[playbook-captain-106](playbook-captain.md#playbook-captain-106)], when the interrupted message was not processed, and when its run ended in success. Say the latter only where the last completion record is of a root that ended at a terminal of kind `success`, no run stands in the restored position, and the progress gives no ground to think that the attempt's action failed: every run engaged when the attempt began, and every run identity first issued during it, is that root's. The progress records neither whether a run switched away from closed nor whether a nested call returned cleanly, so an attempt with either makes no such claim;
 - record a truthful report outcome through the ordinary single-reply failure path;
 - for a restored stop, project delivery [[delivered-runs-2](delivered-runs.md#delivered-runs-2)] from the restored position. For a lost position, read the uncertain record's immutable pre-turn shell snapshot (`record.snapshot`) [[playbook-cli-23](playbook-cli.md#playbook-cli-23)] before replacing its frames with chat. Read the scope path in `priorDelivery` [[recovery-18](#recovery-18)] only when a non-investigation step or changed effect identifies its owner, including an adopted frame’s effect source. Use the saved frame records [[playbook-runtime-113](playbook-runtime.md#playbook-runtime-113)] and ledger, counting a child's milestones only across matching suspended calls whose bound artifacts declare relay [[playbook-runtime-114](playbook-runtime.md#playbook-runtime-114)]. Omit evidence of uncertain ownership or from a superseded scope;
 - lead with any resulting projection [[delivered-runs-3](delivered-runs.md#delivered-runs-3)], explain the restored position or, on loss, that proof extends only to the pre-turn snapshot and later delivery is unknown, and publish controls for the actual shell position [[playbook-captain-62](playbook-captain.md#playbook-captain-62)];
@@ -186,7 +186,8 @@ When explicit uncertain retry opens an interrupted attempt, the shared host shal
 - require Boss to check outside actions and stop any surviving worker before repeating unfinished work;
 - only a later explicit Boss input or action may continue; a second crash follows the same rule.
 
-The shell shall export `InterruptedReport` for `selectInterruptedReport(input, report)`, containing `text`, ordered `effects`, optional `retentionUpdates` and `unresolvedEffects`, and optional `delivery` carrying the lost position's projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)]; the host selects it before admitting the exact recorded input.
+The shell shall export `InterruptedReport` for `selectInterruptedReport(input, report)`, containing `text`, ordered `effects`, optional `retentionUpdates` and `unresolvedEffects`, optional `attempt` of `unprocessed` or `succeeded` carrying the evidence above for the turn's result, and optional `delivery` carrying the lost position's projection [[delivered-runs-2](delivered-runs.md#delivered-runs-2)]; the host selects it before admitting the exact recorded input.
+The shell shall take the report as it is at that selection, unaffected by later changes to the host's object, and shall reject another `attempt` value, and `succeeded` while a run is engaged.
 A missing result shall mean unfinished work, never evidence of no effect; a repository observation shall not prove that an outside action did not occur or that a worker has stopped.
 
 ## Verification
@@ -216,6 +217,18 @@ When system tests kill real hosts during ordinary and nested player or script wo
 When system tests kill root and nested DECIDE runs during parallel proposals without a supported position, they shall verify preserved commits and evidence, no stale runtime or player execution, and an explained safe exit to Captain [[recovery-27](#recovery-27)].
 When a system test kills a host after a step's receipt proves a commit that carried a pre-existing file and before any reply, it shall verify that the retried report leads with the attributable commit as delivery status and states each new ledger fact once in the appended lines, with the commit and file absent from the intervening prose [[recovery-27](#recovery-27)].
 When loss instead occurs in the sequential step after the join, they shall verify restoration of that step without repeating its proposals [[recovery-1](#recovery-1)] [[recovery-27](#recovery-27)].
+
+### recovery-33
+
+When tests reopen an attempt killed after its root's completion was saved, they shall verify the evidence given for the reporting turn's result [[recovery-27](#recovery-27)]:
+
+| Attempt | Required observation |
+| --- | --- |
+| One root started and ended at a terminal of kind `success`, its commit accepted | The report carries `attempt: 'succeeded'` [[recovery-27](#recovery-27)] |
+| The same, killed at the closing reply after a failed close of the run it switched from, and after its caller rejected a child's delivery | No `attempt`, and the turn that reports it reads as not succeeded, as the live turn did [[recovery-27](#recovery-27)] |
+| A clean switch, and a clean nested call | No `attempt`, since the progress cannot tell them from the failed ones [[recovery-27](#recovery-27)] |
+| A message to a waiting run that was never processed | The report carries `attempt: 'unprocessed'` [[recovery-27](#recovery-27)] |
+| A report changed by its host after its selection, one with another `attempt` value, and one claiming success while a run is engaged | The first keeps the result of what was selected; the others are rejected [[recovery-27](#recovery-27)] |
 
 ### recovery-25
 

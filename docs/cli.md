@@ -246,7 +246,7 @@ also the key `result`, names the first of these that holds:
 | Exit | `result` | The turn |
 | --- | --- | --- |
 | `1`, `2` or a signal | none | the command, session record or output failed, as without the option |
-| `4` | `not-succeeded` | its action was refused, failed or aborted; repository work is unresolved or a player's call is held; or an interrupted message never ran or its position was lost |
+| `4` | `not-succeeded` | its action was refused, failed or aborted; the run did not accept your message; repository work is unresolved or a player's call is held; or an interrupted message never ran, or its position was lost with no record that the run ended |
 | `0` | `succeeded` | the run you started ended in success, or was closed as delivered |
 | `3` | `waiting` | a run is still engaged with no failure and waits for your answer or next message |
 | `4` | `not-succeeded` | anything else: the run ended in failure, stopped on a failure or was given up, or no run was engaged |
@@ -267,7 +267,10 @@ esac
   run you started counts.
 - A run that already delivered and then stopped exits `4` while it stays stopped.
 - With `--retry-uncertain` the saved progress decides. An interrupted run that
-  had already ended in success exits `0`.
+  had already ended in success exits `0` only when nothing else in that turn
+  could have failed unseen. If the turn also switched away from another run, or
+  the run called another playbook, as `/code`, `/decide` and `/dev` do, it exits
+  `4`; the reply says that the run finished.
 - `--discard-uncertain` presents no turn and refuses the option.
 - The result is not saved in the session.
 

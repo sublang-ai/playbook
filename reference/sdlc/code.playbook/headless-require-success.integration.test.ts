@@ -15,7 +15,7 @@ import { assign, createMachine } from 'xstate';
 import { createXStatePlaybookRuntime } from '../../../src/xstate-runtime.js';
 import codeEntry from '../../code/playbooks/code/code.playbook/code.registry.js';
 import { runPlaybookCli } from './bin/playbook.js';
-import { installRetainedGenerationsForLaunch } from './bin/run.js';
+import { installRetainedGenerationsForLaunch, restoreInterruptedProgress } from './bin/run.js';
 import { createSessionStore } from './session-store.js';
 import {
   closeId,
@@ -94,8 +94,8 @@ const flowEntry = registryEntry('flow', createXStatePlaybookRuntime(createMachin
   } } },
 } as any), ['worker']);
 
-/** A caller that finishes in success however its child ended. */
-const outerEntry = registryEntry('outer', createXStatePlaybookRuntime(createMachine({
+/** A caller that finishes in success however its child ended, unless its task says otherwise. */
+const outerFactory = createXStatePlaybookRuntime(createMachine({
   initial: 'ready',
   context: { task: '' } as any,
   states: {
@@ -105,20 +105,38 @@ const outerEntry = registryEntry('outer', createXStatePlaybookRuntime(createMach
       invoke: {
         src: 'playbook',
         input: ({ context }: any) => ({ stateId: 'child', sourceItem: 'OUTER-1', playbookId: 'flow', text: context.task }),
-        onDone: 'done', onError: 'done',
+        onDone: [
+          { guard: ({ context }: any) => context.task.includes('then-stop'), target: 'stopped' },
+          { guard: ({ context }: any) => context.task.includes('then-wait'), target: 'waiting' },
+          { target: 'done' },
+        ],
+        onError: 'done',
       },
     },
+    waiting: { meta: meta('waiting'), tags: ['playbook.parked'], on: { START: 'child' } },
     done: { meta: meta('done', { terminal: 'success' }), type: 'final' },
+    stopped: { meta: meta('stopped', { terminal: 'failure' }), type: 'final' },
   },
 }) as any, {
   label: 'outer', compat: COMPAT, snapshotOptions: () => ({}), unfinishedFinalStateIds: [],
   entryEvent: { type: 'START', textField: 'text' }, roleStates: {},
   outcomeAuthority: { governedPlayerStates: {} },
-} as any), []);
+} as any);
+const outerEntry = registryEntry('outer', outerFactory, []);
+/** The same caller, refusing what its child reports as delivered. */
+const strictEntry = registryEntry('strict', Object.assign((options: any) => ({
+  ...(outerFactory as any)(options),
+  acceptChildDelivery: () => { throw new Error('the fixture refuses the delivery'); },
+}), { compat: COMPAT }), []);
+/** The same caller, whose run cannot be closed. */
+const stuckEntry = registryEntry('stuck', Object.assign((options: any) => {
+  const runtime = (outerFactory as any)(options);
+  return { ...runtime, dispose: async () => { await runtime.dispose(); throw new Error('the fixture cannot close'); } };
+}, { compat: COMPAT }), []);
 
 const codeModule = '@sublang/playbook/code/registry';
 const loadModule = async (specifier: string) => {
-  const entries: Record<string, unknown> = { 'mod://flow': flowEntry, 'mod://outer': outerEntry, [codeModule]: codeEntry };
+  const entries: Record<string, unknown> = { 'mod://flow': flowEntry, 'mod://outer': outerEntry, 'mod://strict': strictEntry, 'mod://stuck': stuckEntry, [codeModule]: codeEntry };
   if (!(specifier in entries)) throw new Error(`no module ${specifier}`);
   return { default: entries[specifier] };
 };
@@ -135,8 +153,9 @@ type LaunchArgs = Parameters<typeof installRetainedGenerationsForLaunch>[0];
  */
 function watchedShell(control?: { actionId: string; text: string }) {
   const results: unknown[] = [];
+  const settlements: unknown[] = [];
   return {
-    results,
+    results, settlements,
     async installRetainedGenerationsForLaunch(args: LaunchArgs) {
       await installRetainedGenerationsForLaunch(args);
       const { shell } = args;
@@ -145,6 +164,7 @@ function watchedShell(control?: { actionId: string; text: string }) {
       results.push(shell.describeTurnResult!());
       shell.exportSettlement = () => {
         const settlement = exportSettlement();
+        settlements.push(settlement);
         results.push(shell.describeTurnResult!());
         exportSettlement();
         results.push(shell.describeTurnResult!());
@@ -177,7 +197,7 @@ async function open(dir: string) {
     'players:', '  worker: { adapter: claude, model: fixture }',
     'playbooks:',
     '  flow: { from: "mod://flow", roles: { worker: worker } }',
-    '  outer: { from: "mod://outer", roles: {} }',
+    ...['outer', 'strict', 'stuck'].map((id) => `  ${id}: { from: "mod://${id}", roles: {} }`),
     `  code: { from: "${codeModule}", roles: { coder: worker } }`,
     '',
   ].join('\n'));
@@ -188,6 +208,7 @@ async function open(dir: string) {
     onDecision: async () => {},
     onPlayer: async () => {},
     onClosing: async () => {},
+    questionId: 'q-1',
     commits: 0,
   };
   let task: Task = 'finish';
@@ -201,7 +222,7 @@ async function open(dir: string) {
       if (prompt.includes('Check whether existing instructions already answer')) {
         yield done({ result: '{"instructionIndex":null}' });
       } else if (prompt.includes('Classify the following Boss message')) {
-        yield done({ result: '{"type":"BOSS_REPLY","questionId":"q-1"}' });
+        yield done({ result: JSON.stringify({ type: 'BOSS_REPLY', questionId: script.questionId }) });
       } else if (prompt.includes('Select exactly one action from the closed set')) {
         await script.onDecision();
         yield done({ result: typeof script.decision === 'string' ? script.decision : JSON.stringify(script.decision) });
@@ -245,7 +266,7 @@ async function open(dir: string) {
   };
   /** One settled `--json` turn, on the exit and object its mode requires. */
   const turn = async (required: boolean, argv: string[], result: Result, extra: object = {}, control?: { actionId: string; text: string }) => {
-    const { results, ...watch } = watchedShell(control);
+    const { results, settlements: _settlements, ...watch } = watchedShell(control);
     const ran = await cli([...(required ? ['--require-success'] : []), '--json', ...argv], { ...watch, ...extra });
     const label = `${argv.join(' ')}\n${ran.stdout}${ran.stderr}`;
     const printed = JSON.parse(ran.stdout || '{}');
@@ -274,7 +295,7 @@ async function open(dir: string) {
     const ran = await cli(argv, extra);
     expect(await readdir(dir), ran.stderr).toContain('interrupted');
     const [record] = (await createSessionStore({ sessionsDir: image }).listSummaries()).sessions;
-    return { sessionsDir: image, sessionId: record!.sessionId };
+    return { sessionsDir: image, sessionId: record!.sessionId, code: ran.code };
   };
   /** Observe, and optionally replace, each durable progress write. */
   const observeProgress = (handle: (change: any, save: (change: any) => Promise<void>) => Promise<void>) => {
@@ -309,6 +330,9 @@ describe.each(modes)('the result of a settled turn $mode', ({ required }) => {
     ['a nested child parked on a failure', '/outer please-break', 'not-succeeded'],
     ['a caller that continues after its child succeeds', '/outer please-finish', 'succeeded'],
     ['a caller that continues after its child fails', '/outer please-refuse', 'succeeded'],
+    ['a caller that ends at a failure terminal after its child succeeds', '/outer please-finish then-stop', 'not-succeeded'],
+    ['a caller that waits after its child succeeds', '/outer please-finish then-wait', 'waiting'],
+    ['a caller that refuses its child\'s delivery and ends in success', '/strict please-finish', 'not-succeeded'],
   ] as const)('%s', (_name, input, result) => fixture(async ({ turn, sessionsDir }) => {
     const { sessionId } = await turn(required, [input], result);
     const record = await read(sessionsDir, sessionId);
@@ -317,14 +341,26 @@ describe.each(modes)('the result of a settled turn $mode', ({ required }) => {
     else expect(record.unresolvedEffects).toEqual([]);
   }));
 
-  it('follows a waiting run through talk, a refused start, its answer, and later talk', () => fixture(async ({ turn, script, sessionsDir }) => {
+  it('follows a waiting run through talk, refused actions, its answer, and later talk', () => fixture(async ({ turn, script, sessionsDir }) => {
     const { sessionId } = await turn(required, ['/flow please-ask'], 'waiting');
     const again = ['--session', sessionId];
     await turn(required, [...again, 'Where does it stand?'], 'waiting');
-    // An action refused while the run still waits is this turn's work.
+    // No action was chosen, so none failed.
+    script.onDecision = async () => { throw new Error('the Captain is unavailable'); };
+    await turn(required, [...again, 'Go on.'], 'waiting');
+    script.onDecision = async () => {};
+    // An action refused while the run still waits is this turn's work: a
+    // switch to a playbook that refuses it, a start beside the engaged run,
+    // and an answer the runtime does not accept.
     await turn(required, [...again, '/code please-finish'], 'not-succeeded');
-    expect((await read(sessionsDir, sessionId)).snapshot.frames).toHaveLength(1);
+    script.decision = { action: 'start', playbookId: 'outer', input: 'please-finish' };
+    await turn(required, [...again, 'Start the other one too.'], 'not-succeeded');
     script.decision = { action: 'deliver' };
+    script.questionId = 'q-2';
+    const unaccepted = await turn(required, [...again, 'please-finish'], 'not-succeeded');
+    script.questionId = 'q-1';
+    expect((await read(sessionsDir, unaccepted.sessionId)).snapshot.frames).toHaveLength(1);
+    expect(script.commits).toBe(0);
     await turn(required, [...again, 'please-finish'], 'succeeded');
     // An earlier turn's success is not this turn's.
     script.decision = { action: 'respond', text: reply };
@@ -346,6 +382,14 @@ describe.each(modes)('the result of a settled turn $mode', ({ required }) => {
     const waiting = await turn(required, ['/flow please-ask'], 'waiting');
     script.decision = { action: 'dismiss' };
     await turn(required, ['--session', waiting.sessionId, 'Stop it.'], 'not-succeeded');
+  }));
+
+  it('reads a run that ends in success beside a failed switch, and one whose closing reply fails', () => fixture(async ({ turn, script }) => {
+    const { sessionId } = await turn(required, ['/stuck please-finish then-wait'], 'waiting');
+    await turn(required, ['--session', sessionId, '/flow please-finish'], 'not-succeeded');
+    script.onClosing = async () => { throw new Error('the Captain is unavailable'); };
+    const fallback = await turn(required, ['/flow please-finish'], 'succeeded');
+    expect(fallback.reply).not.toContain(reply);
   }));
 
   it.each(['please-ask', 'please-break'])('reads a give-up of a run after %s', (task) => fixture(async ({ turn, sessionsDir }) => {
@@ -387,16 +431,40 @@ describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
   );
   it.each([
     ['records a success end, its commit accepted', completionOf('please-finish'), 'succeeded'],
+    ['records a success end beside a failed switch', async (box) => {
+      const { sessionId } = await box.turn(false, ['/stuck please-finish then-wait'], 'waiting');
+      return box.interrupted(['--require-success', '--session', sessionId, '/flow please-finish'], (mark) => { box.script.onClosing = mark; });
+    }, 'not-succeeded', 4],
+    ['records a success end after a failed handoff', async (box) =>
+      box.interrupted(['--require-success', '/strict please-finish'], (mark) => { box.script.onClosing = mark; }), 'not-succeeded', 4],
+    // Nothing saved tells these from the two above.
+    ['records a success end after a clean switch', async (box) => {
+      const { sessionId } = await box.turn(false, ['/outer please-finish then-wait'], 'waiting');
+      return box.interrupted(['--require-success', '--session', sessionId, '/flow please-finish'], (mark) => { box.script.onClosing = mark; });
+    }, 'not-succeeded', 0],
+    ['records a success end after a clean nested call', async (box) =>
+      box.interrupted(['--require-success', '/outer please-finish'], (mark) => { box.script.onClosing = mark; }), 'not-succeeded', 0],
+    ['records the success end of a run that waited, at the closing reply', async (box) => {
+      const { sessionId } = await box.turn(false, ['/flow please-ask'], 'waiting');
+      box.script.decision = { action: 'deliver' };
+      return box.interrupted(['--require-success', '--session', sessionId, 'please-finish'], (mark) => { box.script.onClosing = mark; });
+    }, 'succeeded', 0],
     ['records a failure end', completionOf('please-refuse'), 'not-succeeded'],
     ['records an end of no kind', completionOf('please-end'), 'not-succeeded'],
     ['holds a waiting position', async (box) => box.interrupted(['/flow please-ask'], (mark) => box.observeProgress(async (change, save) => {
       await save(change);
       if (change.snapshot?.frames?.at(-1)?.runtime.state.stateId === 'awaitBossReply') await mark();
     })), 'waiting'],
-    ['holds a position parked on a failure', async (box) => box.interrupted(['/flow please-break'], (mark) => box.observeProgress(async (change, save) => {
-      await save(change);
-      if (change.snapshot?.frames?.at(-1)?.runtime.state.stateId === 'failed') await mark();
-    })), 'not-succeeded'],
+    // The position saved before the player starts reads `failed` too, so take
+    // the stop that follows the player's own failure.
+    ['holds a position parked on a failure', async (box) => {
+      let broke = false;
+      return box.interrupted(['/flow please-break'], (mark) => box.observeProgress(async (change, save) => {
+        await save(change);
+        if (change.step?.kind === 'player' && change.step.result) broke = true;
+        else if (broke && !change.step && change.snapshot?.frames?.at(-1)?.runtime.state.stateId === 'failed') await mark();
+      }));
+    }, 'not-succeeded'],
     ['holds a step that never finished', async (box) => box.interrupted(['/flow please-finish'], (mark) => { box.script.onPlayer = mark; }), 'not-succeeded'],
     ['lost its position', async (box) => box.interrupted(['/flow please-ask'], (mark) => box.observeProgress(async (change, save) => {
       await save({ ...change, snapshot: null });
@@ -406,10 +474,15 @@ describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
       const { sessionId } = await box.turn(false, ['/flow please-ask'], 'waiting');
       return box.interrupted(['--session', sessionId, 'please-finish'], (mark) => { box.script.onDecision = mark; });
     }, 'not-succeeded'],
-  ] as [string, (box: Awaited<ReturnType<typeof open>>) => Promise<{ sessionsDir: string; sessionId: string }>, Result][])(
-    'whose progress %s', (_name, interrupt, result) => fixture(async (box) => {
-      const { sessionsDir, sessionId } = await interrupt(box);
-      expect((await read(sessionsDir, sessionId)).state).toBe('uncertain');
+  ] as [string, (box: Awaited<ReturnType<typeof open>>) => Promise<{ sessionsDir: string; sessionId: string; code: number }>, Result, number?][])(
+    'whose progress %s', (_name, interrupt, result, live) => fixture(async (box) => {
+      const { sessionsDir, sessionId, code } = await interrupt(box);
+      // What the same turn exited with where nothing killed it.
+      if (live !== undefined) expect(code).toBe(live);
+      const killed = await read(sessionsDir, sessionId);
+      expect(killed.state).toBe('uncertain');
+      expect(restoreInterruptedProgress(killed, killed.effectLedger).report.attempt)
+        .toBe(result === 'succeeded' ? 'succeeded' : _name.includes('never processed') ? 'unprocessed' : undefined);
       box.script.onDecision = box.script.onPlayer = async () => { throw new Error('a restored turn runs no work'); };
       const printed = await box.turn(required, ['--session', sessionId, '--retry-uncertain'], result, { sessionsDir });
       expect(printed.reply).toContain('no work was repeated');
@@ -421,14 +494,31 @@ describe.each(modes)('the result of a restored turn $mode', ({ required }) => {
 });
 
 describe('the option itself', () => {
-  it('prints the bare reply on every settled exit', () => fixture(async ({ cli }) => {
-    for (const [input, code] of [['/flow please-finish', 0], ['/flow please-ask', 3], ['Hello?', 4]] as const) {
-      const ran = await cli([input, '--require-success']);
-      expect(ran.code, ran.stderr).toBe(code);
-      expect(ran.stdout).toContain(reply);
-      expect(ran.stdout.endsWith('\n') && !ran.stdout.endsWith('\n\n')).toBe(true);
-      expect(ran.stdout).not.toMatch(/not-succeeded|"result"/);
+  it('prints exactly the reply and one line feed on every settled exit', async () => {
+    const hashes = (text: string) => text.replace(/\b[0-9a-f]{7,64}\b/g, '<hash>');
+    for (const [input, code] of [['/flow please-finish', 0], ['/flow please-ask', 3], ['/flow please-break', 4], ['Hello?', 4]] as const) {
+      const printed: string[] = [];
+      for (const flags of [['--json'], ['--require-success'], []]) {
+        await fixture(async ({ cli }) => {
+          const ran = await cli([input, ...flags]);
+          expect(ran.code, ran.stderr).toBe(flags.includes('--require-success') ? code : 0);
+          printed.push(hashes(flags.includes('--json') ? `${JSON.parse(ran.stdout).reply}\n` : ran.stdout));
+        });
+      }
+      expect(printed[0]).toContain(reply);
+      expect(printed.slice(1)).toEqual([printed[0], printed[0]]);
     }
+  });
+
+  it('reads a shell that establishes no result as not succeeded', () => fixture(async ({ cli }) => {
+    const silent = { async installRetainedGenerationsForLaunch(args: LaunchArgs) {
+      await installRetainedGenerationsForLaunch(args);
+      delete args.shell.describeTurnResult;
+    } };
+    const ran = await cli(['--require-success', '--json', '/flow please-finish'], silent);
+    expect([ran.code, JSON.parse(ran.stdout).result], ran.stderr).toEqual([4, 'not-succeeded']);
+    const plain = await cli(['--json', '/flow please-finish'], silent);
+    expect([plain.code, Object.keys(JSON.parse(plain.stdout))], plain.stderr).toEqual([0, ['sessionId', 'reply']]);
   }));
 
   it('saves no result: a record is the one the same turn leaves without the option', async () => {
@@ -478,9 +568,29 @@ describe('the option itself', () => {
     const watched = watchedShell();
     script.onDecision = async () => { stop.abort(new Error('signalled')); };
     const aborted = await cli(['--require-success', '--json', '--session', sessionId, 'Where does it stand?'], { signal: stop.signal, ...watched });
+    expect(watched.settlements.filter(Boolean).length).toBeGreaterThan(0);
     expect(new Set(watched.results)).toEqual(new Set([undefined]));
     expect([aborted.code, aborted.stdout], aborted.stderr).toEqual([2, '']);
     expect((await read(sessionsDir, sessionId)).snapshot.frames).toHaveLength(1);
+  }));
+
+  it('keeps the end of a run whose turn is aborted as it ends, and prints no result', () => fixture(async ({ cli, observeProgress, sessionsDir }) => {
+    const stop = new AbortController();
+    const watched = watchedShell();
+    const ran = await cli(['--require-success', '--json', '/flow please-finish'], {
+      signal: stop.signal, ...watched,
+      ...observeProgress(async (change, save) => {
+        if (change.step?.kind === 'completion') stop.abort(new Error('signalled'));
+        await save(change);
+      }),
+    });
+    expect([ran.code, ran.stdout], ran.stderr).toEqual([2, '']);
+    expect(watched.settlements.filter(Boolean).length).toBeGreaterThan(0);
+    expect(new Set(watched.results)).toEqual(new Set([undefined]));
+    const [saved] = (await createSessionStore({ sessionsDir }).listSummaries()).sessions;
+    const record = await read(sessionsDir, saved!.sessionId);
+    expect(record.snapshot.mode).toBe('chat');
+    expect(record.snapshot).not.toHaveProperty('frames');
   }));
 
   it.each([
@@ -498,6 +608,10 @@ describe('the option itself', () => {
   it('is listed in the help with its exits', () => fixture(async ({ cli }) => {
     const { code, stdout } = await cli(['--help']);
     expect(code).toBe(0);
-    expect(stdout).toMatch(/--require-success\n\s+exit 0 only when/);
+    const [, listed] = /--require-success\n([\s\S]*?)\n  --verbose/.exec(stdout)!;
+    expect(listed!.replace(/\s+/g, ' ').trim()).toBe(
+      'exit 0 only when the turn\'s run ended in success, 3 when a run waits for your next message, ' +
+      'and 4 for any other settled turn; --json also prints "result"',
+    );
   }));
 });

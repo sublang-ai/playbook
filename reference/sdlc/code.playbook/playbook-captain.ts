@@ -209,7 +209,7 @@ export interface InterruptedReport {
   /**
    * recovery-27: what the interrupted record shows and the restored position
    * does not: its message was never processed, or its root ended at a success
-   * terminal.
+   * terminal with no ground to think that the turn's action failed.
    */
   attempt?: 'unprocessed' | 'succeeded';
   delivery?: DeliveryProjection;
@@ -927,6 +927,8 @@ interface ActiveTurn {
   readonly interruptedReport?: InterruptedReport;
   /** playbook-captain-106: a root run ended at a success terminal in this turn. */
   rootSucceeded?: true;
+  /** playbook-captain-106: the runtime did not accept the last Boss input given to it. */
+  inputRefused?: boolean;
   readonly progressBase?: PlaybookCaptainShellSnapshot;
   readonly preTurnScopes?: readonly SavedDeliveryScope[];
   /** Pre-turn scopes handed back to this still-live caller during the attempt. */
@@ -5408,8 +5410,8 @@ export function createPlaybookCaptainShell(
         readonly evidence: readonly LedgerFactEvidence[];
       }
     | undefined;
-  // playbook-captain-106: the settled turn whose result its first complete
-  // settlement export establishes, and that result until the next turn.
+  // playbook-captain-106: the settled turn whose result its first settlement
+  // export establishes, and that result until the next turn.
   let resultTurn: ActiveTurn | undefined;
   let turnResult: PlaybookCaptainTurnResult | undefined;
   deps = {};
@@ -10457,6 +10459,7 @@ export function createPlaybookCaptainShell(
         accepted = true;
         onDriven?.();
       });
+      if (activeTurn) activeTurn.inputRefused = !accepted;
       if (!accepted) activeTurn?.settlementFacts.push(`The playbook did not accept the Boss text; no delivery is confirmed.`);
       await processFrameResult(frame, result, context);
     } catch (error) {
@@ -12897,6 +12900,15 @@ export function createPlaybookCaptainShell(
       });
   };
 
+  // A runtime may omit the convenience `stateId`; its sole active state then
+  // names where it is parked.
+  const leafParkedOnFailure = (): boolean => {
+    let state = leafFrame()?.state;
+    try { state = leafFrame()?.runtime.describe?.().state ?? state; } catch { /* Use the mirrored state. */ }
+    return state !== undefined &&
+      (state.stateId ?? (state.activeStateIds.length === 1 ? state.activeStateIds[0] : undefined)) === 'failed';
+  };
+
   /** playbook-captain-106: the first matching row decides. */
   const establishTurnResult = (
     turn: ActiveTurn,
@@ -12907,11 +12919,13 @@ export function createPlaybookCaptainShell(
     if (
       status === 'rejected' ||
       status === 'failed' ||
+      turn.inputRefused === true ||
       unresolvedEffects.length > 0 ||
       attempt === 'unprocessed' ||
       // A held call and a parked failure both leave the leaf at a stop, where
       // no root can have ended.
-      leafAtStop()
+      leafAtStop() ||
+      leafParkedOnFailure()
     ) {
       return 'not-succeeded';
     }
@@ -12924,6 +12938,10 @@ export function createPlaybookCaptainShell(
   };
 
   const exportSettlement = (): PlaybookCaptainSettlement | undefined => {
+    // playbook-captain-106: only this first export after a turn may establish
+    // its result, so one that returns nothing leaves none for a later export.
+    const settling = resultTurn;
+    resultTurn = undefined;
     if (!retentionSettlementReady || abandonmentSettlementUnsafe) {
       return undefined;
     }
@@ -12933,15 +12951,9 @@ export function createPlaybookCaptainShell(
     // agrees, and the shell goes on from it.
     const decision = settlementDecision;
     settlementDecision = undefined;
-    if (decision !== undefined && (!decision.returned || decision.signal.aborted)) {
-      resultTurn = undefined;
-    }
-    if (
-      decision !== undefined &&
-      decision.returned &&
-      !decision.signal.aborted &&
-      decision.evidence.length > 0
-    ) {
+    const reported =
+      decision !== undefined && decision.returned && !decision.signal.aborted;
+    if (reported && decision.evidence.length > 0) {
       reportedEvidence = addReportedEvidence(reportedEvidence, decision.evidence);
     }
     const snapshot = exportShellSnapshot();
@@ -12965,9 +12977,8 @@ export function createPlaybookCaptainShell(
       },
       'Captain settlement',
     ) as unknown as PlaybookCaptainSettlement;
-    if (resultTurn !== undefined) {
-      turnResult = establishTurnResult(resultTurn, unresolvedEffects);
-      resultTurn = undefined;
+    if (settling !== undefined && reported) {
+      turnResult = establishTurnResult(settling, unresolvedEffects);
     }
     return settlement;
   };
@@ -13408,6 +13419,16 @@ export function createPlaybookCaptainShell(
           throw new TypeError('Interrupted report delivery requires a lost historical root in chat');
         }
         report = { ...report, delivery: captured as unknown as DeliveryProjection };
+      }
+      // Taken by value: what the host does with its report later changes
+      // nothing of this turn's result.
+      report = { ...report };
+      const { attempt } = report;
+      if (attempt !== undefined && attempt !== 'unprocessed' && attempt !== 'succeeded') {
+        throw new TypeError('Interrupted report attempt must be "unprocessed" or "succeeded"');
+      }
+      if (attempt === 'succeeded' && (mode !== 'chat' || rootFrame() !== undefined)) {
+        throw new TypeError('Interrupted report attempt "succeeded" requires that no run stands in the restored position');
       }
       pendingHostSelection = { kind: 'report', text: input, report };
     },

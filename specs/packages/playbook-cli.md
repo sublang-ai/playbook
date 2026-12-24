@@ -189,6 +189,7 @@ Where the user passes `--require-success` to `playbook run`, for a new, continue
 - `result` shall carry only the word above: no playbook id, state id, control result or player output.
 - The command shall derive the result from nothing else, the trace included, and shall write it to no session record.
 - With `--discard-uncertain`, which presents no turn, the option shall be refused with a diagnostic, exit `1`, empty stdout and an unchanged session.
+- `playbook run --help` shall list the option with its exits `0`, `3` and `4` and the added `result` key.
 - Without the option, a settled and presented turn shall exit `0` whatever the shell's result, with the output of [[playbook-cli-18](#playbook-cli-18)].
 
 #### playbook-cli-19
@@ -1453,11 +1454,11 @@ When the integration suite runs the `playbook run` command over the real Captain
 | --- | --- |
 | A new, a continued and a restored turn whose shell result is each of `succeeded`, `waiting` and `not-succeeded`, under `--require-success` | Exits `0`, `3` and `4`, and `--json` prints exactly `sessionId`, `reply` and the matching `result` [[playbook-cli-121](#playbook-cli-121)]. |
 | The same outcomes without the option | Exit `0`, and `--json` prints exactly `sessionId` and `reply` [[playbook-cli-18](#playbook-cli-18)] [[playbook-cli-121](#playbook-cli-121)]. |
-| Plain output under the option | Exactly the reply and one line feed on every settled exit [[playbook-cli-121](#playbook-cli-121)]. |
+| Plain output under the option | Exactly the reply that `--json` names and one line feed on every settled exit [[playbook-cli-18](#playbook-cli-18)] [[playbook-cli-121](#playbook-cli-121)]. |
 | The session record of a turn run with the option and of the same turn run without it | The same members, neither naming a result [[playbook-cli-121](#playbook-cli-121)]. |
-| Under the option, an argument error, a turn the caller aborts while its run waits, a failed session write, and a failed reply write | Exits `1`, `2`, `2` and `2` as without the option, with no `result` printed [[playbook-cli-121](#playbook-cli-121)]. |
+| Under the option, an argument error, a turn the caller aborts while its run waits, one aborted as its root ends, a failed session write, and a failed reply write | Exits `1`, then `2` for the rest, as without the option, with no `result` printed [[playbook-cli-121](#playbook-cli-121)]. |
 | `--require-success` with `--discard-uncertain`, in either order | A diagnostic naming both, exit `1`, empty stdout and an unchanged session [[playbook-cli-22](#playbook-cli-22)] [[playbook-cli-121](#playbook-cli-121)]. |
-| `--help` | The option and its exit statuses are listed [[playbook-cli-18](#playbook-cli-18)]. |
+| `--help` | The option is listed with its exits `0`, `3` and `4` and the `result` key [[playbook-cli-121](#playbook-cli-121)]. |
 
 #### playbook-cli-120
 

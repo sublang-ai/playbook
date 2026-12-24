@@ -1119,13 +1119,20 @@ export function restoreInterruptedProgress(record, ledger) {
     const report = workerReportExcerpt(boundary, completedStep.workerEvidence.playerId, completedStep.result.guard);
     return report === undefined ? [] : [report];
   });
+  // recovery-27: the progress saves no failure met beside the root's end: a run
+  // switched away from may not have closed, a nested call may not have settled
+  // cleanly. Only a turn that touched the ended run alone leaves no such doubt.
+  const touchedOnlyEnded = completion !== undefined && saved !== undefined && [
+    ...(base.frames ?? []).map((frame) => frame.sessionId),
+    ...saved.issuedSessionIds.filter((id) => !base.issuedSessionIds.includes(id)),
+  ].every((id) => id === completion.runtimeSessionId);
   const completedRoots = steps.filter((step) => step.kind === 'completion' && step.result.retention !== 'keep').map((step) => ({ kind: 'clear', rootPlaybookId: step.playbookId }));
   // troubleshooting-10: a saved investigation result stays the structured
   // outcome later investigations of that run read.
   const investigated = steps.findLast((step) => step.kind === 'investigation' && step.result !== undefined);
   const report = {
     ...(noWork ? { attempt: 'unprocessed' }
-      : completion?.result.terminalOutcome?.kind === 'success' && !saved?.frames?.length ? { attempt: 'succeeded' } : {}),
+      : completion?.result.terminalOutcome?.kind === 'success' && touchedOnlyEnded && !saved.frames?.length ? { attempt: 'succeeded' } : {}),
     ...(investigated === undefined ? {} : { investigation: { rootSessionId: investigated.runtimeSessionId, ...investigated.result } }),
     retentionUpdates: completedRoots,
     effects: projectUnresolvedEffects(current, [

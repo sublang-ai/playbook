@@ -79,7 +79,7 @@ export interface InterruptedReport {
     /**
      * recovery-27: what the interrupted record shows and the restored position
      * does not: its message was never processed, or its root ended at a success
-     * terminal.
+     * terminal with no ground to think that the turn's action failed.
      */
     attempt?: 'unprocessed' | 'succeeded';
     delivery?: DeliveryProjection;
