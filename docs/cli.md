@@ -184,11 +184,15 @@ success once GitHub confirms the merge. It reports separately whether it could
 update the local default branch while preserving your work. [DR-116](https://github.com/sublang-ai/playbook/blob/main/specs/decisions/116-end-to-end-development.md)
 
 Use `/branch <issue or request>` to create and check out `issue-N-slug` or a
-request slug at the current commit. Use `/pr` on an attached non-default branch
-whose HEAD has recorded passing verification and an independent review for the
-scope being delivered. Both preserve staged, unstaged, and untracked changes.
-If the task leaves a genuine choice about using existing local edits, the
-workflow asks about the affected paths before acting on them.
+request slug at the current commit. To continue on the branch you have checked
+out, name it and say so: `/branch` verifies it without creating or switching
+anything, and `/dev` delivers it, asking first about earlier commits outside
+your request. The default branch cannot be continued. Use `/pr` on an attached
+non-default branch whose HEAD has recorded passing verification and an
+independent review for the scope being delivered. `/branch` and `/pr`
+preserve staged, unstaged, and untracked changes. If the task leaves a genuine
+choice about using existing local edits, the workflow asks about the affected
+paths before acting on them.
 BRANCH, PR, and DEV's GitHub issue lookup and delivery require `gh`
 authenticated for the repository's GitHub remote.
 

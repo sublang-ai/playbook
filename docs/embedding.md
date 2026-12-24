@@ -495,9 +495,8 @@ older one. Without the option every session is admitted, as in the CLI.
   created, but its replay folder may remain; remove it with
   `store.delete(freshId)`. Pass your own `sessionId` so that you know the id.
 
-`driveHeadlessCaptainTurn()` does not take this option. Playbook 21.0.0 and
-earlier ignore it without an error, so require a later version before relying on
-it
+`driveHeadlessCaptainTurn()` does not take this option. `mayAdoptFrom` needs
+Playbook 22.0.0 or later: earlier versions ignore it without an error
 ([session-storage-28](https://github.com/sublang-ai/playbook/blob/main/specs/packages/session-storage.md#session-storage-28)).
 
 `loadLaunchPlan()` and `normalizeLaunchPlan()` accept an optional `modules`
