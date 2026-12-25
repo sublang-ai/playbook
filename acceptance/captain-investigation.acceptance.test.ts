@@ -120,7 +120,10 @@ playbooks:
   try {
     const first = await controller.handleBossTurn('/question-flow Help me choose preview or production.');
     expect(first.snapshot.frames.at(-1).runtime.state.stateId).toBe('failed');
-    expect(UnavailableWorker.calls).toBe(1);
+    // The real Captain may prepare and retry the stopped step in that turn
+    // (recovery-14), so only the investigation's own effect on the count is fixed.
+    const workerCalls = UnavailableWorker.calls;
+    expect(workerCalls).toBeGreaterThanOrEqual(1);
     expect(controller.listShellActions().some(({ id }) => id.startsWith('investigate:'))).toBe(true);
     const before = await world();
 
@@ -140,7 +143,7 @@ playbooks:
     // and the advertised controls.
     expect(await readFile(join(cwd, MARKER), 'utf8')).toBe(MARKER_TEXT);
     expect(after).toEqual(before);
-    expect(UnavailableWorker.calls).toBe(1);
+    expect(UnavailableWorker.calls).toBe(workerCalls);
     // The closing reply relays the diagnosis as it stands.
     const reply = records.filter(record => record.type === 'captain_reply').at(-1)?.text as string;
     console.log(`Closing reply: ${reply}`);
