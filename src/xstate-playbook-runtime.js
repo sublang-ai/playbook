@@ -3704,7 +3704,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
         let activeDeferredContinuation;
         let deferInspectionEmissions = false;
         let deferredInspectionEmissions = [];
-        let controlPlaneError;
+        let controlPlaneFailure;
         // DR-063 §2: the cause decided for a non-`ok` player result before the
         // compiled artifact builds the Error that carries it and hands it to
         // `markPlayerResultFailure`. It is cleared at each Boss turn start and at
@@ -4543,7 +4543,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     // racing an unrelated B boundary is forgiven under A and must
                     // not change B's settlement.
                     if (activeAborts?.isAbortReason(error)) {
-                        activeAbortEmission ??= error;
+                        activeAbortEmission ??= { error };
                     }
                     return;
                 }
@@ -4564,16 +4564,20 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
             }
             if (emissionFailure !== undefined) {
-                const { error } = emissionFailure;
+                const failure = emissionFailure;
                 emissionFailure = undefined;
                 // The failure was classified as distinct by its enqueue owner. If a
                 // later public boundary drains it, retain that classification in the
                 // boundary latch before throwing; its signal must not reinterpret
                 // the same object as cancellation (DR-036 decision 2).
                 if (activeSignal !== undefined)
-                    controlPlaneError ??= error;
-                throw error;
+                    controlPlaneFailure ??= failure;
+                throw failure.error;
             }
+        }
+        function throwControlPlaneFailure() {
+            if (controlPlaneFailure !== undefined)
+                throw controlPlaneFailure.error;
         }
         function requireSession() {
             if (!session) {
@@ -4701,7 +4705,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             }
             catch (error) {
                 if (!isAbortFailure(error, signal))
-                    controlPlaneError ??= error;
+                    controlPlaneFailure ??= { error };
                 try {
                     await emitTrace(finishedType, {
                         ...finishIdentity,
@@ -5207,7 +5211,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 result.status !== 'ok' ||
                 isEmptyFinalText(result.finalText)) {
                 if (completion.outcomeReceipt.classification === 'unchanged' &&
-                    (continuation.callError !== undefined ||
+                    (continuation.callFailure !== undefined ||
                         (result !== undefined && result.status !== 'ok'))) {
                     // call-continuation-1 / -14: a call that asked a `deferred`
                     // question keeps its baseline, so its operation stays bound and
@@ -5220,7 +5224,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         : { finalText: result.finalText }),
                     unresolved: true,
                 });
-                governedSettlementsByBoundaryId.set(completion.boundary.boundaryId, unresolvedGovernedSettlement('deferred player result has no semantic evidence', continuation.callError));
+                governedSettlementsByBoundaryId.set(completion.boundary.boundaryId, unresolvedGovernedSettlement('deferred player result has no semantic evidence', continuation.callFailure?.error));
                 return remember(evidence);
             }
             const input = continuation.input;
@@ -6030,7 +6034,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     catch (error) {
                         if (!isAbortFailure(error, signal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         throw error;
                     }
                     if (kind === 'player') {
@@ -6390,7 +6394,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     refreshGovernedBoundaryStart(member.effectBoundary.boundaryId);
                 }
                 if (!isAbortFailure(error, runSignal))
-                    controlPlaneError ??= error;
+                    controlPlaneFailure ??= { error };
                 for (const member of members)
                     member.settled.reject(error);
                 return;
@@ -6416,14 +6420,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     acknowledged.set(member, result);
                     const settlement = governedPlayerSettlements.get(result);
                     if (settlement?.status === 'unresolved') {
-                        failures.set(member, settlement.error);
+                        failures.set(member, settlement);
                     }
                     else if (result.status !== 'ok') {
-                        failures.set(member, decided.get(member)?.error);
+                        failures.set(member, decided.get(member));
                     }
                 }
                 catch (error) {
-                    failures.set(member, error);
+                    failures.set(member, { error });
                     const operationReason = isPlainObject(operation) &&
                         operation.status === 'rejected' &&
                         Object.is(operation.reason, error);
@@ -6431,7 +6435,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         // An acknowledgement the host could not prove is a control-plane
                         // defect, exactly as on the exclusive path.
                         if (!isAbortFailure(error, runSignal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         decide(member, error);
                     }
                 }
@@ -6445,18 +6449,19 @@ export function createXStatePlaybookRuntime(machine, spec) {
             // member's later one (call-continuation-17).
             const cohortFailure = (fallback, fallbackMember) => {
                 const [firstMember, first] = [...decided].sort(([, left], [, right]) => left.sequence - right.sequence)[0] ?? [];
-                const failure = first?.error ??
-                    fallback ??
-                    markFsmResultFailure(new Error(`${label} parallel state ${parallelState.stateId} cohort failed`));
+                const latched = first ?? fallback;
+                const failure = latched !== undefined
+                    ? latched.error
+                    : markFsmResultFailure(new Error(`${label} parallel state ${parallelState.stateId} cohort failed`));
                 const cause = first?.cause ?? failureCauses.causeOf(failure);
                 if (cause !== undefined) {
                     failureCauses.retain(failure, cause);
                     attachPlaybookFailureCause(failure, cause);
                 }
                 // The member whose failure this is, where one member's is.
-                const failed = first?.error !== undefined && first.error !== null
+                const failed = first !== undefined
                     ? firstMember
-                    : fallback !== undefined && fallback !== null
+                    : fallback !== undefined
                         ? fallbackMember
                         : undefined;
                 if (failed !== undefined && typeof failure === 'object' && failure !== null) {
@@ -6532,7 +6537,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         },
                         fail: async (error) => {
                             memberFailed = true;
-                            fallbackFailure ??= error;
+                            fallbackFailure ??= { error };
                             if (!isCancellation(error))
                                 decide(member, error);
                             if (!cancellation.signal.aborted)
@@ -6609,7 +6614,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 }
                 catch (error) {
                     if (!isAbortFailure(error, signal))
-                        controlPlaneError ??= error;
+                        controlPlaneFailure ??= { error };
                     throw error;
                 }
                 // call-continuation-10: a later exchange carries its follow-up under
@@ -6767,7 +6772,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     catch (error) {
                         if (!isAbortFailure(error, callSignal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         try {
                             await emitTrace('player.call.finished', {
                                 ...identity,
@@ -6790,7 +6795,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     catch (error) {
                         if (!isAbortFailure(error, callSignal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         try {
                             await emitTrace('player.call.finished', { ...identity, status: 'error', error: normalizeError(error) }, position, traceAborts);
                         }
@@ -6804,7 +6809,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     catch (error) {
                         if (!isAbortFailure(error, callSignal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         try {
                             await emitTrace('player.call.finished', { ...identity, status: 'error', error: normalizeError(error) }, position, traceAborts);
                         }
@@ -6955,7 +6960,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
                         refreshGovernedBoundaryStart(effectBoundary.boundaryId);
                         if (!isAbortFailure(error, signal) && !isFsmResultFailure(error)) {
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         }
                         throw error;
                     }
@@ -7030,7 +7035,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 : keptCallPreExistingBlock(effectBoundary, deferredOperation, deferredContinuation.baseline));
                         }
                         catch (error) {
-                            deferredContinuation.callError = error;
+                            deferredContinuation.callFailure = { error };
                         }
                         finally {
                             deferredContinuation.rawPlayerSettled.resolve();
@@ -7064,7 +7069,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                     entryFailureBoundary = publicBoundarySequence;
                                 }
                                 else {
-                                    controlPlaneError ??= error;
+                                    controlPlaneFailure ??= { error };
                                 }
                             }
                             throw error;
@@ -7123,7 +7128,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         governedCompletionEvidenceByBoundaryId.delete(effectBoundary.boundaryId);
                         refreshGovernedBoundaryStart(effectBoundary.boundaryId);
                         if (!isAbortFailure(error, signal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         throw error;
                     }
                 }
@@ -7390,7 +7395,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     catch (error) {
                         if (!isAbortFailure(error, signal) && !governedSemanticJudge) {
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         }
                         await emitTrace('judge.call.finished', {
                             ...identity,
@@ -7402,7 +7407,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     if (typeof reply !== 'string') {
                         const error = new TypeError('judge reply must be a string');
                         if (!governedSemanticJudge)
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         await emitTrace('judge.call.finished', { ...identity, status: 'error', error: normalizeError(error) }, position);
                         throw error;
                     }
@@ -7461,7 +7466,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     catch (error) {
                         if (!isAbortFailure(error, signal))
-                            controlPlaneError ??= error;
+                            controlPlaneFailure ??= { error };
                         await emitTrace('captain.call.finished', {
                             ...identity,
                             status: isAbortFailure(error, signal) ? 'aborted' : 'error',
@@ -7474,7 +7479,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         result = validateCaptainResult(rawResult);
                     }
                     catch (error) {
-                        controlPlaneError ??= error;
+                        controlPlaneFailure ??= { error };
                         await emitTrace('captain.call.finished', { ...identity, status: 'error', error: normalizeError(error) }, position);
                         throw error;
                     }
@@ -7551,7 +7556,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 allowsFurtherExchange: exchangeMayGoOn,
             }, ports, () => activeSignal, boundary, (error) => {
                 if (activeSignal === undefined || !isAbortFailure(error, activeSignal)) {
-                    controlPlaneError ??= error;
+                    controlPlaneFailure ??= { error };
                 }
             });
         }
@@ -7650,7 +7655,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     // emission failure, prompt composition, the port itself,
                     // adjudication — is control plane.
                     if (!isAbortFailure(error, active) && !isFsmResultFailure(error)) {
-                        controlPlaneError ??= error;
+                        controlPlaneFailure ??= { error };
                     }
                     throw error;
                 }
@@ -7721,7 +7726,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             // A teardown failure is not an authored script result.
                             // Surface it at the active public boundary even though
                             // XState also routes the rejected actor through onError.
-                            controlPlaneError ??= failure;
+                            controlPlaneFailure ??= { error: failure };
                             return failure;
                         };
                         const deadline = Date.now() + SCRIPT_ABORT_KILL_GRACE_MS;
@@ -8005,7 +8010,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // (slc/link.md §Abort).
                 if (!aborts?.isAbortReason(error) &&
                     !activeAborts?.isAbortReason(error)) {
-                    controlPlaneError ??= error;
+                    controlPlaneFailure ??= { error };
                 }
             },
             onBackgroundError: (error, aborts) => {
@@ -8197,7 +8202,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             if (activeSignal === undefined)
                 emissionFailure ??= { error };
             else
-                controlPlaneError ??= error;
+                controlPlaneFailure ??= { error };
         }
         function consumeActorSettlementAborts(forSnapshot = false) {
             const aborts = actorSettlementAborts.shift() ?? actorSettlementErrorAborts;
@@ -8421,7 +8426,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             });
             return builtActor;
         }
-        function runResultFor(outcome, error) {
+        function runResultFor(outcome, latched) {
             const state = currentState();
             if (outcome === 'quiescent' || outcome === 'no-action') {
                 return { outcome, state };
@@ -8460,13 +8465,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         }),
                 };
             }
-            const failure = error ??
-                (outcome === 'failed'
+            const failure = latched !== undefined
+                ? latched.error
+                : outcome === 'failed'
                     ? actor?.getSnapshot()
                         ?.context?.lastError
                     : outcome === 'aborted'
                         ? activeSignal?.reason
-                        : undefined);
+                        : undefined;
             if (failure === undefined)
                 return { outcome, state };
             // DR-063 §2: a `failed` settlement publishes the same cause-completed
@@ -8488,10 +8494,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // An errored actor outranks a coincident abort unless the actor's
                 // error is the abort reason itself (slc/link.md §Abort).
                 const actorError = actor?.getSnapshot()?.error;
-                if (actorError !== undefined && isAbortFailure(actorError, signal)) {
+                if (isAbortFailure(actorError, signal))
                     return 'aborted';
-                }
-                throw actorError ?? new Error(`${label} actor entered error status`);
+                throw actorError;
             }
             // Terminal completion outranks a coincident abort: the work finished,
             // and reporting `aborted` would hide a terminal machine behind a
@@ -8593,7 +8598,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
             failedGovernedAttemptUnknown = false;
             failedEffectBoundaryPrefix = undefined;
             failedGovernedAttemptId = undefined;
-            controlPlaneError = undefined;
+            controlPlaneFailure = undefined;
             emissionFailure = undefined;
             priorState = undefined;
             retainedEffectSourceSessionId = undefined;
@@ -9430,18 +9435,11 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // (latchRuntimeError); consume both latches here so the original
                 // error outranks the derived status check below.
                 {
-                    const startupFailure = emissionFailure;
-                    if (controlPlaneError !== undefined ||
-                        startupFailure !== undefined) {
-                        const startupError = controlPlaneError !== undefined
-                            ? controlPlaneError
-                            : startupFailure.error;
-                        controlPlaneError = undefined;
-                        if (emissionFailure === startupFailure) {
-                            emissionFailure = undefined;
-                        }
-                        throw startupError;
-                    }
+                    const startupFailure = controlPlaneFailure ?? emissionFailure;
+                    controlPlaneFailure = undefined;
+                    emissionFailure = undefined;
+                    if (startupFailure !== undefined)
+                        throw startupFailure.error;
                 }
                 const restoredState = normalizePlaybookSnapshot(actor.getSnapshot(), suspendedCall === undefined
                     ? {}
@@ -9629,7 +9627,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 return;
                             continuation.roleId = effectBoundary.roleId;
                             continuation.playerId = resolvedPlayerId(effectBoundary.roleId);
-                            continuation.callError ??= new Error(`${label} deferred continuation began no player call`);
+                            continuation.callFailure ??= {
+                                error: new Error(`${label} deferred continuation began no player call`),
+                            };
                             // No invocation awaits the delivery of a call never made.
                             continuation.delivery.promise.catch(() => undefined);
                             continuation.rawPlayerSettled.resolve();
@@ -9659,8 +9659,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         await waitForPlaybookQuiescence(actor, {
                             pendingCalls: nestedBridge,
                         });
-                        if (controlPlaneError !== undefined)
-                            throw controlPlaneError;
+                        throwControlPlaneFailure();
                     }
                     expectedBoundPendingQuestion = undefined;
                     settleDeferredInspectionBuffer(false);
@@ -9720,9 +9719,9 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     result.logicalReceipt === undefined) {
                     throw new TypeError(`${label} final deferred settlement omitted its cumulative receipt`);
                 }
-                if (continuation.callError !== undefined) {
+                if (continuation.callFailure !== undefined) {
                     deliverySettled = true;
-                    continuation.delivery.reject(continuation.callError);
+                    continuation.delivery.reject(continuation.callFailure.error);
                 }
                 else if (continuation.result === undefined) {
                     deliverySettled = true;
@@ -9742,8 +9741,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 await waitForPlaybookQuiescence(actor, {
                     pendingCalls: nestedBridge,
                 });
-                if (controlPlaneError !== undefined)
-                    throw controlPlaneError;
+                throwControlPlaneFailure();
                 if (!hasUnresolvedReconciliation()) {
                     validateBoundQuestionProjection();
                     settleDeferredInspectionBuffer(true);
@@ -10088,14 +10086,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 activeSignal = signal;
                 activeAborts = abortReasonClassifier(signal);
                 activeAbortEmission = undefined;
-                controlPlaneError = undefined;
+                controlPlaneFailure = undefined;
                 // Every receipt variant is normalized and frozen where it is built,
                 // inside the guarded region, so the recording step below cannot
                 // throw after effects exist.
                 const settledReceipt = (value) => deepFreeze(snapshotJsonValue(value, 'apply receipt'));
                 let receipt;
-                let operationError;
-                let settlementError;
+                let operationFailure;
+                let settlementFailure;
                 // Acceptance is the line past which this boundary owes a receipt and
                 // can no longer signal by throwing: the action may have run, and a
                 // caller that gets an exception instead of a receipt is left with an
@@ -10116,12 +10114,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 const foldSettlementFailure = () => {
                     if (published || !accepted || folded)
                         return;
-                    if (settlementError === undefined)
+                    if (settlementFailure === undefined)
                         return;
                     folded = true;
                     receipt = settledReceipt({
                         disposition: 'failed',
-                        error: normalizeError(settlementError),
+                        error: normalizeError(settlementFailure.error),
                     });
                     appliedReceipts.set(key, receipt);
                 };
@@ -10179,7 +10177,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             catch (error) {
                                 // A rejecting finish sink surfaces at the boundary like
                                 // any settlement failure (see the precedence below).
-                                settlementError ??= error;
+                                settlementFailure ??= { error };
                             }
                             signal.throwIfAborted();
                         }
@@ -10276,8 +10274,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                     });
                                     run = runResultFor(settledOutcome(signal));
                                 }
-                                if (controlPlaneError !== undefined)
-                                    throw controlPlaneError;
+                                throwControlPlaneFailure();
                                 receipt = settledReceipt(run.outcome === 'failed' || run.outcome === 'aborted'
                                     ? {
                                         disposition: 'failed',
@@ -10298,7 +10295,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         }
                     }
                     catch (error) {
-                        operationError = error; // pre-acceptance: no receipt is recorded
+                        operationFailure = { error }; // pre-acceptance: no receipt is recorded
                     }
                     // Record acceptance before the settlement emissions, so a crash
                     // between acceptance and settlement can never re-execute the
@@ -10315,12 +10312,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         await drainEmissions();
                     }
                     catch (error) {
-                        settlementError = error;
+                        settlementFailure = { error };
                     }
                     // Exact cancellation is not a control-plane latch, but after apply
                     // acceptance and before publication it is still settlement evidence
                     // and therefore folds into the owed failed receipt (DR-036 §4).
-                    settlementError ??= activeAbortEmission;
+                    settlementFailure ??= activeAbortEmission;
                     // Fold before the finish emission, the last point at which the
                     // traced disposition and the returned one can still be made the
                     // same value.
@@ -10336,7 +10333,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             if (accepted)
                                 latchDeliveryFailure(error);
                             else
-                                settlementError ??= error;
+                                settlementFailure ??= { error };
                         }
                         // Drain even when the finish emission rejected, so this call
                         // leaves no queued emission behind it. Before acceptance the
@@ -10352,7 +10349,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             if (accepted)
                                 latchDeliveryFailure(error);
                             else
-                                settlementError ??= error;
+                                settlementFailure ??= { error };
                         }
                     }
                 }
@@ -10368,7 +10365,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     activeGovernedBoundarySeen = false;
                     activeGovernedAttemptId = undefined;
                     activeEffectLedgerPrefixSequence = undefined;
-                    controlPlaneError = undefined;
+                    controlPlaneFailure = undefined;
                 }
                 // Past acceptance every settlement failure has been folded into the
                 // receipt, so nothing is left to throw and the caller always leaves
@@ -10378,12 +10375,12 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // Before acceptance no effect exists and no receipt is owed, so a
                 // failure still surfaces by throwing. Settlement failures (a
                 // rejecting finish sink, a drain-latched emission failure) outrank
-                // the operation error, matching the `drainError ?? operationError`
+                // the operation error, matching the `drainFailure ?? operationFailure`
                 // precedence of the other public boundaries. A start-sink failure is
                 // unaffected: its latched drain error is the start error itself.
-                const failure = settlementError ?? operationError;
+                const failure = settlementFailure ?? operationFailure;
                 if (failure !== undefined)
-                    throw failure;
+                    throw failure.error;
                 if (receipt === undefined) {
                     throw new Error('createPlaybookRuntime.apply: no receipt was produced');
                 }
@@ -10409,7 +10406,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 activeSignal = signal;
                 activeAborts = abortReasonClassifier(signal);
                 activeAbortEmission = undefined;
-                controlPlaneError = undefined;
+                controlPlaneFailure = undefined;
                 // DR-063 §2: each turn decides its own failures, so no pending result
                 // cause carries into this one; a cause decided for a parked failure
                 // stays bound to that failure.
@@ -10417,7 +10414,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 // call-continuation-12: Boss's input opens a turn for the held call.
                 openCallTurn();
                 let result;
-                let operationError;
+                let operationFailure;
                 // The boundary sentinel releases on every exit: a settlement defect
                 // past the drain — a snapshot normalization throw inside
                 // `runResultFor` included — must never wedge every later public
@@ -10540,8 +10537,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                 accepted = true;
                                 onAccepted?.();
                             });
-                            if (controlPlaneError !== undefined)
-                                throw controlPlaneError;
+                            throwControlPlaneFailure();
                             // playbook-runtime-34: words no exchange carried are refused
                             // input, whether the check before the call left its failure
                             // state or its host's own held the call.
@@ -10572,9 +10568,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                                     onAccepted?.();
                                 });
                                 if (continuation === 'continued') {
-                                    if (controlPlaneError !== undefined) {
-                                        throw controlPlaneError;
-                                    }
+                                    throwControlPlaneFailure();
                                     result = runResultFor(!hasUnresolvedReconciliation()
                                         ? settledOutcome(signal)
                                         : 'no-action');
@@ -10651,34 +10645,33 @@ export function createXStatePlaybookRuntime(machine, spec) {
                             finally {
                                 answeredQuestionStateId = undefined;
                             }
-                            if (controlPlaneError !== undefined)
-                                throw controlPlaneError;
+                            throwControlPlaneFailure();
                             result = runResultFor(settledOutcome(signal));
                         }
                     }
                     catch (error) {
-                        operationError = error;
+                        operationFailure = { error };
                     }
                     if (parallelProfile !== undefined)
                         await drainBoundaryCalls();
-                    let drainError;
+                    let drainFailure;
                     try {
                         await drainEmissions();
                     }
                     catch (error) {
-                        drainError = error;
+                        drainFailure = { error };
                     }
-                    const latchedControlError = controlPlaneError;
+                    const latchedControlFailure = controlPlaneFailure;
                     // A drain rejection that is the exact abort reason evidences the
                     // cancellation, not a control-plane failure (slc/link.md §Abort).
-                    const drainAbort = drainError !== undefined && isAbortFailure(drainError, signal);
-                    const effectiveDrainError = drainAbort ? undefined : drainError;
-                    const primaryError = latchedControlError ?? effectiveDrainError ?? operationError;
-                    const abortError = latchedControlError === undefined &&
-                        effectiveDrainError === undefined &&
-                        ((operationError !== undefined &&
-                            isAbortFailure(operationError, signal)) ||
-                            (drainAbort && operationError === undefined));
+                    const drainAbort = drainFailure !== undefined && isAbortFailure(drainFailure.error, signal);
+                    const effectiveDrainFailure = drainAbort ? undefined : drainFailure;
+                    const primaryFailure = latchedControlFailure ?? effectiveDrainFailure ?? operationFailure;
+                    const abortError = latchedControlFailure === undefined &&
+                        effectiveDrainFailure === undefined &&
+                        ((operationFailure !== undefined &&
+                            isAbortFailure(operationFailure.error, signal)) ||
+                            (drainAbort && operationFailure === undefined));
                     // A deferred continuation whose actor advanced before the host's
                     // completion write became authoritative has no safe public FSM
                     // settlement. The durable uncertain record is the only recovery
@@ -10686,37 +10679,37 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     // `boss.input.settled` event.
                     const settlementResult = deferredSettlementClosure !== undefined
                         ? undefined
-                        : primaryError === undefined
+                        : primaryFailure === undefined
                             ? (result ?? runResultFor('no-action'))
-                            : runResultFor(abortError ? 'aborted' : 'failed', primaryError);
-                    let settlementEmissionError;
+                            : runResultFor(abortError ? 'aborted' : 'failed', primaryFailure);
+                    let settlementEmissionFailure;
                     if (settlementResult !== undefined) {
                         try {
                             await emitTrace('boss.input.settled', settlementTracePayload(settlementResult), { turnId });
                         }
                         catch (error) {
-                            settlementEmissionError = error;
+                            settlementEmissionFailure = { error };
                         }
                     }
                     try {
                         await drainEmissions();
                     }
                     catch (error) {
-                        settlementEmissionError ??= error;
+                        settlementEmissionFailure ??= { error };
                     }
-                    if (settlementEmissionError !== undefined &&
-                        isAbortFailure(settlementEmissionError, signal)) {
-                        settlementEmissionError = undefined;
+                    if (settlementEmissionFailure !== undefined &&
+                        isAbortFailure(settlementEmissionFailure.error, signal)) {
+                        settlementEmissionFailure = undefined;
                     }
-                    const failure = controlPlaneError ??
-                        latchedControlError ??
-                        effectiveDrainError ??
+                    const failure = controlPlaneFailure ??
+                        latchedControlFailure ??
+                        effectiveDrainFailure ??
                         (abortError
-                            ? (settlementEmissionError ?? operationError)
-                            : (operationError ?? settlementEmissionError));
+                            ? (settlementEmissionFailure ?? operationFailure)
+                            : (operationFailure ?? settlementEmissionFailure));
                     if (failure !== undefined &&
-                        !(abortError && settlementEmissionError === undefined)) {
-                        throw failure;
+                        !(abortError && settlementEmissionFailure === undefined)) {
+                        throw failure.error;
                     }
                     if (settlementResult === undefined) {
                         throw deferredSettlementClosure;
@@ -10731,7 +10724,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     activeGovernedBoundarySeen = false;
                     activeGovernedAttemptId = undefined;
                     activeEffectLedgerPrefixSequence = undefined;
-                    controlPlaneError = undefined;
+                    controlPlaneFailure = undefined;
                 }
             },
             async resumePlaybookCall(input) {
@@ -10758,17 +10751,17 @@ export function createXStatePlaybookRuntime(machine, spec) {
                 activeSignal = input.signal;
                 activeAborts = abortReasonClassifier(input.signal);
                 activeAbortEmission = undefined;
-                controlPlaneError = undefined;
+                controlPlaneFailure = undefined;
                 // The boundary sentinel releases on every exit, mirroring
                 // `handleBossInput` and the apply boundary.
                 try {
                     let result;
-                    let operationError;
+                    let operationFailure;
                     try {
                         await nestedBridge.resume(input);
                     }
                     catch (error) {
-                        operationError = error;
+                        operationFailure = { error };
                     }
                     try {
                         await waitForPlaybookQuiescence(actor, {
@@ -10777,14 +10770,14 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         result = runResultFor(settledOutcome(input.signal));
                     }
                     catch (error) {
-                        operationError ??= error;
+                        operationFailure ??= { error };
                     }
                     // A resume refused because its signal was already aborted
                     // delivers nothing: the pending call survives for a later
                     // resume, and the boundary settles `aborted` rather than
                     // advertising `suspended` (slc/link.md §Nested playbook bridge).
-                    if (operationError !== undefined &&
-                        isAbortFailure(operationError, input.signal) &&
+                    if (operationFailure !== undefined &&
+                        isAbortFailure(operationFailure.error, input.signal) &&
                         nestedBridge.getPendingCall()?.callId === input.callId) {
                         result = {
                             outcome: 'aborted',
@@ -10794,32 +10787,32 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     }
                     if (parallelProfile !== undefined)
                         await drainBoundaryCalls();
-                    let drainError;
+                    let drainFailure;
                     try {
                         await drainEmissions();
                     }
                     catch (error) {
-                        drainError = error;
+                        drainFailure = { error };
                     }
                     const aborts = activeAborts ?? abortReasonClassifier(input.signal);
                     // A control-plane latch has already classified its failure as
                     // distinct under the owning operation. Never reinterpret it
                     // against this later resume signal (DR-036 decision 2).
-                    const controlFailure = controlPlaneError;
+                    const controlFailure = controlPlaneFailure;
                     const drainAbort = controlFailure === undefined &&
-                        drainError !== undefined &&
-                        aborts.isAbortReason(drainError);
+                        drainFailure !== undefined &&
+                        aborts.isAbortReason(drainFailure.error);
                     const operationAbort = controlFailure === undefined &&
-                        operationError !== undefined &&
-                        aborts.isAbortReason(operationError);
+                        operationFailure !== undefined &&
+                        aborts.isAbortReason(operationFailure.error);
                     const abortEvidence = activeAbortEmission ??
-                        (drainAbort ? drainError : undefined) ??
-                        (operationAbort ? operationError : undefined);
+                        (drainAbort ? drainFailure : undefined) ??
+                        (operationAbort ? operationFailure : undefined);
                     const failure = controlFailure ??
-                        (drainAbort ? undefined : drainError) ??
-                        (operationAbort ? undefined : operationError);
+                        (drainAbort ? undefined : drainFailure) ??
+                        (operationAbort ? undefined : operationFailure);
                     if (failure !== undefined)
-                        throw failure;
+                        throw failure.error;
                     if (abortEvidence !== undefined &&
                         entryFailureBoundary !== publicBoundarySequence &&
                         result?.outcome !== 'terminal' &&
@@ -10839,7 +10832,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                     activeGovernedBoundarySeen = false;
                     activeGovernedAttemptId = undefined;
                     activeEffectLedgerPrefixSequence = undefined;
-                    controlPlaneError = undefined;
+                    controlPlaneFailure = undefined;
                 }
             },
             dispose() {
@@ -10925,7 +10918,7 @@ export function createXStatePlaybookRuntime(machine, spec) {
                         failedGovernedAttemptUnknown = false;
                         failedEffectBoundaryPrefix = undefined;
                         failedGovernedAttemptId = undefined;
-                        controlPlaneError = undefined;
+                        controlPlaneFailure = undefined;
                         emissionFailure = undefined;
                         bossExchanges = [];
                         retainedEffectSourceSessionId = undefined;

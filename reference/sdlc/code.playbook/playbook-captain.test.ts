@@ -11478,6 +11478,120 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     await shell.dispose?.();
   });
 
+  // A rejected presentation is a failed one, whatever its reason: the turn
+  // rejects with that reason, no fallback is attempted.
+  it.each([
+    ['an Error', new Error('presentation uncertain')],
+    ['undefined', undefined],
+    ['null', null],
+  ])('leaves the turn uncertain when its reply is rejected with %s', async (_what, rejection) => {
+    const shell = makeShell(fakeCodeEntry());
+    await shell.init!(stubSession(roster).session);
+    const context = stubContext([
+      captainJson({ action: 'respond', text: 'Uncertain delivery.' }),
+    ]);
+    let presentations = 0;
+    context.context.emitReply = async () => {
+      presentations += 1;
+      throw rejection;
+    };
+    const settled = await shell
+      .handleBossTurn(turn('say something'), context.context)
+      .then(() => 'fulfilled', (reason: unknown) => ({ reason }));
+    expect(settled).toStrictEqual({ reason: rejection });
+    expect(presentations).toBe(1);
+    const snapshot = shell.exportSnapshot()!;
+    expect(snapshot).toMatchObject({
+      captain: { conversation: { kind: 'needsSeeding' } },
+    });
+    expect(snapshot.journal.at(-1)).toMatchObject({
+      kind: 'outcome',
+      payload: { presentation: 'uncertain', retried: false },
+    });
+
+    await shell.dispose?.();
+  });
+
+  // The runtime rejects a first turn, a delivery and an action with the reason
+  // it received; the shell settles each failed, whatever the reason.
+  it.each([
+    ['an Error', new Error('runtime boundary failed')],
+    ['undefined', undefined],
+    ['null', null],
+  ])('settles run operations rejected with %s as failed', async (_what, rejection) => {
+    const registry = fakeCodeEntry(async (runtime) => {
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      await runtime.ports!.emitTelemetry(stateTelemetry('ready'));
+      throw rejection;
+    }, undefined, async (runtime) => {
+      runtime.describe = () => ({
+        state: runtime.snapshot?.state ?? playbookState('ready'),
+        pendingQuestions: [],
+        actions: [{ id: 'retry', label: 'Retry' }],
+      });
+      runtime.apply = async () => { throw rejection; };
+    });
+    const shell = makeShell(registry);
+    await shell.init!(stubSession(roster).session);
+    const status = () => shell.exportSettlement()!.snapshot.lastSettlementStatus;
+
+    await shell.handleBossTurn(turn('/code go'), stubContext().context);
+    expect(status()).toBe('failed');
+    await shell.handleBossTurn(
+      turn('more', 2),
+      stubContext([captainJson({ action: 'deliver' })]).context,
+    );
+    expect(status()).toBe('failed');
+    await shell.handleBossTurn(
+      turn(shell.submitRuntimeAction!('retry'), 3),
+      stubContext().context,
+    );
+    expect(status()).toBe('failed');
+
+    await shell.dispose?.();
+  });
+
+  // A rejected disposal is a failed one: neither the child's caller nor Boss
+  // is told the child closed cleanly.
+  it.each([
+    ['an Error', new Error('child dispose failed')],
+    ['undefined', undefined],
+    ['null', null],
+  ])('reports a dismissed child whose disposal rejects with %s as failed', async (_what, rejection) => {
+    const returned: PlaybookCallResult[] = [];
+    const code = fakeCodeEntry(async (runtime, input) => {
+      const child = await runtime.ports!.callPlaybook(
+        { callId: 'code:docs', playbookId: 'docs', text: input.text },
+        input.signal,
+      );
+      if (child.state === 'settled') throw new Error('docs must suspend');
+      return suspendedResult({
+        callId: 'code:docs',
+        playbookId: 'docs',
+        childSessionId: child.childSessionId,
+      });
+    }, undefined, undefined, async (runtime, input) => {
+      returned.push(input.result);
+      runtime.snapshot = runtimeSnapshot('code', playbookState('ready'), { turn: 1 });
+      return quiescentResult();
+    });
+    const docs = fakePlaybookEntry('docs', 'docs', async (runtime) => {
+      runtime.snapshot = runtimeSnapshot('docs', playbookState('ready'), { turn: 1 });
+      return quiescentResult();
+    }, async () => { throw rejection; });
+    const shell = makeShell([code, docs]);
+    await shell.init!(stubSession().session);
+    await shell.handleBossTurn(turn('/code go'), stubContext().context);
+    await shell.handleBossTurn(
+      turn('stop the child', 2),
+      stubContext([captainJson({ action: 'dismiss' })]).context,
+    );
+    expect(returned).toMatchObject([{ status: 'error', playbookId: 'docs' }]);
+    expect(shell.exportSettlement()!.snapshot.lastSettlementStatus).toBe('failed');
+
+    await shell.dispose?.();
+  });
+
   it('keeps needsSeeding through a settings rejection', async () => {
     const shell = makeShell(fakeCodeEntry());
     await shell.init!(stubSession(roster).session);
@@ -19095,6 +19209,51 @@ describe('portable provider continuity (session-storage-8)', () => {
     expect(next.captainCalls[0]?.prompt).not.toContain('Conversation recap');
     await shell.dispose?.();
   });
+
+  // A rejected reset is a failed one, whatever its reason: the Captain call is
+  // not reissued over a hint that was never cleared.
+  it.each([['undefined', undefined], ['null', null]])(
+    'fails the turn whose continuity reset rejects with %s as an Error would',
+    async (_what, rejection) => {
+      const run = async (reason: unknown) => {
+        const shell = makeShell(fakeCodeEntry(), {
+          continuity: {
+            beforeCall: async () => {},
+            acknowledged: () => {},
+            reset: async () => { throw reason; },
+          },
+        });
+        await shell.init!(stubSession().session);
+        await shell.handleBossTurn(turn('seed'), stubContext([
+          { ...captainJson({ action: 'respond', text: 'Ready.' }), resumeToken: 'old-captain' },
+        ]).context);
+        const next = stubContext([
+          rejected,
+          { ...captainJson({ action: 'respond', text: 'Not reached.' }), resumeToken: 'new-captain' },
+        ]);
+        const settled = await shell
+          .handleBossTurn(turn('go on', 2), next.context)
+          .then(() => 'fulfilled', (error: unknown) =>
+            Object.is(error, reason) ? 'rejected with the reason' : String(error));
+        const observed = {
+          settled,
+          calls: next.captainCalls.length,
+          replies: next.replies.length,
+          conversation: shell.exportSnapshot()?.captain.conversation,
+        };
+        await shell.dispose?.();
+        return observed;
+      };
+      const expected = {
+        settled: 'rejected with the reason',
+        calls: 1,
+        replies: 1,
+        conversation: { kind: 'needsSeeding' },
+      };
+      expect(await run(new Error('continuity store offline'))).toEqual(expected);
+      expect(await run(rejection)).toEqual(expected);
+    },
+  );
 
   it.each(['throw', 'ordinary error', 'missing token', 'empty token', 'second rejection', 'second throw'])(
     'does not reissue an ambiguous Captain failure or loop after %s', async (kind) => {

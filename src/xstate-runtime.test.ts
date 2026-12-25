@@ -3369,6 +3369,11 @@ describe('nested XState playbook call bridge', () => {
 
     boundary.abort(null);
     expect(await completion).toBeNull();
+    // A later claim is refused without replacing the first failure.
+    const later = createActor(bridge.actorLogic, { input: INPUT });
+    const laterCompletion = toPromise(later);
+    later.start();
+    await expect(laterCompletion).rejects.toThrow('is no longer claimable');
     let confirmationFailure: unknown = Symbol('no failure');
     try {
       bridge.confirmRestore();

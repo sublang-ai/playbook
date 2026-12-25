@@ -2121,7 +2121,12 @@ playbooks:
     }
   });
 
-  it('retains the writer lease when headless host cleanup is incomplete', async () => {
+  // A rejected disposal leaves cleanup unproved, whatever its reason.
+  it.each([
+    ['an Error', new Error('synthetic dispose failed')],
+    ['undefined', undefined],
+    ['null', null],
+  ] as const)('retains the writer lease when headless host cleanup rejects with %s', async (_what, rejection) => {
     for (const phase of ['setup', 'turn', 'settle'] as const) {
       const stateRoot = await mkdtemp(
         join(tmpdir(), `playbook-cleanup-quarantine-${phase}-`),
@@ -2163,7 +2168,7 @@ playbooks:
               await host.runBossTurn(input);
             },
             async dispose() {
-              throw new Error('synthetic dispose failed');
+              throw rejection;
             },
           };
         },
@@ -2177,7 +2182,9 @@ playbooks:
 
       expect(out.result.code).toBe(phase === 'setup' ? 1 : 2);
       expect(out.stdout).toBe('');
-      expect(out.stderr).toContain('synthetic dispose failed');
+      expect(out.stderr).toContain(
+        `cleanup also failed: ${rejection instanceof Error ? rejection.message : String(rejection)}`,
+      );
       expect(out.stderr).toContain(
         'writer lease retained until process exit because host cleanup was incomplete',
       );
@@ -2492,6 +2499,40 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     expect(refused.stderr).not.toContain('The latest work is saved.');
   });
 
+  it.each([
+    ['an Error', new Error('synthetic retraction failed')],
+    ['undefined', undefined],
+    ['null', null],
+  ] as const)('reports an unused fresh session whose retraction rejects with %s', async (_what, rejection) => {
+    const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-retract-fail-'));
+    tempDirs.push(stateRoot);
+    const sessionsDir = join(stateRoot, 'sessions');
+    const store = createCaptainSessionStore({ sessionsDir });
+    const out = await headlessHarness(['run', 'must not run'], {
+      sessionsDir,
+      sessionStore: {
+        ...store,
+        async acquire(sessionId: string) {
+          return {
+            ...(await store.acquire(sessionId)),
+            async abandonFreshSettled() {
+              throw rejection;
+            },
+          };
+        },
+      },
+      createLogicalSessionId: () => firstId,
+      installRetainedGenerationsForLaunch: async (options: any) => {
+        await installRetainedGenerationsForLaunch(options);
+        throw new Error('synthetic post-initialization failure');
+      },
+    });
+    expect(out.inputs).toEqual([]);
+    expect(out.stdout).toBe('');
+    expect(out.result.code).toBe(2);
+    expect(out.stderr).toContain('cannot retract unused fresh Captain session: ');
+  });
+
   it('starts fresh while the newest settled predecessor lease is live', async () => {
     const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-live-state-'));
     tempDirs.push(stateRoot);
@@ -2715,6 +2756,43 @@ describe('durable Captain continuation (PBCLI-24)', () => {
     });
     expect((await stat(out.sessionsDir)).mode & 0o777).toBe(0o700);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+
+  // A rejected release is a failed one, whatever its reason.
+  it.each(
+    (['text', 'json'] as const).flatMap((mode) =>
+      ([
+        ['an Error', new Error('synthetic release failed')],
+        ['undefined', undefined],
+        ['null', null],
+      ] as const).map(([what, rejection]) => [mode, what, rejection] as const)),
+  )('withholds the settled output in %s mode when the lease release rejects with %s', async (mode, _what, rejection) => {
+    const stateRoot = await mkdtemp(join(tmpdir(), 'playbook-release-fail-'));
+    tempDirs.push(stateRoot);
+    const sessionsDir = join(stateRoot, 'sessions');
+    const store = createCaptainSessionStore({ sessionsDir });
+    const out = await headlessHarness(['run', ...(mode === 'json' ? ['--json'] : []), 'hello'], {
+      sessionsDir,
+      sessionStore: {
+        ...store,
+        async acquire(sessionId: string) {
+          const lease = await store.acquire(sessionId);
+          return {
+            ...lease,
+            async release() {
+              await lease.release();
+              throw rejection;
+            },
+          };
+        },
+      },
+      createLogicalSessionId: () => firstId,
+    });
+    expect(out.inputs).toEqual(['hello']);
+    expect(out.stdout).toBe('');
+    expect(out.result.code).toBe(2);
+    expect(out.stderr).toContain('cannot release Captain session lease: ');
+    expect((await readFixtureManifest(join(sessionsDir, `${firstId}.json`))).state).toBe('settled');
   });
 
   it('rejects a fresh logical-id collision before the Boss turn without changing prior bytes', async () => {

@@ -5235,6 +5235,43 @@ describe("Boss's answer to a deferred question whose machine comes to rest befor
     );
   }, 20_000);
 
+  // A rejection is a failure whatever its reason.
+  it.each([undefined, null])("settles the turn where the answer's player call rejects with %s as it does for an Error", async (reason) => {
+    const answer = async (rejection: unknown) => {
+      let observed: unknown;
+      await withHarness(
+        [async () => ({ status: 'ok', finalText: 'Should I commit?', resumeToken: 'session-1' }), async () => { throw rejection; }],
+        [guard('needsBossReply')],
+        async (h) => {
+          await ask(h);
+          const settled = await h.turn(ANSWER).then(
+            () => 'resolved',
+            (error: unknown) => (Object.is(error, rejection) ? 'rejected with the reason' : error),
+          );
+          const ledger = h.hostCapabilities.effectLedger.snapshot();
+          let view: unknown;
+          try {
+            const { state, actions } = h.runtime.describe!();
+            view = { stateId: state.stateId, actions: actions.map(({ id }) => id) };
+          } catch (error) {
+            view = (error as Error).message;
+          }
+          observed = {
+            settled,
+            view,
+            open: ledger.logicalOperations.map((operation) => operation.logicalReceipt === undefined),
+            unresolved: h.runtime.unresolvedEffectEnvelopes?.().length,
+          };
+        },
+        createDeferredRuntime,
+      );
+      return observed;
+    };
+    const expected = await answer(new Error('transport down'));
+    expect(expected).toMatchObject({ settled: 'rejected with the reason' });
+    expect(await answer(reason)).toEqual(expected);
+  }, 20_000);
+
   it("settles where the answered step's input names no declared role, calling no player", async () => {
     let harness: Harness | undefined;
     await withHarness(

@@ -10133,8 +10133,12 @@ describe('IR-126 Captain delivery stop reports', () => {
     },
   );
 
-  it('reports a close disposal fault without emitting success or exporting settlement', async () => {
-    const disposalError = 'Fixture could not release the failed delivery runtime';
+  // A rejected disposal is a failed one, whatever its reason.
+  it.each([
+    ['an Error', new Error('Fixture could not release the failed delivery runtime')],
+    ['undefined', undefined],
+    ['null', null],
+  ])('reports a close disposal rejected with %s without emitting success or exporting settlement', async (_what, rejection) => {
     const root = deliveryShellEntry('delivery-root', { command: 'shipment', stopAfterProof: true, retain: true });
     const harness = stopHarness([root]);
     await harness.init();
@@ -10146,13 +10150,13 @@ describe('IR-126 Captain delivery stop reports', () => {
       const dispose = runtime.dispose.bind(runtime);
       const disposal = vi.spyOn(runtime, 'dispose').mockImplementationOnce(async () => {
         await dispose();
-        throw new Error(disposalError);
+        throw rejection;
       });
       await providerFreeTurn(harness, text, 2);
 
       expect(disposal).toHaveBeenCalledTimes(1);
       expect(harness.surfaced).toHaveLength(2);
-      expect(harness.surfaced[1]).toContain(disposalError);
+      if (rejection instanceof Error) expect(harness.surfaced[1]).toContain(rejection.message);
       expect(harness.surfaced[1]).toMatch(closeRefusal);
       expectNoDeliveredOutput(harness);
       expect(harness.shell.exportSettlement()).toBeUndefined();

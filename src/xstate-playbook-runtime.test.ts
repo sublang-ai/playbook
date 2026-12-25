@@ -14535,3 +14535,207 @@ describe('governed delivery evidence over the shared factory', () => {
     expect(player).toHaveBeenCalledTimes(1);
   });
 });
+
+// A rejection establishes that the operation failed; its reason is separate
+// information. Each scenario runs once with an Error, which fixes what the
+// boundary must do, and once with each reason that carries no value.
+describe('a rejection without a value is still a failure', () => {
+  type Settled = { readonly fulfilled: unknown } | { readonly rejected: unknown };
+  const settle = (operation: Promise<unknown>): Promise<Settled> =>
+    operation.then(
+      (fulfilled) => ({ fulfilled }),
+      (rejected) => ({ rejected }),
+    );
+  const traceType = (event: { topic: string; payload?: unknown }) =>
+    event.topic === 'playbook.trace'
+      ? (event.payload as PlaybookTraceEvent).type
+      : undefined;
+  const rejectOnTrace = (type: PlaybookTraceEvent['type'], reason: unknown) =>
+    async (event: { topic: string; payload?: unknown }): Promise<void> => {
+      if (traceType(event) === type) throw reason;
+    };
+
+  const boundaries: ReadonlyArray<
+    readonly [string, (reason: unknown) => Promise<Settled>]
+  > = [
+    ['the input trace of a Boss turn', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        emitTelemetry: rejectOnTrace('boss.input.received', reason),
+      });
+      const runtime = createWorkflowRuntime({});
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('')));
+      await runtime.dispose();
+      return settled;
+    }],
+    ['the settlement trace of a Boss turn', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        emitTelemetry: rejectOnTrace('boss.input.settled', reason),
+      });
+      const runtime = createWorkflowRuntime({});
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('')));
+      await runtime.dispose();
+      return settled;
+    }],
+    ['a direct Captain call', async (reason) => {
+      const { ports, telemetry } = makeRecordingPorts({
+        callCaptain: async () => { throw reason; },
+      });
+      const runtime = createCaptainRuntime({});
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('plan')));
+      expect(
+        playbookTraces(telemetry).find(({ type }) => type === 'boss.input.settled')
+          ?.payload,
+      ).toMatchObject({ outcome: 'failed' });
+      await runtime.dispose();
+      return settled;
+    }],
+    ['a direct Captain call before a distinct later failure', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        callCaptain: async () => { throw reason; },
+        emitTelemetry: rejectOnTrace(
+          'captain.call.finished',
+          new Error('finish sink offline'),
+        ),
+      });
+      const runtime = createCaptainRuntime({});
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('plan')));
+      await runtime.dispose();
+      return settled;
+    }],
+    ['one player call of a cohort', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        callPlayer: async (roleId, _prompt, signal) => {
+          if (roleId === 'alpha') throw reason;
+          return await new Promise<PlayerResult>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        },
+      });
+      const runtime = createPairRuntimeFactory(cohortHost().construction);
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('Pick one.')));
+      expect(runtime.describe!().state.stateId).toBe('failed');
+      await runtime.dispose();
+      return settled;
+    }],
+    ['a nested playbook call', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        callPlaybook: async () => { throw reason; },
+      });
+      const runtime = createNestedRuntime({});
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('do it')));
+      await runtime.dispose();
+      return settled;
+    }],
+    ['the finish trace of a resumed nested call', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        callPlaybook: async () => ({
+          state: 'suspended',
+          childSessionId: 'child-session-1',
+        }),
+        emitTelemetry: rejectOnTrace('playbook.call.finished', reason),
+      });
+      const runtime = createNestedRuntime({});
+      await runtime.init(makeSession(ports));
+      const suspended = await runtime.handleBossInput(turn('do it'));
+      const settled = await settle(runtime.resumePlaybookCall({
+        callId: (suspended as { pendingCall: { callId: string } }).pendingCall.callId,
+        result: {
+          status: 'ok',
+          playbookId: 'child',
+          childSessionId: 'child-session-1',
+          output: { note: 'child' },
+        },
+        signal: new AbortController().signal,
+      }));
+      await runtime.dispose();
+      return settled;
+    }],
+    ['the start trace of a runtime action', async (reason) => {
+      const { ports } = makeRecordingPorts({
+        callPlayer: async () => ({ status: 'error', error: 'agent crashed' }),
+        emitTelemetry: rejectOnTrace('apply.started', reason),
+      });
+      const runtime = createWorkflowRuntime({});
+      await runtime.init(makeSession(ports));
+      await runtime.handleBossInput(turn('build the widget'));
+      const settled = await settle(runtime.apply!({
+        actionId: 'retry:START',
+        key: 'refused',
+        signal: new AbortController().signal,
+      }));
+      await runtime.dispose();
+      return settled;
+    }],
+  ];
+
+  it.each(
+    boundaries.flatMap(([name, run]) =>
+      [undefined, null].map((reason) => [name, reason, run] as const)),
+  )('rejects the public boundary over %s rejected with %s', async (_name, reason, run) => {
+    const error = new Error('port refused');
+    expect(await run(error)).toEqual({ rejected: error });
+    const settled = await run(reason);
+    expect(settled).toHaveProperty('rejected');
+    expect((settled as { rejected: unknown }).rejected).toBe(reason);
+  });
+
+  it.each([undefined, null])(
+    'settles an accepted runtime action failed when its drain rejects with %s',
+    async (reason) => {
+      const run = async (rejection: unknown) => {
+        let playerCalls = 0;
+        const { ports } = makeRecordingPorts({
+          callPlayer: async () => {
+            playerCalls += 1;
+            return playerCalls === 1
+              ? { status: 'error', error: 'agent crashed' }
+              : { status: 'ok', finalText: 'Recovered.' };
+          },
+          callJudge: async () => '{"guard":"implemented","summary":"recovered"}',
+          emitTelemetry: async (event) => {
+            if (
+              event.topic === 'playbook.fsm.state' &&
+              (event.payload as { to?: unknown }).to === 'done'
+            ) throw rejection;
+          },
+        });
+        const runtime = createWorkflowRuntime({});
+        await runtime.init(makeSession(ports));
+        await runtime.handleBossInput(turn('build the widget'));
+        const receipt = await runtime.apply!({
+          actionId: 'retry:START',
+          key: 'drain',
+          signal: new AbortController().signal,
+        });
+        await runtime.dispose();
+        return receipt.disposition;
+      };
+      expect(await run(new Error('telemetry sink rejected'))).toBe('failed');
+      expect(await run(reason)).toBe('failed');
+    },
+  );
+
+  it('still recognizes cancellation by identity when its reason is null', async () => {
+    const controller = new AbortController();
+    const { ports } = makeRecordingPorts({
+      callCaptain: async () => {
+        controller.abort(null);
+        throw null;
+      },
+    });
+    const runtime = createCaptainRuntime({});
+    await runtime.init(makeSession(ports));
+    await expect(
+      runtime.handleBossInput({ text: 'plan', signal: controller.signal }),
+    ).resolves.toMatchObject({ outcome: 'aborted' });
+    await runtime.dispose();
+  });
+});
