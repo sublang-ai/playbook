@@ -98,7 +98,8 @@ interface Harness {
   readonly steps: any[];
   controller: SessionHostController;
   readonly world: () => Promise<{ porcelain: string; head: string; tree: string; actions: unknown; shellActions: unknown; frames: string }>;
-  hang: boolean;
+  /** Set, an investigation's SDK call hangs until aborted, and calls this once it does. */
+  hang?: () => void;
   callsAborted: number;
 }
 
@@ -110,7 +111,7 @@ async function open(captain: Adapter, park: 'failed' | 'question' = 'failed'): P
   const records: any[] = [];
   const steps: any[] = [];
   const agentByPrompt = new Map<string, AgentOptions>();
-  const harness = { root, cwd, observed, order, records, steps, hang: false, callsAborted: 0 } as Harness;
+  const harness = { root, cwd, observed, order, records, steps, callsAborted: 0 } as Harness;
 
   const record = (adapter: Adapter, prompt: string, sdk: Record<string, unknown>): Observed['kind'] => {
     const kind = classify(prompt);
@@ -122,7 +123,10 @@ async function open(captain: Adapter, park: 'failed' | 'question' = 'failed'): P
     if (signal === undefined) return;
     const end = () => { harness.callsAborted += 1; reject(new Error('aborted')); };
     if (signal.aborted) end();
-    else signal.addEventListener('abort', end, { once: true });
+    else {
+      signal.addEventListener('abort', end, { once: true });
+      harness.hang?.();
+    }
   });
 
   class Claude extends ClaudeCodeAdapter {
@@ -415,9 +419,12 @@ it.each(['claude', 'codex'] as const)('aborts the turn at the investigation dead
   const { controller, observed, steps } = harness;
   await controller.handleBossTurn('/question-flow Help me choose preview or production.');
   const before = await harness.world();
-  harness.hang = true;
+  // The 150-second deadline passes once the SDK call hangs, however long the
+  // adapter takes to reach it.
+  const deadline = new AbortController();
+  harness.hang = () => deadline.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
   const original = AbortSignal.timeout.bind(AbortSignal);
-  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => original(ms === 150_000 ? 50 : ms));
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => ms === 150_000 ? deadline.signal : original(ms));
   const outcome = await controller.handleBossTurn('Why did it stop? Look into it.').then(value => ({ value }), (error: unknown) => ({ error }));
   vi.restoreAllMocks();
   const after = await harness.world();
