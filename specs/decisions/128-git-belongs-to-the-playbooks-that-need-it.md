@@ -28,8 +28,9 @@ BRANCH and PR already perform much of their Git and GitHub work as their own scr
   A player's step declares no repository outcome.
   The runtime makes no observation, keeps no receipt, takes no claim and reports no repository fact.
   Launching and running need no `git` program.
+  The host gives every step the session's working directory, whatever the process's own.
 - **The runtime answers for what it ran, not for what that changed.**
-  It knows which steps started, which replies it saved and which results it accepted [DR-073](073-durable-step-progress.md).
+  It knows which steps and exchanges started, which replies it saved and which results it accepted, each saved before the next act [DR-073](073-durable-step-progress.md).
   From that record alone it decides what may happen without Boss:
 
   | Act | Allowed by itself |
@@ -38,6 +39,10 @@ BRANCH and PR already perform much of their Git and GitHub work as their own scr
   | Ask the same player to go on, in the same conversation, after a reply of its that was saved | Within today's bounds [DR-114](114-a-call-continues-until-its-step-has-an-outcome.md) |
   | Send a step's instruction after an exchange that ended with no saved reply, or to another conversation | Never: Boss chooses |
   | Run again a script step that had started and has no saved result | Never: Boss chooses |
+
+  A step the Captain performs itself with tools is held to the rows for a player's.
+  A saved reply not yet judged is kept until it is judged or replaced, also past the end of its turn.
+  Where its step has no saved place to go on from, as a member of a parallel group has none, it is kept for the report alone.
 - **What a player said is shown on the saved reply's own authority.**
   A report of a worker's reply needs no repository evidence.
 
@@ -45,10 +50,11 @@ BRANCH and PR already perform much of their Git and GitHub work as their own scr
 
 - **A Source can state a command to run and keep its output as a value of the workflow.**
   Such a step is run by the runtime in every compile, never left to a player or to an optional pass; a compile that cannot make it so is refused.
+  The optimize pass still derives script steps from prose where a compile asks for it [DR-016](016-script-actors-and-optimize-pass.md).
 - **The value is the step's complete standard output.**
   A step whose output cannot be read whole, or exceeds a stated bound, fails; a partial output never becomes a value.
   The value is kept with the step's saved result and is usable wherever a player's reply is.
-  It is apart from the output recorded for diagnosis [DR-106](106-a-script-step-records-its-output.md).
+  It is apart from the output recorded for diagnosis [DR-106](106-a-script-step-records-its-output.md), which for such a step records standard error alone.
 - This is the one means added.
   With it a playbook reads the facts it needs and keeps them across questions and restarts.
 
@@ -59,16 +65,18 @@ BRANCH and PR already perform much of their Git and GitHub work as their own scr
   What counts as success is its own to state.
   Scripts that several playbooks share live with those playbooks.
 - **An observation is kept apart from the judgment of it**, so that a repeated judgment reads the same observation.
+- **A playbook that sends a player back after a failed check bounds that loop itself** and keeps the observation it started from.
 - **The reference playbooks keep these guarantees by their own steps, and return what they return today:**
 
   | Rule | Holds for |
   | --- | --- |
-  | A step that must commit is accepted on one or more new commits after the revision observed before it, where every change uncommitted before it is still there or is in those commits, and nothing new that Git sees is left uncommitted | CODE's phases, DECIDE's synthesis, a REVIEW fix that commits |
+  | A step that must commit is accepted on one or more new commits after the revision observed before it, where every change uncommitted before it is still there or is in those commits, as it was or built upon, and nothing new that Git sees is left uncommitted | CODE's phases, DECIDE's synthesis, a REVIEW fix that commits |
   | A step that must change nothing leaves the revision, the index and the files as observed before it | DECIDE's proposals, REVIEW's Reviewer steps and a fix that rejects every finding, the player steps of BRANCH and PR, DEV's planning, INSPECT where there is a repository |
   | A revision a playbook returns or pins is the one observed, never the one reported | REVIEW, BRANCH, PR, and the commit of every committing step |
   | A folder with no repository, or a repository with no commit, gets an empty first commit, with staged content kept | CODE, DECIDE |
   | An existing commit is required | BRANCH, REVIEW, PR |
 
+- **PR and DEV declare their delivery milestones in their own Sources** [DR-117](117-close-a-delivered-run.md); the compiler definitions name no playbook.
 - **Retired:** acceptance of a commit already present that the player's text names [DR-088](088-a-commit-outcome-takes-every-new-commit.md).
   A revision observed before the step and kept across a retry covers a commit made during the step.
   Work already committed when the step first began no longer satisfies a step that must commit.
@@ -95,6 +103,7 @@ BRANCH and PR already perform much of their Git and GitHub work as their own scr
   | Unresolved effects and their controls | Fence a run until Boss reconciled or abandoned a change of unknown origin |
 
 - The change is breaking: a new artifact schema, artifacts compiled again, and the repository members gone from the public types, the session record, the failure causes and the controls.
+  It lands as one switch: no version runs both contracts.
 - A session saved under the earlier contract keeps its history and can be read.
   It cannot be continued, restored or adopted.
 - On acceptance the records that define the repository check are rewritten or removed with their items, and [DR-016](016-script-actors-and-optimize-pass.md) and [DR-106](106-a-script-step-records-its-output.md) admit the kept output.
