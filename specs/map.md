@@ -139,6 +139,7 @@ meta.md       The spec of specs
 | [DR-125](decisions/125-reference-playbooks-are-spec-packages.md) | 125-reference-playbooks-are-spec-packages.md | The seven reference playbooks are spec packages, each edited, compiled and published from one `reference/<id>/` folder. `reference/sdlc/` stays the engine's and the Spex manifest is `reference/spex.yaml` |
 | [DR-126](decisions/126-full-checks-before-the-tag.md) | 126-full-checks-before-the-tag.md | One fast `checks` job gates merging. A dispatched release runs the full checks on its exact commit, then creates the tag and publishes the checked tarball. Pushing a tag starts nothing |
 | [DR-127](decisions/127-a-subagent-model-is-the-users-choice.md) | 127-a-subagent-model-is-the-users-choice.md | No subagent model the user did not choose: a seed with a primary model only, nothing sent where neither subagent field is set on any adapter, a chosen model or `inherit` delivered unchanged, a subagent effort alone resolving to `inherit` where Cligent serves one, `false` as explicit Off, and existing configs never rewritten |
+| [DR-128](decisions/128-git-belongs-to-the-playbooks-that-need-it.md) | 128-git-belongs-to-the-playbooks-that-need-it.md | Proposed: the language, engine and shared host know nothing of a repository; a playbook that needs Git does its Git work in its own script steps, whose output can be kept as a value; the runtime answers for what it ran and Boss chooses after a step without a usable result; the reference playbooks keep their results |
 
 ## Packages
 
