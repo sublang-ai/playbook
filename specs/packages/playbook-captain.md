@@ -1573,7 +1573,6 @@ When a failure statement [[playbook-captain-71](#playbook-captain-71)] or the ru
 | `<label> deferred continuation remains unresolved` | `the deferred step is still unresolved.` |
 | `<label> deferred player returned no result` | `the deferred player returned nothing.` |
 | `<label> governed outcome remains unresolved: <reason>` | `the step's outcome could not be settled.` |
-| `<label> actor entered error status` | `the step's actor failed.` |
 | `apply settled with outcome failed` | `the action did not complete.` |
 | `apply settled with outcome aborted` | `the action was stopped.` |
 | `unknown runtime defect` | `the runtime failed without saying why.` |

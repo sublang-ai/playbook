@@ -271,12 +271,12 @@ export async function runPlaybookRun(options = {}) {
       priorRecord = validateCaptainSessionRecord(authoritative);
       assertLogicalSessionIdDistinct(priorRecord);
     } catch (error) {
-      const releaseError = await releaseLease(lease);
+      const releaseFailure = await releaseLease(lease);
       await writeStream(stderr, `playbook run: ${message(error)}\n`);
-      if (releaseError !== undefined) {
+      if (releaseFailure !== undefined) {
         await writeStream(
           stderr,
-          `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+          `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
         );
         return { code: EXIT.turn };
       }
@@ -291,37 +291,37 @@ export async function runPlaybookRun(options = {}) {
             attemptId: priorRecord.uncertain.attemptId,
           });
           throwIfAborted(options.signal);
-          const releaseError = await releaseLease(lease);
+          const releaseFailure = await releaseLease(lease);
           lease = undefined;
-          if (releaseError !== undefined) throw releaseError;
+          if (releaseFailure !== undefined) throw releaseFailure.error;
           await writeStream(
             stderr,
             `playbook run: discarded uncertain turn for Captain session ${JSON.stringify(sessionId)}\n`,
           );
           return { code: EXIT.ok, sessionId, record };
         } catch (error) {
-          const releaseError = await releaseLease(lease);
+          const releaseFailure = await releaseLease(lease);
           await writeStream(
             stderr,
             `playbook run: cannot discard uncertain Captain turn: ${message(error)}\n`,
           );
-          if (releaseError !== undefined) {
+          if (releaseFailure !== undefined) {
             await writeStream(
               stderr,
-              `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+              `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
             );
           }
           return { code: EXIT.turn };
         }
       }
       if (!args.retryUncertain) {
-        const releaseError = await releaseLease(lease);
+        const releaseFailure = await releaseLease(lease);
         lease = undefined;
         await reportUncertainSession(stderr, sessionId, !isUncertainTurnDiscardable(priorRecord));
-        if (releaseError !== undefined) {
+        if (releaseFailure !== undefined) {
           await writeStream(
             stderr,
-            `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+            `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
           );
           return { code: EXIT.turn };
         }
@@ -329,16 +329,16 @@ export async function runPlaybookRun(options = {}) {
       }
       input = priorRecord.uncertain.input;
     } else if (recovering) {
-      const releaseError = await releaseLease(lease);
+      const releaseFailure = await releaseLease(lease);
       lease = undefined;
       await writeStream(
         stderr,
         `playbook run: Captain session ${JSON.stringify(sessionId)} has no uncertain turn to recover\n`,
       );
-      if (releaseError !== undefined) {
+      if (releaseFailure !== undefined) {
         await writeStream(
           stderr,
-          `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+          `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
         );
         return { code: EXIT.turn };
       }
@@ -346,11 +346,11 @@ export async function runPlaybookRun(options = {}) {
     } else {
       const resolvedInput = await resolveBossInput(input, options, stderr);
       if (!resolvedInput.ok) {
-        const releaseError = await releaseLease(lease);
-        if (releaseError !== undefined) {
+        const releaseFailure = await releaseLease(lease);
+        if (releaseFailure !== undefined) {
           await writeStream(
             stderr,
-            `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+            `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
           );
           return { code: EXIT.turn };
         }
@@ -391,12 +391,12 @@ export async function runPlaybookRun(options = {}) {
       throwIfAborted(options.signal);
     } catch (error) {
       for (const line of configNotices) await writeStream(stderr, line);
-      const releaseError = await releaseLease(lease);
+      const releaseFailure = await releaseLease(lease);
       await writeStream(stderr, `playbook run: ${message(error)}\n`);
-      if (releaseError !== undefined) {
+      if (releaseFailure !== undefined) {
         await writeStream(
           stderr,
-          `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+          `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
         );
         return { code: EXIT.turn };
       }
@@ -423,12 +423,12 @@ export async function runPlaybookRun(options = {}) {
         cwd = resolve(options.cwd ?? process.cwd());
       }
     } catch (error) {
-      const releaseError = await releaseLease(lease);
+      const releaseFailure = await releaseLease(lease);
       await writeStream(stderr, `playbook run: ${message(error)}\n`);
-      if (releaseError !== undefined) {
+      if (releaseFailure !== undefined) {
         await writeStream(
           stderr,
-          `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+          `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
         );
         return { code: EXIT.turn };
       }
@@ -444,12 +444,12 @@ export async function runPlaybookRun(options = {}) {
       );
       throwIfAborted(options.signal);
     } catch (error) {
-      const releaseError = await releaseLease(lease);
+      const releaseFailure = await releaseLease(lease);
       await writeStream(stderr, `playbook run: ${message(error)}\n`);
-      if (releaseError !== undefined) {
+      if (releaseFailure !== undefined) {
         await writeStream(
           stderr,
-          `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+          `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
         );
         return { code: EXIT.turn };
       }
@@ -470,15 +470,15 @@ export async function runPlaybookRun(options = {}) {
       options.signal,
     );
   } catch (error) {
-    const releaseError = await releaseLease(lease);
+    const releaseFailure = await releaseLease(lease);
     await writeStream(
       stderr,
       `playbook run: adapter readiness failed: ${message(error)}\n`,
     );
-    if (releaseError !== undefined) {
+    if (releaseFailure !== undefined) {
       await writeStream(
         stderr,
-        `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+        `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
       );
       return { code: EXIT.turn };
     }
@@ -500,11 +500,11 @@ export async function runPlaybookRun(options = {}) {
         `playbook run: adapters not ready: ${readiness.failingAdapters.join(", ")}\n`,
       );
     }
-    const releaseError = await releaseLease(lease);
-    if (releaseError !== undefined) {
+    const releaseFailure = await releaseLease(lease);
+    if (releaseFailure !== undefined) {
       await writeStream(
         stderr,
-        `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+        `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
       );
       return { code: EXIT.turn };
     }
@@ -523,12 +523,12 @@ export async function runPlaybookRun(options = {}) {
       await reportHeadlessReplay(replayChannel);
       throwIfAborted(options.signal);
     } catch (error) {
-      const releaseError = await releaseLease(lease);
+      const releaseFailure = await releaseLease(lease);
       await writeStream(stderr, `playbook run: ${message(error)}\n`);
-      if (releaseError !== undefined) {
+      if (releaseFailure !== undefined) {
         await writeStream(
           stderr,
-          `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+          `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
         );
         return { code: EXIT.turn };
       }
@@ -540,12 +540,12 @@ export async function runPlaybookRun(options = {}) {
   try {
     attemptId = createAttemptId(options);
   } catch (error) {
-    const releaseError = await releaseLease(lease);
+    const releaseFailure = await releaseLease(lease);
     await writeStream(stderr, `playbook run: ${message(error)}\n`);
-    if (releaseError !== undefined) {
+    if (releaseFailure !== undefined) {
       await writeStream(
         stderr,
-        `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+        `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
       );
       return { code: EXIT.turn };
     }
@@ -645,7 +645,7 @@ export async function runPlaybookRun(options = {}) {
   } catch (error) {
     await reportHeadlessReplay(replayChannel);
     const cleanupIncomplete = isCaptainSessionHostCleanupIncomplete(error);
-    let abandonmentError;
+    let abandonmentFailure;
     if (
       !cleanupIncomplete &&
       freshLaunchRecord !== undefined &&
@@ -654,10 +654,10 @@ export async function runPlaybookRun(options = {}) {
       try {
         await lease.abandonFreshSettled({ expected: freshLaunchRecord });
       } catch (cause) {
-        abandonmentError = cause;
+        abandonmentFailure = { error: cause };
       }
     }
-    const releaseError = cleanupIncomplete
+    const releaseFailure = cleanupIncomplete
       ? undefined
       : await releaseLease(lease);
     await writeStream(stderr, `playbook run: ${message(error)}\n`);
@@ -667,23 +667,23 @@ export async function runPlaybookRun(options = {}) {
         "playbook run: writer lease retained until process exit because host cleanup was incomplete\n",
       );
     }
-    if (releaseError !== undefined) {
+    if (releaseFailure !== undefined) {
       await writeStream(
         stderr,
-        `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+        `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
       );
     }
-    if (abandonmentError !== undefined) {
+    if (abandonmentFailure !== undefined) {
       await writeStream(
         stderr,
-        `playbook run: cannot retract unused fresh Captain session: ${message(abandonmentError)}\n`,
+        `playbook run: cannot retract unused fresh Captain session: ${message(abandonmentFailure.error)}\n`,
       );
     }
     return {
       code:
         error instanceof HeadlessHostSetupError &&
-        abandonmentError === undefined &&
-        releaseError === undefined
+        abandonmentFailure === undefined &&
+        releaseFailure === undefined
           ? EXIT.argument
           : EXIT.turn,
     };
@@ -701,20 +701,20 @@ export async function runPlaybookRun(options = {}) {
     await reportHeadlessReplay(replayChannel);
   } catch (error) {
     await reportHeadlessReplay(replayChannel);
-    let cleanupError;
+    let hostCleanupFailure;
     try {
       await settled.dispose();
     } catch (cause) {
-      cleanupError = cause;
+      hostCleanupFailure = { error: cause };
     }
     await writeStream(
       stderr,
       `playbook run: cannot persist Captain session: ${message(error)}\n`,
     );
-    if (cleanupError !== undefined) {
+    if (hostCleanupFailure !== undefined) {
       const cleanupFailure = new CaptainSessionHostCleanupError(
-        [error, cleanupError],
-        `Captain session settlement failed (${message(error)}) and host cleanup also failed: ${message(cleanupError)}`,
+        [error, hostCleanupFailure.error],
+        `Captain session settlement failed (${message(error)}) and host cleanup also failed: ${message(hostCleanupFailure.error)}`,
       );
       await writeStream(stderr, `playbook run: ${message(cleanupFailure)}\n`);
       await writeStream(
@@ -723,22 +723,22 @@ export async function runPlaybookRun(options = {}) {
       );
       return { code: EXIT.turn };
     }
-    const releaseError = await releaseLease(lease);
-    if (releaseError !== undefined) {
+    const releaseFailure = await releaseLease(lease);
+    if (releaseFailure !== undefined) {
       await writeStream(
         stderr,
-        `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+        `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
       );
     }
     return { code: EXIT.turn };
   }
 
-  const releaseError = await releaseLease(lease);
+  const releaseFailure = await releaseLease(lease);
   lease = undefined;
-  if (releaseError !== undefined) {
+  if (releaseFailure !== undefined) {
     await writeStream(
       stderr,
-      `playbook run: cannot release Captain session lease: ${message(releaseError)}\n`,
+      `playbook run: cannot release Captain session lease: ${message(releaseFailure.error)}\n`,
     );
     return { code: EXIT.turn };
   }
@@ -1389,17 +1389,17 @@ export async function createCaptainSessionHost({
     return { shell, host: observedHost, snapshot, reconcileRepositoryEffects, cancelPendingApprovals: approvals.close, getInterruptedSettlement: (attemptId) => attemptId !== undefined && interruptedSettlement?.attemptId === attemptId ? interruptedSettlement.record : undefined };
   } catch (error) {
     approvals.close();
-    let cleanupError;
+    let hostCleanupFailure;
     try {
       if (host !== undefined) await host.dispose();
       else await shell.dispose?.();
     } catch (cause) {
-      cleanupError = cause;
+      hostCleanupFailure = { error: cause };
     }
-    if (cleanupError !== undefined) {
+    if (hostCleanupFailure !== undefined) {
       throw new CaptainSessionHostCleanupError(
-        [error, cleanupError],
-        `Captain session host construction failed (${message(error)}) and cleanup also failed: ${message(cleanupError)}`,
+        [error, hostCleanupFailure.error],
+        `Captain session host construction failed (${message(error)}) and cleanup also failed: ${message(hostCleanupFailure.error)}`,
       );
     }
     throw error;
@@ -2045,6 +2045,7 @@ function createAttemptId(options) {
   return attemptId;
 }
 
+/** Resolves `{ error }` when the lease could not be released, whatever the reason. */
 async function releaseLease(lease) {
   if (lease === undefined) return undefined;
   const replayChannel = HEADLESS_REPLAY_CHANNELS.get(lease);
@@ -2055,7 +2056,7 @@ async function releaseLease(lease) {
     return undefined;
   } catch (error) {
     await reportHeadlessReplay(replayChannel);
-    return error;
+    return { error };
   }
 }
 

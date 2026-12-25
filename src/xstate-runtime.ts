@@ -750,6 +750,9 @@ export function normalizeError(error: unknown): NormalizedError {
   if (typeof error === 'string') {
     return { name: 'Error', message: error };
   }
+  if (error === undefined || error === null) {
+    return { name: 'Error', message: 'Unknown error' };
+  }
   try {
     assertJsonSafe(error);
     if (isRecord(error) && typeof error.message === 'string') {
@@ -3638,8 +3641,13 @@ interface ActiveCall {
   childSessionId?: string;
   abortListener?: () => void;
   settlement?: Promise<void>;
-  runError?: unknown;
+  runFailure?: LatchedFailure;
   restoreRolledBack?: boolean;
+}
+
+/** A remembered rejection: its presence is the failure, `error` its reason. */
+interface LatchedFailure {
+  readonly error: unknown;
 }
 
 interface NestedPlaybookRestoreMode {
@@ -4181,12 +4189,12 @@ export function createNestedPlaybookBridge<
   const finishImmediate = async (
     active: ActiveCall,
     result: PlaybookCallResult,
-    controlError?: unknown,
+    controlFailure?: LatchedFailure,
     resultAfterAbortCleanup?: () => PlaybookCallResult,
   ): Promise<JsonValue | undefined> => {
     const aborts = active.aborts;
     let effectiveResult = result;
-    let cleanupControlError: unknown;
+    let cleanupControlFailure: LatchedFailure | undefined;
     if (result.status === 'aborted' || active.signal.aborted) {
       try {
         await drainPlaybookAbortCleanups(active.signal, aborts);
@@ -4194,7 +4202,7 @@ export function createNestedPlaybookBridge<
         // A cleanup rejection identical to an applicable abort reason is
         // the cancellation's own evidence — no latch, no result override.
         if (!aborts.isAbortReason(error)) {
-          cleanupControlError = error;
+          cleanupControlFailure = { error };
           reportControlPlaneError(error, aborts);
           effectiveResult = resultFromThrown(
             active.input.playbookId,
@@ -4204,16 +4212,16 @@ export function createNestedPlaybookBridge<
           );
         }
       }
-      if (cleanupControlError === undefined && resultAfterAbortCleanup) {
+      if (cleanupControlFailure === undefined && resultAfterAbortCleanup) {
         effectiveResult = resultAfterAbortCleanup();
       }
     }
-    let finishControlError: unknown;
+    let finishControlFailure: LatchedFailure | undefined;
     try {
       await emitFinish(active, effectiveResult, aborts);
     } catch (error) {
       reportNonAbortControlError(error, aborts);
-      finishControlError = error;
+      finishControlFailure = { error };
     } finally {
       // An immediate call can never be resumed. Even when its finish
       // emission fails, do not leave a permanently unresumable call in the
@@ -4221,16 +4229,16 @@ export function createNestedPlaybookBridge<
       clear(active);
       options.bindActorSettlement?.(aborts);
     }
-    if (controlError !== undefined) throw controlError;
-    if (cleanupControlError !== undefined) throw cleanupControlError;
-    if (finishControlError !== undefined) throw finishControlError;
+    if (controlFailure !== undefined) throw controlFailure.error;
+    if (cleanupControlFailure !== undefined) throw cleanupControlFailure.error;
+    if (finishControlFailure !== undefined) throw finishControlFailure.error;
     return outputOrThrow(effectiveResult);
   };
 
   const settlePending = async (
     active: ActiveCall,
     result: PlaybookCallResult,
-    controlError?: unknown,
+    controlFailure?: LatchedFailure,
     aborts: AbortReasonClassifier = active.aborts,
   ): Promise<void> => {
     if (active.phase === 'settling' && active.settlement) {
@@ -4243,7 +4251,7 @@ export function createNestedPlaybookBridge<
     active.phase = 'settling';
     const settlement = (async (): Promise<void> => {
       let effectiveResult = result;
-      let cleanupControlError: unknown;
+      let cleanupControlFailure: LatchedFailure | undefined;
       if (result.status === 'aborted' || active.signal.aborted) {
         if (result.status !== 'aborted' && active.signal.aborted) {
           effectiveResult = resultFromThrown(
@@ -4259,7 +4267,7 @@ export function createNestedPlaybookBridge<
           // A cleanup rejection identical to an applicable abort reason is
           // the cancellation's own evidence — no latch, no result override.
           if (!aborts.isAbortReason(cleanupError)) {
-            cleanupControlError = cleanupError;
+            cleanupControlFailure = { error: cleanupError };
             reportControlPlaneError(cleanupError, aborts);
             effectiveResult = resultFromThrown(
               active.input.playbookId,
@@ -4288,10 +4296,10 @@ export function createNestedPlaybookBridge<
       }
       clear(active);
       options.bindActorSettlement?.(aborts);
-      if (controlError !== undefined) {
-        active.deferred.reject(controlError);
-      } else if (cleanupControlError !== undefined) {
-        active.deferred.reject(cleanupControlError);
+      if (controlFailure !== undefined) {
+        active.deferred.reject(controlFailure.error);
+      } else if (cleanupControlFailure !== undefined) {
+        active.deferred.reject(cleanupControlFailure.error);
       } else if (
         effectiveResult.status === 'ok' &&
         !isFailureTerminal(effectiveResult)
@@ -4300,7 +4308,7 @@ export function createNestedPlaybookBridge<
       } else {
         active.deferred.reject(new NestedPlaybookCallError(effectiveResult));
       }
-      if (cleanupControlError !== undefined) throw cleanupControlError;
+      if (cleanupControlFailure !== undefined) throw cleanupControlFailure.error;
     })();
     active.settlement = settlement;
     try {
@@ -4417,8 +4425,8 @@ export function createNestedPlaybookBridge<
               ? `restored playbook call ${callId} was claimed more than once`
               : `restored playbook call ${callId} is no longer claimable`,
           );
+          // A failed restore already holds its first failure.
           if (mode.state === 'claimed') rollbackRestoredCall(mode, error);
-          else mode.error ??= error;
           reportControlPlaneError(error);
           throw error;
         }
@@ -4505,7 +4513,7 @@ export function createNestedPlaybookBridge<
         try {
           return await active.deferred.promise;
         } catch (error) {
-          if (!active.restoreRolledBack) active.runError = error;
+          if (!active.restoreRolledBack) active.runFailure = { error };
           throw error;
         } finally {
           active.finished.resolve(undefined);
@@ -4584,11 +4592,11 @@ export function createNestedPlaybookBridge<
           // A start-sink rejection identical to the applicable abort
           // reason is the cancellation itself: the pair finishes
           // `aborted` and nothing is reported (slc/link.md §Abort).
-          const controlError = active.aborts.isAbortReason(error)
+          const controlFailure = active.aborts.isAbortReason(error)
             ? undefined
-            : error;
-          if (controlError !== undefined) {
-            reportControlPlaneError(controlError, active.aborts);
+            : { error };
+          if (controlFailure !== undefined) {
+            reportControlPlaneError(error, active.aborts);
           }
           return await finishImmediate(
             active,
@@ -4596,19 +4604,19 @@ export function createNestedPlaybookBridge<
               normalizedInput.playbookId,
               undefined,
               error,
-              controlError === undefined,
+              controlFailure === undefined,
             ),
-            controlError,
+            controlFailure,
           );
         }
         try {
           await options.drain(active.aborts);
         } catch (error) {
-          const controlError = active.aborts.isAbortReason(error)
+          const controlFailure = active.aborts.isAbortReason(error)
             ? undefined
-            : error;
-          if (controlError !== undefined) {
-            reportControlPlaneError(controlError, active.aborts);
+            : { error };
+          if (controlFailure !== undefined) {
+            reportControlPlaneError(error, active.aborts);
           }
           return await finishImmediate(
             active,
@@ -4616,9 +4624,9 @@ export function createNestedPlaybookBridge<
               normalizedInput.playbookId,
               undefined,
               error,
-              controlError === undefined,
+              controlFailure === undefined,
             ),
-            controlError,
+            controlFailure,
           );
         }
 
@@ -4665,23 +4673,23 @@ export function createNestedPlaybookBridge<
           }
           rawStart = await withAbort(starting, active.signal);
         } catch (error) {
-          const controlError = active.aborts.isAbortReason(error)
+          const controlFailure = active.aborts.isAbortReason(error)
             ? undefined
-            : error;
-          if (controlError !== undefined) {
-            reportControlPlaneError(controlError, active.aborts);
+            : { error };
+          if (controlFailure !== undefined) {
+            reportControlPlaneError(error, active.aborts);
           }
           const result = resultFromThrown(
             normalizedInput.playbookId,
             undefined,
             error,
-            controlError === undefined && active.signal.aborted,
+            controlFailure === undefined && active.signal.aborted,
           );
           return await finishImmediate(
             active,
             result,
-            controlError,
-            controlError === undefined && active.signal.aborted
+            controlFailure,
+            controlFailure === undefined && active.signal.aborted
               ? () =>
                   resultFromThrown(
                     normalizedInput.playbookId,
@@ -4725,7 +4733,7 @@ export function createNestedPlaybookBridge<
               error,
               false,
             ),
-            error,
+            { error },
           );
         }
 
@@ -4748,7 +4756,7 @@ export function createNestedPlaybookBridge<
         active.childSessionId = start.childSessionId;
         return await waitOnSuspendedCall(active);
       } catch (error) {
-        active.runError = error;
+        active.runFailure = { error };
         throw error;
       } finally {
         active.finished.resolve(undefined);
@@ -4775,10 +4783,10 @@ export function createNestedPlaybookBridge<
     if (active.phase === 'starting') {
       await active.finished.promise;
       if (
-        active.runError !== undefined &&
-        !(active.runError instanceof NestedPlaybookCallError)
+        active.runFailure !== undefined &&
+        !(active.runFailure.error instanceof NestedPlaybookCallError)
       ) {
-        throw active.runError;
+        throw active.runFailure.error;
       }
       return;
     }
@@ -4960,7 +4968,7 @@ export function createNestedPlaybookBridge<
               error,
               false,
             ),
-            error,
+            { error },
           );
           await active.finished.promise;
         }
@@ -4989,10 +4997,10 @@ export function createNestedPlaybookBridge<
         const active = current;
         await abortPending(new Error('Nested playbook bridge disposed'));
         if (
-          active?.runError !== undefined &&
-          !(active.runError instanceof NestedPlaybookCallError)
+          active?.runFailure !== undefined &&
+          !(active.runFailure.error instanceof NestedPlaybookCallError)
         ) {
-          throw active.runError;
+          throw active.runFailure.error;
         }
       } finally {
         restoreMode = undefined;

@@ -988,7 +988,6 @@ const LABELLED_RUNTIME_REASONS = [
         /^.+ governed outcome remains unresolved: .+$/,
         "the step's outcome could not be settled.",
     ],
-    [/^.+ actor entered error status$/, "the step's actor failed."],
 ];
 /**
  * The runtime's refusal of an action it does not advertise, which repeats the
@@ -3944,16 +3943,17 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     lifecycle = 'closed';
                     throw error;
                 }
-                let cleanupError;
+                let cleanupFailure;
                 if (runtimes.length > 0) {
                     try {
                         await disposeRetainedRuntimeSet(runtimes, 'retained-generation preparation cleanup failed');
                     }
                     catch (caught) {
-                        cleanupError = caught;
+                        cleanupFailure = { error: caught };
                     }
                 }
-                if (cleanupError !== undefined) {
+                if (cleanupFailure !== undefined) {
+                    const { error: cleanupError } = cleanupFailure;
                     if (cleanupError instanceof RetainedRuntimeCleanupError) {
                         retiredRetainedRuntimes.push(...cleanupError.failedRuntimes);
                     }
@@ -4123,8 +4123,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
     };
     const normalizeErrorCompact = (value) => {
-        if (value === undefined || value === null)
-            return undefined;
+        if (value === undefined || value === null) {
+            return { name: 'Error', message: 'Unknown error' };
+        }
         if (value instanceof Error) {
             return { name: value.name, message: value.message };
         }
@@ -4144,10 +4145,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
      * the cause the runtime decided where the value carries one (DR-063 §2).
      */
     const failureOf = (error) => {
-        const normalized = normalizeErrorCompact(error) ?? {
-            name: 'Error',
-            message: String(error),
-        };
+        const normalized = normalizeErrorCompact(error);
         const { cause } = normalizeError(error);
         return cause === undefined ? normalized : { ...normalized, cause };
     };
@@ -4709,10 +4707,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         return candidates;
     };
     const normalizeErrorFull = (value) => {
-        const compact = normalizeErrorCompact(value) ?? {
-            name: 'Error',
-            message: String(value),
-        };
+        const compact = normalizeErrorCompact(value);
         const stack = value instanceof Error
             ? value.stack
             : typeof value === 'object' && value !== null
@@ -4995,16 +4990,16 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             }
             frame.invocationSignal = undefined;
             frame.abortListener = undefined;
-            let disposeError;
+            let disposeFailure;
             try {
                 await frame.runtime.dispose();
             }
             catch (error) {
-                disposeError = error;
+                disposeFailure = { error };
             }
             await drainHostCalls(frame.inFlightHostCalls);
-            if (disposeError !== undefined)
-                throw disposeError;
+            if (disposeFailure !== undefined)
+                throw disposeFailure.error;
         })();
         frame.disposePromise = operation;
         return operation;
@@ -5021,12 +5016,12 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             if (leafFrame() !== frame) {
                 throw new Error('nested playbook stack is not LIFO');
             }
-            let removalError;
+            let removalFailure;
             try {
                 await disposeFrame(frame);
             }
             catch (error) {
-                removalError = error;
+                removalFailure = { error };
             }
             finally {
                 if (leafFrame() === frame) {
@@ -5038,14 +5033,15 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 }
                 else if (frames.includes(frame)) {
                     const stackError = new Error('nested playbook stack changed during frame removal');
-                    removalError =
-                        removalError === undefined
+                    removalFailure = {
+                        error: removalFailure === undefined
                             ? stackError
-                            : new AggregateError([removalError, stackError], 'nested playbook frame removal failed');
+                            : new AggregateError([removalFailure.error, stackError], 'nested playbook frame removal failed'),
+                    };
                 }
             }
-            if (removalError !== undefined)
-                throw removalError;
+            if (removalFailure !== undefined)
+                throw removalFailure.error;
         })();
         frame.removal = { reason, promise: operation };
         return { claimed: true, reason, promise: operation };
@@ -5092,12 +5088,12 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             await removal.promise;
             return false;
         }
-        let cleanupError;
+        let cleanupFailure;
         try {
             await removal.promise;
         }
         catch (error) {
-            cleanupError = error;
+            cleanupFailure = { error };
         }
         const message = status === 'returned'
             ? `◇ ${frameLabel(frame)} returned to ${frameLabel(parent)}`
@@ -5106,26 +5102,27 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             await requireSession().emitStatus(message);
         }
         catch (error) {
-            cleanupError =
-                cleanupError === undefined
+            cleanupFailure = {
+                error: cleanupFailure === undefined
                     ? error
-                    : new AggregateError([cleanupError, error], 'nested playbook return cleanup failed');
+                    : new AggregateError([cleanupFailure.error, error], 'nested playbook return cleanup failed'),
+            };
         }
-        let visibilityError;
+        let visibilityFailure;
         try {
             await requestVisibility(parent);
         }
         catch (error) {
-            visibilityError = error;
+            visibilityFailure = { error };
         }
-        if (visibilityError !== undefined) {
-            if (cleanupError !== undefined) {
-                throw new VisibilityControlError(new AggregateError([cleanupError, visibilityError], 'nested playbook return and visibility failed'));
+        if (visibilityFailure !== undefined) {
+            if (cleanupFailure !== undefined) {
+                throw new VisibilityControlError(new AggregateError([cleanupFailure.error, visibilityFailure.error], 'nested playbook return and visibility failed'));
             }
-            throw visibilityError;
+            throw visibilityFailure.error;
         }
-        if (cleanupError !== undefined)
-            throw cleanupError;
+        if (cleanupFailure !== undefined)
+            throw cleanupFailure.error;
         return true;
     };
     const disposeStack = async (reason, failureTerminal = false) => {
@@ -5526,18 +5523,18 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return;
         }
         const parent = child.parent.frame;
-        let cleanupError;
+        let cleanupFailure;
         try {
             await unwindFramesFrom(child, 'abandoned');
         }
         catch (error) {
-            cleanupError = error;
+            cleanupFailure = { error };
         }
         if (frames.includes(parent)) {
             await requestVisibility(parent);
         }
-        if (cleanupError !== undefined)
-            throw cleanupError;
+        if (cleanupFailure !== undefined)
+            throw cleanupFailure.error;
     };
     callNestedPlaybook = async (parent, request, invocationSignal) => {
         if (!activeContext) {
@@ -5645,7 +5642,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         child.abortListener = () => registerPlaybookAbortCleanup(invocationSignal, disposeAbandonedChild(child));
                         invocationSignal.addEventListener('abort', child.abortListener, { once: true });
                         await setMode('engaged.parked', 'turn:runtime-error');
-                        runFailureFacts?.push(`${frameLabel(child)} stopped: ${compactEvidence(normalizeErrorCompact(error)?.message ?? String(error))}`);
+                        runFailureFacts?.push(`${frameLabel(child)} stopped: ${compactEvidence(normalizeErrorCompact(error).message)}`);
                         retainedChild = true;
                         return { state: 'suspended', childSessionId: child.sessionId };
                     }
@@ -5719,12 +5716,12 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         if (activeTurn && activeTurnSummary)
             activeTurn.countedSummary = activeTurnSummary;
         let result;
-        let error;
+        let failure;
         try {
             result = await execute();
         }
-        catch (caught) {
-            error = caught;
+        catch (error) {
+            failure = { error };
         }
         finally {
             activeTurnSummary = undefined;
@@ -5734,7 +5731,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const activity = counts.interruptions + counts.copyPastes + progressRounds;
         return {
             ...(result === undefined ? {} : { result }),
-            ...(error === undefined ? {} : { error }),
+            ...(failure === undefined ? {} : { failure }),
             report: {
                 playbookId: frame.entry.id,
                 counts,
@@ -5871,10 +5868,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 view = leaf.runtime.describe();
             }
             catch (error) {
-                describeFailure = normalizeErrorCompact(error) ?? {
-                    name: 'Error',
-                    message: String(error),
-                };
+                describeFailure = normalizeErrorCompact(error);
             }
         }
         if (view === undefined) {
@@ -6315,7 +6309,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const turn = activeTurn;
         if (turn?.presentationAttempted) {
             const error = new Error('Captain speech was already attempted for this Boss turn');
-            turn.presentationError = error;
+            turn.presentationFailure = { error };
             throw error;
         }
         // CAPTAIN-97: the reply carries every fact owed as it presents, in
@@ -6360,12 +6354,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         catch (error) {
             conversation = { kind: 'needsSeeding' };
-            const normalized = normalizeErrorCompact(error) ?? {
-                name: 'Error',
-                message: String(error),
-            };
+            const normalized = normalizeErrorCompact(error);
             if (turn) {
-                turn.presentationError = error;
+                turn.presentationFailure = { error };
                 turn.outcomePending = false;
                 turn.outcomeRecorded = true;
             }
@@ -6801,7 +6792,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 }
                 throw rememberSettingsPreflight(error.rejection);
             }
-            failure = error;
+            failure = { error };
         }
         const unsynchronized = failure !== undefined ||
             result === undefined ||
@@ -6827,7 +6818,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         conversation = { kind: 'needsSeeding' };
         if (typeof resume !== 'string' || resume.length === 0 ||
             result?.status !== 'error' || result.errorCode !== 'SESSION_RESUME_REJECTED') {
-            throw markControlFailure(new CaptainContinuityError(failure ?? result?.error ?? 'callCaptain did not establish continuation'));
+            throw markControlFailure(new CaptainContinuityError(failure !== undefined
+                ? failure.error
+                : (result?.error ?? 'callCaptain did not establish continuation')));
         }
         await continuity?.reset('captain', 'rejected_hint');
         const recap = reseedDigest();
@@ -7262,12 +7255,12 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         const outcome = await withCounting(frame, async () => {
             await driveAndProcess(frame, text, context, () => facts.push(`Started ${frameLabel(frame)} with the selected request.`));
         });
-        if (outcome.error !== undefined) {
+        if (outcome.failure !== undefined) {
             // CAPTAIN-22/23: a visibility rejection is an internal shell or
             // composition error, never a settled Boss outcome.
-            if (outcome.error instanceof VisibilityControlError)
-                throw outcome.error;
-            const failure = failureOf(outcome.error);
+            if (outcome.failure.error instanceof VisibilityControlError)
+                throw outcome.failure.error;
+            const failure = failureOf(outcome.failure.error);
             const subject = `the first turn of ${frameLabel(frame)}`;
             const restate = (recorded) => stateFailure(subject, recorded);
             const fact = restate(failure);
@@ -7774,7 +7767,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             return finalized;
         }
         catch (error) {
-            if (turn?.presentationError === error)
+            const unpresented = turn?.presentationFailure;
+            if (unpresented !== undefined && Object.is(unpresented.error, error))
                 throw error;
             const aborted = signal.aborted || activeContext?.signal.aborted === true;
             const failure = failureOf(error);
@@ -8732,7 +8726,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         : `Delivered the Boss text to ${frameLabel(leaf)}.`);
                 });
             });
-            if (outcome.error !== undefined) {
+            if (outcome.failure !== undefined) {
                 // Delivery and its counted activity are already established. Preserve
                 // both before the settlement catch adds the later shell failure.
                 turn.report = {
@@ -8740,7 +8734,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     facts: [...facts],
                     status: 'failed',
                 };
-                throw outcome.error;
+                throw outcome.failure.error;
             }
             const runFailed = drainRunFailureFacts(facts);
             const summary = leafStateSummary();
@@ -8821,8 +8815,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             ...(continuationFollowUp === undefined ? {} : { followUp: continuationFollowUp }),
             ...(continuationAutomatic ? { automatic: true } : {}),
         }))));
-        if (outcome.error !== undefined)
-            throw outcome.error;
+        if (outcome.failure !== undefined)
+            throw outcome.failure.error;
         const receipt = outcome.result;
         if (receipt.disposition !== 'rejected' && receipt.run)
             recordStop(leaf, receipt.run);
@@ -8863,10 +8857,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     await settleUnresolvedEffectAbandonment(leaf);
                 }
                 catch (error) {
-                    const normalized = normalizeErrorCompact(error) ?? {
-                        name: 'Error',
-                        message: String(error),
-                    };
+                    const normalized = normalizeErrorCompact(error);
                     // The runtime action was accepted, but its distinct host-level
                     // settlement did not complete.  Do not expose an `executed` control
                     // receipt until both disposal and durable publication have
@@ -10128,8 +10119,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     text: turn.prompt,
                     signal: context.signal,
                 });
-                if (activeTurn?.presentationError !== undefined) {
-                    throw activeTurn.presentationError;
+                if (activeTurn?.presentationFailure !== undefined) {
+                    throw activeTurn.presentationFailure.error;
                 }
                 if (result.outcome === 'failed') {
                     await settleTurnFailure(context, result.error ??
@@ -10163,8 +10154,8 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 }
                 const controlFailure = activeTurn?.controlFailures.has(error) === true;
                 await settleTurnFailure(context, error);
-                if (activeTurn?.presentationError !== undefined) {
-                    throw activeTurn.presentationError;
+                if (activeTurn?.presentationFailure !== undefined) {
+                    throw activeTurn.presentationFailure.error;
                 }
                 // A shell-owned control-plane failure is already reported to Boss as
                 // the CAPTAIN-34 reply, with the diagnostic left on trace telemetry.
@@ -10245,7 +10236,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
             await disposeStack('dispose');
         }
         catch (error) {
-            failure = error;
+            failure = { error };
         }
         const retainedRuntimes = takeRetainedOfferRuntimes();
         if (retainedRuntimes.length > 0) {
@@ -10253,7 +10244,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 await disposeRetainedRuntimeSet(retainedRuntimes, 'retained-generation shell cleanup failed');
             }
             catch (error) {
-                failure ??= error;
+                failure ??= { error };
             }
         }
         retainedGenerations.clear();
@@ -10267,7 +10258,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 await runtime.dispose();
             }
             catch (error) {
-                failure ??= error;
+                failure ??= { error };
             }
         }
         pendingHostSelection = undefined;
@@ -10277,7 +10268,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         currentEffectLedger = () => emptyPlaybookEffectLedger();
         lifecycle = 'closed';
         if (failure !== undefined)
-            throw failure;
+            throw failure.error;
     }
 }
 // The Boss-facing failure renderer, report assembly, and minted-reason tables,
