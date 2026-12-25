@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An operation that rejects with `undefined` or `null` now counts as failed, as one that rejects with an Error does, at the runtime's public boundaries, in the cause, failed member and retry of the run it stops, in the Captain shell's disposal, presentation and continuity, in `playbook run`'s lease release and host cleanup, and in the interactive launch's recovery of an abandoned run. Where such a failure is described, it reads `Unknown error`.
+- An operation that rejects with `undefined` or `null` now counts as failed, as one that rejects with an Error does, at the runtime's public boundaries, in the cause, failed member and retry of the run it stops, in the Captain shell's disposal, presentation and continuity, in `playbook run`'s lease release and host cleanup, and in the interactive launch's recovery of an abandoned run. The failure a run records for it reads `Unknown error`.
 
 ## [21.0.0] - 2026-12-13
 

@@ -2054,7 +2054,6 @@ const LABELLED_RUNTIME_REASONS: readonly (readonly [RegExp, string])[] = [
     /^.+ governed outcome remains unresolved: .+$/,
     "the step's outcome could not be settled.",
   ],
-  [/^.+ actor entered error status$/, "the step's actor failed."],
 ];
 
 /**

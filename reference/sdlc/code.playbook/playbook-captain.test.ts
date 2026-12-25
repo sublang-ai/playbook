@@ -17600,10 +17600,6 @@ describe('host-published runtime actions (CAPTAIN-60, CAPTAIN-7)', () => {
         sentence: 'the action was stopped.',
       },
       {
-        reason: 'playbook actor entered error status',
-        sentence: "the step's actor failed.",
-      },
-      {
         reason: 'action "retry:step" is not currently advertised',
         sentence: 'that action is no longer offered.',
       },
