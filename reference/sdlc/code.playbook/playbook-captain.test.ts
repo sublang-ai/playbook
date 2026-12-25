@@ -11554,10 +11554,10 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
   // A rejected disposal is a failed one: neither the child's caller nor Boss
   // is told the child closed cleanly.
   it.each([
-    ['an Error', new Error('child dispose failed')],
-    ['undefined', undefined],
-    ['null', null],
-  ])('reports a dismissed child whose disposal rejects with %s as failed', async (_what, rejection) => {
+    ['an Error', new Error('child dispose failed'), ' with the error `child dispose failed`.'],
+    ['undefined', undefined, ': an unknown error.'],
+    ['null', null, ': an unknown error.'],
+  ])('reports a dismissed child whose disposal rejects with %s as failed', async (_what, rejection, said) => {
     const returned: PlaybookCallResult[] = [];
     const code = fakeCodeEntry(async (runtime, input) => {
       const child = await runtime.ports!.callPlaybook(
@@ -11582,9 +11582,10 @@ describe('Playbook Captain complete session snapshots (CAPTAIN-41/42/43)', () =>
     const shell = makeShell([code, docs]);
     await shell.init!(stubSession().session);
     await shell.handleBossTurn(turn('/code go'), stubContext().context);
-    await shell.handleBossTurn(
-      turn('stop the child', 2),
-      stubContext([captainJson({ action: 'dismiss' })]).context,
+    const dismissing = stubContext([captainJson({ action: 'dismiss' })]);
+    await shell.handleBossTurn(turn('stop the child', 2), dismissing.context);
+    expect(turnSummaryCalls(dismissing).at(-1)?.prompt).toContain(
+      `Cleanup after /docs failed${said}`,
     );
     expect(returned).toMatchObject([{ status: 'error', playbookId: 'docs' }]);
     expect(shell.exportSettlement()!.snapshot.lastSettlementStatus).toBe('failed');

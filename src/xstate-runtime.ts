@@ -750,6 +750,9 @@ export function normalizeError(error: unknown): NormalizedError {
   if (typeof error === 'string') {
     return { name: 'Error', message: error };
   }
+  if (error === undefined || error === null) {
+    return { name: 'Error', message: 'Unknown error' };
+  }
   try {
     assertJsonSafe(error);
     if (isRecord(error) && typeof error.message === 'string') {

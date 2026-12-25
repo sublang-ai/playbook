@@ -22,6 +22,7 @@ import { isDeepStrictEqual } from 'node:util';
 import PQueue from 'p-queue';
 import { createActor, fromPromise, getNextSnapshot, getStateNodes, initialTransition, isMachineSnapshot } from 'xstate';
 import type {
+  AnyActorLogic,
   AnyStateMachine,
   EventObject,
   InspectionEvent,
@@ -1487,7 +1488,30 @@ export function normalizeErrorFull(
 // distinct failure observed while the signal is aborted stays a non-abort
 // control error and takes precedence.
 function isAbortFailure(error: unknown, signal: AbortSignal): boolean {
-  return signal.aborted && Object.is(error, signal.reason);
+  return (
+    signal.aborted &&
+    (Object.is(error, signal.reason) ||
+      Object.is(rejectionValueOf(error), signal.reason))
+  );
+}
+
+/**
+ * The value a failure travels by where the rejection brought none, so the
+ * machine and every reader of the failure hold something its cause attaches
+ * to. `reason` is the rejection value itself: cancellation is classified by
+ * it, and the public boundary rejects with it.
+ */
+class ReasonlessFailure extends Error {
+  readonly reason: undefined | null;
+
+  constructor(reason: undefined | null) {
+    super('Unknown error');
+    this.reason = reason;
+  }
+}
+
+function rejectionValueOf(error: unknown): unknown {
+  return error instanceof ReasonlessFailure ? error.reason : error;
 }
 
 /**
@@ -7555,21 +7579,16 @@ export function createXStatePlaybookRuntime<
 
     function unresolvedGovernedSettlement(
       reason: string,
-      error?: unknown,
+      rejected?: LatchedFailure,
       signal: AbortSignal | undefined = activeSignal,
       cause?: PlaybookFailureCause,
     ): GovernedPlayerSettlement {
-      const aborted =
-        error !== undefined && signal?.aborted === true
-          ? Object.is(error, signal.reason)
-          : false;
+      const error =
+        rejected === undefined ? undefined : failureFor(rejected.error);
+      const aborted = signal !== undefined && isAbortFailure(error, signal);
       const decided = governedSettlementCause(reason, error, aborted, cause);
       if (aborted) {
-        failureCauses.retain(error, decided);
-        return {
-          status: 'unresolved',
-          error: attachPlaybookFailureCause(error, decided),
-        };
+        return { status: 'unresolved', error: failureFor(error, decided) };
       }
       const failure =
         error instanceof Error
@@ -7773,7 +7792,7 @@ export function createXStatePlaybookRuntime<
       } catch (error) {
         governedSettlementsByBoundaryId.set(
           completion.boundary.boundaryId,
-          unresolvedGovernedSettlement('judge transport failed', error, signal),
+          unresolvedGovernedSettlement('judge transport failed', { error }, signal),
         );
         return { finalText, unresolved: true };
       }
@@ -7820,7 +7839,7 @@ export function createXStatePlaybookRuntime<
           const reason = normalizeError(error).message;
           governedSettlementsByBoundaryId.set(
             completion.boundary.boundaryId,
-            unresolvedGovernedSettlement(reason, error, signal, runtimeDefectCause(reason)),
+            unresolvedGovernedSettlement(reason, { error }, signal, runtimeDefectCause(reason)),
           );
           return undefined;
         }
@@ -7893,7 +7912,7 @@ export function createXStatePlaybookRuntime<
             completion.boundary.boundaryId,
             unresolvedGovernedSettlement(
               'corrective judge failed',
-              error,
+              { error },
               signal,
             ),
           );
@@ -8058,7 +8077,7 @@ export function createXStatePlaybookRuntime<
           completion.boundary.boundaryId,
           unresolvedGovernedSettlement(
             'deferred player result has no semantic evidence',
-            continuation.callFailure?.error,
+            continuation.callFailure,
           ),
         );
         return remember(evidence);
@@ -9200,8 +9219,7 @@ export function createXStatePlaybookRuntime<
             isAbortFailure(error, signal) ||
             (activeSignal !== undefined && isAbortFailure(error, activeSignal))
           ) {
-            failureCauses.retain(error, ABORTED_FAILURE_CAUSE);
-            attachPlaybookFailureCause(error, ABORTED_FAILURE_CAUSE);
+            throw failureFor(error, ABORTED_FAILURE_CAUSE);
           }
           throw error;
         }
@@ -9690,19 +9708,16 @@ export function createXStatePlaybookRuntime<
             ([, left], [, right]) => left.sequence - right.sequence,
           )[0] ?? [];
         const latched = first ?? fallback;
-        const failure =
+        const failure = failureFor(
           latched !== undefined
             ? latched.error
             : markFsmResultFailure(
                 new Error(
                   `${label} parallel state ${parallelState.stateId} cohort failed`,
                 ),
-              );
-        const cause = first?.cause ?? failureCauses.causeOf(failure);
-        if (cause !== undefined) {
-          failureCauses.retain(failure, cause);
-          attachPlaybookFailureCause(failure, cause);
-        }
+              ),
+          first?.cause ?? failureCauses.causeOf(latched?.error),
+        );
         // The member whose failure this is, where one member's is.
         const failed =
           first !== undefined
@@ -10060,7 +10075,8 @@ export function createXStatePlaybookRuntime<
             // let a late result mutate continuity or publish a successful
             // finish.
             callSignal.throwIfAborted();
-          } catch (error) {
+          } catch (rejection) {
+            const error = failureFor(rejection);
             if (!isAbortFailure(error, callSignal)) controlPlaneFailure ??= { error };
             try {
               await emitTrace(
@@ -11717,6 +11733,33 @@ export function createXStatePlaybookRuntime<
       if (decided !== undefined) failureCauses.retain(kept, decided);
     }
 
+    // playbook-runtime-96: the value a failure is carried by, holding the cause
+    // decided for it — the rejection value itself, or the runtime's own where
+    // the rejection brought none.
+    function failureFor(error: unknown, cause?: PlaybookFailureCause): unknown {
+      const failure =
+        error === undefined || error === null
+          ? new ReasonlessFailure(error)
+          : error;
+      if (cause === undefined) return failure;
+      failureCauses.retain(failure, cause);
+      return attachPlaybookFailureCause(failure, cause);
+    }
+
+    // The rule over every actor the machine invokes: what fails it can hold a
+    // cause, whatever its operation rejected with.
+    function failingWithValue(logic: AnyActorLogic): AnyActorLogic {
+      return {
+        ...logic,
+        transition: (state, event, scope) => {
+          const next = logic.transition(state, event, scope);
+          return next.status === 'error'
+            ? { ...next, error: failureFor(next.error) }
+            : next;
+        },
+      };
+    }
+
     // DR-063 §2: a rejected player port or a result the runtime cannot read is
     // a `player-failed` failure named by role; an abort is `aborted`. A
     // cancellation the runtime itself issued to a cohort member because its
@@ -11743,8 +11786,7 @@ export function createXStatePlaybookRuntime<
             ...(playerId === undefined ? {} : { playerId }),
             error,
           });
-      failureCauses.retain(error, cause);
-      return attachPlaybookFailureCause(error, cause);
+      return failureFor(error, cause);
     }
 
     function completeFailedStatuses(
@@ -11938,12 +11980,15 @@ export function createXStatePlaybookRuntime<
     ): ReturnType<typeof createActor> {
       priorState = undefined;
       acceptedOutcomeConsumer.reset();
-      const actors: Record<string, unknown> = {};
+      const actors: Record<string, AnyActorLogic> = {};
       if (declaredActors.has('player')) actors.player = playerActor(ports);
       if (declaredActors.has('captain')) actors.captain = captainActor();
       if (declaredActors.has('script')) actors.script = scriptActor();
       if (declaredActors.has('playbook')) {
         actors.playbook = nestedBridge.actorLogic;
+      }
+      for (const [kind, logic] of Object.entries(actors)) {
+        actors[kind] = failingWithValue(logic);
       }
       const provided = machine.provide({
         actors: actors as never,
@@ -12142,7 +12187,10 @@ export function createXStatePlaybookRuntime<
       // failed-start cleanup runs (slc/link.md §Session lifecycle).
       builtActor.subscribe({
         error: (error) =>
-          latchRuntimeError(error, consumeActorSettlementAborts()),
+          latchRuntimeError(
+            rejectionValueOf(error),
+            consumeActorSettlementAborts(),
+          ),
       });
       return builtActor;
     }
@@ -12198,7 +12246,7 @@ export function createXStatePlaybookRuntime<
       }
       const failure =
         latched !== undefined
-          ? latched.error
+          ? failureFor(latched.error)
           : outcome === 'failed'
             ? (actor?.getSnapshot() as { context?: { lastError?: unknown } })
                 ?.context?.lastError
@@ -14981,7 +15029,7 @@ export function createXStatePlaybookRuntime<
             failure !== undefined &&
             !(abortError && settlementEmissionFailure === undefined)
           ) {
-            throw failure.error;
+            throw rejectionValueOf(failure.error);
           }
           if (settlementResult === undefined) {
             throw deferredSettlementClosure;
@@ -15097,7 +15145,7 @@ export function createXStatePlaybookRuntime<
             controlFailure ??
             (drainAbort ? undefined : drainFailure) ??
             (operationAbort ? undefined : operationFailure);
-          if (failure !== undefined) throw failure.error;
+          if (failure !== undefined) throw rejectionValueOf(failure.error);
           if (
             abortEvidence !== undefined &&
             entryFailureBoundary !== publicBoundarySequence &&

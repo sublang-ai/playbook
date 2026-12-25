@@ -3981,7 +3981,7 @@ describe('nested XState playbook call bridge', () => {
     await expect(completion).rejects.toBeInstanceOf(NestedPlaybookCallError);
     expect(finished).toMatchObject({
       status: 'aborted',
-      error: { name: 'Error', message: 'null' },
+      error: { name: 'Error', message: 'Unknown error' },
     });
     expect(events.slice(-2)).toEqual(['finished:call-1:aborted', 'drain']);
     await bridge.dispose();

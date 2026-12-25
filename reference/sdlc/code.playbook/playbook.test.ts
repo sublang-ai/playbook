@@ -2979,6 +2979,45 @@ describe('playbook launcher — CLI surface (PBCLI-17)', () => {
     });
     expect(settledResult).toEqual({ code: 1 });
     expect(events).toEqual(['read', 'acquire', 'recover', 'release', 'launch']);
+
+    // A failed recovery stops the launch whatever it rejected with, a record
+    // already settled included.
+    for (const reason of [new Error('recovery failed'), undefined, null]) {
+      for (const releaseFails of [false, true]) {
+        events.length = 0;
+        const stderr = writer();
+        const failed = await runPlaybookCli({
+          argv: ['--session', id],
+          env: { ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o' },
+          homeDir: home,
+          stderr,
+          stdout: writer(),
+          tmuxPlayBin: '/tmp/tmux-play.js',
+          sessionStore: {
+            ...sessionStore,
+            acquire: async () => ({
+              async assertContinuable() {},
+              async recoverUnresolvedEffectAbandonment() { throw reason; },
+              async release() {
+                if (releaseFails) throw new Error('release failed');
+              },
+            }),
+          },
+          getAgentRuntimeReadiness: async () => [],
+          launchManagedTmuxPlay: async () => {
+            events.push('launch');
+            throw new Error('a failed recovery must not launch');
+          },
+        });
+        expect(failed).toEqual({ code: 1 });
+        expect(events).toEqual(['read']);
+        if (releaseFails) {
+          expect(stderr.text()).toContain(
+            'abandonment recovery failed and its lease could not be released: release failed',
+          );
+        }
+      }
+    }
   });
 });
 

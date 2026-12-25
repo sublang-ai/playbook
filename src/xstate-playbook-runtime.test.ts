@@ -10800,14 +10800,18 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
     await runtime.dispose();
   });
 
-  it('names a refused adjudication a judge failure, with its transport error', async () => {
+  it.each([
+    ['provider refused the control call', new Error('provider refused the control call')],
+    ['Unknown error', undefined],
+    ['Unknown error', null],
+  ])('names a refused adjudication a judge failure, with its transport error (%s, %s)', async (message, thrown) => {
     const { ports, telemetry, statuses } = makeRecordingPorts({
       callPlayer: async () => ({
         status: 'ok',
         finalText: `Commit: ${'2'.repeat(40)}`,
       }),
       callJudge: async () => {
-        throw new Error('provider refused the control call');
+        throw thrown;
       },
     });
     const runtime = createCodePlaybookRuntime(
@@ -10820,16 +10824,18 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       code: 'judge-failed',
       evidence: {
         reason: 'judge transport failed',
-        error: {
-          name: 'Error',
-          message: 'provider refused the control call',
-        },
+        error: { name: 'Error', message },
       },
     };
     expect(publishedCauses(runtime, telemetry, statuses, run)).toMatchObject({
       view: cause,
       transition: cause,
     });
+    expect(runtime.describe!().lastError).toMatchObject({ message });
+    expect(
+      playbookTraces(telemetry).findLast(({ type }) => type === 'judge.call.finished')
+        ?.payload,
+    ).toMatchObject({ status: 'error', error: { message } });
     await runtime.dispose();
   });
 
@@ -11498,10 +11504,14 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       await restored.dispose();
     }
 
-    it('publishes a rejected player port as `player-failed` on every surface', async () => {
+    it.each([
+      ['coder is down', new Error('coder is down')],
+      ['Unknown error', undefined],
+      ['Unknown error', null],
+    ])('publishes a rejected player port as `player-failed` on every surface (%s, %s)', async (message, thrown) => {
       const { ports, telemetry, statuses } = makeRecordingPorts({
         callPlayer: async () => {
-          throw new Error('coder is down');
+          throw thrown;
         },
       });
       const session = makeSession(ports);
@@ -11511,27 +11521,29 @@ describe('parked failure causes over the shared factory (DR-063)', () => {
       // machine still parks on the record its own onError built.
       const rejection = await runtime
         .handleBossInput(turn('build it'))
-        .catch((error: unknown) => error);
+        .then(() => 'resolved', (error: unknown) => error);
       const cause: Cause = {
         code: 'player-failed',
         evidence: {
           roleId: 'coder',
-          error: { name: 'Error', message: 'coder is down' },
+          error: { name: 'Error', message },
         },
       };
+      expect(rejection).toBe(thrown);
+      if (thrown instanceof Error) {
+        expect(normalizeError(rejection).cause).toEqual(cause);
+      }
       expect(runtime.describe!().state.stateId).toBe('failed');
       expect(runtime.describe!().lastError).toEqual({
         name: 'Error',
-        message: 'coder is down',
+        message,
         cause,
       });
+      const settled = playbookTraces(telemetry).findLast(
+        ({ type }) => type === 'boss.input.settled',
+      )?.payload as { error?: { cause?: Cause } } | undefined;
       expect(
-        everySurface(
-          runtime,
-          telemetry,
-          statuses,
-          normalizeError(rejection).cause,
-        ),
+        everySurface(runtime, telemetry, statuses, settled?.error?.cause),
       ).toEqual({
         view: cause,
         status: cause,
@@ -14720,6 +14732,181 @@ describe('a rejection without a value is still a failure', () => {
       };
       expect(await run(new Error('telemetry sink rejected'))).toBe('failed');
       expect(await run(reason)).toBe('failed');
+    },
+  );
+
+  // What the runtime decided about the failure that parked the machine, on
+  // every surface that publishes it. An Error whose message is the runtime's
+  // own words for a failure without a reason fixes what each one holds.
+  const published = (
+    runtime: PlaybookRuntime,
+    telemetry: readonly RecordedTelemetry[],
+  ) => {
+    const last = (type: PlaybookTraceEvent['type']) =>
+      playbookTraces(telemetry).findLast((event) => event.type === type)
+        ?.payload as Record<string, unknown> | undefined;
+    const failure = (error: unknown) => {
+      const { name, message, cause } = (error ?? {}) as Partial<ReturnType<typeof normalizeError>>;
+      return { name, message, cause };
+    };
+    const transition = last('fsm.transition');
+    const settled = last('boss.input.settled');
+    const { state, lastError } = runtime.describe!();
+    return {
+      stateId: state.stateId,
+      view: failure(lastError),
+      transition: failure(transition?.lastError),
+      failedStateId: transition?.failedStateId,
+      settled: { outcome: settled?.outcome, ...failure(settled?.error) },
+      finishes: playbookTraces(telemetry)
+        .filter(({ type }) => type === 'player.call.finished')
+        .map(({ payload }) => {
+          const { roleId, status } = payload as { roleId: string; status: string };
+          return { roleId, status };
+        }),
+    };
+  };
+  const siblingWaits = async (signal: AbortSignal): Promise<PlayerResult> =>
+    await new Promise<PlayerResult>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  const nestedWithoutHandler = cloneMachineConfig(
+    (nestedMachine as unknown as { config: Record<string, unknown> }).config,
+  );
+  delete nestedWithoutHandler.states.call.invoke.onError;
+  const operations: ReadonlyArray<readonly [
+    string,
+    () => PlaybookRuntime,
+    (fail: () => never) => Partial<PlaybookPorts>,
+  ]> = [
+    [
+      'a player call',
+      () => createWorkflowRuntime({}),
+      (fail) => ({ callPlayer: async () => fail() }),
+    ],
+    [
+      'a cohort member',
+      () => createPairRuntimeFactory(cohortHost().construction),
+      (fail) => ({
+        callPlayer: async (roleId, _prompt, signal) =>
+          roleId === 'alpha' ? fail() : await siblingWaits(signal),
+      }),
+    ],
+    [
+      'a direct Captain call',
+      () => createCaptainRuntime({}),
+      (fail) => ({ callCaptain: async () => fail() }),
+    ],
+    [
+      'a nested playbook call',
+      () => createNestedRuntime({}),
+      (fail) => ({ callPlaybook: async () => fail() }),
+    ],
+  ];
+  const cases = operations.flatMap(([name, create, portsFor]) =>
+    [undefined, null].map((reason) => [name, reason, create, portsFor] as const));
+
+  it.each(cases)(
+    'publishes the failure of %s rejected with %s as it does for an Error',
+    async (name, reason, create, portsFor) => {
+      const run = async (rejection: unknown) => {
+        const { ports, telemetry } = makeRecordingPorts(
+          portsFor(() => { throw rejection; }),
+        );
+        const runtime = create();
+        await runtime.init(makeSession(ports));
+        const settled = await settle(runtime.handleBossInput(turn('do it')));
+        expect(settled).toHaveProperty('rejected');
+        expect((settled as { rejected: unknown }).rejected).toBe(rejection);
+        const observed = published(runtime, telemetry);
+        await runtime.dispose();
+        return observed;
+      };
+      const expected = await run(new Error('Unknown error'));
+      const roleId = { 'a player call': 'coder', 'a cohort member': 'alpha' }[name];
+      const failure = {
+        cause: roleId === undefined
+          ? { code: 'runtime-defect', evidence: { reason: 'Unknown error' } }
+          : {
+              code: 'player-failed',
+              evidence: { roleId, error: { name: 'Error', message: 'Unknown error' } },
+            },
+      };
+      expect(expected).toMatchObject({
+        stateId: 'failed',
+        view: failure,
+        transition: failure,
+        settled: { outcome: 'failed', ...failure },
+      });
+      expect(expected.failedStateId).toBe(
+        name === 'a cohort member' ? 'askAlpha' : undefined,
+      );
+      expect(await run(reason)).toEqual(expected);
+    },
+  );
+
+  it.each(operations.slice(0, 3))(
+    'publishes the cancellation of %s with a null reason as it does with an Error',
+    async (_name, create, portsFor) => {
+      const run = async (reason: unknown) => {
+        const controller = new AbortController();
+        const { ports, telemetry } = makeRecordingPorts(
+          portsFor(() => {
+            controller.abort(reason);
+            throw reason;
+          }),
+        );
+        const runtime = create();
+        await runtime.init(makeSession(ports));
+        const result = await runtime.handleBossInput({
+          text: 'do it',
+          signal: controller.signal,
+        });
+        const { settled, ...observed } = published(runtime, telemetry);
+        await runtime.dispose();
+        return {
+          ...observed,
+          settled: { outcome: settled.outcome, cause: settled.cause },
+          outcome: result.outcome,
+        };
+      };
+      const expected = await run(new Error('Unknown error'));
+      expect(expected).toMatchObject({
+        stateId: 'failed',
+        outcome: 'aborted',
+        view: { cause: { code: 'aborted' } },
+        settled: { outcome: 'aborted', cause: { code: 'aborted' } },
+      });
+      expect(await run(null)).toEqual(expected);
+    },
+  );
+
+  // A machine that handles no failure of its call errors as a whole; the
+  // public boundary still meets the rejection value, never the runtime's own.
+  it.each([undefined, null])(
+    'rejects with %s where the machine handles no failure',
+    async (reason) => {
+      const { ports } = makeRecordingPorts({
+        callPlaybook: async () => { throw reason; },
+      });
+      const runtime = createXStatePlaybookRuntime(
+        createMachine(nestedWithoutHandler),
+        {
+          compat: { artifactSchema: 3, runtimeAbi: RUNTIME_ABI },
+          snapshotOptions: () => ({}),
+          roleStates: {},
+          machineInput: () => ({}),
+          entryEvent: { type: 'GO', textField: 'request' },
+          outcomeAuthority: ROLELESS_OUTCOME_AUTHORITY,
+        },
+      )(governedRuntimeConstruction({}, 'factory-test'));
+      await runtime.init(makeSession(ports));
+      const settled = await settle(runtime.handleBossInput(turn('do it')));
+      expect(settled).toHaveProperty('rejected');
+      expect((settled as { rejected: unknown }).rejected).toBe(reason);
+      await runtime.dispose();
     },
   );
 

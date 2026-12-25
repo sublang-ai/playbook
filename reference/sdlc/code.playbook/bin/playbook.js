@@ -337,28 +337,28 @@ export async function runPlaybookCli(options = {}) {
       }
       if (needsAbandonmentRecovery) {
         const recoveryLease = await store.acquire(interactiveArgs.sessionId);
-        let recoveryError;
+        let recoveryFailure;
         try {
           await recoveryLease.assertContinuable();
           selectedRecord = validateCaptainSessionRecord(
             await recoveryLease.recoverUnresolvedEffectAbandonment(),
           );
         } catch (error) {
-          recoveryError = error;
+          recoveryFailure = { error };
         }
         try {
           await recoveryLease.release();
         } catch (error) {
-          if (recoveryError !== undefined) {
+          if (recoveryFailure !== undefined) {
             throw aggregateOperationalFailures(
-              recoveryError,
+              recoveryFailure.error,
               error,
               "Captain session abandonment recovery failed and its lease could not be released",
             );
           }
           throw error;
         }
-        if (recoveryError !== undefined) throw recoveryError;
+        if (recoveryFailure !== undefined) throw recoveryFailure.error;
         if (selectedRecord.state !== "settled") {
           throw new Error(
             `Captain session ${JSON.stringify(interactiveArgs.sessionId)} abandonment recovery did not settle its turn`,

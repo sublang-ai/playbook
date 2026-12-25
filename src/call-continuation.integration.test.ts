@@ -790,6 +790,73 @@ describe('a player step call continued across exchanges (call-continuation)', ()
       );
     });
 
+    // A player that rejected may never have received the step, whatever it
+    // rejected with, so its session is given the step again.
+    it.each([undefined, null])('gives the step again to the session of a player call rejected with %s, as after an Error', async (reason) => {
+      const retried = async (rejection: unknown) => {
+        let calls: Harness['playerCalls'] = [];
+        let cause: unknown;
+        await withHarness(
+          [
+            () => ({ status: 'ok', finalText: 'Checked.', resumeToken: 'session-1' }),
+            () => { throw rejection; },
+            () => ({ status: 'ok', finalText: 'Checked again.', resumeToken: 'session-1' }),
+          ],
+          [guard('committed'), guard('committed')],
+          async (h) => {
+            expect((await h.turn('first task')).outcome).toBe('terminal');
+            await expect(h.turn('second task').then(
+              () => 'resolved',
+              (error: unknown) => Object.is(error, rejection),
+            )).resolves.toBe(true);
+            cause = h.runtime.describe!().lastError?.cause;
+            expect(await h.runtime.apply!({
+              actionId: 'retry:START',
+              key: 'continue',
+              signal: new AbortController().signal,
+            })).toMatchObject({ disposition: 'executed', run: { outcome: 'terminal' } });
+            calls = h.playerCalls.map(({ prompt, options }) => ({ prompt, options }));
+          },
+          createReadOnlyRuntime,
+        );
+        return { calls, cause };
+      };
+      const expected = await retried(new Error('Unknown error'));
+      expect(expected.calls).toHaveLength(3);
+      expect(expected.calls[2]!.options).toMatchObject({ resume: 'session-1' });
+      expect(expected.calls[2]!.prompt).toContain('Make the commit: second task');
+      expect(expected.cause).toMatchObject({ code: 'player-failed' });
+      const observed = await retried(reason);
+      expect(observed.calls).toEqual(expected.calls);
+      expect(observed.cause).toEqual(expected.cause);
+    }, 20_000);
+
+    it.each([
+      ['refused', new Error('refused')],
+      ['Unknown error', undefined],
+      ['Unknown error', null],
+    ])('names a rejected corrective judge call as the failure (%s, %s)', async (message, reason) => {
+      await withHarness(
+        [() => ({ status: 'ok', finalText: 'Checked.', resumeToken: 'session-1' })],
+        [() => 'no JSON', () => { throw reason; }],
+        async (h) => {
+          expect((await h.turn('a task')).outcome).toBe('failed');
+          expect(h.judgePrompts).toHaveLength(2);
+          expect(h.runtime.describe!().lastError).toMatchObject({
+            message,
+            cause: {
+              code: 'judge-failed',
+              evidence: {
+                reason: 'corrective judge failed',
+                error: { name: 'Error', message },
+              },
+            },
+          });
+        },
+        createReadOnlyRuntime,
+      );
+    });
+
     it('stops after a second empty reply with one fixed request between', async () => {
       const empty = (): PlayerResult => ({ status: 'ok', finalText: '  ', resumeToken: 'session-1' });
       await withHarness([empty, empty], [], async (h) => {

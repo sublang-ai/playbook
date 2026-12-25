@@ -4124,8 +4124,9 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
     };
     const normalizeErrorCompact = (value) => {
-        if (value === undefined || value === null)
-            return undefined;
+        if (value === undefined || value === null) {
+            return { name: 'Error', message: 'Unknown error' };
+        }
         if (value instanceof Error) {
             return { name: value.name, message: value.message };
         }
@@ -4145,10 +4146,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
      * the cause the runtime decided where the value carries one (DR-063 §2).
      */
     const failureOf = (error) => {
-        const normalized = normalizeErrorCompact(error) ?? {
-            name: 'Error',
-            message: String(error),
-        };
+        const normalized = normalizeErrorCompact(error);
         const { cause } = normalizeError(error);
         return cause === undefined ? normalized : { ...normalized, cause };
     };
@@ -4710,10 +4708,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         return candidates;
     };
     const normalizeErrorFull = (value) => {
-        const compact = normalizeErrorCompact(value) ?? {
-            name: 'Error',
-            message: String(value),
-        };
+        const compact = normalizeErrorCompact(value);
         const stack = value instanceof Error
             ? value.stack
             : typeof value === 'object' && value !== null
@@ -5648,7 +5643,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                         child.abortListener = () => registerPlaybookAbortCleanup(invocationSignal, disposeAbandonedChild(child));
                         invocationSignal.addEventListener('abort', child.abortListener, { once: true });
                         await setMode('engaged.parked', 'turn:runtime-error');
-                        runFailureFacts?.push(`${frameLabel(child)} stopped: ${compactEvidence(normalizeErrorCompact(error)?.message ?? String(error))}`);
+                        runFailureFacts?.push(`${frameLabel(child)} stopped: ${compactEvidence(normalizeErrorCompact(error).message)}`);
                         retainedChild = true;
                         return { state: 'suspended', childSessionId: child.sessionId };
                     }
@@ -5874,10 +5869,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                 view = leaf.runtime.describe();
             }
             catch (error) {
-                describeFailure = normalizeErrorCompact(error) ?? {
-                    name: 'Error',
-                    message: String(error),
-                };
+                describeFailure = normalizeErrorCompact(error);
             }
         }
         if (view === undefined) {
@@ -6363,10 +6355,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
         }
         catch (error) {
             conversation = { kind: 'needsSeeding' };
-            const normalized = normalizeErrorCompact(error) ?? {
-                name: 'Error',
-                message: String(error),
-            };
+            const normalized = normalizeErrorCompact(error);
             if (turn) {
                 turn.presentationFailure = { error };
                 turn.outcomePending = false;
@@ -8869,10 +8858,7 @@ export function createPlaybookCaptainShell(options, deps = {}) {
                     await settleUnresolvedEffectAbandonment(leaf);
                 }
                 catch (error) {
-                    const normalized = normalizeErrorCompact(error) ?? {
-                        name: 'Error',
-                        message: String(error),
-                    };
+                    const normalized = normalizeErrorCompact(error);
                     // The runtime action was accepted, but its distinct host-level
                     // settlement did not complete.  Do not expose an `executed` control
                     // receipt until both disposal and durable publication have
